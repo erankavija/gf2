@@ -18,7 +18,7 @@ fn portable(a: &[Pair], b: &[Pair]) -> [u64; 4] {
 fn kernel() -> Dot {
     #[cfg(feature = "simd")]
     if let Some(fns) = crate::simd::maybe_gf2m_wide() {
-        return fns.dot128;
+        return fns.dot128_fn;
     }
     portable
 }

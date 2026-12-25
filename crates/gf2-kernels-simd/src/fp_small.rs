@@ -173,18 +173,8 @@ pub struct SmallPrimeFns {
 /// AVX2.
 pub fn detect() -> Option<SmallPrimeFns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_x86() -> Option<SmallPrimeFns> {
-    use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
-        Some(SmallPrimeFns {
+        return Some(SmallPrimeFns {
             batch_mul_fn: batch_mul_safe,
             batch_add_fn: batch_add_safe,
             batch_sub_fn: batch_sub_safe,
@@ -193,33 +183,32 @@ fn detect_x86() -> Option<SmallPrimeFns> {
             spmm_fn: spmm_safe,
             spmm_row_unchecked_fn: spmm_row_unchecked,
             sub_scaled_fn: sub_scaled_safe,
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_mul_safe(a: &[u8], b: &[u8], p: u8, out: &mut [u8]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_batch_mul(a, b, p, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_add_safe(a: &[u8], b: &[u8], p: u8, out: &mut [u8]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_batch_add(a, b, p, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_sub_safe(a: &[u8], b: &[u8], p: u8, out: &mut [u8]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_batch_sub(a, b, p, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_dot_safe(a: &[u8], b: &[u8], p: u8) -> u8 {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_batch_dot(a, b, p) }
 }
 
@@ -236,7 +225,7 @@ fn gemm_row_panel_safe(a: &[u8], bt: &[u8], k: usize, n: usize, p: u8, out: &mut
 #[cfg(feature = "test-support")]
 pub fn detect_row_panel_with_chunk() -> Option<SmallPrimeGemmRowPanelWithChunkFn> {
     #[cfg(target_arch = "x86_64")]
-    if detect_x86().is_some() {
+    if detect().is_some() {
         return Some(gemm_row_panel_chunked);
     }
     None
@@ -280,7 +269,7 @@ pub(crate) fn gemm_row_panel_chunked(
 
 /// # Safety
 ///
-/// As [`SmallPrimeSpmmRowUncheckedFn`]; `detect_x86` publishes this pointer only when AVX2 is
+/// As [`SmallPrimeSpmmRowUncheckedFn`]; `detect` publishes this pointer only when AVX2 is
 /// available.
 #[cfg(target_arch = "x86_64")]
 unsafe fn spmm_row_unchecked(
@@ -318,7 +307,7 @@ fn spmm_safe(
     }
     for (r, out_row) in out.chunks_exact_mut(n).enumerate() {
         let row = a_row_ptr[r]..a_row_ptr[r + 1];
-        // SAFETY: `detect_x86` only returns this pointer when AVX2 is
+        // SAFETY: `detect` only returns this pointer when AVX2 is
         // available. The assertion above bounds every index of `a_cols`, so
         // every index of this row; the two row slices share one range and
         // `out_row` is `n` cells.
@@ -328,7 +317,7 @@ fn spmm_safe(
 
 #[cfg(target_arch = "x86_64")]
 fn sub_scaled_safe(buf: &mut [u8], chain_j: &[u8], alpha: u8, p: u8, mu: u16) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_sub_scaled(buf, chain_j, alpha, p, mu) }
 }
 

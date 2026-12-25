@@ -26,18 +26,18 @@ only detection and dispatch.
 
 ## SIMD dispatch
 
-The kernel families of `gf2-kernels-simd` export `detect` functions that
-return bundles of function pointers, such as `LogicalFns` for bitwise and
-population-count operations or `gf2m_batch::Gf2mBatchFns` for batched
-$\mathrm{GF}(2^m)$ multiplication. Most return `Option`, where `None` means
-the host lacks an instruction set extension the bundle requires, and the
-caller runs its scalar code. The `modem` and `transpose` detectors return a
-bundle on every host, with scalar entries where no vector kernel applies.
-Each detection result is cached in a process-wide static, so a cache probes
-the CPU once per process. In `gf2-core` the caches sit behind `maybe_*`
-accessors (`maybe_simd`, `maybe_gf2m_batch`, `maybe_fp_small` and their
-siblings); `gf2-coding` holds its own for the LLR, modem and BCH-encode
-bundles, and the bipedal detectors cache inside the kernel crate.
+Each kernel family of `gf2-kernels-simd` exports a `detect` function that
+returns `Option` of its accelerated kernels, usually a bundle of function
+pointers such as `LogicalFns` for bitwise and population-count operations or
+`gf2m_batch::Gf2mBatchFns` for batched $\mathrm{GF}(2^m)$ multiplication.
+`None` means the host lacks an instruction set extension the kernels require,
+and the caller runs its scalar code. The consuming crate keeps the result: the
+layered and quasi-cyclic LDPC decoders in the decoder they construct, the
+others in a process-wide static that probes the CPU once per process. In
+`gf2-core` the statics sit behind `maybe_*` accessors (`maybe_simd`,
+`maybe_gf2m_batch`, `maybe_fp_small` and their siblings); `gf2-coding` holds
+its own for the LLR, modem and BCH-encode bundles, and `gf2-algebra` for the
+bipedal bundle.
 
 Bundles are detected independently. A host can bind the logical bundle and
 lack the extensions of the $\mathrm{GF}(2^m)$ batch bundle, in which case bit

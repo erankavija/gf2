@@ -42,16 +42,6 @@ pub struct Gf2mGemmFns {
 /// the `avx2 + vpclmulqdq` feature pair.
 pub fn detect() -> Option<Gf2mGemmFns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_x86() -> Option<Gf2mGemmFns> {
-    use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("vpclmulqdq")
         && is_x86_feature_detected!("pclmulqdq")
@@ -82,7 +72,7 @@ fn gf2m_gemm_panelized_safe(
     crate::entry_check::assert_shape(KERNEL, "a_flat", a_flat.len(), m, k);
     crate::entry_check::assert_shape(KERNEL, "b_flat", b_flat.len(), k, n);
     crate::entry_check::assert_shape(KERNEL, "out", out.len(), m, n);
-    // SAFETY: `detect_x86` only returns this pointer when avx2, vpclmulqdq,
+    // SAFETY: `detect` only returns this pointer when avx2, vpclmulqdq,
     // pclmulqdq, and sse4.1 are all present at runtime. The assertions above
     // keep the shape products from wrapping in the kernel's own assertions.
     unsafe {

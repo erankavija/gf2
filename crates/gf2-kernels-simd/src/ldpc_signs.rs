@@ -26,10 +26,8 @@ pub fn pack_signs_portable(values: &[i8], words: &mut [u64]) {
 #[must_use]
 pub fn detect() -> Option<PackSignsFn> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return crate::x86::ldpc_signs::detect();
-    }
-    #[allow(unreachable_code)]
+    return crate::x86::ldpc_signs::detect();
+    #[cfg(not(target_arch = "x86_64"))]
     None
 }
 

@@ -15,10 +15,10 @@ const STRIP: usize = 32;
 
 pub(crate) fn detect() -> Option<Gf256RegionFns> {
     std::arch::is_x86_feature_detected!("avx2").then_some(Gf256RegionFns {
-        mul_add: mul_add_avx2,
-        scale: scale_avx2,
-        xor: xor_avx2,
-        gemm_block: gemm_block_avx2,
+        mul_add_fn: mul_add_avx2,
+        scale_fn: scale_avx2,
+        xor_fn: xor_avx2,
+        gemm_block_fn: gemm_block_avx2,
         gemm_strip: STRIP,
         name: "avx2-pshufb",
     })

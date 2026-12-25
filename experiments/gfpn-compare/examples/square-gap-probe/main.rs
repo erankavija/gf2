@@ -259,7 +259,7 @@ fn blocked(n: usize, depth: usize, width: usize) {
         let mut c = vec![0; n * n];
         for p in (0..n).step_by(depth) {
             for j in (0..n).step_by(width) {
-                (f.gemm_block)(
+                (f.gemm_block_fn)(
                     &GemmBlock {
                         tables: &t,
                         a: &a[p..],

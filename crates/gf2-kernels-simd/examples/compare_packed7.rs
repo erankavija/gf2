@@ -52,7 +52,7 @@ mod comparison {
             ("scalar-lut", operations(scalar)),
             (
                 "avx2-nibble",
-                operations(require_detected("avx2-nibble", detect_avx2_f7())),
+                operations(require_detected("avx2-nibble", detect())),
             ),
         ];
         let ops = ["add", "sub", "mul", "neg"];

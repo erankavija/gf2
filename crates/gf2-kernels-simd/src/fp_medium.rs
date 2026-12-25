@@ -40,7 +40,7 @@ pub const MEDIUM_ROW_PANEL_ROWS: usize = 4;
 
 #[cfg(target_arch = "x86_64")]
 fn row_panel_safe(x: &[u16], rows: &[u16], p: u16, out: &mut [u16]) {
-    // SAFETY: detect_x86 publishes the wrapper only on AVX2 hosts.
+    // SAFETY: `detect` publishes the wrapper only on AVX2 hosts.
     unsafe { crate::x86::fp_medium::fp_medium_row_panel(x, rows, p, out) }
 }
 
@@ -122,18 +122,8 @@ pub struct MediumPrimeFns {
 /// AVX2. Callers must then fall back to scalar arithmetic.
 pub fn detect() -> Option<MediumPrimeFns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_x86() -> Option<MediumPrimeFns> {
-    use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
-        Some(MediumPrimeFns {
+        return Some(MediumPrimeFns {
             batch_mul_fn: batch_mul_safe,
             batch_add_fn: batch_add_safe,
             batch_sub_fn: batch_sub_safe,
@@ -142,33 +132,32 @@ fn detect_x86() -> Option<MediumPrimeFns> {
             spmm_fn: spmm_safe,
             spmm_row_unchecked_fn: spmm_row_unchecked,
             gemm_panel_fn: gemm_panel_safe,
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_mul_safe(a: &[u16], b: &[u16], p: u16, barrett_m: u32, out: &mut [u16]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_medium::fp_medium_batch_mul(a, b, p, barrett_m, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_add_safe(a: &[u16], b: &[u16], p: u16, out: &mut [u16]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_medium::fp_medium_batch_add(a, b, p, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_sub_safe(a: &[u16], b: &[u16], p: u16, out: &mut [u16]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_medium::fp_medium_batch_sub(a, b, p, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_dot_safe(a: &[u16], b: &[u16], p: u16) -> u32 {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_medium::fp_medium_batch_dot(a, b, p) }
 }
 
@@ -178,7 +167,7 @@ fn batch_dot_safe(a: &[u16], b: &[u16], p: u16) -> u32 {
 #[cfg(feature = "test-support")]
 pub fn detect_batch_dot_with_chunk() -> Option<MediumPrimeBatchDotWithChunkFn> {
     #[cfg(target_arch = "x86_64")]
-    if detect_x86().is_some() {
+    if detect().is_some() {
         return Some(batch_dot_chunked);
     }
     None
@@ -199,7 +188,7 @@ fn batch_dot_chunked(a: &[u16], b: &[u16], p: u16, cap: usize) -> u32 {
 
 /// # Safety
 ///
-/// As [`MediumPrimeSpmmRowUncheckedFn`]; `detect_x86` publishes this pointer only when AVX2 is
+/// As [`MediumPrimeSpmmRowUncheckedFn`]; `detect` publishes this pointer only when AVX2 is
 /// available.
 #[cfg(target_arch = "x86_64")]
 unsafe fn spmm_row_unchecked(
@@ -237,7 +226,7 @@ fn spmm_safe(
     }
     for (r, out_row) in out.chunks_exact_mut(n).enumerate() {
         let row = a_row_ptr[r]..a_row_ptr[r + 1];
-        // SAFETY: `detect_x86` only returns this pointer when AVX2 is
+        // SAFETY: `detect` only returns this pointer when AVX2 is
         // available. The assertion above bounds every index of `a_cols`, so
         // every index of this row; the two row slices share one range and
         // `out_row` is `n` cells.
@@ -267,7 +256,7 @@ fn gemm_panel_safe(
 #[cfg(feature = "test-support")]
 pub fn detect_gemm_panel_with_chunk() -> Option<MediumPrimeGemmPanelWithChunkFn> {
     #[cfg(target_arch = "x86_64")]
-    if detect_x86().is_some() {
+    if detect().is_some() {
         return Some(gemm_panel_chunked);
     }
     None

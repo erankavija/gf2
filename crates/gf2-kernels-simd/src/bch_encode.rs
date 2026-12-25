@@ -22,8 +22,8 @@
 //! kernel of the bundle, because a caller holding the bundle may call any
 //! entry: the bit-sliced reduction and the AVX2 transpose lane need `avx2`,
 //! the fold needs `pclmulqdq` and `sse4.1`, and the chunk fold `ssse3` beside
-//! them. [`scalar`] computes the same
-//! words with no processor feature.
+//! them. [`BchEncodeFns::portable`] computes the same words with no processor
+//! feature.
 //!
 //! # Examples
 //!
@@ -31,7 +31,7 @@
 //! $g = x^3 + x + 1$, encoded in one lane group.
 //!
 //! ```
-//! use gf2_kernels_simd::bch_encode::{self, BITSLICE_LANES};
+//! use gf2_kernels_simd::bch_encode::{self, BchEncodeFns, BITSLICE_LANES};
 //!
 //! // The generator's low coefficients are 1 + x, packed into one word; the
 //! // monic leading coefficient never enters the recurrence.
@@ -41,7 +41,7 @@
 //! let mut parts = bch_encode::bitslice_split(&mut scratch, redundancy);
 //! bch_encode::bitslice_masks(&low, parts.masks);
 //!
-//! let fns = bch_encode::detect().unwrap_or_else(bch_encode::scalar);
+//! let fns = bch_encode::detect().unwrap_or_else(BchEncodeFns::portable);
 //!
 //! // Lane 0 encodes m(x) = 1 and lane 1 encodes m(x) = x, so the group runs
 //! // one block of two message degrees; bit j of a lane's window carries that
@@ -381,7 +381,7 @@ pub fn fold_accumulator_finish(
         .iter()
         .position(|&block| block != 0)
         .unwrap_or(blocks.len());
-    (fns.fold_blocks)(register, low, redundancy, barrett, &blocks[start..]);
+    (fns.fold_blocks_fn)(register, low, redundancy, barrett, &blocks[start..]);
 }
 
 /// Bundle of dispatched BCH batch-encoding kernels.
@@ -389,23 +389,23 @@ pub fn fold_accumulator_finish(
 pub struct BchEncodeFns {
     /// Transposes a 64×64 bit block, both to bit-slice a lane group's message
     /// words and to read the reduced slices back as per-frame parity words.
-    pub transpose_lane_block: crate::transpose::Transpose64x64Fn,
+    pub transpose_lane_block_fn: crate::transpose::Transpose64x64Fn,
     /// Advances the bit-sliced shift register over one block of message
     /// degrees.
-    pub bitslice_reduce: BchBitsliceReduceFn,
+    pub bitslice_reduce_fn: BchBitsliceReduceFn,
     /// Folds a run of 64-degree message blocks into one frame's packed
     /// remainder.
-    pub fold_blocks: BchFoldBlocksFn,
+    pub fold_blocks_fn: BchFoldBlocksFn,
     /// Advances independent packed remainders through equal-length runs.
-    pub fold_frames: BchFoldFramesFn,
+    pub fold_frames_fn: BchFoldFramesFn,
     /// Folds whole chunks of message blocks into an unreduced accumulator.
-    pub fold_chunks: BchFoldChunksFn,
+    pub fold_chunks_fn: BchFoldChunksFn,
     /// Folds runs of reflected message blocks into independent frames'
     /// reflected remainders, lowest degrees first.
-    pub fold_reflected: BchFoldReflectedFn,
+    pub fold_reflected_fn: BchFoldReflectedFn,
     /// `fold_reflected` on one frame of one block from zero, with arguments
     /// `(generator[0], generator[1], inverse, block)`.
-    pub fold_reflected_word: BchFoldReflectedWordFn,
+    pub fold_reflected_word_fn: BchFoldReflectedWordFn,
     /// Independent carry-less multiplies `fold_chunks` needs in flight to
     /// keep its multiplier busy, which [`fold_accumulators`] reads.
     pub fold_in_flight: usize,
@@ -415,14 +415,34 @@ pub struct BchEncodeFns {
 }
 
 impl BchEncodeFns {
+    /// Returns the bundle that needs no processor feature.
+    ///
+    /// This is the fallback [`detect`] leaves a caller on, and the bundle a
+    /// differential check runs to compare the accelerated kernels against
+    /// portable ones on a host that has both.
+    #[must_use]
+    pub const fn portable() -> Self {
+        Self {
+            transpose_lane_block_fn: crate::transpose::transpose_64x64_scalar,
+            bitslice_reduce_fn: bitslice_reduce_scalar,
+            fold_blocks_fn: fold_blocks_scalar,
+            fold_frames_fn: fold_frames_scalar,
+            fold_chunks_fn: fold_chunks_scalar,
+            fold_reflected_fn: fold_reflected_scalar,
+            fold_reflected_word_fn: fold_reflected_word_scalar,
+            fold_in_flight: FOLD_SCALAR_IN_FLIGHT,
+            name: "scalar",
+        }
+    }
+
     /// Advances `register` over one block of `degrees` message degrees.
     ///
     /// `windows[l]` carries lane `l`'s coefficients of the block, bit `j`
     /// holding the coefficient of the block's degree `j`; bits at and above
     /// `degrees`, and the windows of lanes the caller is not filling, are
     /// ignored. The block is bit-sliced through
-    /// [`transpose_lane_block`](Self::transpose_lane_block) and reduced
-    /// through [`bitslice_reduce`](Self::bitslice_reduce), so the highest
+    /// [`transpose_lane_block`](Self::transpose_lane_block_fn) and reduced
+    /// through [`bitslice_reduce`](Self::bitslice_reduce_fn), so the highest
     /// degree of the block enters the register first. A caller runs the
     /// blocks of one lane group from the highest degrees down.
     ///
@@ -451,8 +471,8 @@ impl BchEncodeFns {
             "a block carries at most {BITSLICE_LANES} message degrees, not {degrees}"
         );
         let mut slices = [0u64; BITSLICE_LANES];
-        (self.transpose_lane_block)(windows, &mut slices);
-        (self.bitslice_reduce)(register, masks, &slices[..degrees]);
+        (self.transpose_lane_block_fn)(windows, &mut slices);
+        (self.bitslice_reduce_fn)(register, masks, &slices[..degrees]);
     }
 
     /// Reads the reduced `register` back as one packed parity word run per
@@ -495,7 +515,7 @@ impl BchEncodeFns {
             let count = (redundancy - start).min(BITSLICE_LANES);
             block[..count].copy_from_slice(&register[1 + start..1 + start + count]);
             block[count..].fill(0);
-            (self.transpose_lane_block)(&block, &mut lanes);
+            (self.transpose_lane_block_fn)(&block, &mut lanes);
             for (lane, slot) in lanes.iter().enumerate() {
                 parity[lane * words + word] = *slot;
             }
@@ -588,68 +608,33 @@ pub fn bitslice_masks(low: &[u64], masks: &mut [u64]) {
 ///
 /// The predicate is the module's
 /// [required feature set](self#required-processor-features). A caller that
-/// receives `None` runs [`scalar`], which computes the same words.
+/// receives `None` runs [`BchEncodeFns::portable`], which computes the same words.
 #[must_use]
 pub fn detect() -> Option<BchEncodeFns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-/// Returns the bundle that needs no processor feature.
-///
-/// This is the fallback [`detect`] leaves a caller on, and the bundle a
-/// differential check runs to compare the accelerated kernels against
-/// portable ones on a host that has both.
-#[must_use]
-pub fn scalar() -> BchEncodeFns {
-    BchEncodeFns {
-        transpose_lane_block: crate::transpose::transpose_64x64_scalar,
-        bitslice_reduce: bitslice_reduce_scalar,
-        fold_blocks: fold_blocks_scalar,
-        fold_frames: fold_frames_scalar,
-        fold_chunks: fold_chunks_scalar,
-        fold_reflected: fold_reflected_scalar,
-        fold_reflected_word: fold_reflected_word_scalar,
-        fold_in_flight: FOLD_SCALAR_IN_FLIGHT,
-        name: "scalar",
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_x86() -> Option<BchEncodeFns> {
-    use std::arch::is_x86_feature_detected;
-
-    // The union of what every kernel of the bundle uses.
-    if !(is_x86_feature_detected!("avx2")
+    if is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("pclmulqdq")
         && is_x86_feature_detected!("sse4.1")
-        && is_x86_feature_detected!("ssse3"))
+        && is_x86_feature_detected!("ssse3")
     {
-        return None;
+        return Some(BchEncodeFns {
+            transpose_lane_block_fn: crate::transpose::detect()?.transpose_64x64_fn,
+            bitslice_reduce_fn: bitslice_reduce_avx2_safe,
+            fold_blocks_fn: fold_blocks_pclmul_safe,
+            fold_frames_fn: fold_frames_pclmul_safe,
+            fold_chunks_fn: fold_chunks_pclmul_safe,
+            fold_reflected_fn: fold_reflected_pclmul_safe,
+            fold_reflected_word_fn: fold_reflected_word_pclmul_safe,
+            fold_in_flight: FOLD_PCLMUL_IN_FLIGHT,
+            name: "avx2-pclmul",
+        });
     }
-    // `crate::transpose`'s own dispatch publishes its AVX2 lane under the
-    // feature this predicate just established.
-    let transpose = crate::transpose::detect()?;
-    Some(BchEncodeFns {
-        transpose_lane_block: transpose.transpose_64x64,
-        bitslice_reduce: bitslice_reduce_avx2_safe,
-        fold_blocks: fold_blocks_pclmul_safe,
-        fold_frames: fold_frames_pclmul_safe,
-        fold_chunks: fold_chunks_pclmul_safe,
-        fold_reflected: fold_reflected_pclmul_safe,
-        fold_reflected_word: fold_reflected_word_pclmul_safe,
-        fold_in_flight: FOLD_PCLMUL_IN_FLIGHT,
-        name: "avx2-pclmul",
-    })
+    None
 }
 
 #[cfg(target_arch = "x86_64")]
 fn bitslice_reduce_avx2_safe(register: &mut [u64], masks: &[u64], slices: &[u64]) {
-    // SAFETY: `detect_x86` publishes this pointer only when
+    // SAFETY: `detect` publishes this pointer only when
     // `is_x86_feature_detected!("avx2")` holds, which is the whole safety
     // condition of `x86::bch_encode::bitslice_reduce_avx2`; the kernel
     // decides the buffer geometry itself.
@@ -664,7 +649,7 @@ fn fold_blocks_pclmul_safe(
     barrett: u64,
     blocks: &[u64],
 ) {
-    // SAFETY: `detect_x86` publishes this pointer only when
+    // SAFETY: `detect` publishes this pointer only when
     // `is_x86_feature_detected!("pclmulqdq")` and
     // `is_x86_feature_detected!("sse4.1")` both hold, which together are the
     // whole safety condition of `x86::bch_encode::fold_blocks_pclmul`; the
@@ -683,7 +668,7 @@ fn fold_frames_pclmul_safe(
     blocks: &[u64],
     frames: usize,
 ) {
-    // SAFETY: detect_x86 establishes PCLMULQDQ and SSE4.1 before publishing
+    // SAFETY: `detect` establishes PCLMULQDQ and SSE4.1 before publishing
     // this pointer. The shared kernel checks the buffer geometry.
     unsafe {
         crate::x86::bch_encode::fold_frames_pclmul(
@@ -694,7 +679,7 @@ fn fold_frames_pclmul_safe(
 
 #[cfg(target_arch = "x86_64")]
 fn fold_chunks_pclmul_safe(state: &mut [u64], constants: &[u64], blocks: &[u64]) {
-    // SAFETY: `detect_x86` publishes this pointer only when
+    // SAFETY: `detect` publishes this pointer only when
     // `is_x86_feature_detected!("pclmulqdq")` and
     // `is_x86_feature_detected!("sse4.1")` and `is_x86_feature_detected!("ssse3")`
     // hold, which together are the whole safety condition of
@@ -705,7 +690,7 @@ fn fold_chunks_pclmul_safe(state: &mut [u64], constants: &[u64], blocks: &[u64])
 
 #[cfg(target_arch = "x86_64")]
 fn fold_reflected_word_pclmul_safe(low: u64, top: u64, inverse: u64, block: u64) -> u64 {
-    // SAFETY: `detect_x86` publishes this pointer only when
+    // SAFETY: `detect` publishes this pointer only when
     // `is_x86_feature_detected!("pclmulqdq")` and
     // `is_x86_feature_detected!("sse4.1")` both hold, the whole safety
     // condition of `x86::bch_encode::fold_reflected_word_pclmul`.
@@ -720,7 +705,7 @@ fn fold_reflected_pclmul_safe(
     blocks: &[u64],
     frames: usize,
 ) {
-    // SAFETY: `detect_x86` publishes this pointer only when
+    // SAFETY: `detect` publishes this pointer only when
     // `is_x86_feature_detected!("pclmulqdq")` and
     // `is_x86_feature_detected!("sse4.1")` both hold, which together are the
     // whole safety condition of `x86::bch_encode::fold_reflected_pclmul`; the
@@ -1665,7 +1650,7 @@ mod tests {
             "the bundle is published exactly under its full feature predicate"
         );
         assert_eq!(
-            scalar().name,
+            BchEncodeFns::portable().name,
             "scalar",
             "the portable bundle needs no processor feature"
         );
@@ -1675,10 +1660,10 @@ mod tests {
     /// substituted for the transpose primitive, so the bit-slicing contract
     /// runs over every lane instead of only the dispatched one.
     fn bundle_with_lane(lane: crate::transpose::TransposeLane) -> Option<BchEncodeFns> {
-        crate::transpose::lane(lane).map(|transpose_lane_block| BchEncodeFns {
-            transpose_lane_block,
+        crate::transpose::lane(lane).map(|transpose_lane_block_fn| BchEncodeFns {
+            transpose_lane_block_fn,
             name: lane.name(),
-            ..scalar()
+            ..BchEncodeFns::portable()
         })
     }
 
@@ -1707,7 +1692,7 @@ mod tests {
 
     #[test]
     fn the_scalar_bundle_matches_the_per_frame_reference() {
-        check_bundle(&scalar());
+        check_bundle(&BchEncodeFns::portable());
     }
 
     #[test]
@@ -1729,7 +1714,7 @@ mod tests {
                 let mut expected = vec![0u64; redundancy + 1];
                 let mut produced = vec![0u64; redundancy + 1];
                 bitslice_reduce_scalar(&mut expected, &masks, &slices);
-                (fns.bitslice_reduce)(&mut produced, &masks, &slices);
+                (fns.bitslice_reduce_fn)(&mut produced, &masks, &slices);
                 assert_eq!(
                     produced, expected,
                     "{} diverged at r={redundancy} over {degrees} degrees",
@@ -1771,7 +1756,7 @@ mod tests {
     fn unpacked_parity_keeps_its_tail_padding_clear() {
         // r = 65 leaves 63 padding coefficients in each lane's second word.
         let redundancy = 65;
-        let fns = scalar();
+        let fns = BchEncodeFns::portable();
         let mut register = vec![u64::MAX; redundancy + 1];
         register[0] = 0;
         let mut parity = vec![0u64; BITSLICE_LANES * 2];
@@ -1804,7 +1789,7 @@ mod tests {
             blocks.push(packed_window(message, degree) & mask_below(count));
         }
         for chunk in blocks.chunks(run) {
-            (fns.fold_blocks)(&mut register, low, redundancy, barrett, chunk);
+            (fns.fold_blocks_fn)(&mut register, low, redundancy, barrett, chunk);
         }
         (0..redundancy).map(|index| bit(&register, index)).collect()
     }
@@ -1840,7 +1825,7 @@ mod tests {
 
     #[test]
     fn the_scalar_fold_matches_the_per_frame_reference() {
-        check_fold(&scalar());
+        check_fold(&BchEncodeFns::portable());
     }
 
     #[test]
@@ -1865,7 +1850,7 @@ mod tests {
             for &block in &blocks {
                 fold_blocks_scalar(&mut expected, &low, redundancy, barrett, &[block]);
             }
-            (fns.fold_blocks)(&mut produced, &low, redundancy, barrett, &blocks);
+            (fns.fold_blocks_fn)(&mut produced, &low, redundancy, barrett, &blocks);
             assert_eq!(
                 produced, expected,
                 "{} diverged at r={redundancy}",
@@ -1910,7 +1895,7 @@ mod tests {
                 for run in [1usize, 2, 5] {
                     let mut register = vec![0u64; words];
                     for chunk in message.chunks(run) {
-                        (fns.fold_reflected)(&mut register, &generator, inverse, chunk, 1);
+                        (fns.fold_reflected_fn)(&mut register, &generator, inverse, chunk, 1);
                     }
                     // S x^{64N} is congruent to the message polynomial.
                     let mut shifted = vec![false; 64 * blocks];
@@ -1935,7 +1920,7 @@ mod tests {
 
     #[test]
     fn the_scalar_reflected_fold_divides_by_the_folded_degrees() {
-        check_reflected_fold(&scalar());
+        check_reflected_fold(&BchEncodeFns::portable());
     }
 
     #[test]
@@ -1965,7 +1950,7 @@ mod tests {
                         }
                     }
                     let mut produced = vec![0u64; words * frames];
-                    (fns.fold_reflected)(&mut produced, &generator, inverse, &blocks, frames);
+                    (fns.fold_reflected_fn)(&mut produced, &generator, inverse, &blocks, frames);
                     assert_eq!(
                         produced, expected,
                         "{} diverged at r={redundancy}, {frames} frames of {length} blocks",
@@ -1978,7 +1963,7 @@ mod tests {
 
     #[test]
     fn every_bundle_folds_one_word_as_fold_reflected_does() {
-        let bundles = [Some(scalar()), detect()];
+        let bundles = [Some(BchEncodeFns::portable()), detect()];
         let mut seeded = Seeded(0x9d1c_580c_0000_0004);
         for fns in bundles.iter().flatten() {
             for redundancy in [1usize, 63, 64] {
@@ -1987,9 +1972,9 @@ mod tests {
                 for _ in 0..32 {
                     let block = seeded.next();
                     let mut expected = [0u64];
-                    (fns.fold_reflected)(&mut expected, &generator, inverse, &[block], 1);
+                    (fns.fold_reflected_fn)(&mut expected, &generator, inverse, &[block], 1);
                     assert_eq!(
-                        (fns.fold_reflected_word)(generator[0], generator[1], inverse, block),
+                        (fns.fold_reflected_word_fn)(generator[0], generator[1], inverse, block),
                         expected[0],
                         "{} diverged at r={redundancy}",
                         fns.name
@@ -2040,7 +2025,7 @@ mod tests {
                             &blocks[frame * blocks_per_frame..(frame + 1) * blocks_per_frame],
                         );
                     }
-                    (fns.fold_frames)(&mut actual, &low, redundancy, barrett, &blocks, frames);
+                    (fns.fold_frames_fn)(&mut actual, &low, redundancy, barrett, &blocks, frames);
                     assert_eq!(
                         actual, expected,
                         "{} r={redundancy} frames={frames} blocks={blocks_per_frame}",
@@ -2053,7 +2038,7 @@ mod tests {
 
     #[test]
     fn portable_frame_fold_matches_independent_remainders() {
-        check_frame_fold(&scalar());
+        check_frame_fold(&BchEncodeFns::portable());
     }
 
     #[test]
@@ -2090,7 +2075,7 @@ mod tests {
         }
         let mut state = vec![0u64; accumulators];
         for run in blocks.chunks(runs * accumulators) {
-            (fns.fold_chunks)(&mut state, &constants, run);
+            (fns.fold_chunks_fn)(&mut state, &constants, run);
         }
         let mut register = vec![0u64; words];
         fold_accumulator_finish(fns, &state, &mut register, low, redundancy, barrett);
@@ -2144,7 +2129,7 @@ mod tests {
 
     #[test]
     fn the_scalar_chunk_fold_matches_the_per_frame_reference() {
-        check_chunk_fold(&scalar());
+        check_chunk_fold(&BchEncodeFns::portable());
     }
 
     #[test]
@@ -2168,7 +2153,7 @@ mod tests {
                 let mut expected = start.clone();
                 let mut produced = start;
                 fold_chunks_scalar(&mut expected, &constants, &blocks);
-                (fns.fold_chunks)(&mut produced, &constants, &blocks);
+                (fns.fold_chunks_fn)(&mut produced, &constants, &blocks);
                 assert_eq!(
                     produced, expected,
                     "{} diverged at r={redundancy} L={accumulators}",
@@ -2314,7 +2299,7 @@ mod tests {
     #[should_panic(expected = "at most 64 message degrees")]
     fn a_block_wider_than_the_lane_width_is_rejected() {
         let mut register = vec![0u64; 2];
-        scalar().absorb_block(&mut register, &[u64::MAX], &[0; BITSLICE_LANES], 65);
+        BchEncodeFns::portable().absorb_block(&mut register, &[u64::MAX], &[0; BITSLICE_LANES], 65);
     }
 
     #[test]

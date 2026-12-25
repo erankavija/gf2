@@ -208,7 +208,7 @@ unsafe fn fold_step<const SHIFT: i32>(mag: Avx2Lane, sgn: Avx2Lane) -> (Avx2Lane
 ///
 /// AVX2 must be available at runtime. Callers must establish this with
 /// `is_x86_feature_detected!("avx2")` or invoke the safe function pointer
-/// returned by [`crate::bipedal::detect_avx2`]. Slice length and `n <= 63`
+/// returned by [`crate::bipedal::detect`]. Slice length and `n <= 63`
 /// are checked before any load, so invalid shapes panic rather than causing an
 /// out-of-bounds SIMD access.
 ///

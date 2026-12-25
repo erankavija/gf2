@@ -641,7 +641,7 @@ impl Gf2mField_ {
     pub fn resolve_gf256_axpy(&self) -> impl Fn(u8, &[u8], &mut [u8]) + Copy {
         let kernel = self
             .gf256_split_tables()
-            .map(|tables| (tables, crate::gf256_region(false).mul_add));
+            .map(|tables| (tables, crate::gf256_region(false).mul_add_fn));
         let modulus = self.params.primitive_poly as u8;
         move |c, x, y| {
             if let Some((tables, mul_add)) = kernel {
@@ -664,7 +664,7 @@ impl Gf2mField_ {
     /// Panics unless the field has degree 8.
     pub fn gf256_scale(&self, c: u8, y: &mut [u8]) {
         if let Some(tables) = self.gf256_split_tables() {
-            (crate::gf256_region(false).scale)(&tables[usize::from(c)], y);
+            (crate::gf256_region(false).scale_fn)(&tables[usize::from(c)], y);
         } else {
             for dst in y {
                 *dst = Gf2mField_::<u8>::mul_raw(c, *dst, 8, self.params.primitive_poly as u8);

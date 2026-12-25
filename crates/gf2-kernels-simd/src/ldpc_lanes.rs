@@ -150,10 +150,8 @@ impl LdpcLaneFns {
 #[must_use]
 pub fn detect() -> Option<LdpcLaneFns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return crate::x86::ldpc_lanes::detect();
-    }
-    #[allow(unreachable_code)]
+    return crate::x86::ldpc_lanes::detect();
+    #[cfg(not(target_arch = "x86_64"))]
     None
 }
 

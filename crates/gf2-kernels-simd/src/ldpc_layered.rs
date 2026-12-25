@@ -161,10 +161,8 @@ impl LayerKernel {
 #[must_use]
 pub fn detect() -> Option<LayerKernel> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return crate::x86::ldpc_layered::detect();
-    }
-    #[allow(unreachable_code)]
+    return crate::x86::ldpc_layered::detect();
+    #[cfg(not(target_arch = "x86_64"))]
     None
 }
 

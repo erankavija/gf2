@@ -10,15 +10,16 @@ use crate::gray::gray_code_iter;
 use crate::packed::bipedal3::{Bipedal3, Bipedal3Matrix};
 use crate::packed::PackedField;
 
-/// Cached AVX2 function bundle for F_3 bipedal operations, or `None` if AVX2
-/// is absent at runtime; [`gf2_kernels_simd::bipedal::detect_avx2`] queries
-/// CPUID at most once per process.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+/// AVX2 function bundle for F_3 bipedal operations, detected once per process,
+/// or `None` if AVX2 is absent at runtime.
+#[cfg(feature = "simd")]
 #[inline]
 fn maybe_bipedal_avx2() -> Option<gf2_kernels_simd::bipedal::BipedalAvx2Fns> {
     #[cfg(test)]
     AVX2_DETECTION_PROBES.with(|probes| probes.set(probes.get() + 1));
-    gf2_kernels_simd::bipedal::detect_avx2()
+    static FNS: std::sync::OnceLock<Option<gf2_kernels_simd::bipedal::BipedalAvx2Fns>> =
+        std::sync::OnceLock::new();
+    *FNS.get_or_init(gf2_kernels_simd::bipedal::detect)
 }
 
 type Permanent4KernelFn = fn(&[[u64; 4]], &[[u64; 4]]) -> [u64; 4];
@@ -122,11 +123,11 @@ fn kernel_for_dimension(n: usize) -> Bipedal3Kernel {
 /// additional words.
 pub fn permanent_bipedal3_batch(matrices: &[Bipedal3Matrix]) -> Vec<Fp<3>> {
     let kernel: Option<Permanent4KernelFn> = {
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        #[cfg(feature = "simd")]
         {
             maybe_bipedal_avx2().map(|fns| fns.permanent4_fn)
         }
-        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+        #[cfg(not(feature = "simd"))]
         {
             None
         }
@@ -313,17 +314,17 @@ pub fn permanent_bipedal3_singleword(mat: &Bipedal3Matrix) -> Fp<3> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+/// # #[cfg(feature = "simd")]
 /// # {
 /// use gf2_algebra::packed::Bipedal3Matrix;
 /// use gf2_algebra::permanent::bipedal3::permanent_bipedal3_singleword_simd;
 /// use gf2_core::gfp::Fp;
-/// use gf2_kernels_simd::bipedal::detect_avx2;
+/// use gf2_kernels_simd::bipedal::detect;
 ///
 /// // 2x2 identity over F_3: permanent = 1. On non-AVX2 hosts this direct
 /// // kernel call is skipped; `permanent_bipedal3` selects scalar on every
 /// // host for a single matrix.
-/// if let Some(fns) = detect_avx2() {
+/// if let Some(fns) = detect() {
 ///     let id: Vec<Fp<3>> = vec![
 ///         Fp::<3>::new(1), Fp::<3>::new(0),
 ///         Fp::<3>::new(0), Fp::<3>::new(1),
@@ -337,7 +338,7 @@ pub fn permanent_bipedal3_singleword(mat: &Bipedal3Matrix) -> Fp<3> {
 /// # Complexity
 ///
 /// `O(n · 2^n)` field operations.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[cfg(feature = "simd")]
 pub fn permanent_bipedal3_singleword_simd(
     mat: &Bipedal3Matrix,
     fns: &gf2_kernels_simd::bipedal::BipedalAvx2Fns,
@@ -483,7 +484,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    #[cfg(feature = "simd")]
     fn singleword_simd_batch_backend(matrices: &[Bipedal3Matrix]) -> Vec<Fp<3>> {
         let Some(fns) = maybe_bipedal_avx2() else {
             return scalar_batch_backend(matrices);
@@ -582,7 +583,7 @@ mod tests {
             ("four-lane batch", permanent_bipedal3_batch),
             #[cfg(feature = "parallel")]
             ("parallel bipedal", parallel_batch_backend),
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            #[cfg(feature = "simd")]
             ("singleword SIMD", singleword_simd_batch_backend),
         ];
 
@@ -711,7 +712,7 @@ mod tests {
         let scalar: Kernel = Box::new(permanent_bipedal3_singleword);
         #[allow(unused_mut)]
         let mut kernels = vec![Implementation::new("bipedal3 singleword scalar", scalar)];
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        #[cfg(feature = "simd")]
         if let Some(fns) = maybe_bipedal_avx2() {
             let simd: Kernel = Box::new(move |mat| permanent_bipedal3_singleword_simd(mat, &fns));
             kernels.push(Implementation::new("bipedal3 singleword avx2", simd));
@@ -893,7 +894,7 @@ mod tests {
 
     /// The direct SIMD kernel takes its function bundle from the host, so
     /// its shape checks are reachable only where AVX2 is detected.
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    #[cfg(feature = "simd")]
     #[test]
     fn test_permanent_bipedal3_singleword_simd_panics_on_invalid_shape() {
         let Some(fns) = maybe_bipedal_avx2() else {

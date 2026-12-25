@@ -74,26 +74,15 @@ pub struct MersenneFns {
 /// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks AVX2.
 pub fn detect() -> Option<MersenneFns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_x86() -> Option<MersenneFns> {
-    use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
-        Some(MersenneFns {
+        return Some(MersenneFns {
             m31_batch_mul_fn: m31_batch_mul_safe,
             m31_batch_mul_add_fn: m31_batch_mul_add_safe,
             m31_batch_dot_fn: m31_batch_dot_safe,
             m31_gemm_slab_unchecked_fn: m31_gemm_slab_unchecked,
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -104,19 +93,19 @@ fn m31_gemm_slab_unchecked(a: &[u32], stride: usize, b: &[u32], acc: &mut [u32])
 
 #[cfg(target_arch = "x86_64")]
 fn m31_batch_mul_safe(a: &[u32], b: &[u32], out: &mut [u32]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::mersenne::mersenne31_batch_mul(a, b, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn m31_batch_mul_add_safe(a: &[u32], b: &[u32], acc: &mut [u32]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::mersenne::mersenne31_batch_mul_add(a, b, acc) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn m31_batch_dot_safe(a: &[u32], b: &[u32]) -> u32 {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::mersenne::mersenne31_batch_dot(a, b) }
 }
 

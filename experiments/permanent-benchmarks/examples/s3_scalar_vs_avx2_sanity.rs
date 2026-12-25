@@ -23,7 +23,7 @@ fn main() {
     let hw_tag = host_fingerprint();
 
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    let avx2_fns = gf2_kernels_simd::bipedal::detect_avx2();
+    let avx2_fns = gf2_kernels_simd::bipedal::detect();
 
     #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
     let avx2_fns: Option<()> = None;

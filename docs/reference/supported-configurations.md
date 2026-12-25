@@ -31,8 +31,8 @@ and binds a kernel bundle for the life of the process;
 states which detection the `simd` feature gates:
 
 - On x86_64, a bundle binds when the host reports the extensions it
-  requires, drawn from AVX2, FMA, BMI2, PCLMULQDQ, VPCLMULQDQ, SSE4.1 and
-  POPCNT, and otherwise falls back to scalar code.
+  requires, drawn from AVX2, FMA, BMI2, PCLMULQDQ, VPCLMULQDQ, SSSE3,
+  SSE4.1 and POPCNT, and otherwise falls back to scalar code.
 - AVX-512 hosts run the AVX2 kernels; no AVX-512 kernel is dispatched.
 - AArch64 and other architectures run the scalar path.
 

@@ -39,17 +39,6 @@ pub struct Gf2mBatchFns {
 /// to per-element dispatch.
 pub fn detect() -> Option<Gf2mBatchFns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_x86() -> Option<Gf2mBatchFns> {
-    use std::arch::is_x86_feature_detected;
-
     if is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("vpclmulqdq")
         && is_x86_feature_detected!("pclmulqdq")
@@ -61,7 +50,6 @@ fn detect_x86() -> Option<Gf2mBatchFns> {
             name: "avx2+vpclmulqdq-ymm-unroll4",
         });
     }
-
     None
 }
 
@@ -74,7 +62,7 @@ fn gf2m_batch_mul_ymm_unroll4_safe(
     modulus: u64,
     degree: u32,
 ) {
-    // SAFETY: `detect_x86` only returns this pointer when AVX2, VPCLMULQDQ,
+    // SAFETY: `detect` only returns this pointer when AVX2, VPCLMULQDQ,
     // PCLMULQDQ, and SSE4.1 are available.
     unsafe { crate::x86::gf2m_batch::gf2m_batch_mul_ymm_unroll4(a, b, out, mu, modulus, degree) }
 }

@@ -1468,9 +1468,8 @@ impl SystematicKernel<Fp<2>> for BitVec {
     /// No answer consults the host's processor features. The bit-sliced and
     /// fold families run the kernel bundle
     /// [`gf2_kernels_simd::bch_encode::detect`] publishes where the host has
-    /// the features it names and
-    /// [`gf2_kernels_simd::bch_encode::scalar`] where it does not, so both
-    /// are available, and write the same bits, on every host.
+    /// the features it names and [`BchEncodeFns::portable`] where it does
+    /// not, so both are available, and write the same bits, on every host.
     fn family_available(family: EncodeFamily, plan: &SystematicPlan<'_, Fp<2>>) -> bool {
         match family {
             EncodeFamily::PolyRemainderScalar => true,
@@ -1608,7 +1607,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                         packed_reflected_fold_reduce(plan, message, register, head, run);
                     } else {
                         let block_fold = ReflectedBlockFold {
-                            fold: encode_kernels(plan).fold_reflected,
+                            fold: encode_kernels(plan).fold_reflected_fn,
                             generator: &head[FOLD_HEADER_WORDS..],
                             inverse: head[0],
                         };
@@ -1691,7 +1690,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             packed_build_lanes(redundancy, &registers.low, &mut registers.lanes);
             // Clones of the code may run either bundle on one workspace.
             let portable = PlanKernels {
-                fns: bch_encode::scalar(),
+                fns: BchEncodeFns::portable(),
                 choice: EncodeKernelChoice::Portable,
             };
             for kernels in [detected_encode_plan_kernels(), &portable] {
@@ -2745,9 +2744,9 @@ fn packed_fold_reduce(
         remaining -= take;
         let staged = &run[..filled + take];
         if accumulators == 0 {
-            (fns.fold_blocks)(register, low, redundancy, barrett, staged);
+            (fns.fold_blocks_fn)(register, low, redundancy, barrett, staged);
         } else {
-            (fns.fold_chunks)(state, constants, staged);
+            (fns.fold_chunks_fn)(state, constants, staged);
         }
         filled = 0;
     }
@@ -2823,10 +2822,10 @@ fn packed_reflected_fold_reduce(
             }
             position += accumulators;
         }
-        (fns.fold_chunks)(state, steps, &run[..take]);
+        (fns.fold_chunks_fn)(state, steps, &run[..take]);
     }
     let zero = [0u64; bch_encode::FOLD_MAX_ACCUMULATORS];
-    (fns.fold_chunks)(state, finish, &zero[..accumulators]);
+    (fns.fold_chunks_fn)(state, finish, &zero[..accumulators]);
     bch_encode::fold_accumulator_finish(&fns, state, register, reflected_low, redundancy, barrett);
 }
 
@@ -2933,7 +2932,7 @@ fn reflected_block(coefficients: &[u64], index: usize, shift: usize) -> u64 {
 /// the single block of [`ReflectedBlockFold::reduce`], read from the word.
 fn reflected_fold_word(plan: &SystematicPlan<'_, Fp<2>>, head: &[u64], message: u64) -> u64 {
     let shift = plan.dimension().wrapping_neg() % 64;
-    (encode_kernels(plan).fold_reflected_word)(
+    (encode_kernels(plan).fold_reflected_word_fn)(
         head[FOLD_HEADER_WORDS],
         head[FOLD_HEADER_WORDS + 1],
         head[0],
@@ -2984,7 +2983,7 @@ fn packed_fold_frames(
     if plan.layout() == SystematicLayout::MessageParityDescending {
         // The reflected block fold of [`ReflectedBlockFold::reduce`], a group
         // of frames in lockstep from the group's lowest nonzero block.
-        let fold = encode_kernels(plan).fold_reflected;
+        let fold = encode_kernels(plan).fold_reflected_fn;
         let generator = &head[FOLD_HEADER_WORDS..];
         let inverse = barrett;
         let shift = dimension.next_multiple_of(64) - dimension;
@@ -3030,7 +3029,7 @@ fn packed_fold_frames(
         }
         return;
     }
-    let kernel = encode_kernels(plan).fold_frames;
+    let kernel = encode_kernels(plan).fold_frames_fn;
 
     for (messages, codewords) in messages
         .chunks(capacity)
@@ -3146,7 +3145,7 @@ fn detected_encode_kernels() -> BchEncodeFns {
 fn portable_plan_kernels() -> &'static PlanKernels {
     static PORTABLE: OnceLock<PlanKernels> = OnceLock::new();
     PORTABLE.get_or_init(|| PlanKernels {
-        fns: bch_encode::scalar(),
+        fns: BchEncodeFns::portable(),
         choice: EncodeKernelChoice::Portable,
     })
 }
@@ -3159,7 +3158,7 @@ fn detected_encode_plan_kernels() -> &'static PlanKernels {
             choice: EncodeKernelChoice::Detected,
         },
         None => PlanKernels {
-            fns: bch_encode::scalar(),
+            fns: BchEncodeFns::portable(),
             choice: EncodeKernelChoice::Portable,
         },
     })

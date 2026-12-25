@@ -96,23 +96,12 @@ pub struct MediumPrimePlePanelFns {
 /// ```
 pub fn detect() -> Option<MediumPrimePlePanelFns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_x86() -> Option<MediumPrimePlePanelFns> {
-    use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
-        Some(MediumPrimePlePanelFns {
+        return Some(MediumPrimePlePanelFns {
             ple_panel_base_fn: ple_panel_base_safe,
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -134,7 +123,7 @@ fn ple_panel_base_safe(
         inv_table.len(),
         PANEL_SCRATCH_COLS,
     );
-    // SAFETY: `detect_x86` only published this pointer when AVX2 is
+    // SAFETY: `detect` only published this pointer when AVX2 is
     // available at runtime. The assertion above gives the window shape,
     // keeps every pivot inside `inv_table` and every pivot-row tail inside
     // the scratch row; the kernel reaches `row_perm` through bounds-checked

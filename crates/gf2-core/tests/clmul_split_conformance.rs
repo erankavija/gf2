@@ -146,10 +146,8 @@ fn the_structural_basecase_follows_the_dispatched_kernels() {
     let basecase = structural.basecase_words();
     let leaf = structural.leaf_words();
     assert_eq!(leaf, if basecase == 9 { 8 } else { basecase });
-    if cfg!(feature = "simd") && gf2_kernels_simd::gf2m_wide::detect_571().is_some() {
+    if cfg!(feature = "simd") && gf2_kernels_simd::gf2m_wide::detect().is_some() {
         assert_eq!(basecase, 9);
-    } else if cfg!(feature = "simd") && gf2_kernels_simd::gf2m_wide::detect().is_some() {
-        assert_eq!(basecase, 4);
     } else {
         assert_eq!(basecase, 1);
     }

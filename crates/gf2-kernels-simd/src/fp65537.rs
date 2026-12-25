@@ -89,44 +89,33 @@ pub struct Fp65537Fns {
 /// AVX2. Callers must then fall back to scalar arithmetic.
 pub fn detect() -> Option<Fp65537Fns> {
     #[cfg(target_arch = "x86_64")]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_x86() -> Option<Fp65537Fns> {
-    use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
-        Some(Fp65537Fns {
+        return Some(Fp65537Fns {
             batch_mul_fn: batch_mul_safe,
             batch_add_fn: batch_add_safe,
             batch_sub_fn: batch_sub_safe,
             batch_karatsuba_fn: batch_karatsuba_safe,
             batch_cubic_karatsuba_fn: batch_cubic_karatsuba_safe,
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_mul_safe(a: &[u32], b: &[u32], out: &mut [u32]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp65537::fp65537_batch_mul(a, b, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_add_safe(a: &[u32], b: &[u32], out: &mut [u32]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp65537::fp65537_batch_add(a, b, out) }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn batch_sub_safe(a: &[u32], b: &[u32], out: &mut [u32]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp65537::fp65537_batch_sub(a, b, out) }
 }
 
@@ -140,7 +129,7 @@ fn batch_karatsuba_safe(
     out_c0: &mut [u32],
     out_c1: &mut [u32],
 ) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp65537::fp65537_batch_karatsuba(a0, a1, b0, b1, beta, out_c0, out_c1) }
 }
 
@@ -158,7 +147,7 @@ fn batch_cubic_karatsuba_safe(
     out_c1: &mut [u32],
     out_c2: &mut [u32],
 ) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe {
         crate::x86::fp65537::fp65537_batch_cubic_karatsuba(
             a0, a1, a2, b0, b1, b2, beta, out_c0, out_c1, out_c2,
