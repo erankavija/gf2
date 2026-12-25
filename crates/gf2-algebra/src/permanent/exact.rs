@@ -283,3 +283,30 @@ fn greatest_common_divisor(mut left: BigUint, mut right: BigUint) -> BigUint {
     }
     left
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permanent::permanent_ryser;
+    use crate::testutil::random_matrix;
+
+    #[test]
+    fn fixed_expansions_match_ryser() {
+        fn check<const Q: u64>(maximum_dimension: usize) {
+            for dimension in 1..=maximum_dimension {
+                for seed in 0..200 {
+                    let matrix = random_matrix::<Q>(dimension, seed);
+                    let residues: Vec<_> = matrix.iter().map(|entry| entry.value()).collect();
+                    assert_eq!(
+                        permanent_mod_prime(&residues, dimension, Q),
+                        permanent_ryser(&matrix, dimension).value(),
+                        "q={Q}, n={dimension}, seed={seed}"
+                    );
+                }
+            }
+        }
+        check::<3>(4);
+        check::<5>(3);
+        check::<7>(3);
+    }
+}

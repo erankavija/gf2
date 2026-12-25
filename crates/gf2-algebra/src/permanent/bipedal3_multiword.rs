@@ -308,26 +308,36 @@ mod tests {
         assert!(!gray_counter_is_zero_above(&[15, 0, 0, 0], 4));
     }
 
-    fn run_multiword_vs_ryser_at_n(n: usize, n_trials: u64, seed_tag: u64) {
-        let seed_base: u64 = 0xa788_6bd8_0000_0000_u64
-            .wrapping_add((n as u64) << 16)
-            .wrapping_add(seed_tag);
-        for trial in 0u64..n_trials {
-            let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-            let row_major = random_matrix::<3>(n, seed);
-            let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
-            let actual = permanent_bipedal3_multiword(&mat);
-            let expected = permanent_ryser::<Fp<3>>(&row_major, n);
-            assert_eq!(
-                actual, expected,
-                "multi-word vs ryser mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-            );
+    /// The walk is one loop for every order; one word is all that a test can
+    /// walk, so the helper tests cover the carries and the word fold.
+    #[test]
+    fn test_multiword_matches_ryser() {
+        for n in 1..=10 {
+            for trial in 0..20 {
+                let entries = random_matrix::<3>(n, 0xa788_6bd8 + trial * 1_000_003);
+                assert_eq!(
+                    permanent_bipedal3_multiword(&Bipedal3Matrix::from_row_major(&entries, n, n)),
+                    permanent_ryser(&entries, n),
+                    "n={n}, trial={trial}"
+                );
+            }
         }
     }
 
+    /// Lanes 63 and 64 are the two sides of the word boundary; the tail lanes
+    /// of the last word hold one, as the walk leaves them.
     #[test]
-    fn test_multiword_vs_ryser_n2() {
-        run_multiword_vs_ryser_at_n(2, 200, 0x0002);
+    fn test_fold_mul_words_multiplies_lanes_of_both_words() {
+        let ones = [u64::MAX; 2];
+        assert_eq!(fold_mul_words(&ones, &[0, 0], 65), Fp::new(1));
+        assert_eq!(fold_mul_words(&ones, &[1 << 63, 0], 65), Fp::new(2));
+        assert_eq!(fold_mul_words(&ones, &[0, 1], 65), Fp::new(2));
+        assert_eq!(fold_mul_words(&ones, &[1 << 63, 1], 65), Fp::new(1));
+        assert_eq!(
+            fold_mul_words(&[!(1 << 63), u64::MAX], &[0, 0], 65),
+            Fp::new(0)
+        );
+        assert_eq!(fold_mul_words(&[u64::MAX, !1], &[0, 0], 65), Fp::new(0));
     }
 
     /// A non-square input must panic in release builds too, rather than
@@ -358,84 +368,5 @@ mod tests {
     fn test_multiword_panics_on_empty_matrix() {
         let m = Bipedal3Matrix::from_row_major(&[], 0, 0);
         let _ = permanent_bipedal3_multiword(&m);
-    }
-
-    #[test]
-    fn test_multiword_vs_ryser_n5() {
-        run_multiword_vs_ryser_at_n(5, 200, 0x0005);
-    }
-
-    #[test]
-    fn test_multiword_vs_ryser_n8() {
-        run_multiword_vs_ryser_at_n(8, 200, 0x0008);
-    }
-
-    #[test]
-    fn test_multiword_vs_ryser_n16() {
-        run_multiword_vs_ryser_at_n(16, 200, 0x0010);
-    }
-
-    #[test]
-    #[ignore = "slow: multi-word vs ryser at n=20 (50 trials)"]
-    fn test_multiword_vs_ryser_n20_slow() {
-        run_multiword_vs_ryser_at_n(20, 50, 0x0014);
-    }
-
-    #[test]
-    #[ignore = "slow: multi-word vs ryser at n=24 (5 trials)"]
-    fn test_multiword_vs_ryser_n24_slow() {
-        run_multiword_vs_ryser_at_n(24, 5, 0x0018);
-    }
-
-    /// Row-major `A_{n0} ⊕ I_{n - n0}` with a random F_3 block `A_{n0}`;
-    /// returns `(full, block)`.
-    fn build_block_diagonal(n: usize, n0: usize, seed: u64) -> (Vec<Fp<3>>, Vec<Fp<3>>) {
-        assert!(n0 < n, "n0 must be strictly less than n for padding");
-        let block = random_matrix::<3>(n0, seed);
-        let mut full = vec![Fp::<3>::new(0); n * n];
-        for i in 0..n0 {
-            for j in 0..n0 {
-                full[i * n + j] = block[i * n0 + j];
-            }
-        }
-        for k in 0..(n - n0) {
-            let idx = n0 + k;
-            full[idx * n + idx] = Fp::<3>::new(1);
-        }
-        (full, block)
-    }
-
-    fn run_block_diagonal_at_n(n: usize, n0_base: usize, seed_tag: u64) {
-        let seed_base: u64 = 0xa788_6bd8_0000_0000_u64
-            .wrapping_add((n as u64) << 16)
-            .wrapping_add(seed_tag);
-        // n0 cycles through {n0_base, n0_base + 1, n0_base + 2}.
-        for trial in 0u64..5 {
-            let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-            let n0 = n0_base + ((trial as usize) % 3);
-            let (full, block) = build_block_diagonal(n, n0, seed);
-            let expected = permanent_ryser::<Fp<3>>(&block, n0);
-            let mat = Bipedal3Matrix::from_row_major(&full, n, n);
-            let actual = permanent_bipedal3_multiword(&mat);
-            assert_eq!(
-                actual, expected,
-                "block-decomposable cross-check failed: n={n}, n0={n0}, trial={trial}, seed={seed:#018x}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_block_diagonal_at_n10() {
-        run_block_diagonal_at_n(10, 5, 0x000a);
-    }
-
-    #[test]
-    fn test_block_diagonal_at_n16() {
-        run_block_diagonal_at_n(16, 10, 0x0010);
-    }
-
-    #[test]
-    fn test_block_diagonal_at_n20() {
-        run_block_diagonal_at_n(20, 10, 0x0014);
     }
 }

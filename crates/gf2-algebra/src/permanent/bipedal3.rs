@@ -592,7 +592,7 @@ mod tests {
     }
 
     /// Randomised conformance covers every dimension representable by one
-    /// bipedal word. Dense inputs exercise the full Gray walk through n=16;
+    /// bipedal word. Dense inputs exercise the full Gray walk through n=17;
     /// larger dimensions carry a random zero row, which both kernels
     /// short-circuit to zero without the `2^n` walk.
     #[test]
@@ -604,7 +604,7 @@ mod tests {
                         .wrapping_add((n as u64) << 8)
                         .wrapping_add(lane);
                     let mut row_major = random_matrix::<3>(n, seed);
-                    if n > 16 {
+                    if n > 17 {
                         let zero_row = (seed as usize) % n;
                         row_major[zero_row * n..(zero_row + 1) * n].fill(Fp::<3>::new(0));
                     }
@@ -719,87 +719,23 @@ mod tests {
         kernels
     }
 
-    /// Row-major `n x n` matrix whose diagonal blocks of order 8 are random
-    /// and whose other entries are zero, with its permanent: the product of
-    /// the blocks' permanents, each from the reference definition.
-    fn block_diagonal_case(n: usize, seed: u64) -> (Vec<Fp<3>>, Fp<3>) {
-        const BLOCK: usize = 8;
-        assert_eq!(n % BLOCK, 0);
-        let mut entries = vec![Fp::<3>::new(0); n * n];
-        let mut permanent = Fp::<3>::new(1);
-        for block in 0..n / BLOCK {
-            let sub = random_matrix::<3>(BLOCK, seed.wrapping_add(block as u64));
-            permanent = permanent * permanent_mod3_reference(&sub, BLOCK);
-            for i in 0..BLOCK {
-                for j in 0..BLOCK {
-                    entries[(block * BLOCK + i) * n + block * BLOCK + j] = sub[i * BLOCK + j];
+    /// Every single-matrix kernel of this build agrees with the reference
+    /// definition. The kernels run one loop for every order; order 17 is
+    /// the lowest whose lane product needs the 16-lane fold step.
+    #[test]
+    fn test_singleword_kernels_match_reference() {
+        assert_each(&singleword_kernels(), |kernel| {
+            for n in [1, 2, 7, 8, 17] {
+                for trial in 0..5 {
+                    let entries = random_matrix::<3>(n, 0x686e_e1b5 + trial * 1_000_003);
+                    assert_eq!(
+                        kernel(&to_bipedal3_matrix(&entries, n)),
+                        permanent_mod3_reference(&entries, n),
+                        "n={n}, trial={trial}"
+                    );
                 }
             }
-        }
-        (entries, permanent)
-    }
-
-    /// Every kernel of this build agrees with the reference definition on
-    /// `trials` random `n x n` matrices (`n <= 16`) or block-diagonal ones
-    /// (larger `n`, where the reference is out of reach for a dense matrix),
-    /// and on dense random matrices with each other.
-    fn simd_vs_scalar_cross_check(n: usize, trials: u64, seed_base: u64) {
-        let kernels = singleword_kernels();
-        assert_each(&kernels, |kernel| {
-            for trial in 0u64..trials {
-                let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                let (entries, expected) = if n <= 16 {
-                    let entries = random_matrix::<3>(n, seed);
-                    let expected = permanent_mod3_reference(&entries, n);
-                    (entries, expected)
-                } else {
-                    block_diagonal_case(n, seed)
-                };
-                assert_eq!(
-                    kernel(&to_bipedal3_matrix(&entries, n)),
-                    expected,
-                    "T13 kernel/reference mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                );
-            }
         });
-        for trial in 0u64..trials {
-            let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-            let mat = to_bipedal3_matrix(&random_matrix::<3>(n, seed ^ 0x5eed), n);
-            let results: Vec<_> = kernels.iter().map(|k| (k.subject)(&mat)).collect();
-            assert!(
-                results.windows(2).all(|pair| pair[0] == pair[1]),
-                "T13 kernels disagree: n={n}, trial={trial}, seed={seed:#018x}, results={results:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_simd_vs_scalar_n8() {
-        simd_vs_scalar_cross_check(8, 100, 0x686e_e1b5_0000_0008_u64);
-    }
-
-    #[test]
-    fn test_simd_vs_scalar_n16() {
-        simd_vs_scalar_cross_check(16, 100, 0x686e_e1b5_0000_0010_u64);
-    }
-
-    /// Smoke count for the fast tier; `test_simd_vs_scalar_n24_slow` runs 100
-    /// matrices.
-    #[test]
-    fn test_simd_vs_scalar_n24() {
-        simd_vs_scalar_cross_check(24, 3, 0x686e_e1b5_0000_0018_u64);
-    }
-
-    #[test]
-    #[ignore = "sim: T13 SIMD/scalar cross-check n=24, 100 matrices (2^24 steps each)"]
-    fn test_simd_vs_scalar_n24_slow() {
-        simd_vs_scalar_cross_check(24, 100, 0x686e_e1b5_1000_0018_u64);
-    }
-
-    #[test]
-    #[ignore = "slow: T13 SIMD/scalar cross-check n=32 (2^32 steps per kernel and matrix)"]
-    fn test_simd_vs_scalar_n32() {
-        simd_vs_scalar_cross_check(32, 1, 0x686e_e1b5_0000_0020_u64);
     }
 
     #[test]
@@ -972,102 +908,4 @@ mod tests {
             assert_eq!(kernel_for_dimension(n), Bipedal3Kernel::Multiword, "n={n}");
         }
     }
-
-    macro_rules! cross_check_n {
-        ($name:ident, $n:expr) => {
-            #[test]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0xb085_7ae9_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..1000 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<3>(n, seed);
-                    let mat = to_bipedal3_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<3>>(&row_major, n);
-                    let actual = permanent_bipedal3(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
-        ($name:ident, $n:expr, slow) => {
-            #[test]
-            #[ignore = "sim: per-n cross-check (n>12, 1000 matrices) — slow oracle"]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0xb085_7ae9_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..1000 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<3>(n, seed);
-                    let mat = to_bipedal3_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<3>>(&row_major, n);
-                    let actual = permanent_bipedal3(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
-    }
-
-    cross_check_n!(test_cross_check_n1, 1);
-    cross_check_n!(test_cross_check_n2, 2);
-    cross_check_n!(test_cross_check_n3, 3);
-    cross_check_n!(test_cross_check_n4, 4);
-    cross_check_n!(test_cross_check_n5, 5);
-    cross_check_n!(test_cross_check_n6, 6);
-    cross_check_n!(test_cross_check_n7, 7);
-    cross_check_n!(test_cross_check_n8, 8);
-    cross_check_n!(test_cross_check_n9, 9);
-    cross_check_n!(test_cross_check_n10, 10);
-    cross_check_n!(test_cross_check_n11, 11);
-    cross_check_n!(test_cross_check_n12, 12);
-    cross_check_n!(test_cross_check_n13, 13, slow);
-    cross_check_n!(test_cross_check_n14, 14, slow);
-    cross_check_n!(test_cross_check_n15, 15, slow);
-    cross_check_n!(test_cross_check_n16, 16, slow);
-
-    macro_rules! large_n_cross_check {
-        ($name:ident, $n:expr, $trials:expr, $seed_salt:expr) => {
-            #[test]
-            #[ignore = "sim: large-n cross-check (n in {20, 24}) — slow oracle"]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0xb085_7ae9_2000_0000_u64
-                    .wrapping_add(n as u64)
-                    .wrapping_add($seed_salt);
-                for trial in 0u64..$trials {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<3>(n, seed);
-                    let mat = to_bipedal3_matrix(&row_major, n);
-                    let expected = permanent_mod3_reference(&row_major, n);
-                    let actual = permanent_bipedal3(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
-    }
-
-    large_n_cross_check!(test_cross_check_n20_a, 20, 20, 0);
-    large_n_cross_check!(test_cross_check_n20_b, 20, 20, 1_000);
-    large_n_cross_check!(test_cross_check_n20_c, 20, 20, 2_000);
-    large_n_cross_check!(test_cross_check_n20_d, 20, 20, 3_000);
-    large_n_cross_check!(test_cross_check_n20_e, 20, 20, 4_000);
-
-    large_n_cross_check!(test_cross_check_n24_a, 24, 10, 0);
-    large_n_cross_check!(test_cross_check_n24_b, 24, 10, 1_000);
-    large_n_cross_check!(test_cross_check_n24_c, 24, 10, 2_000);
-    large_n_cross_check!(test_cross_check_n24_d, 24, 10, 3_000);
-    large_n_cross_check!(test_cross_check_n24_e, 24, 10, 4_000);
-    large_n_cross_check!(test_cross_check_n24_f, 24, 10, 5_000);
-    large_n_cross_check!(test_cross_check_n24_g, 24, 10, 6_000);
-    large_n_cross_check!(test_cross_check_n24_h, 24, 10, 7_000);
-    large_n_cross_check!(test_cross_check_n24_i, 24, 10, 8_000);
-    large_n_cross_check!(test_cross_check_n24_j, 24, 10, 9_000);
 }

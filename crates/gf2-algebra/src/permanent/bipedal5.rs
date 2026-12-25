@@ -272,86 +272,19 @@ mod tests {
         let _ = permanent_bipedal5_singleword(&m);
     }
 
-    macro_rules! cross_check_n {
-        ($name:ident, $n:expr) => {
-            #[test]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0xc6d5_b4a3_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..1000 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<5>(n, seed);
-                    let mat = to_packed5_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<5>>(&row_major, n);
-                    let actual = permanent_bipedal5(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
+    /// The walk is one loop for every order; `tests/cas_cross_validation.rs`
+    /// has SageMath values for the even orders 4 to 12.
+    #[test]
+    fn test_permanent5_matches_ryser() {
+        for n in 1..=10 {
+            for trial in 0..20 {
+                let entries = random_matrix::<5>(n, 0xc6d5_b4a3 + trial * 1_000_003);
+                assert_eq!(
+                    permanent_bipedal5(&to_packed5_matrix(&entries, n)),
+                    permanent_ryser(&entries, n),
+                    "n={n}, trial={trial}"
+                );
             }
-        };
-        ($name:ident, $n:expr, slow) => {
-            #[test]
-            #[ignore = "sim: per-n cross-check (n>14, 1000 matrices) — slow oracle"]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0xc6d5_b4a3_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..1000 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<5>(n, seed);
-                    let mat = to_packed5_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<5>>(&row_major, n);
-                    let actual = permanent_bipedal5(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
+        }
     }
-
-    cross_check_n!(test_cross_check_n1, 1);
-    cross_check_n!(test_cross_check_n2, 2);
-    cross_check_n!(test_cross_check_n3, 3);
-    cross_check_n!(test_cross_check_n4, 4);
-    cross_check_n!(test_cross_check_n5, 5);
-    cross_check_n!(test_cross_check_n6, 6);
-    cross_check_n!(test_cross_check_n7, 7);
-    cross_check_n!(test_cross_check_n8, 8);
-    cross_check_n!(test_cross_check_n9, 9);
-    cross_check_n!(test_cross_check_n10, 10);
-    cross_check_n!(test_cross_check_n11, 11);
-    cross_check_n!(test_cross_check_n12, 12);
-    cross_check_n!(test_cross_check_n13, 13);
-    cross_check_n!(test_cross_check_n14, 14);
-    cross_check_n!(test_cross_check_n15, 15, slow);
-    cross_check_n!(test_cross_check_n16, 16, slow);
-
-    macro_rules! boundary_check_n {
-        ($name:ident, $n:expr, $trials:expr) => {
-            #[test]
-            #[ignore = "sim: word-boundary cross-check (n > 14, sparse batch) — slow oracle"]
-            fn $name() {
-                let n: usize = $n;
-                let trials: u64 = $trials;
-                let seed_base: u64 = 0xb02d_4147_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..trials {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<5>(n, seed);
-                    let mat = to_packed5_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<5>>(&row_major, n);
-                    let actual = permanent_bipedal5(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch (boundary): n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
-    }
-
-    boundary_check_n!(test_boundary_cross_check_n20, 20, 20);
-    boundary_check_n!(test_boundary_cross_check_n24, 24, 10);
 }

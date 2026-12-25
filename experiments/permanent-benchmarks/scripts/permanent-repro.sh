@@ -325,7 +325,7 @@ header = [
     "#   module comment). The timing difference confirms that two distinct code paths are",
     "#   executed (correctness checked via bit-identical assertions). At large n (n in",
     "#   {24,28,32,36} from S1), rows record the AVX2/reference comparison.",
-    "# avx2_dispatch_correctness: verified by test_simd_vs_scalar_n8 / n16 / n24 in",
+    "# avx2_dispatch_correctness: verified by test_singleword_kernels_match_reference in",
     "#   crates/gf2-algebra/src/permanent/bipedal3.rs",
     "n,impl,mean_us,std_us,samples,ratio_vs_avx2,hardware_fingerprint",
 ]

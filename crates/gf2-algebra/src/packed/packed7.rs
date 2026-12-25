@@ -988,40 +988,8 @@ mod tests {
     }
 
     #[test]
-    fn test_fold_mul_first_n_single_lane() {
-        let mut p = Packed7::one();
-        p = p.with_lane(0, Fp::<7>::new(5));
-        assert_eq!(p.fold_mul_first_n(1), Fp::<7>::new(5));
-    }
-
-    #[test]
-    fn test_fold_mul_first_n_matches_scalar() {
-        let vals: [u64; 16] = [3, 2, 6, 4, 1, 5, 2, 3, 4, 1, 6, 2, 3, 5, 1, 4];
-        let arr: [Fp<7>; 16] = core::array::from_fn(|i| Fp::<7>::new(vals[i]));
-        let p = Packed7::pack(&arr);
-        for n in 1..=16 {
-            let expected = vals[..n].iter().fold(1u64, |acc, &v| (acc * v) % 7);
-            assert_eq!(
-                p.fold_mul_first_n(n).value(),
-                expected,
-                "fold_mul_first_n({n}) mismatch"
-            );
-        }
-    }
-
-    #[test]
-    fn test_fold_mul_first_n_all_ones() {
-        let p = Packed7::one();
-        for n in 1..=16 {
-            assert_eq!(p.fold_mul_first_n(n), Fp::<7>::new(1), "n={n}");
-        }
-    }
-
-    #[test]
-    fn test_fold_mul_first_n_zero_lane() {
-        let mut p = Packed7::one();
-        p = p.with_lane(3, Fp::<7>::new(0));
-        assert_eq!(p.fold_mul_first_n(4), Fp::<7>::new(0));
+    fn test_fold_mul_first_n_is_the_product_of_the_leading_lanes() {
+        crate::packed::tests::check_fold(Packed7::fold_mul_first_n);
     }
 
     #[test]

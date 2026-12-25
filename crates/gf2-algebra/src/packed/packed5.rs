@@ -727,6 +727,11 @@ mod tests {
     }
 
     #[test]
+    fn test_fold_mul_first_n_is_the_product_of_the_leading_lanes() {
+        crate::packed::tests::check_fold(Packed5::fold_mul_first_n);
+    }
+
+    #[test]
     fn test_lanes_const_is_64() {
         assert_eq!(<Packed5 as PackedField<Fp<5>>>::LANES, 64);
     }
