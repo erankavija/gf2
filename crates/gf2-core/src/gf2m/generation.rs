@@ -151,7 +151,7 @@ impl PrimitiveGenerator {
         for k in 1..m {
             // x^m + x^k + 1 is a polynomial in x^gcd(m, k), so not primitive when
             // gcd(m, k) > 1, and is reducible when 8 | m (`@/citation/Swan1962`).
-            if gcd(m, k) > 1 {
+            if crate::gcd_u64(m as u64, k as u64) > 1 {
                 continue;
             }
             if m.is_multiple_of(8) && k % 2 == 1 {
@@ -191,15 +191,6 @@ impl PrimitiveGenerator {
     fn is_primitive_poly(poly: u64) -> bool {
         is_primitive_u128(poly.into())
     }
-}
-
-fn gcd(mut a: usize, mut b: usize) -> usize {
-    while b != 0 {
-        let temp = b;
-        b = a % b;
-        a = temp;
-    }
-    a
 }
 
 #[cfg(test)]
@@ -326,14 +317,6 @@ mod tests {
             assert_eq!(poly >> m, 1, "{strategy:?}: {poly:#x} has degree {m}");
             assert!(Gf2mField::new(m, poly).verify_primitive());
         }
-    }
-
-    #[test]
-    fn test_gcd() {
-        assert_eq!(gcd(12, 8), 4);
-        assert_eq!(gcd(7, 5), 1);
-        assert_eq!(gcd(21, 14), 7);
-        assert_eq!(gcd(5, 0), 5);
     }
 
     #[test]

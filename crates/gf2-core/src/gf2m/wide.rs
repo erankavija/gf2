@@ -1690,12 +1690,6 @@ mod tests {
         const MODULUS: [u64; 2] = [0x87, 0];
     }
 
-    struct ScalarFallbackGf2m16Cfg;
-    impl Gf2mWideConfig<1> for ScalarFallbackGf2m16Cfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-    }
-
     struct ScalarFallbackGf2m32Cfg;
     impl Gf2mWideConfig<1> for ScalarFallbackGf2m32Cfg {
         const M: usize = 32;
@@ -1789,7 +1783,7 @@ mod tests {
         }
         let check = |shape, left: &[u32], right: &[u32]| {
             check_panelized_product::<Poly11b>(shape, simd, left, right);
-            check_panelized_product::<ScalarFallbackGf2m16Cfg>(shape, simd, left, right);
+            check_panelized_product::<crate::gf2m::DvbT2Degree16>(shape, simd, left, right);
             check_panelized_product::<ScalarFallbackGf2m32Cfg>(shape, simd, left, right);
         };
         let mut rng = crate::rng::Lcg::new(0x1234_5678);

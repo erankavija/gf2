@@ -487,7 +487,7 @@ mod tests {
         let mut expected = 0x5555u16;
         for i in (8..=14).rev() {
             if expected & (1 << i) != 0 {
-                expected ^= 0x11b << (i - 8);
+                expected ^= (crate::gf2m::POLY_11B as u16) << (i - 8);
             }
         }
         assert_eq!(

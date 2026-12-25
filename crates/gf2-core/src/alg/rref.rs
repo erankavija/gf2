@@ -1063,6 +1063,18 @@ pub enum OrderedEliminationError {
         /// Number of entries in the supplied right-hand side.
         actual: usize,
     },
+
+    /// The public fields of an [`OrderedEliminationResult`] contradict each
+    /// other: `transform` and `reduced` differ in row count, or `rank` exceeds
+    /// the rows of `reduced`.
+    InconsistentResult {
+        /// Number of rows in `transform`.
+        transform_rows: usize,
+        /// Number of rows in `reduced`.
+        reduced_rows: usize,
+        /// The recorded rank.
+        rank: usize,
+    },
 }
 
 impl fmt::Display for OrderedEliminationError {
@@ -1092,6 +1104,15 @@ impl fmt::Display for OrderedEliminationError {
             OrderedEliminationError::RightHandSideLength { expected, actual } => write!(
                 f,
                 "right-hand side has {actual} entries, expected one per row ({expected})"
+            ),
+            OrderedEliminationError::InconsistentResult {
+                transform_rows,
+                reduced_rows,
+                rank,
+            } => write!(
+                f,
+                "elimination result carries a {transform_rows}-row transform, \
+                 a {reduced_rows}-row reduced matrix and rank {rank}"
             ),
         }
     }
@@ -1133,13 +1154,16 @@ impl OrderedEliminationResult {
     /// # Errors
     ///
     /// Returns [`OrderedEliminationError::RightHandSideLength`] when `rhs` does
-    /// not carry one entry per row of the eliminated matrix.
+    /// not carry one entry per row of the eliminated matrix, and
+    /// [`OrderedEliminationError::InconsistentResult`] when `transform` and
+    /// `reduced` differ in row count.
     ///
     /// # Complexity
     ///
     /// O(rows² / 64) word operations.
     pub fn apply_transform(&self, rhs: &BitVec) -> Result<BitVec, OrderedEliminationError> {
-        self.check_untransformed_rhs(rhs)?;
+        let fields_agree = self.transform.rows() == self.reduced.rows();
+        self.check_rhs(rhs, self.transform.cols(), fields_agree)?;
         Ok(self.transform.matvec(rhs))
     }
 
@@ -1156,40 +1180,37 @@ impl OrderedEliminationResult {
     ///
     /// Returns [`OrderedEliminationError::RightHandSideLength`] when
     /// `transformed_rhs` does not carry one entry per row of the eliminated
-    /// matrix.
+    /// matrix, and [`OrderedEliminationError::InconsistentResult`] when `rank`
+    /// exceeds the rows of `reduced`.
     pub fn is_consistent(&self, transformed_rhs: &BitVec) -> Result<bool, OrderedEliminationError> {
-        self.check_transformed_rhs(transformed_rhs)?;
-        Ok((self.rank..self.reduced.rows()).all(|row| !transformed_rhs.get(row)))
+        let rows = self.reduced.rows();
+        self.check_rhs(transformed_rhs, rows, self.rank <= rows)?;
+        Ok((self.rank..rows).all(|row| !transformed_rhs.get(row)))
     }
 
     // The dimension checks validate against the consuming operation's own
     // requirements, not only the reduced matrix: the fields are public, so a
     // caller-assembled or mutated result must error here rather than panic
     // inside the multiplication or the zero-row scan.
-
-    /// `apply_transform` multiplies `transform · rhs`.
-    fn check_untransformed_rhs(&self, rhs: &BitVec) -> Result<(), OrderedEliminationError> {
-        let expected = self.transform.cols();
-        if rhs.len() == expected && self.transform.rows() == self.reduced.rows() {
-            Ok(())
-        } else {
+    fn check_rhs(
+        &self,
+        rhs: &BitVec,
+        expected: usize,
+        fields_agree: bool,
+    ) -> Result<(), OrderedEliminationError> {
+        if !fields_agree {
+            Err(OrderedEliminationError::InconsistentResult {
+                transform_rows: self.transform.rows(),
+                reduced_rows: self.reduced.rows(),
+                rank: self.rank,
+            })
+        } else if rhs.len() != expected {
             Err(OrderedEliminationError::RightHandSideLength {
                 expected,
                 actual: rhs.len(),
             })
-        }
-    }
-
-    /// `is_consistent` scans rows `rank..reduced.rows()` of `transformed_rhs`.
-    fn check_transformed_rhs(&self, rhs: &BitVec) -> Result<(), OrderedEliminationError> {
-        let expected = self.reduced.rows();
-        if rhs.len() == expected && self.rank <= expected {
-            Ok(())
         } else {
-            Err(OrderedEliminationError::RightHandSideLength {
-                expected,
-                actual: rhs.len(),
-            })
+            Ok(())
         }
     }
 }

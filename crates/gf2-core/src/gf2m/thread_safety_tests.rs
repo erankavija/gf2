@@ -31,7 +31,8 @@ mod tests {
     fn test_field_clone_across_threads() {
         use std::thread;
 
-        let field = Gf2mField::new(8, 0b100011101).with_resources(ResourcePolicy::Prepare);
+        let field =
+            Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(ResourcePolicy::Prepare);
 
         let handles: Vec<_> = (0..4)
             .map(|_| {
@@ -57,8 +58,9 @@ mod tests {
         use std::sync::Arc;
         use std::thread;
 
-        let field =
-            Arc::new(Gf2mField::new(8, 0b100011101).with_resources(ResourcePolicy::Prepare));
+        let field = Arc::new(
+            Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(ResourcePolicy::Prepare),
+        );
 
         let handles: Vec<_> = (0..8)
             .map(|i| {
@@ -115,7 +117,9 @@ mod tests {
         use std::sync::Arc;
         use std::thread;
 
-        let field = Arc::new(Gf2mField::new(16, 0x1002D).with_resources(ResourcePolicy::Prepare));
+        let field = Arc::new(
+            Gf2mField::new(16, crate::gf2m::POLY_DVB_T2_16).with_resources(ResourcePolicy::Prepare),
+        );
 
         let handles: Vec<_> = (0..4)
             .map(|_| {
@@ -138,7 +142,8 @@ mod tests {
 
     #[test]
     fn test_cloned_fields_share_params() {
-        let field1 = Gf2mField::new(8, 0b100011101).with_resources(ResourcePolicy::Prepare);
+        let field1 =
+            Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(ResourcePolicy::Prepare);
         let field2 = field1.clone();
 
         assert_eq!(field1, field2);
@@ -154,7 +159,7 @@ mod tests {
         use std::thread;
 
         let field1 = Gf2mField::gf256();
-        let field2 = Gf2mField::new(8, 0b100011011);
+        let field2 = Gf2mField::new(8, crate::gf2m::POLY_11B);
 
         let handle1 = {
             let field = field1.clone();

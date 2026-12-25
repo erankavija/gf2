@@ -733,7 +733,7 @@ theorem closure_val_image (hq : Nat.Coprime q n) (S : Set ℕ) :
 
 /-- **L3.7.** `|B| mod n = p ^ d_B mod n`, and modular exponentiation reaches it
 without forming `|B|`: `Nat.pow_mod` is the identity the repeated-squaring loop
-of `modular_pow_usize` (`crates/gf2-core/src/field/extension.rs`) runs on,
+of `modular_pow` (`crates/gf2-core/src/field/extension.rs`) runs on,
 and `RelativeExtension.exists_char_pow`
 (`proofs/Gf2Core/Proofs/RelativeExtension.lean`) supplies `|B| = p ^ d_B`.
 

@@ -6,12 +6,9 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
+use gf2_core::gf2m::{DvbT2Degree16, Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
 
-#[path = "common/gf2m16.rs"]
-mod gf2m16;
-use gf2m16::Gf2m16Cfg;
 #[path = "common/seed.rs"]
 mod seed;
 
@@ -28,7 +25,7 @@ const MERSENNE_31: u64 = 2_147_483_647;
 type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with `x^16 + x^5 + x^3 + x^2 + 1`.
-type Gf2m16 = Gf2mWide<1, Gf2m16Cfg>;
+type Gf2m16 = Gf2mWide<1, DvbT2Degree16>;
 
 const SIZES: &[usize] = &[256, 1024, 4096];
 const DENSITIES: &[(f64, &str)] = &[(0.01, "0.01"), (0.05, "0.05")];
@@ -135,8 +132,8 @@ fn bench_gf2m16(c: &mut Criterion) {
         "Gf2m16",
         SIZES,
         DENSITIES,
-        gf2m_wide_1_sparse_from_seed::<Gf2m16Cfg>,
-        gf2m_vec::<Gf2m16Cfg>,
+        gf2m_wide_1_sparse_from_seed::<DvbT2Degree16>,
+        gf2m_vec::<DvbT2Degree16>,
     );
 }
 

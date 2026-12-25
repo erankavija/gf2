@@ -3,7 +3,7 @@
 //! vector boundaries, unaligned windows, every constant, both moduli, and
 //! products across the cache-block edges.
 
-use gf2_core::gf2m::{Gf256GemmBlocking, Gf2mField};
+use gf2_core::gf2m::{Gf256GemmBlocking, Gf2mField, Gf2mWideConfig, Poly11b};
 use gf2_core::kernels::ops::{xor_bytes_inplace, xor_bytes_kernel};
 use gf2_core::rng::Lcg;
 use std::num::NonZeroUsize;
@@ -13,7 +13,10 @@ fn byte(rng: &mut Lcg) -> u8 {
 }
 
 fn fields() -> [Gf2mField; 2] {
-    [Gf2mField::gf256(), Gf2mField::new(8, 0x11b)]
+    [
+        Gf2mField::gf256(),
+        Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]),
+    ]
 }
 
 fn product(field: &Gf2mField, a: u8, b: u8) -> u8 {

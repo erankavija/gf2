@@ -14,15 +14,11 @@ use crate::field::matrix::{FieldMatrix, SchurProduct, UnitDiag, UpdateWorkspace}
 use crate::field::matrix::{ObservationPolicy, RecordObservations};
 use crate::field::ple::EliminationWorkspace;
 use crate::field::resources::{mixed_slices, mixed_witness, rebind_all};
-#[cfg(test)]
-use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
 use crate::field::triangular::{
     panel_rows, trsm_lower_blocked_with_policy, trsm_lower_identity, trsm_lower_with_product,
     trsm_route_resolved, trsm_upper_blocked_with_policy, trsm_upper_with_policy,
     trtri_lower_with_scratch, trtri_upper_with_scratch, trtrm_with_workspace, TrsmRoute,
 };
-#[cfg(test)]
-use crate::field::triangular::{trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked};
 use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::field::Ple;
@@ -552,7 +548,7 @@ mod tests {
         random_fp, random_fp_invertible, random_fp_rank_deficient, random_gf2m_wide_1,
         random_gf2m_wide_1_invertible,
     };
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
+    use crate::gf2m::{DvbT2Degree16, Gf2mWide, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
     use serial_test::serial;
@@ -560,15 +556,7 @@ mod tests {
     const MERSENNE_31: u64 = 2_147_483_647;
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
-
-    /// GF(2^16) with the Conway polynomial (`@/citation/Lubeck2024`).
-    struct InvGf2m16Cfg;
-    impl Gf2mWideConfig<1> for InvGf2m16Cfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-        const NAME: &'static str = "InvGf2m16Cfg";
-    }
-    type Gf2m16 = Gf2mWide<1, InvGf2m16Cfg>;
+    type Gf2m16 = Gf2mWide<1, DvbT2Degree16>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
         random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
@@ -577,7 +565,7 @@ mod tests {
         random_gf2m_wide_1_invertible::<Poly11b>(n, seed)
     }
     fn random_gf2m16_invertible(n: usize, seed: u64) -> FieldMatrix<Gf2m16> {
-        random_gf2m_wide_1_invertible::<InvGf2m16Cfg>(n, seed)
+        random_gf2m_wide_1_invertible::<DvbT2Degree16>(n, seed)
     }
 
     fn check_inv_round_trip<F: FiniteField>(a: &FieldMatrix<F>) {
@@ -1186,7 +1174,6 @@ mod tests {
 
     #[test]
     #[serial]
-    #[ignore = "slow: inv(1024×1024) over Fp<MERSENNE_31>"]
     fn test_inv_allocation_budget_n1024_fp_m31() {
         let a = random_fp_invertible::<MERSENNE_31>(1024, 0xC0E0);
         crate::field::panel_gemm::release_thread_scratch();
@@ -1780,283 +1767,6 @@ mod tests {
         );
     }
 
-    fn build_borderline_input<const P: u64>(n: usize, regime: &str) -> FieldMatrix<Fp<P>> {
-        let seed = P
-            .wrapping_mul(0x9E37_79B9)
-            .wrapping_add(n as u64)
-            .wrapping_add(if regime == "deficient" { 0x1234 } else { 0 });
-        if regime == "deficient" {
-            let rank = (n / 2).max(1);
-            let f = random_fp::<P>(n, rank, seed);
-            let g = random_fp::<P>(rank, n, seed.wrapping_add(0xCAFE));
-            gemm(&f, &g)
-        } else {
-            random_fp_invertible::<P>(n, seed)
-        }
-    }
-
-    /// Times the phases of `row_echelon`.
-    fn decompose_echelon<const P: u64>(a: &FieldMatrix<Fp<P>>, regime: &str, trial: usize) {
-        let n = a.rows();
-        let t = std::time::Instant::now();
-        let held = a.clone().ple();
-        let _r = held.rank();
-        let (p, l, e) = held.into_factors();
-        let ns_ple = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        let l_full = {
-            let zero = a.get(0, 0).zero_like();
-            let one = zero.one_like();
-            let mut lf = FieldMatrix::new(n, n, zero);
-            for i in 0..l.rows() {
-                for j in 0..l.cols() {
-                    lf.set(i, j, l.get(i, j));
-                }
-            }
-            for j in l.cols()..n {
-                lf.set(j, j, one);
-            }
-            lf
-        };
-        let ns_pad_l = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        let mut p_t = {
-            let zero = a.get(0, 0).zero_like();
-            let one = zero.one_like();
-            let mut pt = FieldMatrix::new(n, n, zero);
-            for (i, &src) in p.indices().iter().enumerate() {
-                pt.set(src, i, one);
-            }
-            pt
-        };
-        let ns_build_pt = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        trsm_lower(l_full.submat(.., ..), p_t.submat_mut(.., ..));
-        let ns_trsm = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        let _e_full = {
-            let zero = a.get(0, 0).zero_like();
-            let r = e.rows();
-            let mut ef = FieldMatrix::new(n, n, zero);
-            for i in 0..r {
-                for j in 0..n {
-                    ef.set(i, j, e.get(i, j));
-                }
-            }
-            ef
-        };
-        let ns_build_e = t.elapsed().as_nanos();
-        eprintln!("decomp,echelon,ple,GF(251),{n},{regime},{trial},{ns_ple}");
-        eprintln!("decomp,echelon,pad_l_full,GF(251),{n},{regime},{trial},{ns_pad_l}");
-        eprintln!("decomp,echelon,build_pt,GF(251),{n},{regime},{trial},{ns_build_pt}");
-        eprintln!("decomp,echelon,trsm_lower,GF(251),{n},{regime},{trial},{ns_trsm}");
-        eprintln!("decomp,echelon,build_e_full,GF(251),{n},{regime},{trial},{ns_build_e}");
-    }
-
-    /// Times the phases of the blocked `inv` route.
-    fn decompose_invert<const P: u64>(a: &FieldMatrix<Fp<P>>, regime: &str, trial: usize) {
-        let n = a.rows();
-        let t = std::time::Instant::now();
-        let held = a.clone().ple();
-        let rank = held.rank();
-        let (perm, l, e) = held.into_factors();
-        let ns_ple = t.elapsed().as_nanos();
-        if rank < n {
-            eprintln!("decomp,invert,ple,GF(251),{n},{regime},{trial},{ns_ple}");
-            eprintln!("decomp,invert,rank_deficient_early_exit,GF(251),{n},{regime},{trial},0");
-            return;
-        }
-        let t = std::time::Instant::now();
-        let zero = a.get(0, 0).zero_like();
-        let one = zero.one_like();
-        let mut y = FieldMatrix::new(n, n, zero);
-        for i in 0..n {
-            y.set(i, i, one);
-        }
-        let ns_build_i = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        trsm_lower(l.submat(.., ..), y.submat_mut(.., ..));
-        let ns_trsm_lower = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        trsm_upper(e.submat(.., ..), y.submat_mut(.., ..));
-        let ns_trsm_upper = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        let perm_idx = perm.indices();
-        let mut out = FieldMatrix::new(n, n, zero);
-        for i in 0..n {
-            for (j, &src_col) in perm_idx.iter().enumerate() {
-                out.set(i, j, y.get(i, src_col));
-            }
-        }
-        let ns_col_perm = t.elapsed().as_nanos();
-        eprintln!("decomp,invert,ple,GF(251),{n},{regime},{trial},{ns_ple}");
-        eprintln!("decomp,invert,build_identity,GF(251),{n},{regime},{trial},{ns_build_i}");
-        eprintln!("decomp,invert,trsm_lower,GF(251),{n},{regime},{trial},{ns_trsm_lower}");
-        eprintln!("decomp,invert,trsm_upper,GF(251),{n},{regime},{trial},{ns_trsm_upper}");
-        eprintln!("decomp,invert,col_perm,GF(251),{n},{regime},{trial},{ns_col_perm}");
-    }
-
-    /// Times the phases of `solve`.
-    fn decompose_solve<const P: u64>(
-        a: &FieldMatrix<Fp<P>>,
-        b: &FieldVec<Fp<P>>,
-        regime: &str,
-        trial: usize,
-    ) {
-        let n = a.rows();
-        let t = std::time::Instant::now();
-        let zero = b.get(0).zero_like();
-        let mut b_mat = FieldMatrix::new(n, 1, zero);
-        for i in 0..n {
-            b_mat.set(i, 0, *b.get(i));
-        }
-        let ns_wrap = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        let held = a.clone().ple();
-        let rank = held.rank();
-        let (perm, l, e) = held.into_factors();
-        let ns_ple = t.elapsed().as_nanos();
-        if rank < n {
-            eprintln!("decomp,solve,wrap_b,GF(251),{n},{regime},{trial},{ns_wrap}");
-            eprintln!("decomp,solve,ple,GF(251),{n},{regime},{trial},{ns_ple}");
-            eprintln!("decomp,solve,rank_deficient_early_exit,GF(251),{n},{regime},{trial},0");
-            return;
-        }
-        let t = std::time::Instant::now();
-        let mut y = perm.inverse().apply(&b_mat);
-        let ns_perm = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        if <Fp<P> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 0, 0, 0).classical
-            && n >= TRSM_BLOCKED_PANEL_SIZE
-        {
-            trsm_lower_blocked(
-                l.submat(.., ..),
-                y.submat_mut(.., ..),
-                TRSM_BLOCKED_PANEL_SIZE,
-            );
-        } else {
-            trsm_lower(l.submat(.., ..), y.submat_mut(.., ..));
-        }
-        let ns_trsm_lower = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        if <Fp<P> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 0, 0, 0).classical
-            && n >= TRSM_BLOCKED_PANEL_SIZE
-        {
-            trsm_upper_blocked(
-                e.submat(.., ..),
-                y.submat_mut(.., ..),
-                TRSM_BLOCKED_PANEL_SIZE,
-            );
-        } else {
-            trsm_upper(e.submat(.., ..), y.submat_mut(.., ..));
-        }
-        let ns_trsm_upper = t.elapsed().as_nanos();
-        let t = std::time::Instant::now();
-        let mut x = FieldVec::zeros_from(n, b.get(0));
-        for i in 0..n {
-            x.set(i, y.get(i, 0));
-        }
-        let ns_unwrap = t.elapsed().as_nanos();
-        eprintln!("decomp,solve,wrap_b,GF(251),{n},{regime},{trial},{ns_wrap}");
-        eprintln!("decomp,solve,ple,GF(251),{n},{regime},{trial},{ns_ple}");
-        eprintln!("decomp,solve,row_perm,GF(251),{n},{regime},{trial},{ns_perm}");
-        eprintln!("decomp,solve,trsm_lower,GF(251),{n},{regime},{trial},{ns_trsm_lower}");
-        eprintln!("decomp,solve,trsm_upper,GF(251),{n},{regime},{trial},{ns_trsm_upper}");
-        eprintln!("decomp,solve,unwrap,GF(251),{n},{regime},{trial},{ns_unwrap}");
-    }
-
-    /// Prints per-phase and whole-operation wall times as CSV on stderr.
-    #[test]
-    #[ignore = "slow: GF(251)/n=64 cost decomposition for d36cc414"]
-    fn test_gf251_n64_borderline_cost_decomposition() {
-        const ECHELON_CELLS: &[(usize, &str)] = &[(64, "deficient")];
-        const INVERT_CELLS: &[(usize, &str)] = &[(64, "uniform"), (256, "deficient")];
-        const SOLVE_CELLS: &[(usize, &str)] = &[(64, "uniform"), (64, "deficient")];
-
-        eprintln!("--- d36cc414-decomp BEGIN ---");
-        eprintln!("op,phase,field,n,regime,trial,wall_ns");
-
-        for &(n, regime) in ECHELON_CELLS {
-            let a = build_borderline_input::<251>(n, regime);
-            // Warm up
-            for _ in 0..3 {
-                let _ = a.row_echelon();
-            }
-            for trial in 1..=5 {
-                decompose_echelon::<251>(&a, regime, trial);
-            }
-        }
-        for &(n, regime) in INVERT_CELLS {
-            let a = build_borderline_input::<251>(n, regime);
-            for _ in 0..3 {
-                let _ = a.inv();
-            }
-            for trial in 1..=5 {
-                decompose_invert::<251>(&a, regime, trial);
-            }
-        }
-        for &(n, regime) in SOLVE_CELLS {
-            let a = build_borderline_input::<251>(n, regime);
-            let zero = a.get(0, 0).zero_like();
-            let mut b = FieldVec::zeros_from(n, &zero);
-            for i in 0..n {
-                b.set(i, Fp::<251>::new(((i as u64).wrapping_mul(13) + 7) % 251));
-            }
-            for _ in 0..3 {
-                let _ = a.solve(&b);
-            }
-            for trial in 1..=5 {
-                decompose_solve::<251>(&a, &b, regime, trial);
-            }
-        }
-        eprintln!("--- d36cc414-decomp END ---");
-
-        eprintln!("--- d36cc414-whole BEGIN ---");
-        eprintln!("op,field,n,regime,trial,wall_ns");
-        for &(n, regime) in ECHELON_CELLS {
-            let a = build_borderline_input::<251>(n, regime);
-            for _ in 0..3 {
-                let _ = a.row_echelon();
-            }
-            for trial in 1..=5 {
-                let t = std::time::Instant::now();
-                let _ = a.row_echelon();
-                let ns = t.elapsed().as_nanos();
-                eprintln!("echelon,GF(251),{n},{regime},{trial},{ns}");
-            }
-        }
-        for &(n, regime) in INVERT_CELLS {
-            let a = build_borderline_input::<251>(n, regime);
-            for _ in 0..3 {
-                let _ = a.inv();
-            }
-            for trial in 1..=5 {
-                let t = std::time::Instant::now();
-                let _ = a.inv();
-                let ns = t.elapsed().as_nanos();
-                eprintln!("invert,GF(251),{n},{regime},{trial},{ns}");
-            }
-        }
-        for &(n, regime) in SOLVE_CELLS {
-            let a = build_borderline_input::<251>(n, regime);
-            let zero = a.get(0, 0).zero_like();
-            let mut b = FieldVec::zeros_from(n, &zero);
-            for i in 0..n {
-                b.set(i, Fp::<251>::new(((i as u64).wrapping_mul(13) + 7) % 251));
-            }
-            for _ in 0..3 {
-                let _ = a.solve(&b);
-            }
-            for trial in 1..=5 {
-                let t = std::time::Instant::now();
-                let _ = a.solve(&b);
-                let ns = t.elapsed().as_nanos();
-                eprintln!("solve,GF(251),{n},{regime},{trial},{ns}");
-            }
-        }
-        eprintln!("--- d36cc414-whole END ---");
-    }
-
     #[test]
     fn test_det_n_zero_returns_one_fp7() {
         let a = FieldMatrix::<Fp<7>>::zeros(0, 0);
@@ -2108,7 +1818,8 @@ mod tests {
         use crate::gf2m::Gf2mField;
 
         let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let foreign =
+            Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(ResourcePolicy::Prohibit);
         let a = FieldMatrix::new(1, 1, field.element(2));
         let _ = a.solve(&FieldVec::from(vec![foreign.one()]));
     }

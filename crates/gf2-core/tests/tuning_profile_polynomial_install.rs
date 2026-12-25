@@ -1,7 +1,7 @@
 use gf2_core::field::poly::{
-    batch_evaluate_auto_route, batch_evaluate_route, batch_evaluate_subproduct,
-    batch_evaluate_subproduct_auto, div_rem_auto_route, mul_fast, mul_fast_route, mul_route,
-    BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulFastRoute, MulRoute,
+    batch_evaluate_route, batch_evaluate_subproduct, batch_evaluate_subproduct_two_adic,
+    div_rem_auto_route, mul_route, mul_two_adic, mul_two_adic_route, BatchEvaluateRoute,
+    DivRemAutoRoute, FieldPoly, MulRoute, MulTwoAdicRoute,
 };
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -46,17 +46,20 @@ support::fresh_tuning_test!(
 
         let karatsuba_max_out_len = polynomial.karatsuba_max_out_len();
         assert_eq!(
-            mul_fast_route(karatsuba_max_out_len),
-            MulFastRoute::Karatsuba
+            mul_two_adic_route(karatsuba_max_out_len),
+            MulTwoAdicRoute::Karatsuba
         );
-        assert_eq!(mul_fast_route(karatsuba_max_out_len + 1), MulFastRoute::Ntt);
+        assert_eq!(
+            mul_two_adic_route(karatsuba_max_out_len + 1),
+            MulTwoAdicRoute::Ntt
+        );
         let ntt_lhs = FieldPoly::new(vec![Fp::<65537>::new(3); 1]);
         let ntt_rhs = FieldPoly::new(vec![Fp::<65537>::new(4); karatsuba_max_out_len]);
         let ntt_lhs_above = FieldPoly::new(vec![Fp::<65537>::new(5); 1]);
         let ntt_rhs_above = FieldPoly::new(vec![Fp::<65537>::new(6); karatsuba_max_out_len + 1]);
-        assert_eq!(mul_fast(&ntt_lhs, &ntt_rhs), ntt_lhs.mul(&ntt_rhs));
+        assert_eq!(mul_two_adic(&ntt_lhs, &ntt_rhs), ntt_lhs.mul(&ntt_rhs));
         assert_eq!(
-            mul_fast(&ntt_lhs_above, &ntt_rhs_above),
+            mul_two_adic(&ntt_lhs_above, &ntt_rhs_above),
             ntt_lhs_above.mul_ntt(&ntt_rhs_above)
         );
 
@@ -86,14 +89,6 @@ support::fresh_tuning_test!(
             batch_evaluate_route(subproduct_min_len, subproduct_min_len),
             BatchEvaluateRoute::SubproductTree
         );
-        assert_eq!(
-            batch_evaluate_auto_route(below_subproduct_len, below_subproduct_len),
-            BatchEvaluateRoute::Horner
-        );
-        assert_eq!(
-            batch_evaluate_auto_route(subproduct_min_len, subproduct_min_len),
-            BatchEvaluateRoute::SubproductTree
-        );
         let evaluation_poly = FieldPoly::new(vec![Fp::<65537>::new(7); subproduct_min_len]);
         let points = vec![Fp::<65537>::new(5); subproduct_min_len];
         assert_eq!(
@@ -101,8 +96,8 @@ support::fresh_tuning_test!(
             batch_evaluate_subproduct(&evaluation_poly, &points)
         );
         assert_eq!(
-            evaluation_poly.batch_evaluate_auto(&points),
-            batch_evaluate_subproduct_auto(&evaluation_poly, &points)
+            evaluation_poly.batch_evaluate_two_adic(&points),
+            batch_evaluate_subproduct_two_adic(&evaluation_poly, &points)
         );
     }
 );

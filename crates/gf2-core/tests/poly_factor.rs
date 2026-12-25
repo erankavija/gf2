@@ -3,7 +3,7 @@ use gf2_core::field::{
     convert_element, factor, factor_with_seed, prove_irreducible, FieldError, FieldIdentity,
     FieldPoly, PolynomialFactor, PolynomialFactorization,
 };
-use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11d};
+use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::rng::splitmix64;
 
@@ -136,7 +136,7 @@ fn prime_fields() {
 #[test]
 fn binary_carriers_share_the_contract() {
     contract(Gf2mField::gf256().element(0));
-    contract(Gf2mField_::<u128>::new(8, 0x11d).element(0));
+    contract(Gf2mField_::<u128>::new(8, 0x100 | u128::from(Poly11d::MODULUS[0])).element(0));
     contract(Gf256::<Poly11d>::new(0));
     contract(Gf2mWide::<1, Poly11d>::from_u64(0));
 }
@@ -163,11 +163,11 @@ fn binary_carriers_agree_on_equal_degree_splits_and_inverse_frobenius() {
 
 #[test]
 fn equivalent_descriptors_work_but_mixed_fields_fail_before_arithmetic() {
-    let a = Gf2mField::new(8, 0x11d);
-    let b = Gf2mField::new(8, 0x11d).with_resources(ResourcePolicy::Prepare);
+    let a = Gf2mField::gf256();
+    let b = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
     let good = FieldPoly::new(vec![a.element(3), b.element(2), a.element(1)]);
     check(&good);
-    let c = Gf2mField::new(8, 0x11b);
+    let c = Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]);
     let mixed = FieldPoly::new(vec![a.element(3), c.element(1)]);
     assert_eq!(
         factor(&mixed),

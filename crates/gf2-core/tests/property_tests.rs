@@ -98,10 +98,6 @@ impl ReferenceBits {
         self.bits.iter().filter(|&&b| b != 0).count()
     }
 
-    fn find_first_set(&self) -> Option<usize> {
-        self.bits.iter().position(|&b| b != 0)
-    }
-
     fn find_last_set(&self) -> Option<usize> {
         self.bits.iter().rposition(|&b| b != 0)
     }
@@ -251,14 +247,6 @@ proptest! {
         let rb = ReferenceBits::from_bytes_le(&bytes);
 
         prop_assert_eq!(bv.count_ones(), rb.count_ones());
-    }
-
-    #[test]
-    fn prop_find_first_set_equivalence(bytes in prop::collection::vec(any::<u8>(), 0..50)) {
-        let bv = BitVec::from_bytes_le(&bytes);
-        let rb = ReferenceBits::from_bytes_le(&bytes);
-
-        prop_assert_eq!(bv.find_first_set(), rb.find_first_set());
     }
 
     #[test]

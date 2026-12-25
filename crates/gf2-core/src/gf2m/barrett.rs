@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn test_reduce_gf2_8_aes() {
-        let poly: u128 = 0x11B;
+        let poly: u128 = crate::gf2m::POLY_11B.into();
         let m = 8;
         let reducer = BarrettReducer::new(poly, m);
 
@@ -657,7 +657,7 @@ mod tests {
     #[test]
     fn test_reduce_max_degree_product() {
         // GF(2^8): maximum product has degree 2*(8-1) = 14
-        let poly: u128 = 0x11B;
+        let poly: u128 = crate::gf2m::POLY_11B.into();
         let m = 8;
         let reducer = BarrettReducer::new(poly, m);
 
@@ -703,7 +703,7 @@ mod tests {
 
     #[test]
     fn test_barrett_multiplication_roundtrip() {
-        let poly: u128 = 0x11B;
+        let poly: u128 = crate::gf2m::POLY_11B.into();
         let m: u32 = 8;
         let reducer = BarrettReducer::new(poly, m);
         let mask = (1u64 << m) - 1;
@@ -743,7 +743,7 @@ mod tests {
 
         #[test]
         fn test_barrett_matches_naive_gf2_8_prop(product in 0u128..0x10000u128) {
-            let poly: u128 = 0x11B;
+            let poly: u128 = crate::gf2m::POLY_11B.into();
             let m: u32 = 8;
             let reducer = BarrettReducer::new(poly, m);
             let barrett = reducer.reduce(product & ((1u128 << (2 * m - 1)) - 1));
@@ -753,7 +753,7 @@ mod tests {
 
         #[test]
         fn test_barrett_matches_naive_gf2_16_prop(product in 0u128..0x80000000u128) {
-            let poly: u128 = 0b10000000000101101;
+            let poly: u128 = crate::gf2m::POLY_DVB_T2_16.into();
             let m: u32 = 16;
             let reducer = BarrettReducer::new(poly, m);
             let masked = product & ((1u128 << (2 * m - 1)) - 1);
@@ -774,7 +774,7 @@ mod tests {
 
         #[test]
         fn test_barrett_clmul_reduce_matches_naive_gf2_8(a in 0u64..256, b in 0u64..256) {
-            let poly: u128 = 0x11B;
+            let poly: u128 = crate::gf2m::POLY_11B.into();
             let m: u32 = 8;
             let reducer = BarrettReducer::new(poly, m);
             let product = clmul(a, b);
@@ -785,7 +785,7 @@ mod tests {
 
         #[test]
         fn test_barrett_clmul_reduce_matches_naive_gf2_16(a in 0u64..65536, b in 0u64..65536) {
-            let poly: u128 = 0b10000000000101101;
+            let poly: u128 = crate::gf2m::POLY_DVB_T2_16.into();
             let m: u32 = 16;
             let reducer = BarrettReducer::new(poly, m);
             let product = clmul(a, b);

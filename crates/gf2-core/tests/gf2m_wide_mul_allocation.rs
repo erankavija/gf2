@@ -9,7 +9,7 @@
 
 use gf2_core::field::resources::{Ordinary, Prepare, Prohibit, ResourceMarker, ResourcePolicy};
 use gf2_core::field::{ConstField, FiniteField};
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11d, ScalarDispatch};
 use thread_allocations::{count, CountingAllocator};
 
 #[global_allocator]
@@ -28,7 +28,7 @@ macro_rules! config {
 // Degrees at and beside the word boundaries; the products are checked for
 // allocation, so the moduli need not be irreducible.
 config!(Deg1, 1, 1, [1]);
-config!(Deg8, 1, 8, [0x1d]);
+config!(Deg8, 1, 8, Poly11d::MODULUS);
 config!(Deg63, 1, 63, [3]);
 config!(Deg64, 1, 64, [0x1b]);
 config!(Deg65, 2, 65, [(1 << 18) | 1, 0]);

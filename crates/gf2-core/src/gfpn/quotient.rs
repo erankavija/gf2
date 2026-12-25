@@ -56,8 +56,8 @@ use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 use std::sync::Arc;
 
 use crate::field::extension::{
-    Basis, ConstExt, ConstSimpleExtension, ExtensionCertificate, FieldError, FieldExtension,
-    FieldId, FieldIdentity, ModulusId,
+    modulus_id, Basis, ConstExt, ConstSimpleExtension, ExtensionCertificate, FieldError,
+    FieldExtension, FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
 use crate::field::vec::clone_slice;
@@ -154,13 +154,6 @@ impl<F: FieldIdentity> PartialEq for QuotientField<F> {
 }
 
 impl<F: FieldIdentity> Eq for QuotientField<F> {}
-
-/// Short name for the runtime quotient extension witness.
-///
-/// This alias emphasizes the [`FieldExtension`] role while
-/// [`QuotientField`] emphasizes element construction; both names denote the
-/// same descriptor.
-pub type QuotientExt<F> = QuotientField<F>;
 
 impl<F: FieldIdentity> QuotientField<F> {
     /// Validates `modulus` completely and constructs $B\lbrack x\rbrack/(f)$.
@@ -537,19 +530,6 @@ fn polynomial_from_modulus<F: FieldIdentity>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(FieldPoly::new(coefficients))
-}
-
-fn modulus_id<F: FieldIdentity>(
-    base_id: &FieldId,
-    modulus: &FieldPoly<F>,
-) -> Result<ModulusId, FieldError> {
-    let mut coordinates = Vec::new();
-    let mut coefficient_coordinates = Vec::new();
-    for coefficient in modulus.iter() {
-        coefficient.write_prime_coords(&mut coefficient_coordinates);
-        coordinates.extend_from_slice(&coefficient_coordinates);
-    }
-    ModulusId::new(base_id, coordinates)
 }
 
 fn build_field<F: FieldIdentity>(
@@ -1471,7 +1451,7 @@ impl<W: Clone + AddAssign, const R: usize> ConstQuotientWide<W, R> {
 }
 
 /// The extension witness for a compile-time quotient, and the compile-time
-/// counterpart of [`QuotientExt`].
+/// counterpart of [`QuotientField`].
 ///
 /// Build it with [`ConstQuotient::extension`] (deciding) or
 /// [`ConstQuotient::extension_unchecked`] (trusting).

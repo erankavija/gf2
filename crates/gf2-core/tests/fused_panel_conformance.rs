@@ -954,7 +954,7 @@ fn prime_field_routes_are_unchanged() {
 #[test]
 fn binary_field_routes_follow_operand_capability() {
     use gf2_core::gf2m::Gf2mField;
-    legacy_routes(Gf2mField::new(8, 0x11d).zero());
+    legacy_routes(Gf2mField::gf256().zero());
 }
 
 #[test]

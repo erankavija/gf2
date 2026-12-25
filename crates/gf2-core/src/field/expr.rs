@@ -2098,7 +2098,8 @@ mod tests {
         use crate::gf2m::Gf2mField;
 
         let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let foreign =
+            Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(ResourcePolicy::Prohibit);
         let mut out = FieldMatrix::new(1, 1, field.zero());
         Scale(foreign.one(), FieldMatrix::new(1, 1, field.one())).evaluate_into(&mut out);
     }
@@ -2110,7 +2111,7 @@ mod tests {
 
         let field = Gf2mField::gf256();
         let mut a = FieldMatrix::new(1, 2, field.one());
-        a.set(0, 1, Gf2mField::new(8, 0x11b).one());
+        a.set(0, 1, Gf2mField::new(8, crate::gf2m::POLY_11B).one());
         let mut out = a.clone();
         Sum(&a, &a).evaluate_into(&mut out);
     }
@@ -2121,7 +2122,8 @@ mod tests {
         use crate::gf2m::Gf2mField;
 
         let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let foreign =
+            Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(ResourcePolicy::Prohibit);
         let a = FieldMatrix::new(0, 1, field.zero());
         let b = FieldMatrix::new(0, 2, field.zero());
         let c = FieldMatrix::new(1, 2, field.element(2));
@@ -2290,7 +2292,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: fused-vs-eager bit-exact at n=256 (Mersenne-31)"]
     fn test_fused_bit_exact_m31_n256() {
         bit_exact_fused_vs_eager_m31(256);
     }
@@ -2306,7 +2307,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: fused-vs-eager bit-exact at n=256 (GF(2^8))"]
     fn test_fused_bit_exact_gf2m8_n256() {
         bit_exact_fused_vs_eager_gf2m8(256);
     }

@@ -54,7 +54,9 @@ use gf2_core::field::triangular::{
     trmm_upper, trsm_lower, trsm_upper, trtri_lower, trtri_upper, trtrm,
 };
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
-use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
+use gf2_core::gf2m::{
+    DvbT2Degree16, Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d,
+};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
 use gf2_core::matrix::BitMatrix;
@@ -1505,7 +1507,7 @@ impl Cell<'_> {
         let n = self.order;
         let mut state = self.seed;
         let bytes: Vec<_> = (0..n * n).map(|_| splitmix64(&mut state) as u8).collect();
-        let field = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
         let construct = matches!(self.operation, Operation::Construct);
         macro_rules! arm {
             ($label:literal, $element:expr, $residue:expr) => {
@@ -1764,7 +1766,7 @@ fn run(args: Vec<String>) -> ExitCode {
             cell.compare_gf256()
         }
         0x11d => cell.extension::<Poly11d>("GF(2^8)"),
-        0x1002d => cell.extension::<BinaryModulus<16, 0x2d>>("GF(2^16)"),
+        0x1002d => cell.extension::<DvbT2Degree16>("GF(2^16)"),
         0x100008299 => cell.extension::<BinaryModulus<32, 0x8299>>("GF(2^32)"),
         _ => usage(),
     }
