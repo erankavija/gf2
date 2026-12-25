@@ -48,7 +48,7 @@ code family, and the keys each family accepts, including the optional
 `channel` table, are the fields of `CurveConfig` in
 [`sim_runner.rs`](../../crates/gf2-coding/src/bin/sim_runner.rs). The
 repository's own campaign files are in
-[`dev/campaigns/`](https://github.com/erankavija/gf2/tree/d498b792f23eed5fd77b7ca65b94f325e2f0544b/dev/campaigns).
+[`dev/campaigns/`](../../dev/campaigns).
 
 ## Run it
 
@@ -83,7 +83,7 @@ or worker count preserves seeded results.
 
 | File | Content |
 |---|---|
-| `<name>.csv` | One row per finished point: `eb_n0_db`, `ber`, `bler`, bit and frame counts, `avg_iterations`, `avg_queries_per_bit`, `rng_seed`. Appended as each point finishes and rewritten in configured point order when the curve ends. `avg_queries_per_bit` counts decoder iterations for a decoder that issues no queries. |
+| `<name>.csv` | One row per finished point: `eb_n0_db`, `ber`, `bler`, bit and frame counts, `avg_iterations`, `avg_queries_per_bit`, `rng_seed`. Appended as each point finishes and rewritten in configured point order when the curve ends. `avg_queries_per_bit` counts decoder iterations for LDPC and GLDPC curves, and is 0 for the BCJR and Chase-Pyndiah decoders of product curves, which issue no queries. |
 | `<name>.json` | The same rows as a JSON array, written when the curve ends. |
 | `<name>.progress.jsonl` | Progress and `point_complete` records, one JSON object per line. Absent for product-code curves run with `--parallel`. |
 

@@ -17,7 +17,7 @@ use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::product::{
     ChasePyndiahConfig, ChasePyndiahDecoder, ComponentEngine, ExtendedBchComponent, ProductCode,
-    TurboDecoder, TurboDecoderConfig,
+    TurboDecoder, TurboDecoderConfig, TurboDecoderResult,
 };
 use gf2_coding::simulation::{
     BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationResult, SimulationResults,
@@ -774,6 +774,16 @@ where
 /// Boxed decode closure used by per-thread decoder instances.
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
 
+/// The report of a product decode, whose `queries` is 0 for a decoder that
+/// issues none: the simulation counts iterations in place of a `None`.
+fn product_report(result: TurboDecoderResult) -> gf2_coding::traits::DecoderResult {
+    let queries = Some(result.total_queries.unwrap_or(0));
+    gf2_coding::traits::DecoderResult {
+        queries,
+        ..result.into()
+    }
+}
+
 /// Builds the decoder `turbo_cfg` selects for the product code of `component`.
 fn product_decoder<C>(component: C, turbo_cfg: &TurboConfig) -> Result<ProductDecodeFn, String>
 where
@@ -783,7 +793,7 @@ where
         let decoder =
             ChasePyndiahDecoder::with_config(component, build_chase_pyndiah_config(cp_toml))
                 .map_err(|e| e.to_string())?;
-        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+        Ok(Box::new(move |llrs| product_report(decoder.decode(llrs))))
     } else {
         check_factor("alpha", turbo_cfg.alpha)?;
         if let Some(alpha_final) = turbo_cfg.alpha_final {
@@ -797,7 +807,7 @@ where
         }
         let decoder = TurboDecoder::with_config(component, build_turbo_decoder_config(turbo_cfg))
             .map_err(|e| e.to_string())?;
-        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+        Ok(Box::new(move |llrs| product_report(decoder.decode(llrs))))
     }
 }
 
@@ -862,7 +872,7 @@ where
             FrameOutcome {
                 bit_errors: count_bit_errors(&message, &result.decoded_bits),
                 iterations: result.iterations,
-                queries: result.queries.unwrap_or(result.iterations),
+                queries: result.queries.expect("`product_report` sets the count"),
             }
         };
 
@@ -995,8 +1005,14 @@ fn print_dry_run(
                 );
                 if let Some(t) = &curve.turbo {
                     println!(
-                        "    turbo:      iters={}, alpha={}, list={}, queries={}",
-                        t.max_iterations, t.alpha, t.list_size, t.max_queries
+                        "    turbo:      iters={}, alpha={}, list={}, queries={}, engine={}",
+                        t.max_iterations,
+                        t.alpha,
+                        t.list_size,
+                        t.max_queries,
+                        t.chase_pyndiah
+                            .as_ref()
+                            .map_or(t.engine.name(), |_| "chase_pyndiah")
                     );
                 }
             }
@@ -1409,6 +1425,7 @@ max_frames = 1000
             let turbo = format!("turbo = {{ engine = \"{name}\",");
             let campaign = parse_with("turbo = {", &turbo).unwrap();
             assert_eq!(campaign.curve[2].turbo.as_ref().unwrap().engine, engine);
+            assert_eq!(engine.name(), name);
         }
     }
 
@@ -1637,7 +1654,7 @@ max_frames = 1
     }
 
     #[test]
-    fn a_component_decoder_without_queries_reports_its_iterations() {
+    fn a_component_decoder_without_queries_reports_zero_queries() {
         let turbo = "turbo = { max_iterations = 2, alpha = 0.5, list_size = 2, max_queries = 200";
         for (extra, counts_queries) in [
             ("", true),
@@ -1663,11 +1680,10 @@ max_frames = 1
                 )
                 .unwrap();
                 let point = &results.points[0];
-                let iterations = point.avg_iterations.unwrap() * point.num_frames as f64;
-                let per_bit = iterations / point.num_bits as f64;
+                assert!(point.avg_iterations.unwrap() >= 1.0);
                 let reported = point.avg_queries_per_bit.unwrap();
-                assert_eq!(reported > per_bit, counts_queries, "{extra}: {reported}");
-                assert_eq!(reported == per_bit, !counts_queries, "{extra}: {reported}");
+                assert_eq!(reported > 0.0, counts_queries, "{extra}: {reported}");
+                assert_eq!(reported == 0.0, !counts_queries, "{extra}: {reported}");
             }
         }
     }
