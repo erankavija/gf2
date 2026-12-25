@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn the_detected_kernels_answer_the_funnel_contract() {
-        let fns = crate::contract::require_detected("shift_funnel::detect()", detect());
+        let fns = crate::contract::require_detected("bmi2", detect());
         let directions: [(&str, ShiftFunnelFn, ShiftFunnelFn); 2] = [
             ("left", fns.shift_left_funnel_fn, left_reference),
             ("right", fns.shift_right_funnel_fn, right_reference),
@@ -163,14 +163,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "word_shift")]
     fn a_word_shift_outside_the_buffer_panics() {
-        let fns = crate::contract::require_detected("shift_funnel::detect()", detect());
+        let fns = crate::contract::require_detected("bmi2", detect());
         (fns.shift_left_funnel_fn)(&mut [0u64; 2], 2, 1);
     }
 
     #[test]
     #[should_panic(expected = "bit_shift")]
     fn a_bit_shift_outside_the_residual_range_panics() {
-        let fns = crate::contract::require_detected("shift_funnel::detect()", detect());
+        let fns = crate::contract::require_detected("bmi2", detect());
         (fns.shift_right_funnel_fn)(&mut [0u64; 2], 0, 64);
     }
 }

@@ -527,7 +527,7 @@ mod product_tests {
             width: 1,
             count: 1,
         };
-        let simd = crate::contract::require_detected("detect()", crate::detect());
+        let simd = crate::contract::require_detected("avx2", crate::detect());
         for update in [
             xor_product_rows_scalar as XorProductRowsFn,
             simd.xor_product_rows_fn,
@@ -590,7 +590,7 @@ mod product_tests {
                                 }
                             }
                         }
-                        let simd = crate::contract::require_detected("detect()", crate::detect());
+                        let simd = crate::contract::require_detected("avx2", crate::detect());
                         for update in [
                             xor_product_rows_scalar as XorProductRowsFn,
                             simd.xor_product_rows_fn,

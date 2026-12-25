@@ -239,18 +239,20 @@ fn hoisted_xor_table_rows_dispatch_matches_the_scalar_update() {
     });
 }
 
+fn kernel_bundle() -> gf2_kernels_simd::LogicalFns {
+    gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::detect())
+}
+
 fn indexed_updates() -> Vec<Implementation<gf2_kernels_simd::XorTableRowsIndexedFn>> {
-    let mut updates = vec![Implementation::new(
-        "portable",
-        gf2_kernels_simd::xor_table_rows_indexed_scalar as gf2_kernels_simd::XorTableRowsIndexedFn,
-    )];
-    if let Some(fns) = gf2_kernels_simd::detect() {
-        updates.push(Implementation::new(
-            "detected",
-            fns.xor_table_rows_indexed_fn,
-        ));
-    }
-    updates
+    let fns = kernel_bundle();
+    vec![
+        Implementation::new(
+            "portable",
+            gf2_kernels_simd::xor_table_rows_indexed_scalar
+                as gf2_kernels_simd::XorTableRowsIndexedFn,
+        ),
+        Implementation::new("detected", fns.xor_table_rows_indexed_fn),
+    ]
 }
 
 /// Precomputed indices for short and long suffixes, including zero and the
@@ -318,18 +320,15 @@ fn xor_table_rows_indexed_rejects_invalid_ranges_before_updating() {
 }
 
 fn accumulate_updates() -> Vec<Implementation<gf2_kernels_simd::XorTableRowsAccumulateFn>> {
-    let mut updates = vec![Implementation::new(
-        "portable",
-        gf2_kernels_simd::xor_table_rows_accumulate_scalar
-            as gf2_kernels_simd::XorTableRowsAccumulateFn,
-    )];
-    if let Some(fns) = gf2_kernels_simd::detect() {
-        updates.push(Implementation::new(
-            "detected",
-            fns.xor_table_rows_accumulate_fn,
-        ));
-    }
-    updates
+    let fns = kernel_bundle();
+    vec![
+        Implementation::new(
+            "portable",
+            gf2_kernels_simd::xor_table_rows_accumulate_scalar
+                as gf2_kernels_simd::XorTableRowsAccumulateFn,
+        ),
+        Implementation::new("detected", fns.xor_table_rows_accumulate_fn),
+    ]
 }
 
 #[test]
@@ -428,14 +427,14 @@ fn indexed_and_accumulated_table_rows_select_the_detected_kernels() {
 }
 
 fn extend_updates() -> Vec<Implementation<gf2_kernels_simd::ExtendTableRowsFn>> {
-    let mut updates = vec![Implementation::new(
-        "portable",
-        gf2_kernels_simd::extend_table_rows_scalar as gf2_kernels_simd::ExtendTableRowsFn,
-    )];
-    if let Some(fns) = gf2_kernels_simd::detect() {
-        updates.push(Implementation::new("detected", fns.extend_table_rows_fn));
-    }
-    updates
+    let fns = kernel_bundle();
+    vec![
+        Implementation::new(
+            "portable",
+            gf2_kernels_simd::extend_table_rows_scalar as gf2_kernels_simd::ExtendTableRowsFn,
+        ),
+        Implementation::new("detected", fns.extend_table_rows_fn),
+    ]
 }
 
 /// Words outside the written suffix keep a sentinel; the suffix is the

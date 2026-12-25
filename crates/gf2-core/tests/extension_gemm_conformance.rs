@@ -445,7 +445,11 @@ fn prime_gemm_reduced_chunk_boundaries<const P: u64>() {
             assert_eq!(gemm(&a, &b), expected, "Fp<{P}>, shape 4×{k}×{n}");
 
             #[cfg(feature = "simd")]
-            if let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() {
+            {
+                let row_panel = gf2_kernels_simd::contract::require_detected(
+                    "avx2",
+                    gf2_kernels_simd::fp_small::detect_row_panel_with_chunk(),
+                );
                 let row = vec![(P - 1) as u8; k];
                 let bt = vec![(P - 1) as u8; k * n];
                 for i in 0..4 {
@@ -507,18 +511,21 @@ fn byte_lane_row_finish_at_accumulator_bound_and_fringes() {
             };
             check(gemm_row_panel_scalar);
             #[cfg(feature = "simd")]
-            if let Some(fns) = gf2_kernels_simd::fp_small::detect() {
-                check(fns.gemm_row_panel_fn);
-            }
+            check(
+                gf2_kernels_simd::contract::require_detected(
+                    "avx2",
+                    gf2_kernels_simd::fp_small::detect(),
+                )
+                .gemm_row_panel_fn,
+            );
         }
     }
 }
 
 #[cfg(feature = "simd")]
 fn prime_gemm_storage_long_boundaries<const P: u64>() {
-    let Some(fns) = gf2_kernels_simd::fp_small::detect() else {
-        return;
-    };
+    let fns =
+        gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::fp_small::detect());
     let depths = byte_lane_inner_dimensions::<P>();
     // The packed left storage residue and canonical right residue coincide.
     // Share their buffer to keep the longest GF(7) case in the fast tier.
@@ -553,9 +560,10 @@ fn byte_lane_montgomery_gemm_long_inner_dimensions() {
 fn prime_gemm_storage_reduced_chunk<const P: u64>() {
     use gf2_core::gfp::simd_ops::montgomery_byte_lane_gemm_with;
 
-    let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() else {
-        return;
-    };
+    let row_panel = gf2_kernels_simd::contract::require_detected(
+        "avx2",
+        gf2_kernels_simd::fp_small::detect_row_panel_with_chunk(),
+    );
     let cap = REDUCED_BYTE_LANE_CHUNK;
     let k = chunk_boundary_depths(cap)[2];
     let radix = ((1u128 << 64) % u128::from(P)) as u64;
@@ -653,9 +661,11 @@ fn check_byte_row_panel_gemm_override(cols: usize, avx2_cols: usize) {
 
     byte_row_panel_gemm::<1>(cols, gf2_kernels_simd::fp_small::gemm_row_panel_scalar);
     if cfg!(feature = "simd") {
-        if let Some(fns) = gf2_kernels_simd::fp_small::detect() {
-            byte_row_panel_gemm::<4>(avx2_cols, fns.gemm_row_panel_fn);
-        }
+        let fns = gf2_kernels_simd::contract::require_detected(
+            "avx2",
+            gf2_kernels_simd::fp_small::detect(),
+        );
+        byte_row_panel_gemm::<4>(avx2_cols, fns.gemm_row_panel_fn);
     }
 }
 
@@ -768,7 +778,11 @@ fn small_prime_matvec_boundaries<const P: u64>(depths: [usize; 3]) {
                 assert_eq!(out[..m], expected[..m], "packed shape {m}×{k}");
             }
             #[cfg(feature = "simd")]
-            if let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() {
+            {
+                let row_panel = gf2_kernels_simd::contract::require_detected(
+                    "avx2",
+                    gf2_kernels_simd::fp_small::detect_row_panel_with_chunk(),
+                );
                 let x_bytes = vec![(P - 1) as u8; k];
                 let packed_rows = vec![(P - 1) as u8; m * k];
                 let mut out = [0; 4];
@@ -811,9 +825,10 @@ fn small_prime_matvec_reduced_chunk_boundaries() {
 #[cfg(feature = "simd")]
 #[test]
 fn u16_panel_gemm_matches_schoolbook_across_u64_chunks() {
-    let Some(panel) = gf2_kernels_simd::fp_medium::detect_gemm_panel_with_chunk() else {
-        return;
-    };
+    let panel = gf2_kernels_simd::contract::require_detected(
+        "avx2",
+        gf2_kernels_simd::fp_medium::detect_gemm_panel_with_chunk(),
+    );
     let cap = 32;
     let m = 3;
     let mut pack = Vec::new();
@@ -848,9 +863,10 @@ fn u16_panel_gemm_matches_schoolbook_across_u64_chunks() {
 
 #[cfg(feature = "simd")]
 fn medium_prime_dot_and_matvec_chunk_boundaries<const P: u64>() {
-    let Some(dot) = gf2_kernels_simd::fp_medium::detect_batch_dot_with_chunk() else {
-        return;
-    };
+    let dot = gf2_kernels_simd::contract::require_detected(
+        "avx2",
+        gf2_kernels_simd::fp_medium::detect_batch_dot_with_chunk(),
+    );
     let cap = 32;
     let radix = Fp::<P>::new(((1u128 << 64) % u128::from(P)) as u64);
     let inverse_radix = radix.inv().unwrap();
@@ -916,10 +932,10 @@ fn word_prime_prepacked_matvec_depth_boundaries<const P: u64>(montgomery: bool) 
         .flat_map(|m| [1, 65].map(|k| (m, k)));
     for (m, k) in wide.chain(tall) {
         let rows = vec![entry; m * k];
-        let Some(packed) = Fp::<P>::try_prepack_matvec(&rows, m, k) else {
-            assert!(gf2_kernels_simd::fp_medium_f64::detect().is_none(), "P={P}");
-            return;
-        };
+        let packed = gf2_kernels_simd::contract::require_detected(
+            "avx2+fma",
+            Fp::<P>::try_prepack_matvec(&rows, m, k),
+        );
         let (x, w) = (vec![centred_minimum; k], vec![centred_minimum; m]);
         let mut out = vec![Fp::zero(); m];
         packed.matvec(&x, &mut out);
@@ -981,7 +997,7 @@ fn extension_panels_cross_the_byte_lane_bound() {
 fn f64_cascade_crosses_maximum_chunk_cap() {
     use gf2_kernels_simd::fp_medium_f64::{detect, K_CHUNK_CAP_MAX};
 
-    let Some(fns) = detect() else { return };
+    let fns = gf2_kernels_simd::contract::require_detected("avx2+fma", detect());
     let p = 65_521;
     let k = K_CHUNK_CAP_MAX + 1;
     let input = vec![f64::from(p - 1); k];

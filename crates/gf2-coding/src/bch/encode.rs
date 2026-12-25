@@ -4084,9 +4084,10 @@ mod tests {
 
     #[test]
     fn plan_kernel_choice_is_identity_independent_of_reported_name() {
-        if bch_encode::detect().is_none() {
-            return;
-        }
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+pclmulqdq+sse4.1+ssse3",
+            bch_encode::detect(),
+        );
 
         let code = binary_narrow_sense(4, 3);
         let mut detected_plan = code.systematic_plan(SystematicLayout::MessageParityAscending);

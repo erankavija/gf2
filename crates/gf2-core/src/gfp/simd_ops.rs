@@ -4918,9 +4918,7 @@ mod tests {
         use crate::field::matrix::FieldMatrix;
         use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
 
-        if crate::simd::maybe_fp_small_f32().is_none() {
-            return;
-        }
+        gf2_kernels_simd::contract::require_detected("avx2+fma", crate::simd::maybe_fp_small_f32());
         type F = Fp<251>;
         let (m, n) = (65, N_R + 1);
         let exact = max_schur_depth(251);
@@ -5279,9 +5277,10 @@ mod tests {
         let a: Vec<_> = (0..m * inner)
             .map(|i| Fp::<P>::new(P - 1 - i as u64))
             .collect();
-        let Some(mut product) = MediumBlockProduct::pack(&a, inner, width, &coords) else {
-            return;
-        };
+        let mut product = gf2_kernels_simd::contract::require_detected(
+            "avx2+fma",
+            MediumBlockProduct::pack(&a, inner, width, &coords),
+        );
         for stride in [1, 257] {
             let b: Vec<_> = (0..inner * width)
                 .map(|i| (P - 1 - (i as u64 * stride) % P) as u16)
@@ -5323,9 +5322,8 @@ mod tests {
         use gf2_kernels_simd::fp_medium::{MediumPrimeFns, MEDIUM_ROW_PANEL_ROWS};
         use std::sync::OnceLock;
 
-        let Some(detected) = crate::simd::maybe_fp_medium() else {
-            return;
-        };
+        let detected =
+            gf2_kernels_simd::contract::require_detected("avx2", crate::simd::maybe_fp_medium());
         static FNS: OnceLock<MediumPrimeFns> = OnceLock::new();
         let fns = FNS.get_or_init(|| MediumPrimeFns {
             row_panel_fn: |_, _, _, out| out.fill(0),

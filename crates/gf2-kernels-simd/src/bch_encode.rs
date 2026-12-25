@@ -1963,9 +1963,10 @@ mod tests {
 
     #[test]
     fn every_bundle_folds_one_word_as_fold_reflected_does() {
-        let bundles = [Some(BchEncodeFns::portable()), detect()];
+        let simd = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
+        let bundles = [BchEncodeFns::portable(), simd];
         let mut seeded = Seeded(0x9d1c_580c_0000_0004);
-        for fns in bundles.iter().flatten() {
+        for fns in &bundles {
             for redundancy in [1usize, 63, 64] {
                 let generator = reflected_generator(&mut seeded, redundancy);
                 let inverse = fold_reflected_inverse(generator[0]);

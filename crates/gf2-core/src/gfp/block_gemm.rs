@@ -767,9 +767,10 @@ mod tests {
     fn centered_chunks_respect_the_integer_sum_bound_and_digit_override() {
         use crate::tuning::MontgomeryGemm;
 
-        if gf2_kernels_simd::fp_medium_f64::detect().is_none() {
-            return;
-        }
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+fma",
+            gf2_kernels_simd::fp_medium_f64::detect(),
+        );
         const P: u64 = 16_777_213;
         let limit = (dot_bias::<P>() / (P / 2).pow(2)) as usize;
         let route = |k, options| match select_digits::<P>([4, k, 12], options, 0, false) {

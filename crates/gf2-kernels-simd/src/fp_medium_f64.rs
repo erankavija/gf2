@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn resident_tile_continues_exact_signed_sums() {
         let add = crate::contract::require_detected(
-            "exact 4x12 tile",
+            "avx2+fma",
             <fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]])>::try_from(ExactTile::FourByTwelve)
                 .ok(),
         );
@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn resident_tile_matches_scalar_for_full_and_ragged_rows() {
         let add = crate::contract::require_detected(
-            "exact 4x12 tile",
+            "avx2+fma",
             <fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]])>::try_from(ExactTile::FourByTwelve)
                 .ok(),
         );
@@ -526,7 +526,7 @@ mod tests {
             for k in [1, 63, 64, 65, 127, 128, 129, 256, 257] {
                 let [m, n] = [mr + 1, 2 * nr + 1];
                 let plan = crate::contract::require_detected(
-                    "exact_gemm",
+                    "avx2+fma",
                     exact_gemm([m, k, n], 1, tile, 2),
                 );
                 let a: Vec<_> = (0..m * k).map(|i| words[i / k % words.len()]).collect();
@@ -566,7 +566,7 @@ mod tests {
             assert!(exact_gemm(shape, 21, tile, 1).is_none());
         }
         assert!(exact_gemm([1; 3], 32, tile, 1).is_none());
-        let plan = crate::contract::require_detected("exact_gemm", exact_gemm([1; 3], 2, tile, 1));
+        let plan = crate::contract::require_detected("avx2+fma", exact_gemm([1; 3], 2, tile, 1));
         assert!(!exact_gemm([1, 1 << 17, 1], 1, tile, 1)
             .unwrap()
             .supports_split_i32());

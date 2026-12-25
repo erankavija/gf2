@@ -370,8 +370,14 @@ fn scalar_dispatch_keeps_one_word_products_portable() {
     // A dispatched four-word product leaves its lane as the witness's start.
     let mut seeded = [0u64; 8];
     clmul_wide_slice::<4>(&[1, 2, 3, 4], &[5, 6, 7, 8], &mut seeded);
-    if last_clmul_wide_lane() == PORTABLE_LANE {
-        return;
+    // A build without `simd` has no other lane to leave.
+    #[cfg(feature = "simd")]
+    {
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+vpclmulqdq+sse4.1",
+            gf2_kernels_simd::gf2m_wide::detect(),
+        );
+        assert_ne!(last_clmul_wide_lane(), PORTABLE_LANE);
     }
     let a = Gf2mWide::<1, ScalarDispatch<Gf2m63Config>>::new([0xDEAD_BEEF_CAFE_BABE >> 1]);
     let b = Gf2mWide::<1, ScalarDispatch<Gf2m63Config>>::new([0x0123_4567_89AB_CDEF]);

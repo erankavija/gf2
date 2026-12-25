@@ -4270,9 +4270,10 @@ mod tests {
 
         support::fresh_tuning_test!(quadratic_m31_schedule_uses_effective_row_grain, {
             const M31: u64 = (1 << 31) - 1;
-            if !fp_m31_gemm_classical_available::<M31>() {
-                return;
-            }
+            gf2_kernels_simd::contract::require(&[(
+                "avx2",
+                fp_m31_gemm_classical_available::<M31>(),
+            )]);
             let depth = (crate::tuning::host_caches().l2 / size_of::<u32>()).max(1);
             let selectors = CoreSelectors::CONSERVATIVE.gemm;
             for workers in [2, 4, 5] {

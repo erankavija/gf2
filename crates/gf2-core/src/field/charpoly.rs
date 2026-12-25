@@ -3766,9 +3766,10 @@ mod tests {
     #[cfg(all(feature = "simd", not(verify_lean)))]
     #[test]
     fn block_krylov_full_degree_matches_cyclic_decomposition() {
-        if crate::simd::maybe_fp_medium_f64().is_none() {
-            return;
-        }
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+fma",
+            crate::simd::maybe_fp_medium_f64(),
+        );
         for n in [0, 1, 63, 64, 65] {
             for (name, a, cyclic, _) in wiedemann_shortcut_inputs::<65521>(n) {
                 let expected = a.charpoly_cubic_generic_route();

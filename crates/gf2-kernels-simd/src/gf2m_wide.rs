@@ -203,7 +203,7 @@ mod tests {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn unreduced_dot_matches_schoolbook() {
-        let fns = crate::contract::require_detected("gf2m_wide::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+vpclmulqdq+sse4.1", detect());
         let mut lanes = vec![fns.dot128_fn];
         if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {
             lanes.push(dot2_xmm_safe);
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn dispatched_kernel_matches_scalar() {
-        let fns = crate::contract::require_detected("gf2m_wide::detect()", detect()).wide256;
+        let fns = crate::contract::require_detected("avx2+vpclmulqdq+sse4.1", detect()).wide256;
         let cases: [([u64; 4], [u64; 4]); 4] = [
             ([0, 0, 0, 0], [1, 2, 3, 4]),
             ([1, 1, 1, 1], [1, 1, 1, 1]),
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn dispatched_wide571_kernel_matches_scalar() {
-        let fns = crate::contract::require_detected("gf2m_wide::detect()", detect()).wide571;
+        let fns = crate::contract::require_detected("avx2+vpclmulqdq+sse4.1", detect()).wide571;
         let cases: [([u64; 9], [u64; 9]); 3] = [
             ([0; 9], [1, 2, 3, 4, 5, 6, 7, 8, 9]),
             ([1; 9], [1; 9]),

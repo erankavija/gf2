@@ -236,14 +236,10 @@ mod tests {
     }
 
     fn backends() -> Vec<Gf256RegionFns> {
-        let mut backends = vec![Gf256RegionFns::portable()];
-        #[cfg(target_arch = "x86_64")]
-        assert_eq!(
-            detect().is_some(),
-            std::arch::is_x86_feature_detected!("avx2")
-        );
-        backends.extend(detect());
-        backends
+        vec![
+            Gf256RegionFns::portable(),
+            crate::contract::require_detected("avx2", detect()),
+        ]
     }
 
     const LENGTHS: [usize; 18] = [

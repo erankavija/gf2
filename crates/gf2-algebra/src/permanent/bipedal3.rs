@@ -481,10 +481,13 @@ mod tests {
     }
 
     #[cfg(feature = "simd")]
+    fn required_bipedal_avx2() -> gf2_kernels_simd::bipedal::BipedalAvx2Fns {
+        gf2_kernels_simd::contract::require_detected("avx2", maybe_bipedal_avx2())
+    }
+
+    #[cfg(feature = "simd")]
     fn singleword_simd_batch_backend(matrices: &[Bipedal3Matrix]) -> Vec<Fp<3>> {
-        let Some(fns) = maybe_bipedal_avx2() else {
-            return scalar_batch_backend(matrices);
-        };
+        let fns = required_bipedal_avx2();
         matrices
             .iter()
             .map(|matrix| permanent_bipedal3_singleword_simd(matrix, &fns))
@@ -709,7 +712,8 @@ mod tests {
         #[allow(unused_mut)]
         let mut kernels = vec![Implementation::new("bipedal3 singleword scalar", scalar)];
         #[cfg(feature = "simd")]
-        if let Some(fns) = maybe_bipedal_avx2() {
+        {
+            let fns = required_bipedal_avx2();
             let simd: Kernel = Box::new(move |mat| permanent_bipedal3_singleword_simd(mat, &fns));
             kernels.push(Implementation::new("bipedal3 singleword avx2", simd));
         }
@@ -825,14 +829,11 @@ mod tests {
     }
 
     /// The direct SIMD kernel takes its function bundle from the host, so
-    /// its shape checks are reachable only where AVX2 is detected.
+    /// its shape checks need AVX2.
     #[cfg(feature = "simd")]
     #[test]
     fn test_permanent_bipedal3_singleword_simd_panics_on_invalid_shape() {
-        let Some(fns) = maybe_bipedal_avx2() else {
-            eprintln!("AVX2 not detected: the direct SIMD kernel is unreachable on this host");
-            return;
-        };
+        let fns = required_bipedal_avx2();
         for (rows, cols, expected) in [
             (3, 5, "matrix must be square"),
             (64, 64, "single-u64 fast path requires n <= 63"),

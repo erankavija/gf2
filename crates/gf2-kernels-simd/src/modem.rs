@@ -244,7 +244,7 @@ mod tests {
     #[should_panic(expected = "out.len()")]
     #[cfg(target_arch = "x86_64")]
     fn test_avx2_safe_wrapper_rejects_undersized_out_f64() {
-        let fns = crate::contract::require_detected("modem::detect()", detect());
+        let fns = crate::contract::require_detected("avx2", detect());
         let pam = [1.0_f64; 4];
         let z = [0.0_f64; 3];
         let g = [1.0_f64; 3];

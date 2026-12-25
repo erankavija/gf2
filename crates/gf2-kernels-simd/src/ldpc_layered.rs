@@ -317,9 +317,10 @@ mod tests {
     }
 
     fn kernels() -> Vec<LayerKernel> {
-        let mut kernels = vec![LayerKernel::portable()];
-        kernels.extend(detect());
-        kernels
+        vec![
+            LayerKernel::portable(),
+            crate::contract::require_detected("avx2", detect()),
+        ]
     }
 
     #[test]

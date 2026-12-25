@@ -3,10 +3,7 @@ use gf2_kernels_simd::ldpc_lanes::{lane_check_step_portable, F32x8, LaneMinSumRu
 use gf2_kernels_simd::ldpc_qc::{detect, QcAccumulation, QcBlock, QcKernels, QcSegment, QcTerm};
 
 fn backends() -> Vec<QcKernels> {
-    vec![
-        QcKernels::portable(),
-        require_detected("ldpc_qc::detect()", detect()),
-    ]
+    vec![QcKernels::portable(), require_detected("avx2", detect())]
 }
 
 #[test]

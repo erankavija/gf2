@@ -52,14 +52,10 @@ mod tests {
     use super::*;
 
     fn packers() -> Vec<PackSignsFn> {
-        let mut packers: Vec<PackSignsFn> = vec![pack_signs_portable];
-        #[cfg(target_arch = "x86_64")]
-        assert_eq!(
-            detect().is_some(),
-            std::arch::is_x86_feature_detected!("avx2")
-        );
-        packers.extend(detect());
-        packers
+        vec![
+            pack_signs_portable,
+            crate::contract::require_detected("avx2", detect()),
+        ]
     }
 
     #[test]

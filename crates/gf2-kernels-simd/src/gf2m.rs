@@ -467,7 +467,7 @@ mod tests {
     }
 
     fn word_lanes(modulus: WordModulus) -> Vec<WordDot> {
-        let fns = crate::contract::require_detected("gf2m::detect()", detect());
+        let fns = crate::contract::require_detected("pclmulqdq+sse4.1", detect());
         vec![
             WordDot::new(modulus, None),
             WordDot::new(modulus, Some(&fns)),
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn clmul_batch_checks_the_slice_lengths() {
-        let fns = crate::contract::require_detected("gf2m::detect()", detect());
+        let fns = crate::contract::require_detected("pclmulqdq+sse4.1", detect());
         let batch = fns.clmul_batch_fn.unwrap();
         assert!(std::panic::catch_unwind(|| batch(&[1], &[], &mut [0])).is_err());
         assert!(std::panic::catch_unwind(|| batch(&[1], &[1], &mut [])).is_err());
