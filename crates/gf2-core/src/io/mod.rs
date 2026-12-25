@@ -19,6 +19,9 @@
 //! 0x18   | 8    | Payload length in bytes (u64)
 //! ```
 //!
+//! `type` names the header's type and `version` is 1; the loaders reject other
+//! values.
+//!
 //! Metadata keys and payload by type:
 //!
 //! - `BitVec` (`type`, `len_bits`, `version`): `ceil(len_bits / 64)` `u64`
