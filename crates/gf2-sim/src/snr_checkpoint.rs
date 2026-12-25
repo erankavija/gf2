@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint::{
     CheckpointLoadError, CheckpointPayload, CheckpointReader as GenericCheckpointReader,
-    CheckpointWriter as GenericCheckpointWriter, ConfigHashProvider, WritePhase,
+    CheckpointWriter as GenericCheckpointWriter, ConfigHash, HashAlgorithm, WritePhase,
 };
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::DecoderAlgorithm;
@@ -34,12 +34,6 @@ use crate::pipeline::Pipeline;
 /// The schema version this module reads and writes. A loaded checkpoint with
 /// any other value is rejected with [`BuildError::CheckpointFormatMismatch`].
 pub const SCHEMA_VERSION: u32 = 4;
-
-impl ConfigHashProvider for PipelineConfig {
-    fn config_hash(&self) -> String {
-        config_hash(self)
-    }
-}
 
 /// Per-worker resume state recorded in a [`CheckpointV4`], indexed by
 /// `worker_idx`.
@@ -69,9 +63,9 @@ pub struct CheckpointV4 {
     pub snr_index: usize,
     /// The Es/N0 (dB) of this SNR point (diagnostic).
     pub es_n0_db: EsN0Db,
-    /// The `"blake3:<hex>"` identity of the writing run: [`crate::Scheduler::checkpoint_hash`]
+    /// The identity of the writing run: [`crate::Scheduler::checkpoint_hash`]
     /// for a [`Pipeline`] sweep, the caller's `expected_hash` otherwise.
-    pub config_hash: String,
+    pub config_hash: ConfigHash,
     /// Target frame count for the point; equals `max_frames`.
     pub frames_target: u64,
     /// Target frame-error count for the point.
@@ -105,8 +99,8 @@ impl CheckpointPayload for CheckpointV4 {
     const SCHEMA_VERSION: u32 = SCHEMA_VERSION;
 }
 
-/// Computes the run-configuration hash of a [`PipelineConfig`]:
-/// `"blake3:<64 lowercase hex chars>"` over the random-stream scheme and every
+/// Computes the run-configuration hash of a [`PipelineConfig`]: a BLAKE3
+/// [`ConfigHash`] over the random-stream scheme and every
 /// field except `checkpoint_dir`, `tracing_log_path` and `diagnostic_dump_dir`.
 /// The injected fallback schedule uses zero for disabled and the positive
 /// modulus otherwise.
@@ -121,7 +115,7 @@ impl CheckpointPayload for CheckpointV4 {
 /// `total_iterations`, so a checkpoint written by one does not resume on the
 /// other.
 #[must_use]
-pub fn config_hash(config: &PipelineConfig) -> String {
+pub fn config_hash(config: &PipelineConfig) -> ConfigHash {
     let mut hasher = blake3::Hasher::new();
     hash_run_config(&mut hasher, config, None);
     finish_hash(&hasher)
@@ -133,7 +127,7 @@ pub fn config_hash(config: &PipelineConfig) -> String {
 /// configuration; the caller encodes every parameter of the closure that
 /// affects its results (a channel model and its parameters, for example).
 #[must_use]
-pub fn kernel_config_hash(config: &PipelineConfig, kernel_identity: &str) -> String {
+pub fn kernel_config_hash(config: &PipelineConfig, kernel_identity: &str) -> ConfigHash {
     let mut hasher = blake3::Hasher::new();
     hash_run_config(&mut hasher, config, None);
     hasher.update(b"frame-kernel:");
@@ -151,7 +145,7 @@ pub fn kernel_config_hash(config: &PipelineConfig, kernel_identity: &str) -> Str
 /// gives the identity used at execution, including CPU degradation and any
 /// scheduler overrides to hybrid seed or parallelism.
 #[must_use]
-pub fn pipeline_config_hash(pipeline: &Pipeline) -> String {
+pub fn pipeline_config_hash(pipeline: &Pipeline) -> ConfigHash {
     #[cfg(feature = "hip")]
     let config = pipeline.config();
     #[cfg(feature = "hip")]
@@ -165,7 +159,7 @@ pub fn pipeline_config_hash(pipeline: &Pipeline) -> String {
 pub(crate) fn pipeline_hash_for_route(
     pipeline: &Pipeline,
     hybrid: Option<(u64, NonZeroUsize)>,
-) -> String {
+) -> ConfigHash {
     let mapping =
         matches!(pipeline.run_plan(), Some(RunPlan::Dvbt2 { .. })).then_some(DVB_T2_CELL_MAPPING);
     pipeline_hash_with_mapping(pipeline, mapping, hybrid)
@@ -184,7 +178,7 @@ fn pipeline_hash_with_mapping(
     pipeline: &Pipeline,
     mapping: Option<&str>,
     hybrid: Option<(u64, NonZeroUsize)>,
-) -> String {
+) -> ConfigHash {
     let plan = pipeline.run_plan();
     let hybrid = hybrid.filter(|_| plan.is_some());
     let mut hasher = blake3::Hasher::new();
@@ -205,8 +199,8 @@ fn pipeline_hash_with_mapping(
     finish_hash(&hasher)
 }
 
-fn finish_hash(hasher: &blake3::Hasher) -> String {
-    format!("blake3:{}", hasher.finalize().to_hex())
+fn finish_hash(hasher: &blake3::Hasher) -> ConfigHash {
+    ConfigHash::new(HashAlgorithm::Blake3, hasher.finalize().into())
 }
 
 /// The destructuring is exhaustive: a field added to [`PipelineConfig`] does
@@ -397,10 +391,10 @@ impl CheckpointWriter {
     fn generic_writer(
         &self,
         checkpoint: &CheckpointV4,
-    ) -> std::io::Result<GenericCheckpointWriter<CheckpointV4, String>> {
+    ) -> std::io::Result<GenericCheckpointWriter<CheckpointV4>> {
         GenericCheckpointWriter::for_payload(
             checkpoint_path(&self.dir, checkpoint.snr_index),
-            checkpoint.config_hash.clone(),
+            checkpoint.config_hash,
         )
     }
 }
@@ -409,13 +403,13 @@ impl CheckpointWriter {
 #[derive(Debug, Clone)]
 pub struct CheckpointReader {
     dir: PathBuf,
-    expected_hash: String,
+    expected_hash: ConfigHash,
 }
 
 impl CheckpointReader {
     /// Creates an SNR reader bound to the live configuration hash.
     #[must_use]
-    pub fn new(dir: impl Into<PathBuf>, expected_hash: String) -> Self {
+    pub fn new(dir: impl Into<PathBuf>, expected_hash: ConfigHash) -> Self {
         Self {
             dir: dir.into(),
             expected_hash,
@@ -431,16 +425,18 @@ impl CheckpointReader {
     ///
     /// # Errors
     ///
-    /// A checkpoint of another schema version or payload identity is returned
-    /// as [`BuildError::CheckpointFormatMismatch`], any other malformed or
-    /// mismatched one as [`BuildError::ConfigHashMismatch`].
+    /// Each is a [`FatalError::BuildError`]:
+    /// [`BuildError::CheckpointUnreadable`] for a file that cannot be read,
+    /// [`BuildError::CheckpointInvalid`] for one that is no checkpoint,
+    /// [`BuildError::CheckpointFormatMismatch`] for another schema version or
+    /// payload identity and [`BuildError::ConfigHashMismatch`] for another
+    /// run's checkpoint.
     pub fn load(&self, index: usize) -> Result<Option<CheckpointV4>, FatalError> {
-        let checkpoint = GenericCheckpointReader::<CheckpointV4, _>::for_payload(
-            checkpoint_path(&self.dir, index),
-            self.expected_hash.clone(),
-        )
-        .load_payload()
-        .map_err(|error| self.load_error(error))?;
+        let path = checkpoint_path(&self.dir, index);
+        let checkpoint =
+            GenericCheckpointReader::<CheckpointV4>::for_payload(path.clone(), self.expected_hash)
+                .load_payload()
+                .map_err(|error| load_error(path, error))?;
 
         if let Some(ref checkpoint) = checkpoint {
             if checkpoint.schema_version != SCHEMA_VERSION {
@@ -448,34 +444,32 @@ impl CheckpointReader {
             }
             if checkpoint.config_hash != self.expected_hash {
                 return Err(FatalError::BuildError(BuildError::ConfigHashMismatch {
-                    loaded: checkpoint.config_hash.clone(),
-                    expected: self.expected_hash.clone(),
+                    loaded: checkpoint.config_hash,
+                    expected: self.expected_hash,
                 }));
             }
         }
         Ok(checkpoint)
     }
+}
 
-    fn load_error(&self, error: CheckpointLoadError) -> FatalError {
-        let loaded = match error {
-            CheckpointLoadError::Io(error) => format!("io-error:{error}"),
-            CheckpointLoadError::Invalid(_) => "schema:not-valid-v4".to_string(),
-            CheckpointLoadError::SchemaVersionMismatch { loaded, .. } => {
-                return schema_mismatch(loaded);
+fn load_error(path: PathBuf, error: CheckpointLoadError) -> FatalError {
+    FatalError::BuildError(match error {
+        CheckpointLoadError::Io(source) => BuildError::CheckpointUnreadable { path, source },
+        CheckpointLoadError::Invalid(source) => BuildError::CheckpointInvalid { path, source },
+        CheckpointLoadError::SchemaVersionMismatch { loaded, .. } => {
+            return schema_mismatch(loaded);
+        }
+        CheckpointLoadError::PayloadIdentityMismatch { loaded, expected } => {
+            BuildError::CheckpointFormatMismatch {
+                loaded: format!("payload identity {loaded}"),
+                expected: format!("payload identity {expected}"),
             }
-            CheckpointLoadError::PayloadIdentityMismatch { loaded, expected } => {
-                return FatalError::BuildError(BuildError::CheckpointFormatMismatch {
-                    loaded: format!("payload identity {loaded}"),
-                    expected: format!("payload identity {expected}"),
-                });
-            }
-            CheckpointLoadError::ConfigHashMismatch { loaded, .. } => loaded,
-        };
-        FatalError::BuildError(BuildError::ConfigHashMismatch {
-            loaded,
-            expected: self.expected_hash.clone(),
-        })
-    }
+        }
+        CheckpointLoadError::ConfigHashMismatch { loaded, expected } => {
+            BuildError::ConfigHashMismatch { loaded, expected }
+        }
+    })
 }
 
 fn schema_mismatch(loaded: u32) -> FatalError {
@@ -539,7 +533,7 @@ pub fn run_snr_point_checkpointed<S, M, F, H>(
     snr_index: usize,
     es_n0_db: EsN0Db,
     writer: &CheckpointWriter,
-    expected_hash: &str,
+    expected_hash: ConfigHash,
     resume: Option<CheckpointV4>,
     make_state: M,
     sim_frame: F,
@@ -569,7 +563,7 @@ pub(crate) fn try_run_snr_point_checkpointed<S, M, F, H, E>(
     snr_index: usize,
     es_n0_db: EsN0Db,
     writer: &CheckpointWriter,
-    expected_hash: &str,
+    expected_hash: ConfigHash,
     resume: Option<CheckpointV4>,
     make_state: M,
     sim_frame: F,
@@ -640,7 +634,7 @@ pub(crate) fn run_checkpointed_chunks<E: From<std::io::Error>>(
     snr_index: usize,
     es_n0_db: EsN0Db,
     writer: &CheckpointWriter,
-    expected_hash: &str,
+    expected_hash: ConfigHash,
     initial: WorkerCounters,
     worker_frames: &mut [u64],
     run_range: impl FnMut(Range<usize>, &mut [u64]) -> Result<WorkerCounters, E>,
@@ -740,7 +734,7 @@ pub struct SweepRun {
 /// };
 /// let h = config_hash(&config);
 /// let writer = CheckpointWriter::new("/tmp/sweep").unwrap();
-/// let sweep = run_sweep_checkpointed(&config, &writer, &h, false,
+/// let sweep = run_sweep_checkpointed(&config, &writer, h, false,
 ///     |_idx, _esn0| {
 ///         (
 ///             || (),
@@ -759,7 +753,7 @@ pub struct SweepRun {
 pub fn run_sweep_checkpointed<S, M, F, P, C, H>(
     config: &PipelineConfig,
     writer: &CheckpointWriter,
-    expected_hash: &str,
+    expected_hash: ConfigHash,
     resume: bool,
     make_point: P,
     mut on_point_complete: C,
@@ -772,7 +766,7 @@ where
     C: FnMut(usize, EsN0Db, &CheckpointedRun),
     H: FnMut(usize, u64),
 {
-    let reader = CheckpointReader::new(writer.dir().to_path_buf(), expected_hash.to_string());
+    let reader = CheckpointReader::new(writer.dir().to_path_buf(), expected_hash);
     let mut per_point = Vec::with_capacity(config.es_n0_points_db.len());
     let mut interrupted = false;
 
@@ -877,7 +871,7 @@ pub(crate) fn build_checkpoint(
     config: &PipelineConfig,
     snr_index: usize,
     es_n0_db: EsN0Db,
-    expected_hash: &str,
+    expected_hash: ConfigHash,
     total: &WorkerCounters,
     per_worker_frames: &[u64],
     completed: bool,
@@ -895,7 +889,7 @@ pub(crate) fn build_checkpoint(
         schema_version: SCHEMA_VERSION,
         snr_index,
         es_n0_db,
-        config_hash: expected_hash.to_string(),
+        config_hash: expected_hash,
         frames_target: config.max_frames,
         errors_target: config.target_errors,
         max_frames: config.max_frames,
@@ -1004,7 +998,7 @@ mod tests {
             &cfg,
             0,
             EsN0Db(6.25),
-            "blake3:abc",
+            config_hash(&cfg),
             &total,
             &per_worker_frames,
             false,
@@ -1031,16 +1025,16 @@ mod tests {
             &cfg,
             0,
             EsN0Db(6.25),
-            &hash,
+            hash,
             &WorkerCounters::default(),
             &[0],
             false,
         );
-        GenericCheckpointWriter::<CheckpointV4, _>::for_payload(&path, hash.clone())
+        GenericCheckpointWriter::<CheckpointV4>::for_payload(&path, hash)
             .unwrap()
             .write_payload(&payload)
             .unwrap();
-        let loaded = GenericCheckpointReader::<CheckpointV4, _>::for_payload(&path, hash)
+        let loaded = GenericCheckpointReader::<CheckpointV4>::for_payload(&path, hash)
             .load_payload()
             .unwrap();
         assert_eq!(loaded, Some(payload));
@@ -1055,7 +1049,7 @@ mod tests {
             &cfg,
             0,
             EsN0Db(6.25),
-            &h,
+            h,
             &WorkerCounters::default(),
             &[0],
             false,
@@ -1096,7 +1090,7 @@ mod tests {
             let message = run_sweep_checkpointed(
                 &cfg,
                 &CheckpointWriter::new(dir.path()).unwrap(),
-                &h,
+                h,
                 true,
                 |_, _| {
                     (
@@ -1139,7 +1133,7 @@ mod tests {
             &cfg,
             0,
             EsN0Db(6.25),
-            "blake3:STALE",
+            config_hash(&test_config(2)),
             &WorkerCounters::default(),
             &[0],
             false,
@@ -1186,7 +1180,7 @@ mod tests {
                 pipeline.config(),
                 0,
                 EsN0Db(6.0),
-                &stale,
+                stale,
                 &WorkerCounters::default(),
                 &[0],
                 true,
@@ -1216,7 +1210,7 @@ mod tests {
     #[test]
     fn test_reader_missing_file_is_none() {
         let dir = tempdir();
-        let reader = CheckpointReader::new(dir.path(), "blake3:x".to_string());
+        let reader = CheckpointReader::new(dir.path(), config_hash(&test_config(1)));
         assert_eq!(reader.load(3).unwrap(), None);
     }
 
@@ -1227,12 +1221,23 @@ mod tests {
             "rng_word_pos": "13060800", "completed": true,
             "config_hash": "blake3:ef56" }"#;
         std::fs::write(checkpoint_path(dir.path(), 0), not_v4).unwrap();
-        let reader = CheckpointReader::new(dir.path(), "blake3:ef56".to_string());
+        let reader = CheckpointReader::new(dir.path(), config_hash(&test_config(1)));
         assert!(matches!(
             reader.load(0),
-            Err(FatalError::BuildError(
-                BuildError::ConfigHashMismatch { .. }
-            ))
+            Err(FatalError::BuildError(BuildError::CheckpointInvalid { path, .. }))
+                if path == checkpoint_path(dir.path(), 0)
+        ));
+    }
+
+    #[test]
+    fn test_reader_keeps_the_io_error_of_an_unreadable_file() {
+        let dir = tempdir();
+        std::fs::create_dir(checkpoint_path(dir.path(), 0)).unwrap();
+        let reader = CheckpointReader::new(dir.path(), config_hash(&test_config(1)));
+        assert!(matches!(
+            reader.load(0),
+            Err(FatalError::BuildError(BuildError::CheckpointUnreadable { source, .. }))
+                if source.kind() == std::io::ErrorKind::IsADirectory
         ));
     }
 
@@ -1246,7 +1251,7 @@ mod tests {
             &cfg,
             0,
             EsN0Db(6.25),
-            &h,
+            h,
             &WorkerCounters::default(),
             &[0],
             false,
@@ -1256,7 +1261,7 @@ mod tests {
             frames: 10,
             ..Default::default()
         };
-        let c2 = build_checkpoint(&cfg, 0, EsN0Db(6.25), &h, &total, &[10], true);
+        let c2 = build_checkpoint(&cfg, 0, EsN0Db(6.25), h, &total, &[10], true);
         writer.write(&c2).unwrap();
         let reader = CheckpointReader::new(dir.path(), h);
         let loaded = reader.load(0).unwrap().unwrap();
@@ -1276,7 +1281,7 @@ mod tests {
             frames: 7,
             ..Default::default()
         };
-        let c_prev = build_checkpoint(&cfg, 0, EsN0Db(6.25), &h, &prev, &[7], false);
+        let c_prev = build_checkpoint(&cfg, 0, EsN0Db(6.25), h, &prev, &[7], false);
         writer.write(&c_prev).unwrap();
 
         let tmp = dir
@@ -1312,7 +1317,7 @@ mod tests {
             0,
             EsN0Db(6.25),
             &writer,
-            &hash,
+            hash,
             None,
             || (),
             |g, ctx, state| {
@@ -1344,7 +1349,7 @@ mod tests {
             0,
             EsN0Db(6.25),
             &w_ref,
-            &h,
+            h,
             None,
             || (),
             synth_frame,
@@ -1364,7 +1369,7 @@ mod tests {
             0,
             EsN0Db(6.25),
             &writer,
-            &h,
+            h,
             None,
             || (),
             synth_frame,
@@ -1373,7 +1378,7 @@ mod tests {
         .unwrap();
         assert!(partial.completed); // hit its (reduced) max_frames
 
-        let reader = CheckpointReader::new(dir.path(), h.clone());
+        let reader = CheckpointReader::new(dir.path(), h);
         let mut loaded = reader.load(0).unwrap().unwrap();
         loaded.completed = false; // continue the point under the full budget
         let resumed = run_snr_point_checkpointed(
@@ -1381,7 +1386,7 @@ mod tests {
             0,
             EsN0Db(6.25),
             &writer,
-            &h,
+            h,
             Some(loaded),
             || (),
             synth_frame,
@@ -1413,7 +1418,7 @@ mod tests {
                 0,
                 EsN0Db(6.25),
                 &writer,
-                &h,
+                h,
                 None,
                 || (),
                 synth_frame,
@@ -1460,7 +1465,7 @@ mod tests {
             0,
             EsN0Db(6.25),
             &writer,
-            &h,
+            h,
             None,
             || (),
             synth_frame,
@@ -1504,7 +1509,7 @@ mod tests {
             0,
             EsN0Db(6.25),
             &writer,
-            &h,
+            h,
             None,
             || (),
             synth_frame,
@@ -1538,7 +1543,7 @@ mod tests {
             0,
             EsN0Db(6.25),
             &writer,
-            &h,
+            h,
             None,
             || (),
             frame,
@@ -1577,7 +1582,7 @@ mod tests {
                     0,
                     EsN0Db(6.25),
                     &writer,
-                    &h,
+                    h,
                     None,
                     || (),
                     synth_frame,
@@ -1587,7 +1592,7 @@ mod tests {
                 tx.send(()).unwrap();
                 run
             });
-            let (running, h, dir_b) = (&running, &h, &dir_b);
+            let (running, dir_b) = (&running, &dir_b);
             let b = scope.spawn(move || {
                 let writer = CheckpointWriter::new(dir_b.path()).unwrap();
                 let mut first = true;

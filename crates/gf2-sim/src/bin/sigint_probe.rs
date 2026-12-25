@@ -59,7 +59,7 @@ fn main() {
             0,
             EsN0Db(6.0),
             &writer,
-            &hash,
+            hash,
             None,
             || (),
             |_, _, _| FrameOutcome {

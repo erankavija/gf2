@@ -12,7 +12,7 @@ use gf2_coding::CodeRate;
 use gf2_sim::error::{BuildError, FatalError};
 use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::snr_checkpoint::{checkpoint_path, pipeline_config_hash, SweepError};
-use gf2_sim::{Pipeline, Scheduler};
+use gf2_sim::{ConfigHash, Pipeline, Scheduler};
 
 #[derive(Clone, Copy)]
 struct Link {
@@ -55,7 +55,7 @@ impl Link {
         pipeline
     }
 
-    fn identity(self) -> String {
+    fn identity(self) -> ConfigHash {
         pipeline_config_hash(&self.pipeline(None))
     }
 }
