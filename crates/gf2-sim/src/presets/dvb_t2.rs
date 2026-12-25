@@ -201,8 +201,7 @@ impl Builder<Ready> {
     /// # Complexity
     ///
     /// Dominated by constructing the
-    /// [`DvbT2Concat`](gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat) codec
-    /// and the LDPC encoder cache inside [`dvb_t2_bicm_stages`].
+    /// [`DvbT2Concat`](gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat) codec.
     pub fn build(self) -> Result<Pipeline, BuildError> {
         // The required fields are `Some` by typestate.
         let modcod = self.cfg_modcod.expect("modcod set before Ready");
