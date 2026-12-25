@@ -905,7 +905,7 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
-            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
+            .channel(crate::presets::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(42)
             // No .checkpoint_dir() → stays None
@@ -947,7 +947,7 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
-            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
+            .channel(crate::presets::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(0)
             .checkpoint_dir(Some(tmp.path().to_path_buf()))
@@ -987,7 +987,7 @@ mod tests {
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
             // 9 dB: well above the r1/2 16-QAM waterfall.
-            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
+            .channel(crate::presets::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(0xDEAD_BEEF_u64)
             .checkpoint_dir(Some(tmp.path().to_path_buf()))

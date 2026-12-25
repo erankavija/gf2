@@ -21,7 +21,7 @@ fn main() {
     use gf2_coding::CodeRate;
 
     use gf2_sim::executor::SnrPointResult;
-    use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+    use gf2_sim::presets::{dvb_t2::Modcod, Channel};
     use gf2_sim::Pipeline;
 
     // Waterfall point for NMS(0.75) max-log at this seed: a mix of errored and

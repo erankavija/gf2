@@ -16,7 +16,7 @@ use gf2_core::BitVec;
 
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch};
 use gf2_sim::graph::Chain;
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{erase, AnyScratch, BatchSize, ExecutionClass, Stage, TypedBatch};
 use gf2_sim::stages::{dvb_t2_bicm_stages, DvbT2CellDemap};
 use gf2_sim::{Pipeline, Scheduler, StageError, TopologyExecutor};

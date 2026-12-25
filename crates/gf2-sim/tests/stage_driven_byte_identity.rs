@@ -14,7 +14,7 @@ use gf2_coding::CodeRate;
 
 use gf2_sim::frame_sim::DvbT2BicmFrameSim;
 use gf2_sim::parallel::{run_snr_point, StopRule, WorkerCounters};
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::{EsN0Db, Pipeline, Scheduler, TopologyExecutor};
 
 /// The counters of the staged chain and of the frame kernel at a point where

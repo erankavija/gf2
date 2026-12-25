@@ -23,8 +23,8 @@ use gf2_core::BitVec;
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch};
 use gf2_sim::channels::es_n0_db_to_n0;
 use gf2_sim::parallel::WorkerCounters;
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
-use gf2_sim::presets::nr_5g::{self, BaseGraph, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{AnyScratch, TypedBatch};
 use gf2_sim::stages::batch_decode::BatchDecodeScratch;
 use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
@@ -106,7 +106,7 @@ fn build_nr_preset(point: NrPoint, workers: usize) -> Pipeline {
         .rate(Nr5gRate::R1_2)
         .decoder(Nr5gDecoderConfig::normalized_min_sum(NR_MAX_ITERATIONS))
         .demap(point.modulation, DemapMethod::ExactLogMap)
-        .channel(nr_5g::Channel::awgn(EsN0Db(f64::from(point.es_n0_db))))
+        .channel(Channel::awgn(EsN0Db(f64::from(point.es_n0_db))))
         .seed(SEED)
         .parallelism(NonZeroUsize::new(workers).expect("worker count is non-zero"))
         .build()

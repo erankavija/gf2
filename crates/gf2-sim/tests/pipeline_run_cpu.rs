@@ -9,7 +9,7 @@ use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 use gf2_sim::frame_sim::DvbT2BicmFrameSim;
 use gf2_sim::parallel::{run_snr_point, StopRule};
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::{EsN0Db, Pipeline};
 
 mod common;

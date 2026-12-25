@@ -18,7 +18,7 @@ use rand_chacha::ChaCha20Rng;
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch};
 use gf2_sim::channels::awgn::ChannelScratch;
 use gf2_sim::channels::es_n0_db_to_n0;
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{AnyScratch, ExecutionClass, TypedBatch};
 use gf2_sim::stages::{dvb_t2_bicm_stages, DvbT2CellDemap};
 use gf2_sim::Pipeline;

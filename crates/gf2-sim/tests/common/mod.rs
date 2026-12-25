@@ -14,7 +14,7 @@ use gf2_core::BitVec;
 use gf2_sim::error::{FatalError, RecoverableError, StageError};
 use gf2_sim::executor::{SimulationResults, SnrPointResult};
 use gf2_sim::parallel::WorkerCounters;
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{BatchSize, ExecutionClass, Stage};
 use gf2_sim::{EsN0Db, Pipeline};
 use rand::rngs::StdRng;

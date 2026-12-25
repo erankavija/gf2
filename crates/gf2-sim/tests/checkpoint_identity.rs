@@ -10,7 +10,7 @@ use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 
 use gf2_sim::error::{BuildError, FatalError};
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::snr_checkpoint::{checkpoint_path, pipeline_config_hash, SweepError};
 use gf2_sim::{Pipeline, Scheduler};
 

@@ -18,7 +18,7 @@ use gf2_coding::CodeRate;
 use gf2_core::test_scratch::scratch;
 use gf2_sim::frame_sim::DvbT2BicmFrameSim;
 use gf2_sim::parallel::{run_snr_point, StopRule, WorkerCounters};
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
 
 mod common;

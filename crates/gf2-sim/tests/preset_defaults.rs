@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::CodeRate;
-use gf2_sim::presets::{dvb_t2, nr_5g};
+use gf2_sim::presets::{dvb_t2, nr_5g, Channel};
 use gf2_sim::{Pipeline, Scheduler, SimulationResults};
 use std::sync::atomic::Ordering;
 
@@ -70,7 +70,7 @@ fn dvb_t2_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn E
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
         ))
-        .channel(dvb_t2::Channel::awgn(EsN0Db(6.0)))
+        .channel(Channel::awgn(EsN0Db(6.0)))
         .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
         .target_errors(1)
         .max_frames(3)
@@ -87,7 +87,7 @@ fn checkpointed_preset_sweep_stops_at_the_same_boundary() -> Result<(), Box<dyn 
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
         ))
-        .channel(dvb_t2::Channel::awgn(EsN0Db(6.0)))
+        .channel(Channel::awgn(EsN0Db(6.0)))
         .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
         .target_errors(1)
         .max_frames(3)
@@ -127,7 +127,7 @@ fn nr_5g_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn Er
         .base_graph(nr_5g::BaseGraph::Bg2)
         .lifting_size(2)
         .rate(nr_5g::Nr5gRate::R1_2)
-        .channel(nr_5g::Channel::awgn(EsN0Db(6.0)))
+        .channel(Channel::awgn(EsN0Db(6.0)))
         .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
         .target_errors(1)
         .max_frames(3)

@@ -14,7 +14,8 @@ use common::{
 };
 use gf2_coding::modem::DemapMethod;
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
-use gf2_sim::presets::nr_5g::{BaseGraph, Channel, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::Channel;
 use gf2_sim::snr_checkpoint::{config_hash, run_sweep_checkpointed, CheckpointWriter};
 use gf2_sim::{EsN0Db, Pipeline, Scheduler, SimulationResults, TopologyExecutor};
 use rand::Rng as _;

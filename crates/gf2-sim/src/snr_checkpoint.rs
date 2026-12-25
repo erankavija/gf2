@@ -1158,7 +1158,7 @@ mod tests {
     /// generic Gray square-QAM one, does not resume.
     #[test]
     fn test_resume_refuses_checkpoint_of_another_cell_mapping() {
-        use crate::presets::dvb_t2::{Channel, Modcod};
+        use crate::presets::{dvb_t2::Modcod, Channel};
         use gf2_coding::ldpc::DecoderConfig;
 
         let dir = tempdir();
