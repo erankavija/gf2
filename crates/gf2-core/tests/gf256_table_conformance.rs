@@ -12,8 +12,8 @@ use std::panic::AssertUnwindSafe;
 use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{
-    last_gf256_table_lane, DvbT2Degree16, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b,
-    Poly11d, ScalarDispatch, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    last_gf256_table_lane, DvbT2Degree16, Gf256TableLane, Gf2mField, Gf2mField_, Gf2mWide,
+    Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x + 1`, low eight bits.
@@ -62,7 +62,7 @@ fn element_axpy(
     coefficient: u8,
     destination: &[u8],
     source: &[u8],
-) -> (Vec<u8>, &'static str) {
+) -> (Vec<u8>, Gf256TableLane) {
     let mut y = FieldVec::from(
         destination
             .iter()
@@ -86,7 +86,7 @@ fn wide_axpy<Cfg: Gf2mWideConfig<1>>(
     coefficient: u8,
     destination: &[u8],
     source: &[u8],
-) -> (Vec<u8>, &'static str) {
+) -> (Vec<u8>, Gf256TableLane) {
     let mut y = FieldVec::from(
         destination
             .iter()
@@ -119,8 +119,8 @@ fn element_axpy_agrees_with_the_scalar_lane_for_every_coefficient() {
                     element_axpy(&scalar_field, coefficient, &destination, &source);
                 let (table, table_lane) = element_axpy(&field, coefficient, &destination, &source);
 
-                assert_eq!(scalar_lane, GF256_SCALAR_LANE);
-                assert_eq!(table_lane, GF256_TABLE_LANE);
+                assert_eq!(scalar_lane, Gf256TableLane::Declined);
+                assert_eq!(table_lane, Gf256TableLane::SplitTable);
                 assert_eq!(
                     table, scalar,
                     "poly {reduction_low:#04x}, coefficient {coefficient}, length {length}"
@@ -145,10 +145,10 @@ fn wide_axpy_agrees_with_the_scalar_lane_for_every_coefficient() {
             let (table_b, table_b_lane) = wide_axpy::<Poly11b>(coefficient, &destination, &source);
             let (table_d, table_d_lane) = wide_axpy::<Poly11d>(coefficient, &destination, &source);
 
-            assert_eq!(scalar_b_lane, GF256_SCALAR_LANE);
-            assert_eq!(scalar_d_lane, GF256_SCALAR_LANE);
-            assert_eq!(table_b_lane, GF256_TABLE_LANE);
-            assert_eq!(table_d_lane, GF256_TABLE_LANE);
+            assert_eq!(scalar_b_lane, Gf256TableLane::Declined);
+            assert_eq!(scalar_d_lane, Gf256TableLane::Declined);
+            assert_eq!(table_b_lane, Gf256TableLane::SplitTable);
+            assert_eq!(table_d_lane, Gf256TableLane::SplitTable);
             assert_eq!(
                 table_b, scalar_b,
                 "0x11B, coefficient {coefficient}, length {length}"
@@ -187,7 +187,7 @@ fn a_zero_coefficient_leaves_the_destination_unchanged() {
     let source = seeded_bytes(0x5eed_0008, 137);
     for reduction_low in SWEEP_POLYNOMIALS {
         let (result, lane) = element_axpy(&element_field(reduction_low), 0, &destination, &source);
-        assert_eq!(lane, GF256_TABLE_LANE);
+        assert_eq!(lane, Gf256TableLane::SplitTable);
         assert_eq!(result, destination);
     }
     let (wide_b, _) = wide_axpy::<Poly11b>(0, &destination, &source);
@@ -208,7 +208,7 @@ fn a_one_coefficient_reduces_the_operation_to_xor() {
 
     for reduction_low in SWEEP_POLYNOMIALS {
         let (result, lane) = element_axpy(&element_field(reduction_low), 1, &destination, &source);
-        assert_eq!(lane, GF256_TABLE_LANE);
+        assert_eq!(lane, Gf256TableLane::SplitTable);
         assert_eq!(result, expected);
     }
     let (wide_b, _) = wide_axpy::<Poly11b>(1, &destination, &source);
@@ -234,7 +234,7 @@ fn every_irreducible_degree_8_modulus_agrees_across_lanes() {
                 let scalar_field = field.clone().with_scalar_dispatch(true);
                 let (scalar, _) = element_axpy(&scalar_field, coefficient, &destination, &source);
                 let (table, lane) = element_axpy(&field, coefficient, &destination, &source);
-                assert_eq!(lane, GF256_TABLE_LANE);
+                assert_eq!(lane, Gf256TableLane::SplitTable);
                 assert_eq!(
                     table, scalar,
                     "modulus {low:#04x}, coefficient {coefficient}"
@@ -253,8 +253,8 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
     let source = seeded_bytes(0x5eed_000e, 65);
     let (_, element_lane) = element_axpy(&element_field(POLY_11D), 0x53, &destination, &source);
     let (_, wide_lane) = wide_axpy::<Poly11d>(0x53, &destination, &source);
-    assert_eq!(element_lane, GF256_TABLE_LANE);
-    assert_eq!(wide_lane, GF256_TABLE_LANE);
+    assert_eq!(element_lane, Gf256TableLane::SplitTable);
+    assert_eq!(wide_lane, Gf256TableLane::SplitTable);
 }
 
 #[test]
@@ -279,7 +279,11 @@ fn another_degree_declines_and_keeps_its_result() {
             .collect();
 
         y.axpy(&coefficient, &x);
-        assert_eq!(last_gf256_table_lane(), GF256_SCALAR_LANE, "degree {m}");
+        assert_eq!(
+            last_gf256_table_lane(),
+            Gf256TableLane::Declined,
+            "degree {m}"
+        );
         for (i, want) in expected.iter().enumerate() {
             assert_eq!(&y[i], want, "degree {m}, index {i}");
         }
@@ -307,7 +311,7 @@ fn another_backing_width_declines_and_keeps_its_result() {
         .collect();
 
     y.axpy(&coefficient, &x);
-    assert_eq!(last_gf256_table_lane(), GF256_SCALAR_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::Declined);
     for (i, want) in expected.iter().enumerate() {
         assert_eq!(&y[i], want, "index {i}");
     }
@@ -341,7 +345,7 @@ fn a_multi_word_configuration_declines_and_keeps_its_result() {
         .collect();
 
     y.axpy(&coefficient, &x);
-    assert_eq!(last_gf256_table_lane(), GF256_SCALAR_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::Declined);
     for (i, want) in expected.iter().enumerate() {
         assert_eq!(&y[i], want, "index {i}");
     }
@@ -375,7 +379,7 @@ fn a_single_word_configuration_of_another_degree_declines_and_keeps_its_result()
         .collect();
 
     y.axpy(&coefficient, &x);
-    assert_eq!(last_gf256_table_lane(), GF256_SCALAR_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::Declined);
     for (i, want) in expected.iter().enumerate() {
         assert_eq!(&y[i], want, "index {i}");
     }
@@ -392,10 +396,10 @@ fn a_second_handle_of_the_field_takes_the_table_lane_unless_its_policy_differs()
     let mut matched = source(&home);
     matched.axpy(&coefficient, &source(&home));
     for (other, lane) in [
-        (Gf2mField::gf256(), GF256_TABLE_LANE),
+        (Gf2mField::gf256(), Gf256TableLane::SplitTable),
         (
             Gf2mField::gf256().with_resources(Prohibit),
-            GF256_SCALAR_LANE,
+            Gf256TableLane::Declined,
         ),
     ] {
         let mut mixed = source(&home);
@@ -411,7 +415,7 @@ fn a_different_field_declines_and_panics_exactly_as_the_scalar_path_does() {
     /// defining polynomial and returns the panic message together with the
     /// lane the call selected, both fields held on the scalar lane when
     /// `scalar_only`.
-    fn mixed_field_axpy(scalar_only: bool) -> (String, &'static str) {
+    fn mixed_field_axpy(scalar_only: bool) -> (String, Gf256TableLane) {
         let home = Gf2mField::gf256().with_scalar_dispatch(scalar_only);
         let other =
             Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]).with_scalar_dispatch(scalar_only);
@@ -439,8 +443,8 @@ fn a_different_field_declines_and_panics_exactly_as_the_scalar_path_does() {
         "got: {with_lane}"
     );
     assert_eq!(with_lane, without_lane);
-    assert_eq!(with_lane_witness, GF256_SCALAR_LANE);
-    assert_eq!(without_lane_witness, GF256_SCALAR_LANE);
+    assert_eq!(with_lane_witness, Gf256TableLane::Declined);
+    assert_eq!(without_lane_witness, Gf256TableLane::Declined);
 }
 
 #[test]
@@ -462,11 +466,11 @@ fn the_scalar_choice_holds_every_caller_on_the_scalar_lane() {
     let (released_element, released_element_lane) =
         element_axpy(&element_field(POLY_11D), 0x53, &destination, &source);
 
-    assert_eq!(table_element_lane, GF256_TABLE_LANE);
-    assert_eq!(table_wide_lane, GF256_TABLE_LANE);
-    assert_eq!(scalar_element_lane, GF256_SCALAR_LANE);
-    assert_eq!(scalar_wide_lane, GF256_SCALAR_LANE);
-    assert_eq!(released_element_lane, GF256_TABLE_LANE);
+    assert_eq!(table_element_lane, Gf256TableLane::SplitTable);
+    assert_eq!(table_wide_lane, Gf256TableLane::SplitTable);
+    assert_eq!(scalar_element_lane, Gf256TableLane::Declined);
+    assert_eq!(scalar_wide_lane, Gf256TableLane::Declined);
+    assert_eq!(released_element_lane, Gf256TableLane::SplitTable);
 
     assert_eq!(scalar_element, table_element);
     assert_eq!(scalar_wide, table_wide);
@@ -493,7 +497,7 @@ fn the_call_leaves_its_source_unchanged() {
     );
     y.axpy(&field.element(0x53), &x);
 
-    assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
     let read_back: Vec<u8> = (0..x.len()).map(|i| x[i].value() as u8).collect();
     assert_eq!(read_back, source);
 }

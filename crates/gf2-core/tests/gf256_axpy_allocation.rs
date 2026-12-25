@@ -4,7 +4,7 @@
 #![cfg(feature = "test-support")]
 
 use gf2_core::field::FieldVec;
-use gf2_core::gf2m::{last_gf256_table_lane, Gf2mField, Gf2mWide, Poly11d, GF256_TABLE_LANE};
+use gf2_core::gf2m::{last_gf256_table_lane, Gf256TableLane, Gf2mField, Gf2mWide, Poly11d};
 use thread_allocations::{count, CountingAllocator};
 
 #[global_allocator]
@@ -41,12 +41,12 @@ fn neither_representation_allocates_on_the_table_lane() {
     // both are process-wide and paid once, so they run before the counter arms.
     y.axpy(&coefficient, &x);
     wide_y.axpy(&wide_coefficient, &wide_x);
-    assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
 
     let ((), element) = count(|| y.axpy(&coefficient, &x));
-    assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
     let ((), wide) = count(|| wide_y.axpy(&wide_coefficient, &wide_x));
-    assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
 
     assert_eq!(element.allocations + element.reallocations, 0);
     assert_eq!(wide.allocations + wide.reallocations, 0);
