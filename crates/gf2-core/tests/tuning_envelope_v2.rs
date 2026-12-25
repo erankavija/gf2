@@ -542,6 +542,12 @@ fn synthetic_codecs_retain_the_actual_unsupported_harness_token() {
 }
 
 #[test]
+fn a_section_id_is_formatted_as_its_wire_spelling() {
+    assert_eq!(format!("{}", Alpha::ID), "test/alpha");
+    assert_eq!(format!("{:?}", [Alpha::ID]), r#"["test/alpha"]"#);
+}
+
+#[test]
 fn two_section_envelope_has_pinned_bytes_in_section_id_order() {
     let registry = ProfileRegistryBuilder::new()
         .register::<Beta, BetaCodec>()

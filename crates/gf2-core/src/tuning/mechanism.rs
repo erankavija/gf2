@@ -13,7 +13,7 @@ use super::{GitRevision, HarnessSchema, ProfileError, ProfileId, RepoRelPath, Rf
 pub const PROFILE_FORMAT_VERSION: u32 = 2;
 
 /// A stable, crate-neutral wire identity for one typed tuning section.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SectionId(&'static str);
 
 impl SectionId {
@@ -34,6 +34,13 @@ impl SectionId {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         self.0
+    }
+}
+
+/// The quoted wire spelling, as for a string.
+impl fmt::Debug for SectionId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.0, formatter)
     }
 }
 
