@@ -211,9 +211,9 @@ pub fn products(spec: FieldSpec) -> Vec<ProductCase> {
 /// Smallest padding exponent served by [`padding_product`].
 pub const PADDING_MIN_LOG2: u32 = 12;
 
-/// Largest padding exponent the fast test tier runs; larger exponents up to
-/// the field's transform limit run in the slow tier.
-pub const PADDING_FAST_MAX_LOG2: u32 = 19;
+/// Largest padding exponent the tests run; the transform code is the same at
+/// every length.
+pub const PADDING_MAX_LOG2: u32 = 19;
 
 /// A dense polynomial of length `out − 1` times a linear one: the product
 /// has length `out`, and the oracle and every generic route cost time linear

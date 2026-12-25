@@ -1,9 +1,6 @@
 //! Benchmarks `gemm` on square and skinny-output rectangular shapes over prime
 //! and binary fields, with inputs derived from the shared bench seed.
 
-#[path = "common/gf2m16.rs"]
-mod gf2m16;
-use gf2m16::Gf2m16Cfg;
 #[path = "common/d37.rs"]
 mod d37;
 
@@ -13,7 +10,7 @@ use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::alg::m4rm::multiply;
 use gf2_core::compute::ComputeBackend;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::gf2m::{Gf2mByte, Gf2mWide, Gf2mWideConfig, Poly11b};
+use gf2_core::gf2m::{DvbT2Degree16, Gf2mByte, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
 use gf2_core::matrix::BitMatrix;
 
 #[path = "common/seed.rs"]
@@ -30,7 +27,7 @@ const PRIME_P63: u64 = 9_223_372_036_854_775_783;
 type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with the Conway polynomial `x^16 + x^5 + x^3 + x^2 + 1` (`@/citation/Lubeck2024`).
-type Gf2m16 = Gf2mWide<1, Gf2m16Cfg>;
+type Gf2m16 = Gf2mWide<1, DvbT2Degree16>;
 
 // Order matters: a size's index is its `derive_seed` salt.
 const SQUARE_SIZES: &[usize] = &[64, 256, 1024, 4096];
@@ -284,14 +281,14 @@ fn bench_gemm_gf2m16(c: &mut Runner<'_>) {
         "Gf2m16",
         Carrier::Wide,
         SQUARE_SIZES,
-        gf2m_wide_1_matrix_from_seed::<Gf2m16Cfg>,
+        gf2m_wide_1_matrix_from_seed::<DvbT2Degree16>,
     );
     bench_rect_product(
         c,
         "Gf2m16",
         Carrier::Wide,
         RECT_SHAPES,
-        gf2m_wide_1_matrix_from_seed::<Gf2m16Cfg>,
+        gf2m_wide_1_matrix_from_seed::<DvbT2Degree16>,
         gemm,
     );
 }
@@ -304,7 +301,6 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for RectBinaryCfg<DE
     const NAME: &'static str = "RectBinaryCfg";
 }
 
-type Conway8 = RectBinaryCfg<8, 0x1d>;
 type Conway32 = RectBinaryCfg<32, 0x8299>;
 
 fn small_binary_extensions(
@@ -381,7 +377,7 @@ fn bench_gemm_reference_binary(c: &mut Runner<'_>) {
         multiply,
     );
     small_binary_extensions(|label, bench, _| bench(c, label));
-    bench_byte_extension::<Conway8>(c, "Gf2m8_0x11d");
+    bench_byte_extension::<Poly11d>(c, "Gf2m8_0x11d");
     bench_reference_extension::<Conway32>(c, "Gf2m32_0x100008299");
 }
 
@@ -705,8 +701,8 @@ fn run(args: Vec<String>) -> ExitCode {
                 |mat, i, j| u64::from(mat.get(i, j)),
             );
             small_binary_extensions(|_, _, emit| emit(listing));
-            emit_byte_extension::<Conway8>(listing);
-            emit_extension::<Gf2m16Cfg>(listing);
+            emit_byte_extension::<Poly11d>(listing);
+            emit_extension::<DvbT2Degree16>(listing);
             emit_extension::<Conway32>(listing);
         }
         _ => {

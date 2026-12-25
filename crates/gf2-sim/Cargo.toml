@@ -52,8 +52,8 @@ test-support = []
 
 # Researcher-onboarding GPU hybrid example: the same DVB-T2
 # chain on the CPU+GPU path vs CPU-only, asserting the design-doc §11
-# CPU-vs-GPU three-column byte-identity. Requires a gfx1030 device; skips
-# gracefully when none is present. Compiled only under `--features hip`:
+# CPU-vs-GPU three-column byte-identity. Fails without a usable HIP device.
+# Compiled only under `--features hip`:
 #   cargo run -p gf2-sim --example gpu_hybrid --features hip --release
 [[example]]
 name = "gpu_hybrid"

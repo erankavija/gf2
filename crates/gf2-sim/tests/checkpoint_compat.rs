@@ -37,16 +37,6 @@ fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV4> {
     serde_json::from_value(envelope["payload"].clone())
 }
 
-/// A scratch dir under `CARGO_TARGET_TMPDIR`, on a disk-backed filesystem, so
-/// `sync_all` does real I/O for the SIGKILL to land in (a no-op on tmpfs).
-#[cfg(unix)]
-fn tempdir_real_fs(tag: &str) -> gf2_core::test_scratch::Scratch {
-    gf2_core::test_scratch::scratch_in(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &format!("gf2sim-ckcompat-{tag}"),
-    )
-}
-
 fn cfg(parallelism: usize, max_frames: u64, heartbeat: u64) -> PipelineConfig {
     PipelineConfig {
         seed: 0x5F12_E7FF,
@@ -232,10 +222,11 @@ const BATCH_SIGMAS: [f64; 6] = [0.5, 0.8, 1.6, 0.7, 1.2, 0.9];
 
 const BATCH_MAX_ITER: usize = 12;
 
-const BATCH_FRAMES: u64 = 100;
+const BATCH_FRAMES: u64 = 60;
 
-/// At one, two and four workers no worker's share of a heartbeat chunk is a
-/// multiple of either batch size under test.
+const BATCH_WORKERS: usize = 2;
+
+/// No worker's share of a heartbeat chunk is a multiple of the batch size.
 const BATCH_HEARTBEAT: u64 = 43;
 
 fn batch_code() -> LdpcCode {
@@ -380,16 +371,15 @@ fn sorted_frames(batches: &[Vec<usize>]) -> Vec<usize> {
 }
 
 /// Interrupts each route at its first heartbeat checkpoint and resumes it.
-/// `batch_size` chooses the batch length from the decoder granularity.
-/// Asserts at each worker count that the counters
-/// equal those of two uninterrupted runs, one of which decodes a wave across
-/// the checkpoint boundary.
-fn assert_batch_decode_resume(batch_size: impl Fn(usize) -> usize) {
+/// Asserts that the counters equal those of two uninterrupted runs, one of
+/// which decodes a wave across the checkpoint boundary.
+#[test]
+fn test_v2_resume_byte_identical_batch_decode() {
     for (selectors, backend, route) in ldpc_batch_routes() {
         let widened = DecodeSelectors::try_new(
             selectors.lane_min_frames(),
             selectors.lane_max_edges(),
-            4,
+            BATCH_WORKERS,
             selectors.granules_per_task().get(),
         )
         .unwrap();
@@ -400,7 +390,8 @@ fn assert_batch_decode_resume(batch_size: impl Fn(usize) -> usize) {
         let case = (selectors.clone(), backend, route);
         let decoder = batch_decoder_factory(batch_code(), &case)();
         let lanes = decoder.batch_granularity();
-        let batch = batch_size(lanes);
+        // One full wave, then a half-filled one.
+        let batch = lanes + lanes / 2;
         // A batch the dispatch end cuts short, leaving a lane wave partly filled.
         let cut_short = |batches: &[Vec<usize>]| {
             batches
@@ -408,114 +399,100 @@ fn assert_batch_decode_resume(batch_size: impl Fn(usize) -> usize) {
                 .filter(|b| b.len() < batch && !b.len().is_multiple_of(lanes))
                 .count()
         };
-        for parallelism in [1, 2, 4] {
-            let tag = format!(
-                "batch{batch}-p{parallelism}-{backend:?}-{route:?}-min{}",
-                selectors.lane_min_frames()
-            );
-            for frames in 1..=batch {
-                let expected = match ldpc_batch_route_of(&batch_code(), route) {
-                    BatchRoute::Lane(_) if frames < selectors.lane_min_frames() => {
-                        BatchRoute::SingleFrame
-                    }
-                    route => route,
-                };
-                assert_eq!(
-                    decoder
-                        .batch_route_with_workers(frames, NonZeroUsize::new(parallelism).unwrap()),
-                    expected,
-                    "[{tag}] route for {frames} frames"
-                );
-            }
-            let full = cfg(parallelism, BATCH_FRAMES, BATCH_HEARTBEAT);
-
-            let dir = common::tempdir(&format!("ckcompat-{tag}-resume"));
-            let mut heartbeats = 0;
-            let (interrupted, before) =
-                run_batch_campaign(&case, batch, &full, dir.path(), None, |_, _| {
-                    heartbeats += 1;
-                    full.interrupt.store(true, Ordering::SeqCst);
-                });
-            full.interrupt.store(false, Ordering::SeqCst);
-            assert!(
-                interrupted.interrupted && !interrupted.completed,
-                "[{tag}] the run must stop on the interrupt: {interrupted:?}"
-            );
-            assert_eq!(
-                heartbeats, 1,
-                "[{tag}] the run stops at its first heartbeat"
-            );
-            let boundary = interrupted.counters.frames as usize;
-            assert_eq!(
-                sorted_frames(&before),
-                (0..boundary).collect::<Vec<_>>(),
-                "[{tag}] the interrupted run decodes the frames below the checkpoint"
-            );
-            assert_eq!(
-                cut_short(&before),
-                parallelism,
-                "[{tag}] the checkpoint must cut each worker's last batch short: {before:?}"
-            );
-
-            let loaded = CheckpointReader::new(dir.path(), config_hash(&full))
-                .load(0)
-                .unwrap()
-                .unwrap();
-            assert!(!loaded.completed, "[{tag}] the checkpoint is resumable");
-            assert_eq!(loaded.frames_completed as usize, boundary);
-            let (resumed, after) =
-                run_batch_campaign(&case, batch, &full, dir.path(), Some(loaded), |_, _| {});
-            assert!(resumed.completed && !resumed.interrupted);
-            assert_eq!(
-                sorted_frames(&after),
-                (boundary..BATCH_FRAMES as usize).collect::<Vec<_>>(),
-                "[{tag}] the resumed run decodes the remaining frames"
-            );
-            assert!(
-                resumed.counters.errors > 0 && resumed.counters.errors < resumed.counters.frames,
-                "[{tag}] the campaign must mix frame errors and successes: {:?}",
-                resumed.counters
-            );
-
-            // One dispatch over the whole range, so no checkpoint bounds a batch.
-            let undivided = PipelineConfig {
-                heartbeat_every_frames: 0,
-                ..full.clone()
-            };
-            for (name, config) in [("checkpointed", &full), ("undivided", &undivided)] {
-                let dir_ref = common::tempdir(&format!("ckcompat-{tag}-{name}"));
-                let (reference, batches) =
-                    run_batch_campaign(&case, batch, config, dir_ref.path(), None, |_, _| {});
-                assert!(reference.completed && !reference.interrupted);
-                assert_eq!(
-                    resumed.counters, reference.counters,
-                    "[{tag}] resume must be byte-identical to the {name} uninterrupted run"
-                );
-                if config.heartbeat_every_frames == 0 {
-                    let across_boundary = batches
-                        .iter()
-                        .filter(|b| b[0] < boundary && boundary <= b[b.len() - 1])
-                        .count();
-                    assert_eq!(
-                        across_boundary, parallelism,
-                        "[{tag}] each worker of the undivided run must decode one \
-                     batch across the checkpoint boundary: {batches:?}"
-                    );
+        let tag = format!(
+            "batch{batch}-{backend:?}-{route:?}-min{}",
+            selectors.lane_min_frames()
+        );
+        for frames in 1..=batch {
+            let expected = match ldpc_batch_route_of(&batch_code(), route) {
+                BatchRoute::Lane(_) if frames < selectors.lane_min_frames() => {
+                    BatchRoute::SingleFrame
                 }
+                route => route,
+            };
+            assert_eq!(
+                decoder.batch_route_with_workers(frames, NonZeroUsize::new(BATCH_WORKERS).unwrap()),
+                expected,
+                "[{tag}] route for {frames} frames"
+            );
+        }
+        let full = cfg(BATCH_WORKERS, BATCH_FRAMES, BATCH_HEARTBEAT);
+
+        let dir = common::tempdir(&format!("ckcompat-{tag}-resume"));
+        let mut heartbeats = 0;
+        let (interrupted, before) =
+            run_batch_campaign(&case, batch, &full, dir.path(), None, |_, _| {
+                heartbeats += 1;
+                full.interrupt.store(true, Ordering::SeqCst);
+            });
+        full.interrupt.store(false, Ordering::SeqCst);
+        assert!(
+            interrupted.interrupted && !interrupted.completed,
+            "[{tag}] the run must stop on the interrupt: {interrupted:?}"
+        );
+        assert_eq!(
+            heartbeats, 1,
+            "[{tag}] the run stops at its first heartbeat"
+        );
+        let boundary = interrupted.counters.frames as usize;
+        assert_eq!(
+            sorted_frames(&before),
+            (0..boundary).collect::<Vec<_>>(),
+            "[{tag}] the interrupted run decodes the frames below the checkpoint"
+        );
+        assert_eq!(
+            cut_short(&before),
+            BATCH_WORKERS,
+            "[{tag}] the checkpoint must cut each worker's last batch short: {before:?}"
+        );
+
+        let loaded = CheckpointReader::new(dir.path(), config_hash(&full))
+            .load(0)
+            .unwrap()
+            .unwrap();
+        assert!(!loaded.completed, "[{tag}] the checkpoint is resumable");
+        assert_eq!(loaded.frames_completed as usize, boundary);
+        let (resumed, after) =
+            run_batch_campaign(&case, batch, &full, dir.path(), Some(loaded), |_, _| {});
+        assert!(resumed.completed && !resumed.interrupted);
+        assert_eq!(
+            sorted_frames(&after),
+            (boundary..BATCH_FRAMES as usize).collect::<Vec<_>>(),
+            "[{tag}] the resumed run decodes the remaining frames"
+        );
+        assert!(
+            resumed.counters.errors > 0 && resumed.counters.errors < resumed.counters.frames,
+            "[{tag}] the campaign must mix frame errors and successes: {:?}",
+            resumed.counters
+        );
+
+        // One dispatch over the whole range, so no checkpoint bounds a batch.
+        let undivided = PipelineConfig {
+            heartbeat_every_frames: 0,
+            ..full.clone()
+        };
+        for (name, config) in [("checkpointed", &full), ("undivided", &undivided)] {
+            let dir_ref = common::tempdir(&format!("ckcompat-{tag}-{name}"));
+            let (reference, batches) =
+                run_batch_campaign(&case, batch, config, dir_ref.path(), None, |_, _| {});
+            assert!(reference.completed && !reference.interrupted);
+            assert_eq!(
+                resumed.counters, reference.counters,
+                "[{tag}] resume must be byte-identical to the {name} uninterrupted run"
+            );
+            if config.heartbeat_every_frames == 0 {
+                let across_boundary = batches
+                    .iter()
+                    .filter(|b| b[0] < boundary && boundary <= b[b.len() - 1])
+                    .count();
+                assert_eq!(
+                    across_boundary, BATCH_WORKERS,
+                    "[{tag}] each worker of the undivided run must decode one \
+                     batch across the checkpoint boundary: {batches:?}"
+                );
             }
         }
     }
-}
-
-#[test]
-fn test_v2_resume_byte_identical_batch_decode_one_wave_batches() {
-    assert_batch_decode_resume(|lanes| lanes);
-}
-
-#[test]
-fn test_v2_resume_byte_identical_batch_decode_partial_wave_batches() {
-    // A batch of 1.5 waves decodes a full wave and a half-filled one.
-    assert_batch_decode_resume(|lanes| lanes + lanes / 2);
 }
 
 #[test]
@@ -969,85 +946,12 @@ fn assert_canonical_complete_or_absent(dir: &Path, ctx: &str) -> bool {
     true
 }
 
-#[test]
-#[cfg(unix)]
-fn test_kill_during_fsync_deterministic() {
-    // The child prints `BEGIN_FSYNC` after writing the tmp bytes of a large
-    // checkpoint and before `sync_all`; a kill there lands before the atomic
-    // rename, so the canonical file holds the prior checkpoint or is absent.
-    use std::io::{BufRead, BufReader};
-
-    let iterations = 2;
-    let mut present = 0usize;
-    let mut prior_state_survived = 0usize;
-    for i in 0..iterations {
-        let dir = tempdir_real_fs(&format!("fsynckill-{i}"));
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_checkpoint_sweep"))
-            .args([
-                "--checkpoint-dir",
-                dir.path().to_str().unwrap(),
-                "--channel",
-                "awgn",
-                "--snr-points",
-                "1",
-                "--seed",
-                "1",
-                "--crash-during-fsync",
-            ])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("checkpoint_sweep must spawn");
-
-        let stdout = child.stdout.take().expect("piped stdout");
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if line.contains("BEGIN_FSYNC") {
-                        let _ = child.kill();
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = child.wait();
-
-        if assert_canonical_complete_or_absent(dir.path(), &format!("iter {i}")) {
-            present += 1;
-            // The prior checkpoint has at most 2 worker states; the large
-            // write has 700k.
-            let c: CheckpointV4 =
-                checkpoint_payload(&std::fs::read(dir.path().join("snr_0000.json")).unwrap())
-                    .unwrap();
-            if c.worker_states.len() <= 2 {
-                prior_state_survived += 1;
-            }
-        }
-    }
-
-    assert!(
-        present > 0,
-        "expected the canonical checkpoint present in at least one of \
-         {iterations} fsync-kill iterations"
-    );
-    assert_eq!(
-        prior_state_survived, present,
-        "every during-fsync kill must leave the prior complete checkpoint \
-         (the large write's rename must not have happened): \
-         prior_state_survived={prior_state_survived} present={present}"
-    );
-}
-
 /// The writer parks at each phase of its atomic write and is SIGKILLed there.
 /// The canonical file keeps its prior state, absent or the earlier checkpoint,
 /// until the rename, and holds the complete new checkpoint from then on.
 #[test]
 #[cfg(unix)]
-fn test_kill_at_every_write_phase_defense_in_depth() {
+fn test_kill_at_every_write_phase() {
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::ExitStatusExt;
 

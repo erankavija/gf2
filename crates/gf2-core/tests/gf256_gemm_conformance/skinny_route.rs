@@ -8,7 +8,7 @@ use gf2_core::tuning::{self, SkinnyOutputGemm, SkinnyOutputRoute};
 
 use super::small_degree::{check_product, check_products, Config, Shape};
 use super::{
-    install_skinny_output, reaches_the_hook, seeded_bytes, support, Gf2m16Cfg, Gf2m256Cfg,
+    install_skinny_output, reaches_the_hook, seeded_bytes, support, DvbT2Degree16, Gf2m256Cfg,
 };
 
 type Quartic = Config<4, 0x13>;
@@ -134,7 +134,7 @@ support::fresh_tuning_test!(
         check_product::<Quartic>((1, 1, n), &[2], &vec![3; n], || {
             assert_route((1, 1, n), SmallDegreeGemmRoute::NewtonJohn)
         });
-        assert_decline_leaves_output(Gf2mWide::<1, Gf2m16Cfg>::from_u64(7), (1, 1, 1));
+        assert_decline_leaves_output(Gf2mWide::<1, DvbT2Degree16>::from_u64(7), (1, 1, 1));
         assert_decline_leaves_output(Gf2mWide::<4, Gf2m256Cfg>::from_u64(7), (1, 1, 1));
         assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (1, 1, 2));
         assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (1, 0, 1));

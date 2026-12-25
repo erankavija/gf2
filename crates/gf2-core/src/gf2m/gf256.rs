@@ -389,7 +389,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> crate::field::FiniteField for Gf
             return false;
         };
         let table = &tables[usize::from(a.value)];
-        (crate::gf256_region(false).scale)(table, Self::as_byte_slice_mut_unchecked(y));
+        (crate::gf256_region(false).scale_fn)(table, Self::as_byte_slice_mut_unchecked(y));
         true
     }
 
@@ -400,7 +400,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> crate::field::FiniteField for Gf
             return false;
         };
         let table = &tables[usize::from(a.value)];
-        (crate::gf256_region(false).mul_add)(
+        (crate::gf256_region(false).mul_add_fn)(
             table,
             Self::as_byte_slice(x),
             Self::as_byte_slice_mut_unchecked(y),

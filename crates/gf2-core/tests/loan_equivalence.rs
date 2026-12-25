@@ -174,5 +174,5 @@ fn byte_carrier() {
 
 #[test]
 fn runtime_gf256() {
-    check(Gf2mField::new(8, 0x11d).element(0));
+    check(Gf2mField::gf256().element(0));
 }

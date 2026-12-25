@@ -1,7 +1,9 @@
-use super::{div_rem_auto_route, mul_fast, mul_fast_route, DivRemAutoRoute, MulFastRoute};
-use crate::field::poly::batch_evaluate_subproduct_auto;
+use super::{
+    div_rem_auto_route, mul_two_adic, mul_two_adic_route, DivRemAutoRoute, MulTwoAdicRoute,
+};
+use crate::field::poly::batch_evaluate_subproduct_two_adic;
 use crate::field::poly_interpolate::{
-    interpolate, interpolate_auto_two_adic, interpolate_fast_auto,
+    interpolate, interpolate_auto_two_adic, interpolate_fast_two_adic,
 };
 use crate::field::{FieldPoly, TwoAdicField};
 use crate::gfp::Fp;
@@ -146,7 +148,7 @@ fn coeffs<const P: u64>(len: usize, seed: u64) -> Vec<u64> {
 }
 
 /// Lengths straddling one and two transform limits, and the default
-/// `mul_fast` ceiling.
+/// `mul_two_adic` ceiling.
 fn lengths(limit: usize) -> Vec<usize> {
     let mut lens = vec![1, 2, 3, limit / 2, limit / 2 + 1, limit - 1, limit];
     lens.extend([limit + 1, limit + 2, 2 * limit - 1, 2 * limit + 1]);
@@ -200,9 +202,9 @@ where
     let expected: Vec<u64> = xs.iter().map(|&x| oracle::eval(&c, x, P)).collect();
     let p = poly::<P>(&c);
     let values = |v: Vec<Fp<P>>| v.into_iter().map(|y| y.value()).collect::<Vec<_>>();
-    assert_eq!(values(p.batch_evaluate_auto(&points)), expected);
+    assert_eq!(values(p.batch_evaluate_two_adic(&points)), expected);
     assert_eq!(
-        values(batch_evaluate_subproduct_auto(&p, &points)),
+        values(batch_evaluate_subproduct_two_adic(&p, &points)),
         expected
     );
 
@@ -215,7 +217,7 @@ where
     let reference = interpolate(&samples).unwrap();
     for l in [
         interpolate_auto_two_adic(&samples).unwrap(),
-        interpolate_fast_auto(&samples).unwrap(),
+        interpolate_fast_two_adic(&samples).unwrap(),
     ] {
         assert_eq!(l, reference);
         assert!(l.len() <= n);
@@ -230,7 +232,7 @@ fn direct_products_at_limit() {
     let b = ones(2);
     let expected = &a * &b;
     assert_eq!(a.mul_ntt(&b), expected);
-    assert_eq!(mul_fast(&a, &b), expected);
+    assert_eq!(mul_two_adic(&a, &b), expected);
 }
 
 #[test]
@@ -242,7 +244,7 @@ fn small_field_direct_products_up_to_limit() {
             let expected = oracle::mul(&a, &b, 17);
             let (pa, pb) = (poly::<17>(&a), poly::<17>(&b));
             assert_eq!(raw(&pa.mul_ntt(&pb)), expected);
-            assert_eq!(raw(&mul_fast(&pa, &pb)), expected);
+            assert_eq!(raw(&mul_two_adic(&pa, &pb)), expected);
         }
     }
 }
@@ -259,19 +261,19 @@ fn small_field_direct_ntt_over_limit() {
     let _ = poly::<17>(&[1; G_LIMIT]).mul_ntt(&poly::<17>(&[1, 1]));
 }
 
-/// Checks `mul_fast` against `mul` and the oracle at `out_len`, whose NTT arm
+/// Checks `mul_two_adic` against `mul` and the oracle at `out_len`, whose NTT arm
 /// exceeds the field's transform limit.
 fn check_fast_fallback<const P: u64>(out_len: usize)
 where
     Fp<P>: TwoAdicField,
 {
-    assert_eq!(mul_fast_route(out_len), MulFastRoute::Ntt);
+    assert_eq!(mul_two_adic_route(out_len), MulTwoAdicRoute::Ntt);
     assert!(out_len.next_power_of_two().trailing_zeros() > Fp::<P>::TWO_ADICITY);
     for lhs_len in [1, 2, out_len / 2] {
         let a = coeffs::<P>(lhs_len, out_len as u64);
         let b = coeffs::<P>(out_len + 1 - lhs_len, lhs_len as u64);
         let (pa, pb) = (poly::<P>(&a), poly::<P>(&b));
-        let product = mul_fast(&pa, &pb);
+        let product = mul_two_adic(&pa, &pb);
         assert_eq!(raw(&product), oracle::mul(&a, &b, P));
         assert_eq!(product, pa.mul(&pb));
     }
@@ -279,15 +281,15 @@ where
 
 #[test]
 fn default_ceiling_takes_karatsuba_through_383() {
-    assert_eq!(mul_fast_route(383), MulFastRoute::Karatsuba);
-    assert_eq!(mul_fast_route(384), MulFastRoute::Ntt);
+    assert_eq!(mul_two_adic_route(383), MulTwoAdicRoute::Karatsuba);
+    assert_eq!(mul_two_adic_route(384), MulTwoAdicRoute::Ntt);
     const { assert!(H_LIMIT >= 384) };
     for out_len in [383, 384, 385] {
         for lhs_len in [1, out_len / 2] {
             let a = coeffs::<7681>(lhs_len, out_len as u64);
             let b = coeffs::<7681>(out_len + 1 - lhs_len, lhs_len as u64);
             take_used::<7681>();
-            let product = mul_fast(&poly::<7681>(&a), &poly::<7681>(&b));
+            let product = mul_two_adic(&poly::<7681>(&a), &poly::<7681>(&b));
             assert_eq!(raw(&product), oracle::mul(&a, &b, 7681));
             assert_eq!(take_used::<7681>(), out_len > 383, "{out_len}");
         }
@@ -319,7 +321,7 @@ fn fast_division_by_zero() {
 }
 
 /// Newton products just past the GF(769) limit, which take the transform
-/// arm when the `mul_fast` ceiling lies below 257.
+/// arm when the `mul_two_adic` ceiling lies below 257.
 fn check_newton_products_over_limit() {
     // At precision 128 the correction for 1+x+x² gives a 257-term
     // product. For 1+x the first oversized product is f·g at precision 256.
@@ -369,7 +371,7 @@ fn evaluation_and_interpolation_match_oracle() {
 mod installed {
     use super::*;
     use crate::field::poly::{
-        batch_evaluate_auto_route, mul_route, BatchEvaluateRoute, MulRoute, DIV_REM_THRESHOLD,
+        batch_evaluate_route, mul_route, BatchEvaluateRoute, MulRoute, DIV_REM_THRESHOLD,
         NTT_THRESHOLD, SUBPRODUCT_THRESHOLD,
     };
     use crate::field::poly_interpolate::{interpolate_route, InterpolateRoute};
@@ -404,23 +406,23 @@ mod installed {
         install(profile);
         let n = LIMIT + 1;
         assert_eq!(
-            batch_evaluate_auto_route(n, n),
+            batch_evaluate_route(n, n),
             BatchEvaluateRoute::SubproductTree
         );
         assert_eq!(div_rem_auto_route(n, n), DivRemAutoRoute::Fast);
         (ones(n), (0..n as u64).map(F::new).collect())
     }
 
-    /// Checks the observed `mul_fast` arm on each side of `ceiling` in GF(7681),
+    /// Checks the observed `mul_two_adic` arm on each side of `ceiling` in GF(7681),
     /// and the fallback to `mul` in GF(17) when the NTT arm exceeds its limit.
-    fn check_mul_fast_arms(ceiling: usize) {
+    fn check_mul_two_adic_arms(ceiling: usize) {
         assert!(ceiling + 2 <= H_LIMIT);
         for out_len in [ceiling.max(1), ceiling + 1, ceiling + 2] {
             let (a, b) = (poly::<7681>(&[1]), poly::<7681>(&vec![1; out_len]));
             let expected = oracle::mul(&[1], &vec![1; out_len], 7681);
             take_used::<7681>();
-            assert_eq!(raw(&mul_fast(&a, &b)), expected);
-            let ntt = mul_fast_route(out_len) == MulFastRoute::Ntt;
+            assert_eq!(raw(&mul_two_adic(&a, &b)), expected);
+            let ntt = mul_two_adic_route(out_len) == MulTwoAdicRoute::Ntt;
             assert_eq!(ntt, out_len > ceiling);
             // A length-one transform is the identity and needs no root.
             assert_eq!(take_used::<7681>(), ntt && out_len > 1, "{out_len}");
@@ -428,9 +430,9 @@ mod installed {
         let over = G_LIMIT.max(ceiling) + 1;
         let (a, b) = (poly::<17>(&[1]), poly::<17>(&vec![1; over]));
         take_used::<17>();
-        assert_eq!(mul_fast_route(over), MulFastRoute::Ntt);
+        assert_eq!(mul_two_adic_route(over), MulTwoAdicRoute::Ntt);
         assert_eq!(
-            raw(&mul_fast(&a, &b)),
+            raw(&mul_two_adic(&a, &b)),
             oracle::mul(&[1], &vec![1; over], 17)
         );
         assert!(!take_used::<17>());
@@ -460,8 +462,8 @@ mod installed {
         {
             let (p, xs) = tree_inputs();
             let expected = p.eval_batch(&xs);
-            assert_eq!(p.batch_evaluate_auto(&xs), expected);
-            assert_eq!(batch_evaluate_subproduct_auto(&p, &xs), expected);
+            assert_eq!(p.batch_evaluate_two_adic(&xs), expected);
+            assert_eq!(batch_evaluate_subproduct_two_adic(&p, &xs), expected);
         },
         remainder_tree_interpolation,
         {
@@ -472,7 +474,7 @@ mod installed {
             );
             let points: Vec<_> = xs.into_iter().map(|x| (x, p.eval(&x))).collect();
             assert_eq!(interpolate_auto_two_adic(&points).unwrap(), p);
-            assert_eq!(interpolate_fast_auto(&points).unwrap(), p);
+            assert_eq!(interpolate_fast_two_adic(&points).unwrap(), p);
         },
         newton_products_over_limit_below_ceiling,
         {
@@ -487,7 +489,7 @@ mod installed {
                 tuning::active().polynomial(),
                 &CoreSelectors::CONSERVATIVE.polynomial
             );
-            check_mul_fast_arms(NTT_THRESHOLD);
+            check_mul_two_adic_arms(NTT_THRESHOLD);
             // Newton products in GF(17) above the ceiling request a transform
             // beyond the limit and fall back.
             check_newton::<17>(G_LIMIT);
@@ -501,7 +503,7 @@ mod installed {
                 DivRemAutoRoute::Schoolbook
             );
             assert_eq!(
-                batch_evaluate_auto_route(SUBPRODUCT_THRESHOLD, SUBPRODUCT_THRESHOLD - 1),
+                batch_evaluate_route(SUBPRODUCT_THRESHOLD, SUBPRODUCT_THRESHOLD - 1),
                 BatchEvaluateRoute::Horner
             );
         },
@@ -523,7 +525,7 @@ mod installed {
                 polynomial.subproduct_min_len(),
                 conservative.subproduct_min_len()
             );
-            check_mul_fast_arms(0);
+            check_mul_two_adic_arms(0);
             // Every fitting Newton product in GF(17) now takes the transform.
             check_newton::<17>(G_LIMIT);
             assert!(take_used::<17>());
@@ -540,13 +542,13 @@ mod installed {
             assert_eq!(div_rem_auto_route(0, 1), DivRemAutoRoute::Schoolbook);
             assert_eq!(div_rem_auto_route(1, 1), DivRemAutoRoute::Fast);
             assert_eq!(
-                batch_evaluate_auto_route(1, 1),
+                batch_evaluate_route(1, 1),
                 BatchEvaluateRoute::SubproductTree
             );
-            assert_eq!(batch_evaluate_auto_route(1, 0), BatchEvaluateRoute::Horner);
+            assert_eq!(batch_evaluate_route(1, 0), BatchEvaluateRoute::Horner);
             assert_eq!(interpolate_route(1), InterpolateRoute::Barycentric);
             assert_eq!(interpolate_route(2), InterpolateRoute::SubproductTree);
-            check_mul_fast_arms(0);
+            check_mul_two_adic_arms(0);
             check_newton::<17>(G_LIMIT);
             assert!(take_used::<17>());
             check_newton::<769>(LIMIT);
@@ -557,7 +559,7 @@ mod installed {
             check_tree::<769>(LIMIT + 1);
             assert!(take_used::<769>());
             // Empty inputs stay on their total paths.
-            assert!(poly::<17>(&[1, 2]).batch_evaluate_auto(&[]).is_empty());
+            assert!(poly::<17>(&[1, 2]).batch_evaluate_two_adic(&[]).is_empty());
             assert_eq!(
                 interpolate_auto_two_adic::<G>(&[]).unwrap(),
                 poly::<17>(&[])
@@ -575,7 +577,7 @@ mod installed {
                 "div_rem_fast_min_len":1,"subproduct_min_len":1}}"#,
             );
             assert_eq!(mul_route(31, 32), MulRoute::Schoolbook);
-            assert_eq!(mul_fast_route(usize::MAX), MulFastRoute::Karatsuba);
+            assert_eq!(mul_two_adic_route(usize::MAX), MulTwoAdicRoute::Karatsuba);
             take_used::<17>();
             take_used::<769>();
             check_newton::<17>(G_LIMIT);

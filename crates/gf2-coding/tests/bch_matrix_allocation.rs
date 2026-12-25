@@ -21,7 +21,7 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// The workload contract's B3 row, $255 \times 223$ over `GF(2^8)`.
 fn packed_code() -> BinaryBchCode {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(8, 0b1_0001_1101))
+    let extension = BinaryPrimeExt::new(Gf2mField::gf256())
         .expect("the contract's prim column is a primitive polynomial");
     BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
         extension,

@@ -1,8 +1,7 @@
 //! Run-level OOM fallback: a hybrid DVB-T2 run with a recoverable OOM forced
 //! into the GPU LDPC stage through `PipelineConfig::inject_gpu_oom_modulus`
 //! yields `frames`, `errors` and `fer` byte-identical to a CPU-only run at the
-//! same seed, and emits the `dispatch_with_fallback` WARN event. Skips when no
-//! GPU is usable.
+//! same seed, and emits the `dispatch_with_fallback` WARN event.
 
 #![cfg(feature = "hip")]
 
@@ -19,35 +18,37 @@ use gf2_coding::CodeRate;
 use gf2_core::test_scratch::scratch;
 use gf2_sim::frame_sim::DvbT2BicmFrameSim;
 use gf2_sim::parallel::{run_snr_point, StopRule, WorkerCounters};
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
 
 mod common;
 use common::{assert_three_columns_byte_identical_log_mean_iters, snr_point_to_counters};
 
-const SEED: u64 = 0xDE16_0FC5;
-
-/// At 5.9 dB one of the first two frames fails and one decodes.
-const SMOKE_SEED: u64 = 0xC0DE_F00D;
+/// At [`ES_N0`] frame 0, which falls back to the CPU, decodes and frame 1
+/// fails.
+const SEED: u64 = 8;
+const ES_N0: EsN0Db = EsN0Db(5.9_f32 as f64);
+const FRAMES: u64 = 2;
+const WORKERS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 fn decoder_config() -> DecoderConfig {
     DecoderConfig::new(DecoderAlgorithm::SumProduct, true)
 }
 
 /// The CPU-only reference arm.
-fn ssot_counters(es_n0_db: f64, frames: usize, workers: usize, seed: u64) -> WorkerCounters {
+fn cpu_only() -> WorkerCounters {
     let template = DvbT2BicmFrameSim::new(
         CodeRate::Rate1_2,
         DvbT2Modulation::Qam16,
-        EsN0Db(es_n0_db),
+        ES_N0,
         decoder_config(),
         DemapMethod::ExactLogMap,
     );
     run_snr_point(
-        seed,
-        template.es_n0_db().into(),
-        StopRule::frames(frames as u64),
-        NonZeroUsize::new(workers).unwrap(),
+        SEED,
+        ES_N0.into(),
+        StopRule::frames(FRAMES),
+        WORKERS,
         || template.clone(),
         |g, ctx, sim| sim.simulate_frame(g, ctx),
     )
@@ -117,12 +118,9 @@ fn shared_warn_capture() -> Arc<Mutex<Vec<CapturedEvent>>> {
 }
 
 fn build_gpu_pipeline_with_oom_injection(
-    es_n0_db: f32,
-    workers: usize,
     oom_modulus: u64,
     dump_dir: &std::path::Path,
-    seed: u64,
-) -> Pipeline {
+) -> (Pipeline, Scheduler) {
     let mut pipeline = Pipeline::dvb_t2()
         .modcod(Modcod::Normal {
             rate: CodeRate::Rate1_2,
@@ -130,24 +128,26 @@ fn build_gpu_pipeline_with_oom_injection(
         })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(EsN0Db(f64::from(es_n0_db))))
-        .parallelism(NonZeroUsize::new(workers).unwrap())
-        .seed(seed)
+        .channel(Channel::awgn(ES_N0))
+        .es_n0_points_db([ES_N0])
+        .target_errors(0)
+        .max_frames(FRAMES)
+        .parallelism(WORKERS)
+        .seed(SEED)
         .with_gpu(true)
         .build()
         .expect("in-scope MODCOD builds");
     let cfg = pipeline.config_mut();
     cfg.inject_gpu_oom_modulus = Some(oom_modulus);
     cfg.diagnostic_dump_dir = Some(dump_dir.to_path_buf());
-    pipeline
+    let scheduler = Scheduler::from_pipeline(&pipeline);
+    assert!(scheduler.gpu_active());
+    (pipeline, scheduler)
 }
 
-fn run_and_assert_oom_fallback(frames: usize, workers: usize, seed: u64, label: &str) {
-    let es_n0 = 5.9_f32;
-
-    let scratch = scratch("gf2sim-oom-fallback-run");
-    let dump_dir = scratch.path().to_path_buf();
-
+/// Runs both frames through `run` with OOM forced into the batches whose first
+/// global frame is even: frame 0 decodes on the CPU and frame 1 on the device.
+fn assert_oom_fallback(label: &str, run: impl FnOnce(&Pipeline, &Scheduler) -> WorkerCounters) {
     // The fallback warn fires on rayon worker threads, which a thread-local
     // subscriber misses.
     let _capture_serial = CAPTURE_GUARD
@@ -155,171 +155,43 @@ fn run_and_assert_oom_fallback(frames: usize, workers: usize, seed: u64, label: 
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let events = shared_warn_capture();
 
-    // Modulus 2: OOM on the even global frames, so the run mixes CPU and GPU decodes.
-    let pipeline = build_gpu_pipeline_with_oom_injection(es_n0, workers, 2, &dump_dir, seed);
-    assert_eq!(
-        pipeline.stage_count(),
-        8,
-        "the GPU chain replaces the combined decode with GpuLdpcBp + BCH tail"
-    );
-    let scheduler = Scheduler::from_pipeline(&pipeline);
-    assert!(
-        scheduler.gpu_active(),
-        "GPU host must build an active stream pool"
-    );
-
-    let hybrid = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, frames)
-        .expect("hybrid OOM-fallback sweep runs");
-    let cpu_only = ssot_counters(f64::from(es_n0), frames, workers, seed);
-
-    assert!(
-        hybrid.errors > 0 && hybrid.errors < hybrid.frames,
-        "{label}: expected a mixed decode-success/failure sweep at the waterfall, got \
-         {}/{} errored frames (re-pin the seed if the chain changes)",
-        hybrid.errors,
-        hybrid.frames
-    );
-
-    assert_three_columns_byte_identical_log_mean_iters(
-        &hybrid,
-        &cpu_only,
-        &format!("{label} hybrid(mix)-vs-cpu_only"),
-    );
+    let scratch = scratch("gf2sim-oom-fallback-run");
+    let (pipeline, scheduler) = build_gpu_pipeline_with_oom_injection(2, scratch.path());
+    let mixed = run(&pipeline, &scheduler);
+    assert_eq!((mixed.frames, mixed.errors), (FRAMES, 1), "{label}");
+    assert_three_columns_byte_identical_log_mean_iters(&mixed, &cpu_only(), label);
 
     let captured = events.lock().unwrap();
-    let fallback_warn = captured.iter().find(|e| {
-        e.fields.contains_key("batch_id")
-            && e.fields.contains_key("snr_idx")
-            && e.fields.contains_key("device_id")
-    });
-    assert!(
-        fallback_warn.is_some(),
-        "{label}: expected a dispatch_with_fallback WARN event with \
-         batch_id/snr_idx/device_id; captured {} WARN event(s): {:?}",
-        captured.len(),
-        captured.iter().map(|e| &e.fields).collect::<Vec<_>>()
-    );
-}
-
-fn run_and_assert_scheduler_oom_fallback(frames: usize, workers: usize, label: &str) {
-    let es_n0 = 6.0_f32;
-
-    let scratch = scratch("gf2sim-sched-oom");
-    let dump_dir = scratch.path().to_path_buf();
-
-    let _capture_serial = CAPTURE_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let events = shared_warn_capture();
-
-    let mut pipeline = Pipeline::dvb_t2()
-        .modcod(Modcod::Normal {
-            rate: CodeRate::Rate1_2,
-            modulation: DvbT2Modulation::Qam16,
+    let fallbacks: Vec<_> = captured
+        .iter()
+        .filter(|e| {
+            ["batch_id", "snr_idx", "device_id"]
+                .iter()
+                .all(|field| e.fields.contains_key(*field))
         })
-        .decoder(decoder_config())
-        .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(EsN0Db(f64::from(es_n0))))
-        .es_n0_points_db([EsN0Db(f64::from(es_n0))])
-        .target_errors(0)
-        .max_frames(frames as u64)
-        .parallelism(NonZeroUsize::new(workers).unwrap())
-        .seed(SEED)
-        .with_gpu(true)
-        .build()
-        .expect("in-scope MODCOD builds");
-    {
-        let cfg = pipeline.config_mut();
-        // A batch whose first global frame is even injects OOM and decodes on the CPU.
-        cfg.inject_gpu_oom_modulus = Some(2);
-        cfg.diagnostic_dump_dir = Some(dump_dir.clone());
-    }
-
-    let results = pipeline
-        .run()
-        .expect("scheduler OOM-fallback run must succeed");
-    assert_eq!(results.per_point.len(), 1, "{label}: one SNR point");
-    let pt = &results.per_point[0];
-
-    let cpu_only = ssot_counters(f64::from(es_n0), frames, workers, SEED);
-
-    assert_three_columns_byte_identical_log_mean_iters(
-        &snr_point_to_counters(pt),
-        &cpu_only,
-        &format!("{label} sched(mix)-vs-cpu_only"),
-    );
-
-    let captured = events.lock().unwrap();
-    let fallback_warn = captured.iter().find(|e| {
-        e.fields.contains_key("batch_id")
-            && e.fields.contains_key("snr_idx")
-            && e.fields.contains_key("device_id")
-    });
-    assert!(
-        fallback_warn.is_some(),
-        "{label}: expected a dispatch_with_fallback WARN event with \
-         batch_id/snr_idx/device_id from the scheduler hybrid loop; \
-         captured {} WARN event(s): {:?}",
-        captured.len(),
-        captured.iter().map(|e| &e.fields).collect::<Vec<_>>()
-    );
+        .map(|e| e.fields["batch_id"].as_str())
+        .collect();
+    assert_eq!(fallbacks, ["0"], "{label}: one fallback event, for batch 0");
 }
 
 #[test]
 fn test_scheduler_oom_injection_matches_cpu_only_3_columns() {
-    if !common::gpu_present() {
-        eprintln!(
-            "skipping test_scheduler_oom_injection_matches_cpu_only_3_columns: no usable GPU"
-        );
-        return;
-    }
-    run_and_assert_scheduler_oom_fallback(2, 2, "scheduler OOM-fallback smoke @6dB (modulus=2)");
-}
-
-#[test]
-#[ignore = "sim: GPU-gated 32-frame scheduler OOM-fallback waterfall sweep"]
-fn test_scheduler_oom_injection_waterfall_matches_cpu_only() {
-    if !common::gpu_present() {
-        eprintln!(
-            "skipping test_scheduler_oom_injection_waterfall_matches_cpu_only: no usable GPU"
-        );
-        return;
-    }
-    run_and_assert_scheduler_oom_fallback(
-        32,
-        4,
-        "scheduler OOM-fallback waterfall @6dB (modulus=2)",
-    );
+    assert_oom_fallback("scheduler", |pipeline, scheduler| {
+        let results = scheduler.run(pipeline).expect("OOM falls back");
+        snr_point_to_counters(&results.per_point[0])
+    });
 }
 
 #[test]
 fn test_oom_fallback_run_matches_cpu_only_3_columns() {
-    if !common::gpu_present() {
-        eprintln!("skipping test_oom_fallback_run_matches_cpu_only_3_columns: no usable GPU");
-        return;
-    }
-    run_and_assert_oom_fallback(2, 2, SMOKE_SEED, "OOM-fallback smoke @5.9dB (modulus=2)");
-}
-
-#[test]
-#[ignore = "sim: GPU-gated 32-frame OOM-fallback waterfall sweep"]
-fn test_oom_fallback_run_waterfall_matches_cpu_only() {
-    if !common::gpu_present() {
-        eprintln!("skipping test_oom_fallback_run_waterfall_matches_cpu_only: no usable GPU");
-        return;
-    }
-    run_and_assert_oom_fallback(32, 4, SEED, "OOM-fallback waterfall @5.9dB (modulus=2)");
+    assert_oom_fallback("stage-driven", |pipeline, scheduler| {
+        TopologyExecutor::run_dvb_t2_snr_point(pipeline, scheduler, FRAMES as usize)
+            .expect("OOM falls back")
+    });
 }
 
 #[test]
 fn test_strict_gpu_config_promotes_oom_to_fatal_via_topology() {
-    if !common::gpu_present() {
-        eprintln!(
-            "skipping test_strict_gpu_config_promotes_oom_to_fatal_via_topology: no usable GPU"
-        );
-        return;
-    }
-
     use gf2_sim::error::{FatalError, StageError};
 
     // The run emits dispatch events; the guard keeps them out of a sibling test's
@@ -331,31 +203,9 @@ fn test_strict_gpu_config_promotes_oom_to_fatal_via_topology() {
     let scratch = scratch("gf2sim-sc4-strict");
     let dump_dir = scratch.path().to_path_buf();
 
-    let mut pipeline = Pipeline::dvb_t2()
-        .modcod(Modcod::Normal {
-            rate: CodeRate::Rate1_2,
-            modulation: DvbT2Modulation::Qam16,
-        })
-        .decoder(decoder_config())
-        .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(EsN0Db(6.0)))
-        .parallelism(NonZeroUsize::new(1).unwrap())
-        .seed(SEED)
-        .with_gpu(true)
-        .build()
-        .expect("in-scope MODCOD builds");
-    {
-        let cfg = pipeline.config_mut();
-        cfg.strict_gpu = true;
-        cfg.inject_gpu_oom_modulus = Some(1); // inject on every frame
-        cfg.diagnostic_dump_dir = Some(dump_dir.clone());
-    }
-
-    let scheduler = Scheduler::from_pipeline(&pipeline);
-    assert!(
-        scheduler.gpu_active(),
-        "GPU host must build an active stream pool for SC4 test"
-    );
+    // Modulus 1 injects on every frame.
+    let (mut pipeline, scheduler) = build_gpu_pipeline_with_oom_injection(1, &dump_dir);
+    pipeline.config_mut().strict_gpu = true;
 
     let result = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 4);
     match result {

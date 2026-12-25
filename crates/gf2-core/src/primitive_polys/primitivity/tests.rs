@@ -182,7 +182,7 @@ fn primitivity_matches_packed_seeded_and_catalogued() {
 #[test]
 fn rejects_reducible_and_irreducible_nonprimitive_across_64() {
     for (m, polynomial, order_divisor) in [
-        (8, 0x11b, 5),
+        (8, u128::from(crate::gf2m::POLY_11B), 5),
         (63, 0x8000_0000_0000_02d3, 7),
         (64, 0x1_0000_0000_0000_008d, 3),
         (65, 0x2_0000_0000_0000_0535, 31),

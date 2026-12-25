@@ -47,7 +47,7 @@
 // atomics and no cross-thread reductions: each thread writes one disjoint
 // `d_syndromes` element.
 
-#include <hip/hip_runtime.h>
+#include "launch.h"
 #include <stdint.h>
 
 // GF(2^m) multiply via the uploaded exp/log tables. Byte-identical to the CPU
@@ -151,14 +151,10 @@ extern "C" int launch_bch_syndrome(
     void* stream) {
     long long work = (long long)batch_size * (long long)points;
     if (work <= 0) return 0;
-    long long g = (work + BLOCK_THREADS - 1) / BLOCK_THREADS;
-    hipLaunchKernelGGL(
-        bch_syndrome_kernel,
-        dim3((unsigned int)g), dim3(BLOCK_THREADS), 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        bch_syndrome_kernel, work, BLOCK_THREADS, stream,
         d_coeffs, d_points, d_log, d_exp, d_syndromes,
         n, points, words_per_frame, order, batch_size);
-    return static_cast<int>(hipGetLastError());
 }
 
 extern "C" int launch_gf_mul_test(
@@ -171,11 +167,7 @@ extern "C" int launch_gf_mul_test(
     int count,
     void* stream) {
     if (count <= 0) return 0;
-    long long g = ((long long)count + BLOCK_THREADS - 1) / BLOCK_THREADS;
-    hipLaunchKernelGGL(
-        gf_mul_test_kernel,
-        dim3((unsigned int)g), dim3(BLOCK_THREADS), 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        gf_mul_test_kernel, count, BLOCK_THREADS, stream,
         d_a, d_b, d_log, d_exp, d_out, order, count);
-    return static_cast<int>(hipGetLastError());
 }

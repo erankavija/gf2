@@ -67,7 +67,7 @@ count to at least 50, or at 300 frames, so the four points cost at most 1200
 frames. Every frame's outcome is a function of the seed, the point's Es/N0 and
 the frame index, so a point has the same counts in every `--esn0-range` that
 holds it, and the deterministic CSV columns are identical across worker
-counts ([`parallel_determinism.rs`](../../crates/gf2-sim/tests/parallel_determinism.rs))
+counts ([`pipeline_run_cpu.rs`](../../crates/gf2-sim/tests/pipeline_run_cpu.rs))
 and across repeated runs
 ([`campaign_byte_identity.rs`](../../experiments/dvb-t2-awgn/tests/campaign_byte_identity.rs)).
 

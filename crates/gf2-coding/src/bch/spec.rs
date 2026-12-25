@@ -1666,11 +1666,9 @@ mod tests {
         let designed_distance = DesignedDistance::try_from(9).expect("positive");
         let automatic = BinaryBchCode::primitive_narrow_sense_auto(8, designed_distance)
             .expect("automatic GF(256) selection");
-        let explicit = BinaryBchCode::primitive_narrow_sense(
-            binary_extension(8, 0b1_0001_1101),
-            designed_distance,
-        )
-        .expect("explicit GF(256) selection");
+        let explicit =
+            BinaryBchCode::primitive_narrow_sense(binary_extension(8, 0x11D), designed_distance)
+                .expect("explicit GF(256) selection");
         assert_same_code_observables(&automatic, &explicit);
 
         let designed_distance = DesignedDistance::try_from(5).expect("positive");

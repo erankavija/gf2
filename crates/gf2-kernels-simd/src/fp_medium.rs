@@ -38,9 +38,9 @@ pub type MediumPrimeRowPanelFn = fn(x: &[u16], rows: &[u16], p: u16, out: &mut [
 /// Number of matrix rows that share each input vector in a full panel.
 pub const MEDIUM_ROW_PANEL_ROWS: usize = 4;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn row_panel_safe(x: &[u16], rows: &[u16], p: u16, out: &mut [u16]) {
-    // SAFETY: detect_x86 publishes the wrapper only on AVX2 hosts.
+    // SAFETY: `detect` publishes the wrapper only on AVX2 hosts.
     unsafe { crate::x86::fp_medium::fp_medium_row_panel(x, rows, p, out) }
 }
 
@@ -118,22 +118,12 @@ pub struct MediumPrimeFns {
 
 /// Detect and return the best available medium-prime SIMD bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// AVX2. Callers must then fall back to scalar arithmetic.
 pub fn detect() -> Option<MediumPrimeFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detect_x86() -> Option<MediumPrimeFns> {
-    use std::arch::is_x86_feature_detected;
+    #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
-        Some(MediumPrimeFns {
+        return Some(MediumPrimeFns {
             batch_mul_fn: batch_mul_safe,
             batch_add_fn: batch_add_safe,
             batch_sub_fn: batch_sub_safe,
@@ -142,33 +132,32 @@ fn detect_x86() -> Option<MediumPrimeFns> {
             spmm_fn: spmm_safe,
             spmm_row_unchecked_fn: spmm_row_unchecked,
             gemm_panel_fn: gemm_panel_safe,
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_mul_safe(a: &[u16], b: &[u16], p: u16, barrett_m: u32, out: &mut [u16]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_medium::fp_medium_batch_mul(a, b, p, barrett_m, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_add_safe(a: &[u16], b: &[u16], p: u16, out: &mut [u16]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_medium::fp_medium_batch_add(a, b, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_sub_safe(a: &[u16], b: &[u16], p: u16, out: &mut [u16]) {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_medium::fp_medium_batch_sub(a, b, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_dot_safe(a: &[u16], b: &[u16], p: u16) -> u32 {
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
+    // SAFETY: `detect` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_medium::fp_medium_batch_dot(a, b, p) }
 }
 
@@ -177,8 +166,8 @@ fn batch_dot_safe(a: &[u16], b: &[u16], p: u16) -> u32 {
 /// Returns `None` without AVX2.
 #[cfg(feature = "test-support")]
 pub fn detect_batch_dot_with_chunk() -> Option<MediumPrimeBatchDotWithChunkFn> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if detect_x86().is_some() {
+    #[cfg(target_arch = "x86_64")]
+    if detect().is_some() {
         return Some(batch_dot_chunked);
     }
     None
@@ -190,10 +179,7 @@ pub fn detect_batch_dot_with_chunk() -> Option<MediumPrimeBatchDotWithChunkFn> {
 #[cfg(feature = "test-support")]
 pub type MediumPrimeBatchDotWithChunkFn = fn(&[u16], &[u16], u16, usize) -> u32;
 
-#[cfg(all(
-    feature = "test-support",
-    any(target_arch = "x86", target_arch = "x86_64")
-))]
+#[cfg(all(feature = "test-support", target_arch = "x86_64"))]
 fn batch_dot_chunked(a: &[u16], b: &[u16], p: u16, cap: usize) -> u32 {
     assert!(cap > 0, "fp_medium_batch_dot: chunk cap must be positive");
     // SAFETY: detection requires AVX2, and the caller supplies the cap and residues.
@@ -202,9 +188,9 @@ fn batch_dot_chunked(a: &[u16], b: &[u16], p: u16, cap: usize) -> u32 {
 
 /// # Safety
 ///
-/// As [`MediumPrimeSpmmRowUncheckedFn`]; `detect_x86` publishes this pointer only when AVX2 is
+/// As [`MediumPrimeSpmmRowUncheckedFn`]; `detect` publishes this pointer only when AVX2 is
 /// available.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 unsafe fn spmm_row_unchecked(
     a_vals: &[u16],
     a_cols: &[usize],
@@ -218,7 +204,7 @@ unsafe fn spmm_row_unchecked(
     unsafe { crate::x86::fp_medium::fp_medium_spmm_row(a_vals, a_cols, b, b_stride, n, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn spmm_safe(
     a_row_ptr: &[usize],
     a_cols: &[usize],
@@ -240,7 +226,7 @@ fn spmm_safe(
     }
     for (r, out_row) in out.chunks_exact_mut(n).enumerate() {
         let row = a_row_ptr[r]..a_row_ptr[r + 1];
-        // SAFETY: `detect_x86` only returns this pointer when AVX2 is
+        // SAFETY: `detect` only returns this pointer when AVX2 is
         // available. The assertion above bounds every index of `a_cols`, so
         // every index of this row; the two row slices share one range and
         // `out_row` is `n` cells.
@@ -248,7 +234,7 @@ fn spmm_safe(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn gemm_panel_safe(
     a: &[u16],
@@ -269,8 +255,8 @@ fn gemm_panel_safe(
 /// Returns `None` without AVX2.
 #[cfg(feature = "test-support")]
 pub fn detect_gemm_panel_with_chunk() -> Option<MediumPrimeGemmPanelWithChunkFn> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if detect_x86().is_some() {
+    #[cfg(target_arch = "x86_64")]
+    if detect().is_some() {
         return Some(gemm_panel_chunked);
     }
     None
@@ -284,10 +270,7 @@ pub fn detect_gemm_panel_with_chunk() -> Option<MediumPrimeGemmPanelWithChunkFn>
 pub type MediumPrimeGemmPanelWithChunkFn =
     fn(&[u16], &[u16], usize, usize, usize, u16, usize, &mut [u16], &mut Vec<u16>);
 
-#[cfg(all(
-    feature = "test-support",
-    any(target_arch = "x86", target_arch = "x86_64")
-))]
+#[cfg(all(feature = "test-support", target_arch = "x86_64"))]
 #[allow(clippy::too_many_arguments)]
 fn gemm_panel_chunked(
     a: &[u16],
@@ -327,14 +310,14 @@ mod tests {
     #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2") {
                 assert!(fns.is_some());
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             let _ = fns;
         }

@@ -13,15 +13,13 @@ use gf2_coding::ldpc::DecoderConfig;
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 
-use crate::channels::Awgn;
 use crate::error::BuildError;
 use crate::graph::Chain;
 use crate::pipeline::Pipeline;
-use crate::stage::erase;
 use crate::stages::dvb_t2_bicm_stages;
 use crate::PipelineConfig;
 
-use super::{default_run_config, DEFAULT_DEMAP};
+use super::{default_run_config, Channel, DEFAULT_DEMAP};
 
 /// A DVB-T2 MODCOD: a `(code-rate, modulation)` pair on the Normal FECFRAME.
 ///
@@ -94,81 +92,6 @@ fn modulation_label(modulation: DvbT2Modulation) -> &'static str {
         DvbT2Modulation::Qam16 => "16-QAM",
         DvbT2Modulation::Qam64 => "64-QAM",
         DvbT2Modulation::Qam256 => "256-QAM",
-    }
-}
-
-/// The channel [`build`](Builder::build) inserts between the forward
-/// (transmit) and inverse (receive) halves of the BICM chain.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Channel {
-    /// An AWGN channel at the given Es/N0 (dB).
-    Awgn {
-        /// Channel Es/N0 in dB.
-        es_n0_db: EsN0Db,
-    },
-}
-
-impl Channel {
-    /// An AWGN channel at the given Es/N0 (dB).
-    #[must_use]
-    pub fn awgn(es_n0_db: EsN0Db) -> Self {
-        Channel::Awgn { es_n0_db }
-    }
-
-    fn into_stage(self, bits_per_symbol: usize) -> Box<dyn crate::stage::AnyStage> {
-        match self {
-            Channel::Awgn { es_n0_db } => erase(Awgn::new(es_n0_db, bits_per_symbol)),
-        }
-    }
-
-    /// The per-symbol total complex AWGN noise variance (`N0 = 2 sigma^2`) the
-    /// soft demapper must assume to be physically consistent with this channel.
-    ///
-    /// Computed in `f64` and rounded once, `N0 = (2 * sigma_sq) as f32` with
-    /// `sigma_sq = 1 / (2 * 10^(Es/N0 / 10))`, matching
-    /// [`DvbT2BicmFrameSim::noise_var`](crate::frame_sim::DvbT2BicmFrameSim::noise_var)
-    /// bit for bit. Squaring the `f32` sigma the [`Awgn`] stage injects rounds
-    /// twice and can differ by an ULP.
-    ///
-    /// May be non-finite or zero if `es_n0_db` is non-finite or so large that
-    /// `sigma^2` underflows; [`Channel::validate`] rejects those cases.
-    fn demap_noise_var(self) -> f32 {
-        match self {
-            Channel::Awgn { es_n0_db } => crate::channels::es_n0_db_to_n0(es_n0_db),
-        }
-    }
-
-    /// Validates this channel's parameters, returning the demapper `N0` it
-    /// implies on success.
-    ///
-    /// The rejected inputs are those that panic
-    /// [`DvbT2CellDemap::with_noise_var`](crate::stages::DvbT2CellDemap::with_noise_var).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BuildError::InvalidChannel`] (with a human-readable reason) when
-    /// the Es/N0 is non-finite or the derived `N0` is non-finite or `<= 0`.
-    fn validate(self) -> Result<f32, BuildError> {
-        match self {
-            Channel::Awgn { es_n0_db } => {
-                if !es_n0_db.0.is_finite() {
-                    return Err(BuildError::InvalidChannel {
-                        reason: format!("AWGN Es/N0 must be a finite number of dB, got {es_n0_db}"),
-                    });
-                }
-                let n0 = self.demap_noise_var();
-                if !n0.is_finite() || n0 <= 0.0 {
-                    return Err(BuildError::InvalidChannel {
-                        reason: format!(
-                            "AWGN Es/N0 = {es_n0_db} dB yields a demapper noise variance \
-                             N0 = {n0} that is not finite and strictly positive \
-                             (Es/N0 too large, underflowing N0 to zero)"
-                        ),
-                    });
-                }
-                Ok(n0)
-            }
-        }
     }
 }
 
@@ -250,8 +173,7 @@ impl Builder<Ready> {
     /// When `true` under the `hip` feature, [`build`](Builder::build) replaces
     /// the combined CPU decode stage with the
     /// [`ExecutionClass::GpuOnly`](crate::ExecutionClass) LDPC BP decode stage
-    /// (`gpu::ldpc_bp::GpuLdpcBp`, its `CpuLdpcBp` fallback registered on the
-    /// pipeline) followed by the CPU BCH outer-decode tail
+    /// (`gpu::ldpc_bp::GpuLdpcBp`) followed by the CPU BCH outer-decode tail
     /// ([`DvbT2BchTail`](crate::stages::DvbT2BchTail)): an eight-stage chain.
     /// Without `hip` the chain stays all-CPU (seven stages).
     #[must_use]
@@ -326,21 +248,18 @@ impl Builder<Ready> {
             // The GPU stage runs the same iteration cap as the codec's own
             // soft decode, so its hard decisions match the CPU chain's.
             let max_iters = stages.codec.max_ldpc_iterations();
-            let gpu_id = chain.add(erase(crate::gpu::ldpc_bp::GpuLdpcBp::new(
-                stages.codec.ldpc_code(),
-                decoder,
-                max_iters,
-            )));
-            let fb_id = chain.add(erase(crate::gpu::ldpc_bp::CpuLdpcBp::new(
-                stages.codec.ldpc_code(),
-                decoder,
-                max_iters,
-            )));
-            chain.register_fallback(gpu_id, fb_id);
-            ids.push(gpu_id);
-            ids.push(chain.add(erase(crate::stages::DvbT2BchTail::new(
-                stages.codec.clone(),
-            ))));
+            ids.push(
+                chain.add(crate::stage::erase(crate::gpu::ldpc_bp::GpuLdpcBp::new(
+                    stages.codec.ldpc_code(),
+                    decoder,
+                    max_iters,
+                ))),
+            );
+            ids.push(
+                chain.add(crate::stage::erase(crate::stages::DvbT2BchTail::new(
+                    stages.codec.clone(),
+                ))),
+            );
         }
 
         for pair in ids.windows(2) {
@@ -579,11 +498,6 @@ mod tests {
 
         assert_eq!(pipeline.stage_count(), 8, "GPU chain: 7 stages + BCH tail");
         assert_eq!(pipeline.edges().len(), 7);
-        assert_eq!(
-            pipeline.fallback_count(),
-            1,
-            "the GPU LDPC stage's CpuLdpcBp fallback must be registered"
-        );
 
         let gpu_stages: Vec<_> = pipeline
             .stages()
@@ -624,7 +538,6 @@ mod tests {
             .expect("in-scope MODCOD builds");
 
         assert_eq!(pipeline.stage_count(), 7);
-        assert_eq!(pipeline.fallback_count(), 0);
         assert!(
             pipeline
                 .stages()

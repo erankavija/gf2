@@ -12,7 +12,7 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
 
 fn main() {

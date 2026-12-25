@@ -6,9 +6,6 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 use std::arch::is_x86_feature_detected;
 

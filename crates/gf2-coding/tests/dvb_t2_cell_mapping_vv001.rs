@@ -15,7 +15,7 @@ mod common;
 use gf2_coding::ldpc::dvb_t2::{
     DvbT2BitInterleaver, DvbT2CellMapper, DvbT2Modcod, DvbT2Modulation, FrameSize,
 };
-use gf2_coding::test_support::{parse_tp_block_prefix, parse_tp_complex_block_prefix, tp_path};
+use gf2_coding::test_support::{dvb_stream_paths, parse_tp_complex_block_prefix};
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 
@@ -36,26 +36,17 @@ struct Block {
     tp08a: Vec<(f64, f64)>,
 }
 
-/// The first FEC block, or `None` after a skip notice when the stream is
-/// absent.
+/// The first FEC block, or `None` after a skip notice on a host without
+/// reference streams.
 fn first_block(test: &str) -> Option<Block> {
-    let dir = common::dvb_vectors_dir().map(|d| d.join("VV001-CR35_CSP"));
-    let paths = dir
-        .as_ref()
-        .map(|d| ["06", "07a", "07", "08a"].map(|tp| tp_path(d, tp)));
-    let Some(paths) = paths.filter(|p| p.iter().all(|p| p.is_file())) else {
-        common::skip(
-            test,
-            "VV001-CR35 TP06, TP07a, TP07 and TP08a streams absent under DVB_TEST_VECTORS_PATH",
-        );
-        return None;
-    };
-    let bits = |i: usize| parse_tp_block_prefix(&paths[i], 1).remove(0);
+    let [tp06, tp07a, tp07] = common::stream_blocks(test, "VV001-CR35", ["06", "07a", "07"], 1)?;
+    let [tp08a] = dvb_stream_paths("VV001-CR35", ["08a"]);
+    let [tp06, tp07a, tp07] = [tp06, tp07a, tp07].map(|mut blocks| blocks.remove(0));
     Some(Block {
-        tp06: bits(0),
-        tp07a: bits(1),
-        tp07: bits(2),
-        tp08a: parse_tp_complex_block_prefix(&paths[3], 1).remove(0),
+        tp06,
+        tp07a,
+        tp07,
+        tp08a: parse_tp_complex_block_prefix(&tp08a, 1).remove(0),
     })
 }
 

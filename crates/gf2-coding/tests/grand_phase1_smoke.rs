@@ -1,6 +1,5 @@
 //! Smoke tests for the product-code and NR LDPC AWGN pipelines.
 
-use gf2_coding::drm::DrmCode;
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
@@ -134,62 +133,6 @@ fn test_fig3_ldpc_simulation_runner() {
     assert!(point.bler.is_finite());
     assert!(point.num_frames > 0);
     assert!(point.num_frames <= 5);
-}
-
-#[test]
-fn test_fig1_drm_product_code_construction() {
-    let component = DrmCode::drm_32_21();
-    let product = ProductCode::new(component);
-    assert_eq!(product.n(), 1024);
-    assert_eq!(product.k(), 441);
-}
-
-#[test]
-#[ignore = "slow: TurboDecoder on dRM(32,21) product code (1024,441)"]
-fn test_fig1_drm_product_encode_decode() {
-    let component = DrmCode::drm_32_21();
-    let product = ProductCode::new(component.clone());
-
-    let turbo_config = TurboDecoderConfig {
-        max_iterations: 3,
-        alpha: 0.5,
-        list_size: 2,
-        max_queries: 100_000,
-        list_bler_threshold: None,
-        alpha_final: None,
-        extrinsic_clamp: None,
-        no_early_termination: false,
-        pyndiah_extrinsic: false,
-        use_bcjr: false,
-        #[cfg(feature = "hip")]
-        use_gpu_bcjr: false,
-    };
-    let turbo = TurboDecoder::new(component, turbo_config);
-
-    let channel = BpskAwgnChannel;
-    let mut rng = StdRng::seed_from_u64(67890);
-
-    let k = product.k();
-    let n = product.n();
-    let rate = product.rate();
-
-    let eb_n0_db = 4.0;
-    for _ in 0..3 {
-        let message = BitVec::random(k, &mut rng);
-        let codeword = product.encode(&message).unwrap();
-        assert_eq!(codeword.len(), n);
-
-        let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);
-        assert_eq!(llrs.len(), n);
-
-        let result = turbo.decode(&llrs);
-        assert_eq!(result.decoded_bits.len(), k);
-        assert!(result.iterations > 0);
-
-        let bit_errors = count_bit_errors(&message, &result.decoded_bits);
-        let ber = bit_errors as f64 / k as f64;
-        assert!(ber.is_finite(), "BER must be finite, got {ber}");
-    }
 }
 
 #[test]

@@ -287,7 +287,12 @@ fn select_digits<const P: u64>(
         },
         std::num::NonZeroUsize::get,
     );
-    let kernel = ExactGemm::detect([m, depth, n], width, options.tile, group)?;
+    let kernel = crate::simd::maybe_fp_medium_f64()?.exact_gemm(
+        [m, depth, n],
+        width,
+        options.tile,
+        group,
+    )?;
     if auto_width && bits == i32::BITS && kernel.supports_split_i32() {
         Some(DigitPlan::Split(kernel))
     } else {

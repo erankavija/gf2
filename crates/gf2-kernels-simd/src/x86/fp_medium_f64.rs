@@ -14,9 +14,6 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::fp_medium_f64::K_CHUNK_CAP_MAX;
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 /// Inner `m × n` register-tile dimensions. With f64 at 4 lanes per ymm,

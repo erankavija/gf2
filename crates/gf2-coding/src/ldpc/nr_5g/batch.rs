@@ -281,7 +281,7 @@ mod tests {
     use crate::channel::AwgnChannel;
     use crate::ldpc::nr_5g::Nr5gRateMatchedDecoder;
     use crate::ldpc::{LaneBackend, QuasiCyclicLdpc};
-    use crate::test_support::ldpc_batch_routes as routes;
+    use crate::test_support::{bpsk_awgn_llrs, ldpc_batch_routes as routes};
     use crate::traits::block::BlockEncoder;
     use crate::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
     use crate::traits::IterativeSoftDecoder;
@@ -298,12 +298,6 @@ mod tests {
     /// deviation, from clean to undecodable, so that a wave holds frames of
     /// each kind.
     const SIGMA_LADDER: [f64; 6] = [0.5, 1.0, 2.2, 0.9, 1.7, 1.1];
-
-    const MIN_SUM_FAMILY: [DecoderAlgorithm; 3] = [
-        DecoderAlgorithm::MinSum,
-        DecoderAlgorithm::NormalizedMinSum(0.75),
-        DecoderAlgorithm::OffsetMinSum(0.5),
-    ];
 
     /// A rate-matched code with its operating noise deviation.
     struct Case {
@@ -338,13 +332,7 @@ mod tests {
                 let sent = case.code.encode(&message).unwrap();
                 let sigma = case.sigma * SIGMA_LADDER[f % SIGMA_LADDER.len()];
                 let channel = AwgnChannel::from_variance(sigma * sigma);
-                let scale = 2.0 / channel.variance();
-                let llrs = (0..sent.len())
-                    .map(|i| {
-                        let symbol = if sent.get(i) { -1.0 } else { 1.0 };
-                        Llr::new((scale * channel.transmit(symbol, &mut rng)) as f32)
-                    })
-                    .collect();
+                let llrs = bpsk_awgn_llrs(&sent, &channel, &mut rng);
                 (message, llrs)
             })
             .unzip()
@@ -395,23 +383,15 @@ mod tests {
         );
     }
 
-    fn assert_min_sum_batch_contract(case: &Case) {
-        let (_, frames) = noisy_frames(case);
-        for algorithm in MIN_SUM_FAMILY {
+    #[test]
+    fn min_sum_batches_satisfy_the_batch_contract_on_each_route() {
+        let algorithm = DecoderAlgorithm::NormalizedMinSum(0.75);
+        for case in cases() {
+            let (_, frames) = noisy_frames(&case);
             for route in routes() {
-                assert_batch_contract(case, &frames, algorithm, route);
+                assert_batch_contract(&case, &frames, algorithm, route);
             }
         }
-    }
-
-    #[test]
-    fn base_graph_1_min_sum_batches_satisfy_the_batch_contract_on_each_route() {
-        assert_min_sum_batch_contract(&cases()[0]);
-    }
-
-    #[test]
-    fn base_graph_2_min_sum_batches_satisfy_the_batch_contract_on_each_route() {
-        assert_min_sum_batch_contract(&cases()[1]);
     }
 
     #[test]

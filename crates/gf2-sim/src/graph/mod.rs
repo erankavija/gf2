@@ -1,16 +1,15 @@
 //! Graph-based chain construction API: a caller [`Chain::add`]s type-erased
 //! stages, [`Chain::connect`]s producers to consumers with a runtime type
-//! check, optionally registers GPU→CPU fallbacks
-//! ([`Chain::register_fallback`]), and [`Chain::build`]s a [`Pipeline`] whose
-//! stage list is a topological order of the DAG. A stage may have several
-//! outgoing and several incoming edges.
+//! check, and [`Chain::build`]s a [`Pipeline`] whose stage list is a
+//! topological order of the DAG. A stage may have several outgoing and several
+//! incoming edges.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use crate::connector::{Edge, StageId};
 use crate::error::BuildError;
 use crate::pipeline::Pipeline;
-use crate::stage::AnyStage;
+use crate::stage::{AnyStage, ExecutionClass};
 use crate::PipelineConfig;
 
 /// The default per-edge batch size recorded on [`Edge`]s minted by
@@ -74,8 +73,6 @@ pub struct Chain {
     /// `StageId(i)` ⇒ `stages[i]`.
     stages: Vec<Box<dyn AnyStage>>,
     edges: Vec<Edge>,
-    /// `(gpu_stage, cpu_fallback_stage)` registrations.
-    fallbacks: Vec<(StageId, StageId)>,
     config: Option<PipelineConfig>,
 }
 
@@ -94,7 +91,6 @@ impl Chain {
         Self {
             stages: Vec::new(),
             edges: Vec::new(),
-            fallbacks: Vec::new(),
             config: None,
         }
     }
@@ -117,12 +113,6 @@ impl Chain {
     /// Connects a producer stage to a consumer stage, comparing the producer's
     /// [`output_type()`](AnyStage::output_type) with the consumer's
     /// [`input_type()`](AnyStage::input_type). An error records no edge.
-    ///
-    /// A CPU fallback target of
-    /// [`register_fallback`](Chain::register_fallback) is outside the pipeline
-    /// DAG: this method records an edge to or from it, and
-    /// [`build`](Chain::build) rejects that edge with
-    /// [`BuildError::FallbackTargetHasEdge`].
     ///
     /// # Errors
     ///
@@ -157,83 +147,7 @@ impl Chain {
         Ok(())
     }
 
-    /// Registers a CPU fallback stage for a GPU stage.
-    ///
-    /// [`Chain::build`] moves `cpu_stage` out of the stage list into the
-    /// pipeline's fallback table keyed by `gpu_stage`, so the CPU fallback is a
-    /// substitution target outside the DAG. This method records the pairing;
-    /// [`Chain::build`] validates it and requires that:
-    ///
-    /// * `gpu_stage` is GPU-capable (`GpuOnly` or `Hybrid`).
-    /// * `cpu_stage` is CPU-capable (`CpuOnly` or `Hybrid`).
-    /// * `cpu_stage` has the same input and output element types as
-    ///   `gpu_stage`.
-    /// * each `gpu_stage` is registered at most once, each `cpu_stage` backs at
-    ///   most one GPU stage, and no stage appears in both roles (which forbids
-    ///   `gpu_stage == cpu_stage`).
-    /// * `cpu_stage` has no [`connect`](Chain::connect)ed edge.
-    ///
-    /// See [`Chain::build`]'s `# Errors` for the `BuildError` each violation
-    /// returns.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use gf2_sim::graph::Chain;
-    /// use gf2_sim::stage::{erase, BatchSize, ExecutionClass, Stage};
-    /// use gf2_sim::error::StageError;
-    ///
-    /// #[derive(Clone)]
-    /// struct B(Vec<u8>);
-    /// impl BatchSize for B {
-    ///     fn batch_size(&self) -> usize {
-    ///         self.0.len()
-    ///     }
-    /// }
-    ///
-    /// // A GPU stage (declares GpuOnly) and its CPU twin.
-    /// struct Gpu;
-    /// impl Stage<B, B> for Gpu {
-    ///     type Scratch = ();
-    ///     type CpuFallback = Self;
-    ///     fn process(&self, i: &B, _: &mut ()) -> Result<B, StageError> {
-    ///         Ok(i.clone())
-    ///     }
-    ///     fn execution_class(&self) -> ExecutionClass {
-    ///         ExecutionClass::GpuOnly
-    ///     }
-    /// }
-    /// struct Cpu;
-    /// impl Stage<B, B> for Cpu {
-    ///     type Scratch = ();
-    ///     type CpuFallback = Self;
-    ///     fn process(&self, i: &B, _: &mut ()) -> Result<B, StageError> {
-    ///         Ok(i.clone())
-    ///     }
-    ///     fn execution_class(&self) -> ExecutionClass {
-    ///         ExecutionClass::CpuOnly
-    ///     }
-    /// }
-    ///
-    /// let mut chain = Chain::new();
-    /// let gpu = chain.add(erase(Gpu));
-    /// let cpu = chain.add(erase(Cpu));
-    /// chain.register_fallback(gpu, cpu);
-    /// // The GPU stage now has a fallback, so build() does not reject it.
-    /// let pipeline = chain.build().unwrap();
-    /// assert_eq!(pipeline.fallback_count(), 1);
-    /// // The CPU twin is a substitution target, not a graph node.
-    /// assert_eq!(pipeline.stage_count(), 1);
-    /// ```
-    pub fn register_fallback(&mut self, gpu_stage: StageId, cpu_stage: StageId) {
-        self.fallbacks.push((gpu_stage, cpu_stage));
-    }
-
     /// Topologically sorts the graph and compiles it into a [`Pipeline`].
-    ///
-    /// Performs, in order: fallback registration validation, edge type
-    /// re-validation, a Kahn topological sort (which also detects cycles), and a
-    /// weak-connectivity check over the non-fallback stages.
     ///
     /// Each [`Edge`]'s `from` and `to` are remapped to post-sort positions in
     /// [`Pipeline::stages()`]: `pipeline.stages()[from]` is the producer and
@@ -242,226 +156,46 @@ impl Chain {
     ///
     /// # Errors
     ///
-    /// * [`BuildError::NoFallback`] — a GPU-only stage has no registered CPU
-    ///   fallback.
-    /// * [`BuildError::DuplicateFallback`] — the same GPU stage was registered
-    ///   with more than one CPU fallback.
-    /// * [`BuildError::FallbackRoleConflict`] — a single stage was registered
-    ///   in both roles (as a GPU stage with its own fallback and as another
-    ///   stage's CPU fallback target).
-    /// * [`BuildError::FallbackForCpuStage`] — a fallback was registered for a
-    ///   `CpuOnly` stage, which cannot OOM on the GPU.
-    /// * [`BuildError::FallbackNotCpuCapable`] — a registered CPU fallback is a
-    ///   `GpuOnly` stage and so cannot run on the CPU.
-    /// * [`BuildError::FallbackTypeMismatch`] — a registered CPU fallback has
-    ///   incompatible input or output types compared to the GPU stage it
-    ///   substitutes.
-    /// * [`BuildError::FallbackTargetHasEdge`] — a CPU fallback target was
-    ///   [`connect`](Chain::connect)ed by a graph edge (on either end).
-    /// * [`BuildError::TypeMismatch`] — an edge joins incompatible types.
+    /// * [`BuildError::NoFallback`] — a GPU-only stage has no
+    ///   [`cpu_fallback`](crate::Stage::cpu_fallback).
     /// * [`BuildError::Cyclic`] — the graph contains a cycle.
     /// * [`BuildError::Disconnected`] — the graph is not a single
-    ///   weakly-connected component (e.g. multiple disjoint roots/sinks), or a
-    ///   fallback registration references an out-of-range stage id or reuses one
-    ///   CPU fallback for more than one GPU stage. The offending id(s) are
-    ///   listed in `stages`.
-    pub fn build(mut self) -> Result<Pipeline, BuildError> {
-        // The checks below back every index, `take()` and `new_index_of`
-        // lookup of the materialisation at the end of this function.
-        let n_stages = self.stages.len() as u32;
-
-        // Bounds first, so all later indexing is safe.
-        for &(gpu, cpu) in &self.fallbacks {
-            if gpu.0 >= n_stages {
-                return Err(BuildError::Disconnected { stages: vec![gpu] });
-            }
-            if cpu.0 >= n_stages {
-                return Err(BuildError::Disconnected { stages: vec![cpu] });
-            }
-        }
-
-        let registered_gpu: HashSet<StageId> = self.fallbacks.iter().map(|&(gpu, _)| gpu).collect();
-        let fallback_targets: HashSet<StageId> =
-            self.fallbacks.iter().map(|&(_, cpu)| cpu).collect();
-
-        // A stage cannot play both roles (this covers `gpu == cpu`): a fallback
-        // target never enters `new_index_of`, so it cannot also be a `gpu` key.
-        // The lowest such id is reported.
-        if let Some(&conflict) = {
-            let mut overlap: Vec<&StageId> =
-                registered_gpu.intersection(&fallback_targets).collect();
-            overlap.sort();
-            overlap.first().copied()
-        } {
-            return Err(BuildError::FallbackRoleConflict { stage: conflict });
-        }
-
-        let mut seen_gpu: HashSet<StageId> = HashSet::new();
-        let mut seen_cpu: HashSet<StageId> = HashSet::new();
-        for &(gpu, cpu) in &self.fallbacks {
-            // A second registration would overwrite the first in the fallback
-            // map while both CPU stages are moved out of `slots`.
-            if !seen_gpu.insert(gpu) {
-                return Err(BuildError::DuplicateFallback { gpu_stage: gpu });
-            }
-            // The materialiser moves each CPU fallback out of `slots` once.
-            if !seen_cpu.insert(cpu) {
-                return Err(BuildError::Disconnected { stages: vec![cpu] });
-            }
-            if matches!(
-                self.stages[gpu.0 as usize].execution_class(),
-                crate::stage::ExecutionClass::CpuOnly
-            ) {
-                return Err(BuildError::FallbackForCpuStage { gpu_stage: gpu });
-            }
-            if matches!(
-                self.stages[cpu.0 as usize].execution_class(),
-                crate::stage::ExecutionClass::GpuOnly
-            ) {
-                return Err(BuildError::FallbackNotCpuCapable { cpu_stage: cpu });
-            }
-            let gpu_in = self.stages[gpu.0 as usize].input_type();
-            let gpu_out = self.stages[gpu.0 as usize].output_type();
-            let cpu_in = self.stages[cpu.0 as usize].input_type();
-            let cpu_out = self.stages[cpu.0 as usize].output_type();
-            if gpu_in != cpu_in || gpu_out != cpu_out {
-                return Err(BuildError::FallbackTypeMismatch {
-                    gpu_stage: gpu,
-                    cpu_stage: cpu,
-                    gpu_input_type: gpu_in,
-                    cpu_input_type: cpu_in,
-                    gpu_output_type: gpu_out,
-                    cpu_output_type: cpu_out,
+    ///   weakly-connected component (e.g. multiple disjoint roots/sinks).
+    pub fn build(self) -> Result<Pipeline, BuildError> {
+        for (position, stage) in self.stages.iter().enumerate() {
+            if stage.execution_class() == ExecutionClass::GpuOnly && !stage.has_cpu_fallback() {
+                return Err(BuildError::NoFallback {
+                    gpu_stage: StageId(position as u32),
                 });
             }
         }
-
-        for (idx, stage) in self.stages.iter().enumerate() {
-            let id = StageId(idx as u32);
-            if fallback_targets.contains(&id) {
-                continue;
-            }
-            if matches!(
-                stage.execution_class(),
-                crate::stage::ExecutionClass::GpuOnly
-            ) && !registered_gpu.contains(&id)
-            {
-                return Err(BuildError::NoFallback { gpu_stage: id });
-            }
+        let order = topological_order(self.stages.len(), &self.edges)?;
+        let stages = weakly_disconnected(self.stages.len(), &self.edges);
+        if !stages.is_empty() {
+            return Err(BuildError::Disconnected { stages });
         }
 
-        // Edge types, as in `connect`; an out-of-range endpoint is reported as
-        // disconnected.
-        for edge in &self.edges {
-            let from = self
-                .stage(edge.from)
-                .ok_or_else(|| BuildError::Disconnected {
-                    stages: vec![edge.from],
-                })?;
-            let to = self
-                .stage(edge.to)
-                .ok_or_else(|| BuildError::Disconnected {
-                    stages: vec![edge.to],
-                })?;
-            let from_type = from.output_type();
-            let to_type = to.input_type();
-            if from_type != to_type {
-                return Err(BuildError::TypeMismatch {
-                    from_stage: edge.from,
-                    from_type,
-                    to_stage: edge.to,
-                    to_type,
-                });
-            }
+        // `position[id]` is the post-sort position of the stage added as `id`.
+        let mut position = vec![StageId(0); order.len()];
+        for (new, &id) in order.iter().enumerate() {
+            position[id] = StageId(new as u32);
         }
-
-        // A fallback target is outside `graph_nodes`, so an edge incident to it
-        // has no post-sort endpoint. The lowest-id offending edge is reported.
-        if let Some((stage, edge_peer)) = self
-            .edges
-            .iter()
-            .filter_map(|e| {
-                if fallback_targets.contains(&e.from) {
-                    Some((e.from, e.to))
-                } else if fallback_targets.contains(&e.to) {
-                    Some((e.to, e.from))
-                } else {
-                    None
-                }
-            })
-            .min()
-        {
-            return Err(BuildError::FallbackTargetHasEdge { stage, edge_peer });
-        }
-
-        let graph_nodes: Vec<StageId> = (0..self.stages.len() as u32)
-            .map(StageId)
-            .filter(|id| !fallback_targets.contains(id))
-            .collect();
-
-        let order = topological_order(&graph_nodes, &self.edges, &fallback_targets)?;
-        if let Some(disconnected) = weakly_disconnected(&graph_nodes, &self.edges) {
-            return Err(BuildError::Disconnected {
-                stages: disconnected,
-            });
-        }
-
-        let config = self.config.take().unwrap_or_else(default_pipeline_config);
-
-        let mut slots: Vec<Option<Box<dyn AnyStage>>> = self.stages.into_iter().map(Some).collect();
-
-        let ordered_stages: Vec<Box<dyn AnyStage>> = order
-            .iter()
-            .map(|id| {
-                slots[id.0 as usize]
-                    .take()
-                    .expect("topo order references each graph node exactly once")
-            })
-            .collect();
-
-        // `order[new_pos]` is the insertion-order StageId, so
-        // `new_index_of[old_id] = new_pos`.
-        let new_index_of: HashMap<StageId, StageId> = order
-            .iter()
-            .enumerate()
-            .map(|(new_pos, &old_id)| (old_id, StageId(new_pos as u32)))
-            .collect();
-
-        let fallback_map: HashMap<StageId, Box<dyn AnyStage>> = self
-            .fallbacks
-            .iter()
-            .map(|&(gpu, cpu)| {
-                let stage = slots[cpu.0 as usize]
-                    .take()
-                    .expect("a fallback target is taken exactly once");
-                // Keyed by the GPU stage's post-sort position in `stages()`.
-                let new_gpu = *new_index_of
-                    .get(&gpu)
-                    .expect("a GPU fallback key is a graph node (no role overlap)");
-                (new_gpu, stage)
-            })
-            .collect();
-
-        let ordered_edges: Vec<Edge> = self
+        let mut stages: Vec<_> = position.iter().zip(self.stages).collect();
+        stages.sort_by_key(|&(position, _)| position);
+        let edges = self
             .edges
             .into_iter()
             .map(|e| Edge {
-                from: *new_index_of
-                    .get(&e.from)
-                    .expect("edge endpoints are graph nodes (no fallback-target edges)"),
-                to: *new_index_of
-                    .get(&e.to)
-                    .expect("edge endpoints are graph nodes (no fallback-target edges)"),
-                element_type: e.element_type,
-                batch_size: e.batch_size,
+                from: position[e.from.0 as usize],
+                to: position[e.to.0 as usize],
+                ..e
             })
             .collect();
 
         Ok(Pipeline::from_parts(
-            ordered_stages,
-            ordered_edges,
-            fallback_map,
-            config,
+            stages.into_iter().map(|(_, stage)| stage).collect(),
+            edges,
+            self.config.unwrap_or_else(default_pipeline_config),
         ))
     }
 
@@ -470,116 +204,61 @@ impl Chain {
     }
 }
 
-/// Computes a Kahn topological order of `nodes`, treating only edges between two
-/// graph nodes (endpoints not in `fallback_targets`) as graph edges.
+/// Computes a Kahn topological order of the stages `0..n`, breaking ties by
+/// the lowest id.
 ///
-/// Returns [`BuildError::Cyclic`] listing the unscheduled nodes if a cycle
-/// prevents a complete ordering.
-fn topological_order(
-    nodes: &[StageId],
-    edges: &[Edge],
-    fallback_targets: &HashSet<StageId>,
-) -> Result<Vec<StageId>, BuildError> {
-    let node_set: HashSet<StageId> = nodes.iter().copied().collect();
-
-    let mut indegree: HashMap<StageId, usize> = nodes.iter().map(|&n| (n, 0)).collect();
-    let mut adj: HashMap<StageId, Vec<StageId>> = nodes.iter().map(|&n| (n, Vec::new())).collect();
+/// Returns [`BuildError::Cyclic`] listing the stages on or downstream of a
+/// cycle if one prevents a complete ordering.
+fn topological_order(n: usize, edges: &[Edge]) -> Result<Vec<usize>, BuildError> {
+    let mut indegree = vec![0usize; n];
+    let mut successors = vec![Vec::new(); n];
     for e in edges {
-        if fallback_targets.contains(&e.from) || fallback_targets.contains(&e.to) {
-            continue;
-        }
-        if !node_set.contains(&e.from) || !node_set.contains(&e.to) {
-            continue;
-        }
-        adj.get_mut(&e.from)
-            .expect("from is a graph node")
-            .push(e.to);
-        *indegree.get_mut(&e.to).expect("to is a graph node") += 1;
+        indegree[e.to.0 as usize] += 1;
+        successors[e.from.0 as usize].push(e.to.0 as usize);
     }
 
-    // Zero-in-degree nodes ascending by id, for a deterministic order.
-    let mut ready: VecDeque<StageId> = {
-        let mut seeds: Vec<StageId> = nodes.iter().copied().filter(|n| indegree[n] == 0).collect();
-        seeds.sort();
-        seeds.into_iter().collect()
-    };
-
-    let mut order: Vec<StageId> = Vec::with_capacity(nodes.len());
-    while let Some(n) = ready.pop_front() {
-        order.push(n);
-        let mut newly_ready: Vec<StageId> = Vec::new();
-        for &succ in &adj[&n] {
-            let d = indegree.get_mut(&succ).expect("successor is a graph node");
-            *d -= 1;
-            if *d == 0 {
-                newly_ready.push(succ);
+    let mut ready: VecDeque<usize> = (0..n).filter(|&id| indegree[id] == 0).collect();
+    let mut order = Vec::with_capacity(n);
+    while let Some(id) = ready.pop_front() {
+        order.push(id);
+        successors[id].sort_unstable();
+        for &successor in &successors[id] {
+            indegree[successor] -= 1;
+            if indegree[successor] == 0 {
+                ready.push_back(successor);
             }
         }
-        newly_ready.sort();
-        for s in newly_ready {
-            ready.push_back(s);
-        }
     }
 
-    if order.len() != nodes.len() {
-        // The unscheduled nodes lie on or downstream of a cycle.
-        let scheduled: HashSet<StageId> = order.iter().copied().collect();
-        let mut involved: Vec<StageId> = nodes
-            .iter()
-            .copied()
-            .filter(|n| !scheduled.contains(n))
-            .collect();
-        involved.sort();
+    if order.len() != n {
+        let involved = stage_ids(n, |id| indegree[id] > 0);
         return Err(BuildError::Cyclic { involved });
     }
-
     Ok(order)
 }
 
-/// Returns `Some(stages)` if the undirected graph over `nodes` is not a single
-/// connected component, where `stages` is the (sorted) set of nodes outside the
-/// component containing the lowest-id node.
-///
-/// An empty or single-node graph is connected (returns `None`).
-fn weakly_disconnected(nodes: &[StageId], edges: &[Edge]) -> Option<Vec<StageId>> {
-    if nodes.len() <= 1 {
-        return None;
-    }
-    let node_set: HashSet<StageId> = nodes.iter().copied().collect();
-
-    let mut adj: HashMap<StageId, Vec<StageId>> = nodes.iter().map(|&n| (n, Vec::new())).collect();
+/// The stages of `0..n` outside the undirected component of stage 0, ascending.
+fn weakly_disconnected(n: usize, edges: &[Edge]) -> Vec<StageId> {
+    let mut neighbours = vec![Vec::new(); n];
     for e in edges {
-        if !node_set.contains(&e.from) || !node_set.contains(&e.to) {
-            continue;
-        }
-        adj.get_mut(&e.from).expect("from is a node").push(e.to);
-        adj.get_mut(&e.to).expect("to is a node").push(e.from);
+        neighbours[e.from.0 as usize].push(e.to.0 as usize);
+        neighbours[e.to.0 as usize].push(e.from.0 as usize);
     }
-
-    let start = *nodes.iter().min().expect("non-empty");
-    let mut seen: HashSet<StageId> = HashSet::new();
-    let mut queue: VecDeque<StageId> = VecDeque::new();
-    seen.insert(start);
-    queue.push_back(start);
-    while let Some(n) = queue.pop_front() {
-        for &nbr in &adj[&n] {
-            if seen.insert(nbr) {
-                queue.push_back(nbr);
-            }
+    let mut seen = vec![false; n];
+    let mut pending = if n == 0 { Vec::new() } else { vec![0] };
+    while let Some(id) = pending.pop() {
+        if !std::mem::replace(&mut seen[id], true) {
+            pending.append(&mut neighbours[id]);
         }
     }
+    stage_ids(n, |id| !seen[id])
+}
 
-    if seen.len() == nodes.len() {
-        None
-    } else {
-        let mut outside: Vec<StageId> = nodes
-            .iter()
-            .copied()
-            .filter(|n| !seen.contains(n))
-            .collect();
-        outside.sort();
-        Some(outside)
-    }
+fn stage_ids(n: usize, include: impl Fn(usize) -> bool) -> Vec<StageId> {
+    (0..n)
+        .filter(|&id| include(id))
+        .map(|id| StageId(id as u32))
+        .collect()
 }
 
 /// The [`PipelineConfig`] applied when a [`Chain`] is built without an
@@ -647,27 +326,19 @@ mod tests {
         }
     }
 
-    struct GpuBitId;
+    /// A GPU stage with an optional CPU fallback.
+    struct GpuBitId(Option<BitId>);
     impl Stage<BitPackedBatch, BitPackedBatch> for GpuBitId {
         type Scratch = ();
-        type CpuFallback = Self;
+        type CpuFallback = BitId;
         fn process(&self, i: &BitPackedBatch, _: &mut ()) -> Result<BitPackedBatch, StageError> {
             Ok(i.clone())
         }
         fn execution_class(&self) -> ExecutionClass {
             ExecutionClass::GpuOnly
         }
-    }
-
-    struct HybridBitId;
-    impl Stage<BitPackedBatch, BitPackedBatch> for HybridBitId {
-        type Scratch = ();
-        type CpuFallback = Self;
-        fn process(&self, i: &BitPackedBatch, _: &mut ()) -> Result<BitPackedBatch, StageError> {
-            Ok(i.clone())
-        }
-        fn execution_class(&self) -> ExecutionClass {
-            ExecutionClass::Hybrid
+        fn cpu_fallback(&self) -> Option<&BitId> {
+            self.0.as_ref()
         }
     }
 
@@ -758,7 +429,9 @@ mod tests {
     #[test]
     fn test_build_rejects_gpu_stage_without_fallback() {
         let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
+        let s = chain.add(erase(BitId));
+        let g = chain.add(erase(GpuBitId(None)));
+        chain.connect(s, g).unwrap();
         match chain.build() {
             Err(BuildError::NoFallback { gpu_stage }) => assert_eq!(gpu_stage, g),
             Err(other) => panic!("expected NoFallback, got {other:?}"),
@@ -767,42 +440,11 @@ mod tests {
     }
 
     #[test]
-    fn test_register_fallback_satisfies_gpu_stage_and_extracts_cpu() {
+    fn test_build_accepts_gpu_stage_with_fallback() {
         let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
-        let cpu = chain.add(erase(BitId));
-        chain.register_fallback(g, cpu);
-        let pipeline = chain.build().expect("gpu stage now has a fallback");
+        chain.add(erase(GpuBitId(Some(BitId))));
+        let pipeline = chain.build().expect("the GPU stage has a fallback");
         assert_eq!(pipeline.stage_count(), 1);
-        assert_eq!(pipeline.fallback_count(), 1);
-    }
-
-    #[test]
-    fn test_build_rejects_duplicate_fallback_target() {
-        let mut chain = Chain::new();
-        let g1 = chain.add(erase(GpuBitId));
-        let g2 = chain.add(erase(GpuBitId));
-        let cpu = chain.add(erase(BitId));
-        chain.register_fallback(g1, cpu);
-        chain.register_fallback(g2, cpu);
-        match chain.build() {
-            Err(BuildError::Disconnected { stages }) => assert_eq!(stages, vec![cpu]),
-            Err(other) => panic!("expected Disconnected for duplicate fallback, got {other:?}"),
-            Ok(_) => panic!("expected Disconnected, got a built pipeline"),
-        }
-    }
-
-    #[test]
-    fn test_build_rejects_out_of_range_fallback_id() {
-        let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
-        let bogus = StageId(99);
-        chain.register_fallback(g, bogus);
-        match chain.build() {
-            Err(BuildError::Disconnected { stages }) => assert_eq!(stages, vec![bogus]),
-            Err(other) => panic!("expected Disconnected for out-of-range id, got {other:?}"),
-            Ok(_) => panic!("expected Disconnected, got a built pipeline"),
-        }
     }
 
     #[test]
@@ -894,177 +536,6 @@ mod tests {
             crate::connector::StageId(2),
             "M→C edge to must be position 2 (C)"
         );
-    }
-
-    #[test]
-    fn test_build_rejects_duplicate_gpu_fallback_registration() {
-        let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
-        let cpu1 = chain.add(erase(BitId));
-        let cpu2 = chain.add(erase(BitId));
-        chain.register_fallback(g, cpu1);
-        chain.register_fallback(g, cpu2);
-        match chain.build() {
-            Err(BuildError::DuplicateFallback { gpu_stage }) => {
-                assert_eq!(gpu_stage, g);
-            }
-            Err(other) => {
-                panic!("expected DuplicateFallback for duplicate GPU registration, got {other:?}")
-            }
-            Ok(_) => panic!("expected DuplicateFallback, got a built pipeline"),
-        }
-    }
-
-    #[test]
-    fn test_build_rejects_type_incompatible_fallback() {
-        let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
-        let wrong_cpu = chain.add(erase(SymToLlr));
-        chain.register_fallback(g, wrong_cpu);
-        match chain.build() {
-            Err(BuildError::FallbackTypeMismatch {
-                gpu_stage,
-                cpu_stage,
-                ..
-            }) => {
-                assert_eq!(gpu_stage, g);
-                assert_eq!(cpu_stage, wrong_cpu);
-            }
-            Err(other) => {
-                panic!("expected FallbackTypeMismatch for incompatible fallback, got {other:?}")
-            }
-            Ok(_) => panic!("expected FallbackTypeMismatch, got a built pipeline"),
-        }
-    }
-
-    /// The overlapping stage is Hybrid so the role-overlap check fires before
-    /// the capability checks.
-    #[test]
-    fn test_build_rejects_fallback_role_overlap_without_panic() {
-        let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
-        let x = chain.add(erase(HybridBitId));
-        let c = chain.add(erase(BitId));
-        chain.register_fallback(g, x);
-        chain.register_fallback(x, c);
-        match chain.build() {
-            Err(BuildError::FallbackRoleConflict { stage }) => assert_eq!(stage, x),
-            Err(other) => panic!("expected FallbackRoleConflict for role overlap, got {other:?}"),
-            Ok(_) => panic!("expected FallbackRoleConflict, got a built pipeline"),
-        }
-    }
-
-    #[test]
-    fn test_build_rejects_gpu_only_stage_as_cpu_fallback() {
-        let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
-        let bad_cpu = chain.add(erase(GpuBitId));
-        chain.register_fallback(g, bad_cpu);
-        match chain.build() {
-            Err(BuildError::FallbackNotCpuCapable { cpu_stage }) => {
-                assert_eq!(cpu_stage, bad_cpu);
-            }
-            Err(other) => {
-                panic!("expected FallbackNotCpuCapable for GpuOnly fallback, got {other:?}")
-            }
-            Ok(_) => panic!("expected FallbackNotCpuCapable, got a built pipeline"),
-        }
-    }
-
-    #[test]
-    fn test_build_rejects_fallback_for_cpu_only_stage() {
-        let mut chain = Chain::new();
-        let cpu_gpu = chain.add(erase(BitId));
-        let cpu_fb = chain.add(erase(BitId));
-        chain.register_fallback(cpu_gpu, cpu_fb);
-        match chain.build() {
-            Err(BuildError::FallbackForCpuStage { gpu_stage }) => {
-                assert_eq!(gpu_stage, cpu_gpu);
-            }
-            Err(other) => panic!("expected FallbackForCpuStage for CpuOnly stage, got {other:?}"),
-            Ok(_) => panic!("expected FallbackForCpuStage, got a built pipeline"),
-        }
-    }
-
-    #[test]
-    fn test_build_accepts_hybrid_stage_and_hybrid_fallback() {
-        let mut chain = Chain::new();
-        let gpu = chain.add(erase(HybridBitId));
-        let cpu = chain.add(erase(HybridBitId));
-        chain.register_fallback(gpu, cpu);
-        let pipeline = chain
-            .build()
-            .expect("hybrid gpu + hybrid fallback is valid");
-        assert_eq!(pipeline.stage_count(), 1);
-        assert_eq!(pipeline.fallback_count(), 1);
-    }
-
-    #[test]
-    fn test_build_rejects_edge_into_fallback_target() {
-        let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
-        let x = chain.add(erase(BitId));
-        let c = chain.add(erase(BitId));
-        chain.register_fallback(g, c);
-        chain.connect(x, c).unwrap();
-        match chain.build() {
-            Err(BuildError::FallbackTargetHasEdge { stage, edge_peer }) => {
-                assert_eq!(stage, c, "the fallback target is the offending stage");
-                assert_eq!(edge_peer, x, "the other endpoint is the producer x");
-            }
-            Err(other) => panic!("expected FallbackTargetHasEdge, got {other:?}"),
-            Ok(_) => panic!("expected FallbackTargetHasEdge, got a built pipeline"),
-        }
-    }
-
-    #[test]
-    fn test_build_rejects_edge_out_of_fallback_target() {
-        let mut chain = Chain::new();
-        let g = chain.add(erase(GpuBitId));
-        let c = chain.add(erase(BitId));
-        let y = chain.add(erase(BitId));
-        chain.register_fallback(g, c);
-        chain.connect(c, y).unwrap();
-        match chain.build() {
-            Err(BuildError::FallbackTargetHasEdge { stage, edge_peer }) => {
-                assert_eq!(stage, c, "the fallback target is the offending stage");
-                assert_eq!(edge_peer, y, "the other endpoint is the consumer y");
-            }
-            Err(other) => panic!("expected FallbackTargetHasEdge, got {other:?}"),
-            Ok(_) => panic!("expected FallbackTargetHasEdge, got a built pipeline"),
-        }
-    }
-
-    #[test]
-    fn test_build_accepts_fallback_with_no_incident_edge_preserving_graph_edge() {
-        let mut chain = Chain::new();
-        let src = chain.add(erase(BitId));
-        let g = chain.add(erase(GpuBitId));
-        let c = chain.add(erase(BitId));
-        chain.connect(src, g).unwrap();
-        chain.register_fallback(g, c);
-        let pipeline = chain
-            .build()
-            .expect("fallback target with no incident edge is valid");
-        assert_eq!(pipeline.stage_count(), 2);
-        assert_eq!(pipeline.fallback_count(), 1);
-        assert_eq!(
-            pipeline.edges().len(),
-            1,
-            "the real graph edge is preserved"
-        );
-    }
-
-    #[test]
-    fn test_build_rejects_self_fallback() {
-        let mut chain = Chain::new();
-        let g = chain.add(erase(HybridBitId)); // Hybrid so capability checks pass
-        chain.register_fallback(g, g);
-        match chain.build() {
-            Err(BuildError::FallbackRoleConflict { stage }) => assert_eq!(stage, g),
-            Err(other) => panic!("expected FallbackRoleConflict for self-fallback, got {other:?}"),
-            Ok(_) => panic!("expected FallbackRoleConflict, got a built pipeline"),
-        }
     }
 
     #[test]

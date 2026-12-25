@@ -10,6 +10,8 @@
 //! column file.
 
 use super::{parity_check_fingerprint, PreprocessError, RuEncodingMatrices};
+use crate::bch::CodeRate;
+use crate::ldpc::dvb_t2::FrameSize;
 use crate::{CodeFingerprint, LdpcCode};
 use gf2_core::io::IoError;
 use gf2_core::{sparse::SpBitMatrixDual, BitMatrix};
@@ -80,6 +82,21 @@ impl CacheKey {
         }
     }
 }
+
+const DVB_T2_CONFIGS: [(FrameSize, CodeRate); 12] = [
+    (FrameSize::Short, CodeRate::Rate1_2),
+    (FrameSize::Short, CodeRate::Rate3_5),
+    (FrameSize::Short, CodeRate::Rate2_3),
+    (FrameSize::Short, CodeRate::Rate3_4),
+    (FrameSize::Short, CodeRate::Rate4_5),
+    (FrameSize::Short, CodeRate::Rate5_6),
+    (FrameSize::Normal, CodeRate::Rate1_2),
+    (FrameSize::Normal, CodeRate::Rate3_5),
+    (FrameSize::Normal, CodeRate::Rate2_3),
+    (FrameSize::Normal, CodeRate::Rate3_4),
+    (FrameSize::Normal, CodeRate::Rate4_5),
+    (FrameSize::Normal, CodeRate::Rate5_6),
+];
 
 const V2_PREFIX: &str = "v2_";
 const PARITY_EXTENSION: &str = "gf2";
@@ -158,28 +175,14 @@ impl EncodingCache {
     /// Preprocesses the encoding matrices of every DVB-T2 frame size and code
     /// rate into the cache.
     pub fn precompute_dvb_t2(&self) {
-        use crate::bch::CodeRate;
-        use crate::ldpc::dvb_t2::FrameSize;
+        self.precompute(&DVB_T2_CONFIGS);
+    }
 
-        let configs = [
-            (FrameSize::Short, CodeRate::Rate1_2),
-            (FrameSize::Short, CodeRate::Rate3_5),
-            (FrameSize::Short, CodeRate::Rate2_3),
-            (FrameSize::Short, CodeRate::Rate3_4),
-            (FrameSize::Short, CodeRate::Rate4_5),
-            (FrameSize::Short, CodeRate::Rate5_6),
-            (FrameSize::Normal, CodeRate::Rate1_2),
-            (FrameSize::Normal, CodeRate::Rate3_5),
-            (FrameSize::Normal, CodeRate::Rate2_3),
-            (FrameSize::Normal, CodeRate::Rate3_4),
-            (FrameSize::Normal, CodeRate::Rate4_5),
-            (FrameSize::Normal, CodeRate::Rate5_6),
-        ];
-
-        for (frame_size, rate) in &configs {
+    fn precompute(&self, configs: &[(FrameSize, CodeRate)]) {
+        for &(frame_size, rate) in configs {
             let code = match frame_size {
-                FrameSize::Short => LdpcCode::dvb_t2_short(*rate),
-                FrameSize::Normal => LdpcCode::dvb_t2_normal(*rate),
+                FrameSize::Short => LdpcCode::dvb_t2_short(rate),
+                FrameSize::Normal => LdpcCode::dvb_t2_normal(rate),
             };
 
             let _ = self.get_or_compute_for_code(&code);
@@ -365,7 +368,8 @@ fn split_stem(stem: &str) -> Option<(usize, usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gf2_core::sparse::SpBitMatrixDual;
+    use crate::ldpc::dvb_t2::params::DvbParams;
+    use gf2_core::BitVec;
 
     fn simple_hamming_h() -> SpBitMatrixDual {
         let edges = vec![
@@ -381,6 +385,32 @@ mod tests {
             (2, 6),
         ];
         SpBitMatrixDual::from_coo(3, 7, &edges)
+    }
+
+    #[test]
+    fn the_dvb_t2_configurations_are_the_codes_of_the_library() {
+        let configured = DVB_T2_CONFIGS.map(|(frame_size, rate)| {
+            let params = DvbParams::for_code(frame_size, rate);
+            (params.n, params.k)
+        });
+        let codes: Vec<_> = crate::test_support::ldpc_dvb_t2_codes()
+            .map(|(_, _, code)| (code.n(), code.k()))
+            .collect();
+        assert_eq!(configured[..], codes);
+    }
+
+    #[test]
+    fn precomputed_configurations_are_saved_and_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = EncodingCache::new();
+        cache.precompute(&[(FrameSize::Short, CodeRate::Rate5_6)]);
+        cache.save_to_directory(dir.path()).unwrap();
+        let loaded = EncodingCache::from_directory(dir.path()).unwrap();
+        let code = LdpcCode::dvb_t2_short(CodeRate::Rate5_6);
+        assert_eq!(loaded.stats().entries, 1);
+        let encoder = loaded.get(&CacheKey::from_code(&code)).unwrap();
+        let message = BitVec::random_seeded(code.k(), 1);
+        assert!(code.is_valid_codeword(&encoder.encode(&message)));
     }
 
     #[test]

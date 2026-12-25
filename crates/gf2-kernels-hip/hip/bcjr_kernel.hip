@@ -7,7 +7,7 @@
 // read-permutation. Thread s reads alpha[s] and alpha[s ^ h_col], then
 // writes to alpha_next[s]. No atomics needed.
 
-#include <hip/hip_runtime.h>
+#include "launch.h"
 #include <cmath>
 #include <cfloat>
 
@@ -221,19 +221,11 @@ extern "C" int launch_bcjr_batch(
     int num_states,
     void* stream                   // hipStream_t (nullptr for default)
 ) {
-    dim3 grid(batch_size);
-    dim3 block(1024);
-
-    hipLaunchKernelGGL(
-        bcjr_batch_kernel,
-        grid, block,
-        0,  // shared memory (statically allocated)
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        bcjr_batch_kernel, 1024LL * batch_size, 1024, stream,
         combined_llrs, h_cols, app_llrs, alpha_workspace,
         n, num_states
     );
-
-    return static_cast<int>(hipGetLastError());
 }
 
 // Convenience wrappers for HIP memory management.

@@ -161,7 +161,7 @@ mod tests {
                 let b = DeviceBuffer::<u32>::new(1, id).unwrap();
                 let ids = [a.allocation().unwrap(), b.allocation().unwrap()];
                 drop(device.state.submit([a.owner(), b.owner()]).unwrap());
-                drop(explicit.submit([b.owner()]).unwrap());
+                drop(explicit.pending.submit([b.owner()]).unwrap());
                 drop((a, b));
                 assert_eq!(ids.map(seam::free_count), [0, 0]);
 

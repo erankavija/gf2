@@ -17,7 +17,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gf2_core::field::poly::{
-    mul_fast, FieldPoly, DIV_REM_THRESHOLD, KARATSUBA_THRESHOLD, NTT_THRESHOLD,
+    mul_two_adic, FieldPoly, DIV_REM_THRESHOLD, KARATSUBA_THRESHOLD, NTT_THRESHOLD,
     SUBPRODUCT_THRESHOLD,
 };
 use gf2_core::field::poly_interpolate::{
@@ -72,7 +72,7 @@ enum Cell {
     PolyMul {
         len: usize,
     },
-    PolyMulFast {
+    PolyMulTwoAdic {
         len: usize,
     },
     PolyInvertSeries {
@@ -576,7 +576,7 @@ fn pinned_cells() -> Vec<Cell> {
         cells.push(Cell::PolyMul { len });
     }
     for len in [32, 64, 192, 193, 512] {
-        cells.push(Cell::PolyMulFast { len });
+        cells.push(Cell::PolyMulTwoAdic { len });
     }
     cells.push(Cell::PolyInvertSeries { precision: 256 });
     for (dividend, divisor) in [(4096, 1024), (4096, 2047), (4096, 2048), (8192, 4096)] {
@@ -623,7 +623,7 @@ fn cell_id(cell: Cell) -> String {
             format!("bit_backend/{}/words={words}", bit_op_name(op))
         }
         Cell::PolyMul { len } => format!("polynomial/mul/len={len}"),
-        Cell::PolyMulFast { len } => format!("polynomial/mul_fast/len={len}"),
+        Cell::PolyMulTwoAdic { len } => format!("polynomial/mul_two_adic/len={len}"),
         Cell::PolyInvertSeries { precision } => {
             format!("polynomial/invert_series/precision={precision}")
         }
@@ -639,7 +639,7 @@ fn cell_id(cell: Cell) -> String {
             points,
         } => {
             let name = if auto {
-                "batch_evaluate_auto"
+                "batch_evaluate_two_adic"
             } else {
                 "batch_evaluate"
             };
@@ -670,7 +670,7 @@ fn family(cell: Cell) -> &'static str {
     match cell {
         Cell::BitLogical { .. } => "bit_backend",
         Cell::PolyMul { .. }
-        | Cell::PolyMulFast { .. }
+        | Cell::PolyMulTwoAdic { .. }
         | Cell::PolyInvertSeries { .. }
         | Cell::PolyDivRem { .. }
         | Cell::PolyDivRemFast { .. }
@@ -690,7 +690,7 @@ fn expected_arm(cell: Cell) -> &'static str {
                 "karatsuba"
             }
         }
-        Cell::PolyMulFast { len } => {
+        Cell::PolyMulTwoAdic { len } => {
             if 2 * len - 1 <= NTT_THRESHOLD {
                 "mul_dispatch"
             } else {
@@ -732,7 +732,7 @@ fn cell_sizes(cell: Cell) -> (usize, usize) {
     match cell {
         Cell::BitLogical { words, .. }
         | Cell::PolyMul { len: words }
-        | Cell::PolyMulFast { len: words } => (words, 0),
+        | Cell::PolyMulTwoAdic { len: words } => (words, 0),
         Cell::PolyInvertSeries { precision } => (precision, 0),
         Cell::PolyDivRem { dividend, divisor } => (dividend, divisor),
         Cell::PolyDivRemFast { dividend, divisor } => (dividend, divisor),
@@ -753,7 +753,7 @@ fn seed_for(cell: Cell, role: u64) -> u64 {
     let shape = match cell {
         Cell::BitLogical { op, .. } => op as usize,
         Cell::PolyMul { .. } => 11,
-        Cell::PolyMulFast { .. } => 12,
+        Cell::PolyMulTwoAdic { .. } => 12,
         Cell::PolyDivRem { .. } => 13,
         Cell::PolyBatchEval { auto, .. } => 14 + usize::from(auto),
         Cell::PolyDivRemFast { .. } => 16,
@@ -839,7 +839,7 @@ fn build_fixture(cell: Cell) -> Fixture {
                 src: fill(0xA000_0000),
             }
         }
-        Cell::PolyMul { len } | Cell::PolyMulFast { len } => Fixture::Mul {
+        Cell::PolyMul { len } | Cell::PolyMulTwoAdic { len } => Fixture::Mul {
             a: make_poly(len, seed_for(cell, 0xA)),
             b: make_poly(len, seed_for(cell, 0xB)),
         },
@@ -888,13 +888,13 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
             assert_eq!(a.len(), len);
             assert_eq!(b.len(), len);
         }
-        (Cell::PolyMulFast { len }, Fixture::Mul { a, b }) => {
+        (Cell::PolyMulTwoAdic { len }, Fixture::Mul { a, b }) => {
             assert_eq!(a.len(), len);
             assert_eq!(b.len(), len);
             assert_eq!(
-                mul_fast(a, b),
+                mul_two_adic(a, b),
                 a.mul(b),
-                "mul_fast mismatch for {}",
+                "mul_two_adic mismatch for {}",
                 cell_id(cell)
             );
         }
@@ -912,7 +912,7 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
             assert_eq!(a.len(), dividend);
             assert_eq!(b.len(), divisor);
             let (q, r) = a.div_rem_auto(b);
-            assert_eq!(mul_fast(&q, b) + &r, *a, "div/rem identity mismatch");
+            assert_eq!(mul_two_adic(&q, b) + &r, *a, "div/rem identity mismatch");
             if let Some(remainder_degree) = r.degree() {
                 assert!(
                     remainder_degree < b.degree().expect("nonzero divisor"),
@@ -930,7 +930,7 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
             assert_eq!(a.len(), dividend);
             assert_eq!(b.len(), divisor);
             let (q, r) = a.div_rem_fast(b);
-            assert_eq!(mul_fast(&q, b) + &r, *a, "div/rem identity mismatch");
+            assert_eq!(mul_two_adic(&q, b) + &r, *a, "div/rem identity mismatch");
             if let Some(remainder_degree) = r.degree() {
                 assert!(
                     remainder_degree < b.degree().expect("nonzero divisor"),
@@ -951,7 +951,7 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
             assert_eq!(xs.len(), points);
             let expected: Vec<_> = xs.iter().map(|x| poly.eval(x)).collect();
             let actual = if auto {
-                poly.batch_evaluate_auto(xs)
+                poly.batch_evaluate_two_adic(xs)
             } else {
                 poly.batch_evaluate(xs)
             };
@@ -1051,9 +1051,9 @@ fn sweep_cell(
                 black_box(black_box(&*a).mul(black_box(&*b)));
             })
         }
-        (Cell::PolyMulFast { .. }, Fixture::Mul { a, b }) => {
+        (Cell::PolyMulTwoAdic { .. }, Fixture::Mul { a, b }) => {
             sweep(target, execution, repetitions, |_| {
-                black_box(mul_fast(black_box(&*a), black_box(&*b)));
+                black_box(mul_two_adic(black_box(&*a), black_box(&*b)));
             })
         }
         (Cell::PolyInvertSeries { precision }, Fixture::Series { poly }) => {
@@ -1078,7 +1078,7 @@ fn sweep_cell(
         }
         (Cell::PolyBatchEval { auto: true, .. }, Fixture::BatchEval { poly, points }) => {
             sweep(target, execution, repetitions, |_| {
-                black_box(black_box(&*poly).batch_evaluate_auto(black_box(&points[..])));
+                black_box(black_box(&*poly).batch_evaluate_two_adic(black_box(&points[..])));
             })
         }
         (
@@ -2422,7 +2422,7 @@ mod tests {
                 "karatsuba",
             ),
             (
-                |cell| matches!(cell, Cell::PolyMulFast { .. }),
+                |cell| matches!(cell, Cell::PolyMulTwoAdic { .. }),
                 "mul_dispatch",
                 "ntt",
             ),
@@ -2462,7 +2462,7 @@ mod tests {
         let out_lens: Vec<usize> = pinned_cells()
             .into_iter()
             .filter_map(|cell| match cell {
-                Cell::PolyMulFast { len } => Some(2 * len - 1),
+                Cell::PolyMulTwoAdic { len } => Some(2 * len - 1),
                 _ => None,
             })
             .collect();
@@ -2581,8 +2581,8 @@ mod tests {
         );
         assert_eq!(cell_id(Cell::PolyMul { len: 32 }), "polynomial/mul/len=32");
         assert_eq!(
-            cell_id(Cell::PolyMulFast { len: 64 }),
-            "polynomial/mul_fast/len=64"
+            cell_id(Cell::PolyMulTwoAdic { len: 64 }),
+            "polynomial/mul_two_adic/len=64"
         );
         assert_eq!(
             cell_id(Cell::PolyInvertSeries { precision: 256 }),
@@ -2616,7 +2616,7 @@ mod tests {
                 coeffs: 4096,
                 points: 4096
             }),
-            "polynomial/batch_evaluate_auto/coeffs=4096/points=4096"
+            "polynomial/batch_evaluate_two_adic/coeffs=4096/points=4096"
         );
         assert_eq!(
             cell_id(Cell::PolyInterpolate {
@@ -2661,7 +2661,7 @@ mod tests {
                 Cell::PolyMul { len } => {
                     assert_eq!(arm == "schoolbook", len - 1 < KARATSUBA_THRESHOLD);
                 }
-                Cell::PolyMulFast { len } => {
+                Cell::PolyMulTwoAdic { len } => {
                     assert_eq!(arm == "mul_dispatch", 2 * len - 1 <= NTT_THRESHOLD);
                 }
                 Cell::PolyDivRem { dividend, divisor } => {
@@ -2740,7 +2740,7 @@ mod tests {
     fn poly_fixtures_have_intended_lengths() {
         for cell in pinned_cells() {
             match cell {
-                Cell::PolyMul { len } | Cell::PolyMulFast { len } => {
+                Cell::PolyMul { len } | Cell::PolyMulTwoAdic { len } => {
                     let Fixture::Mul { a, b } = build_fixture(cell) else {
                         unreachable!()
                     };

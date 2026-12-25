@@ -58,7 +58,7 @@ pub struct MediumPrimePlePanelFns {
 /// Detect and return the best available medium-prime panelized PLE
 /// base-case kernel.
 ///
-/// Returns `None` on non-x86 targets or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets or when the runtime CPU lacks
 /// AVX2.
 ///
 /// # Examples
@@ -95,27 +95,16 @@ pub struct MediumPrimePlePanelFns {
 /// }
 /// ```
 pub fn detect() -> Option<MediumPrimePlePanelFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return detect_x86();
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        return Some(MediumPrimePlePanelFns {
+            ple_panel_base_fn: ple_panel_base_safe,
+        });
     }
-    #[allow(unreachable_code)]
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detect_x86() -> Option<MediumPrimePlePanelFns> {
-    use std::arch::is_x86_feature_detected;
-    if is_x86_feature_detected!("avx2") {
-        Some(MediumPrimePlePanelFns {
-            ple_panel_base_fn: ple_panel_base_safe,
-        })
-    } else {
-        None
-    }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn ple_panel_base_safe(
     window: &mut [u16],
     m: usize,
@@ -134,7 +123,7 @@ fn ple_panel_base_safe(
         inv_table.len(),
         PANEL_SCRATCH_COLS,
     );
-    // SAFETY: `detect_x86` only published this pointer when AVX2 is
+    // SAFETY: `detect` only published this pointer when AVX2 is
     // available at runtime. The assertion above gives the window shape,
     // keeps every pivot inside `inv_table` and every pivot-row tail inside
     // the scratch row; the kernel reaches `row_perm` through bounds-checked
@@ -180,14 +169,14 @@ mod tests {
     #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2") {
                 assert!(fns.is_some());
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             assert!(fns.is_none());
         }

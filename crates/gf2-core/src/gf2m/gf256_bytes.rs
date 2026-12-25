@@ -39,16 +39,10 @@ impl<Cfg: Gf2mWideConfig<1>, R: crate::field::resources::ResourceMarker> Gf2mByt
     /// A caller holding a byte buffer runs the element API over it in place:
     ///
     /// ```
-    /// use gf2_core::gf2m::{Gf256, Gf2mWideConfig};
-    ///
-    /// struct Aes;
-    /// impl Gf2mWideConfig<1> for Aes {
-    ///     const M: usize = 8;
-    ///     const MODULUS: [u64; 1] = [0x1b];
-    /// }
+    /// use gf2_core::gf2m::{Gf256, Poly11b};
     ///
     /// let mut buffer = vec![0x57u8, 0x01, 0x00];
-    /// for element in Gf256::<Aes>::from_byte_slice_mut(&mut buffer) {
+    /// for element in Gf256::<Poly11b>::from_byte_slice_mut(&mut buffer) {
     ///     *element *= Gf256::new(0x83);
     /// }
     /// assert_eq!(buffer, [0xc1, 0x83, 0x00]);
@@ -136,16 +130,10 @@ impl<Cfg: Gf2mWideConfig<1>, R: crate::field::resources::ResourceMarker> Gf2mByt
     ///
     /// ```
     /// use gf2_core::field::matrix::{gemm, FieldMatrix};
-    /// use gf2_core::gf2m::{Gf256, Gf2mWideConfig};
-    ///
-    /// struct Aes;
-    /// impl Gf2mWideConfig<1> for Aes {
-    ///     const M: usize = 8;
-    ///     const MODULUS: [u64; 1] = [0x1b];
-    /// }
+    /// use gf2_core::gf2m::{Gf256, Poly11b};
     ///
     /// let storage = vec![0x02u8, 0x03, 0x01, 0x02];
-    /// let m = FieldMatrix::from_row_major(2, 2, Gf256::<Aes>::from_byte_vec(storage).into());
+    /// let m = FieldMatrix::from_row_major(2, 2, Gf256::<Poly11b>::from_byte_vec(storage).into());
     /// let square = gemm(&m, &m);
     /// let bytes = Gf256::into_byte_vec(square.into_row_major().into());
     /// assert_eq!(bytes, [0x07, 0x00, 0x00, 0x07]);

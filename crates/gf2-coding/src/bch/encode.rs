@@ -86,7 +86,8 @@ use crate::bch::error::BchError;
 use crate::bch::spec::BchCode;
 use crate::error::CodeError;
 use crate::traits::block::{
-    validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder, SymbolMatrix, SymbolSequence,
+    validate_length, validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder, SymbolMatrix,
+    SymbolSequence,
 };
 use crate::transform::CoordinateMap;
 use crate::tuning::EncodeSelectors;
@@ -251,19 +252,8 @@ impl<'a, F: FiniteField> SystematicPlan<'a, F> {
     /// `message` is not $k$, and naming the length when `codeword` is not
     /// $n$; the message is reported first.
     pub fn validate_lengths(&self, message: usize, codeword: usize) -> Result<(), CodeError> {
-        if message != self.dimension {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.dimension,
-                actual: message,
-            });
-        }
-        if codeword != self.length {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.length,
-                actual: codeword,
-            });
-        }
-        Ok(())
+        validate_length(self.dimension, message)?;
+        validate_length(self.length, codeword)
     }
 
     /// Materializes the layout as a [`CoordinateMap`] from user coordinates
@@ -1286,33 +1276,12 @@ where
 /// recurrence: the negated feedback symbol and a product scratch.
 const FIELD_SCRATCH_ELEMENTS: usize = 2;
 
-/// Decides that a family's precomputed buffer holds the `expected` words
-/// [`SystematicKernel::reset_family`] gives it for the plan being encoded
-/// under.
-///
-/// Every family that reads precomputed state checks it here, so registers
-/// prepared for another family are reported as
-/// [`CodeError::BufferLengthMismatch`] before a codeword is written rather
-/// than read as that family's own state.
-fn validate_prepared(expected: usize, actual: usize) -> Result<(), CodeError> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(CodeError::BufferLengthMismatch { expected, actual })
-    }
-}
-
 /// Decides that both buffers of `registers` hold `words` entries, the length
 /// [`SystematicKernel::registers`] gives them for the plan being encoded
 /// under.
 fn validate_registers<W>(words: usize, registers: &EncodeRegisters<W>) -> Result<(), CodeError> {
     for buffer in [&registers.register, &registers.low] {
-        if buffer.len() != words {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: words,
-                actual: buffer.len(),
-            });
-        }
+        validate_length(words, buffer.len())?;
     }
     Ok(())
 }
@@ -1361,7 +1330,7 @@ impl<F: FieldIdentity> SystematicKernel<F> for FieldVec<F> {
 
         let redundancy = plan.redundancy();
         validate_registers(redundancy, registers)?;
-        validate_prepared(FIELD_SCRATCH_ELEMENTS, registers.scratch.len())?;
+        validate_length(FIELD_SCRATCH_ELEMENTS, registers.scratch.len())?;
         let EncodeRegisters {
             register,
             low,
@@ -1468,9 +1437,8 @@ impl SystematicKernel<Fp<2>> for BitVec {
     /// No answer consults the host's processor features. The bit-sliced and
     /// fold families run the kernel bundle
     /// [`gf2_kernels_simd::bch_encode::detect`] publishes where the host has
-    /// the features it names and
-    /// [`gf2_kernels_simd::bch_encode::scalar`] where it does not, so both
-    /// are available, and write the same bits, on every host.
+    /// the features it names and [`BchEncodeFns::portable`] where it does
+    /// not, so both are available, and write the same bits, on every host.
     fn family_available(family: EncodeFamily, plan: &SystematicPlan<'_, Fp<2>>) -> bool {
         match family {
             EncodeFamily::PolyRemainderScalar => true,
@@ -1564,7 +1532,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             EncodeFamily::TableRemainder if redundancy >= TABLE_REMAINDER_BLOCK_BITS => {
                 plan.validate_lengths(message.len(), codeword.len())?;
                 validate_registers(words, registers)?;
-                validate_prepared(
+                validate_length(
                     prepared_len(table_body_words(words), words),
                     registers.tables.len(),
                 )?;
@@ -1608,7 +1576,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                         packed_reflected_fold_reduce(plan, message, register, head, run);
                     } else {
                         let block_fold = ReflectedBlockFold {
-                            fold: encode_kernels(plan).fold_reflected,
+                            fold: encode_kernels(plan).fold_reflected_fn,
                             generator: &head[FOLD_HEADER_WORDS..],
                             inverse: head[0],
                         };
@@ -1671,7 +1639,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             let (head, staging) = split_fold_buffer(&mut registers.fold, registers.low.len());
             packed_fold_frames(plan, messages, &registers.low, head, staging, codewords);
         } else {
-            validate_prepared(
+            validate_length(
                 bch_encode::bitslice_scratch_words(redundancy),
                 registers.lanes.len(),
             )?;
@@ -1691,7 +1659,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             packed_build_lanes(redundancy, &registers.low, &mut registers.lanes);
             // Clones of the code may run either bundle on one workspace.
             let portable = PlanKernels {
-                fns: bch_encode::scalar(),
+                fns: BchEncodeFns::portable(),
                 choice: EncodeKernelChoice::Portable,
             };
             for kernels in [detected_encode_plan_kernels(), &portable] {
@@ -2035,7 +2003,7 @@ fn packed_reflected_table_reduce(
     tables: &[u64],
 ) {
     register.fill(0);
-    let Some(first) = message.find_first_set() else {
+    let Some(first) = message.find_first_one() else {
         return;
     };
     let dimension = plan.dimension();
@@ -2415,7 +2383,7 @@ fn ensure_fold_layout(plan: &SystematicPlan<'_, Fp<2>>, registers: &mut EncodeRe
 fn validate_fold_buffer(plan: &SystematicPlan<'_, Fp<2>>, fold: &[u64]) -> Result<(), CodeError> {
     let header = |index: usize| fold.get(index).map_or(0, |&word| word as usize);
     let body = fold_body_words(plan, header(1), header(2), header(3));
-    validate_prepared(
+    validate_length(
         prepared_len(body, plan.redundancy().div_ceil(64)),
         fold.len(),
     )
@@ -2745,9 +2713,9 @@ fn packed_fold_reduce(
         remaining -= take;
         let staged = &run[..filled + take];
         if accumulators == 0 {
-            (fns.fold_blocks)(register, low, redundancy, barrett, staged);
+            (fns.fold_blocks_fn)(register, low, redundancy, barrett, staged);
         } else {
-            (fns.fold_chunks)(state, constants, staged);
+            (fns.fold_chunks_fn)(state, constants, staged);
         }
         filled = 0;
     }
@@ -2794,7 +2762,7 @@ fn packed_reflected_fold_reduce(
     let (steps, reflected) = head[FOLD_HEADER_WORDS..].split_at(accumulators * words);
     let (finish, reflected_low) = reflected.split_at(accumulators * words);
     register.fill(0);
-    let Some(first) = message.find_first_set() else {
+    let Some(first) = message.find_first_one() else {
         return;
     };
     let coefficients = message.words();
@@ -2823,10 +2791,10 @@ fn packed_reflected_fold_reduce(
             }
             position += accumulators;
         }
-        (fns.fold_chunks)(state, steps, &run[..take]);
+        (fns.fold_chunks_fn)(state, steps, &run[..take]);
     }
     let zero = [0u64; bch_encode::FOLD_MAX_ACCUMULATORS];
-    (fns.fold_chunks)(state, finish, &zero[..accumulators]);
+    (fns.fold_chunks_fn)(state, finish, &zero[..accumulators]);
     bch_encode::fold_accumulator_finish(&fns, state, register, reflected_low, redundancy, barrett);
 }
 
@@ -2859,7 +2827,7 @@ impl ReflectedBlockFold<'_> {
         register: &mut [u64],
     ) {
         register.fill(0);
-        let Some(first) = message.find_first_set() else {
+        let Some(first) = message.find_first_one() else {
             return;
         };
         let dimension = plan.dimension();
@@ -2933,7 +2901,7 @@ fn reflected_block(coefficients: &[u64], index: usize, shift: usize) -> u64 {
 /// the single block of [`ReflectedBlockFold::reduce`], read from the word.
 fn reflected_fold_word(plan: &SystematicPlan<'_, Fp<2>>, head: &[u64], message: u64) -> u64 {
     let shift = plan.dimension().wrapping_neg() % 64;
-    (encode_kernels(plan).fold_reflected_word)(
+    (encode_kernels(plan).fold_reflected_word_fn)(
         head[FOLD_HEADER_WORDS],
         head[FOLD_HEADER_WORDS + 1],
         head[0],
@@ -2957,7 +2925,7 @@ fn highest_message_degree(plan: &SystematicPlan<'_, Fp<2>>, message: &BitVec) ->
     match plan.layout() {
         SystematicLayout::MessageParityAscending => message.find_last_set(),
         SystematicLayout::MessageParityDescending => message
-            .find_first_set()
+            .find_first_one()
             .map(|user| plan.dimension() - 1 - user),
     }
 }
@@ -2984,7 +2952,7 @@ fn packed_fold_frames(
     if plan.layout() == SystematicLayout::MessageParityDescending {
         // The reflected block fold of [`ReflectedBlockFold::reduce`], a group
         // of frames in lockstep from the group's lowest nonzero block.
-        let fold = encode_kernels(plan).fold_reflected;
+        let fold = encode_kernels(plan).fold_reflected_fn;
         let generator = &head[FOLD_HEADER_WORDS..];
         let inverse = barrett;
         let shift = dimension.next_multiple_of(64) - dimension;
@@ -3006,7 +2974,7 @@ fn packed_fold_frames(
             remainders.fill(0);
             let mut block = messages
                 .iter()
-                .filter_map(BitVec::find_first_set)
+                .filter_map(BitVec::find_first_one)
                 .min()
                 .map_or(total, |first| (first + shift) / 64);
             while block < total {
@@ -3030,7 +2998,7 @@ fn packed_fold_frames(
         }
         return;
     }
-    let kernel = encode_kernels(plan).fold_frames;
+    let kernel = encode_kernels(plan).fold_frames_fn;
 
     for (messages, codewords) in messages
         .chunks(capacity)
@@ -3146,7 +3114,7 @@ fn detected_encode_kernels() -> BchEncodeFns {
 fn portable_plan_kernels() -> &'static PlanKernels {
     static PORTABLE: OnceLock<PlanKernels> = OnceLock::new();
     PORTABLE.get_or_init(|| PlanKernels {
-        fns: bch_encode::scalar(),
+        fns: BchEncodeFns::portable(),
         choice: EncodeKernelChoice::Portable,
     })
 }
@@ -3159,7 +3127,7 @@ fn detected_encode_plan_kernels() -> &'static PlanKernels {
             choice: EncodeKernelChoice::Detected,
         },
         None => PlanKernels {
-            fns: bch_encode::scalar(),
+            fns: BchEncodeFns::portable(),
             choice: EncodeKernelChoice::Portable,
         },
     })
@@ -3641,12 +3609,7 @@ where
         layout: SystematicLayout,
     ) -> Result<S, CodeError> {
         let plan = self.systematic_plan(layout);
-        if codeword.len() != plan.length() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: plan.length(),
-                actual: codeword.len(),
-            });
-        }
+        validate_length(plan.length(), codeword.len())?;
 
         let mut message = S::zeroed(plan.dimension(), plan.symbol_zero());
         for user in 0..plan.dimension() {
@@ -4090,12 +4053,13 @@ mod tests {
     use gf2_core::gf2m::Gf2mField;
     use gf2_core::gfp::Fp;
     use gf2_core::gfpn::{QuotientElement, QuotientField};
+    use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
     use proptest::prelude::*;
 
     #[test]
     fn batch_contract_in_declared_bch_layouts() {
-        let code = binary_narrow_sense(4, 0b10011, 3);
-        let other = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 3);
+        let other = binary_narrow_sense(4, 5);
         conformance::batch_encoder_contract(
             &code,
             |i| BitVec::random_seeded(code.k(), i as u64),
@@ -4124,7 +4088,7 @@ mod tests {
             return;
         }
 
-        let code = binary_narrow_sense(4, 0b10011, 3);
+        let code = binary_narrow_sense(4, 3);
         let mut detected_plan = code.systematic_plan(SystematicLayout::MessageParityAscending);
         let forced_code = force_scalar_encode_kernels(code.clone(), true);
         let forced_plan = forced_code.systematic_plan(SystematicLayout::MessageParityAscending);
@@ -4207,14 +4171,14 @@ mod tests {
     }
 
     /// The binary parameter points the construction suite pins, as
-    /// `(m, primitive polynomial, n, k, t)`.
-    const BINARY_POINTS: &[(usize, u64, usize, usize, usize)] = &[
-        (3, 0b1011, 7, 4, 1),
-        (4, 0b10011, 15, 11, 1),
-        (4, 0b10011, 15, 7, 2),
-        (5, 0b100101, 31, 26, 1),
-        (6, 0b1000011, 63, 57, 1),
-        (7, 0b10000011, 127, 64, 10),
+    /// `(m, n, k, t)`.
+    const BINARY_POINTS: &[(usize, usize, usize, usize)] = &[
+        (3, 7, 4, 1),
+        (4, 15, 11, 1),
+        (4, 15, 7, 2),
+        (5, 31, 26, 1),
+        (6, 63, 57, 1),
+        (7, 127, 64, 10),
     ];
 
     /// [`fold_accumulators_for`] under `plan`'s kernel bundle.
@@ -4228,9 +4192,17 @@ mod tests {
         fold_chunk_accumulators(plan.redundancy(), encode_kernels(plan).fold_in_flight)
     }
 
-    fn binary_narrow_sense(m: usize, modulus: u64, designed_distance: u64) -> BinaryBchCode {
-        let extension =
-            BinaryPrimeExt::new(Gf2mField::new(m, modulus)).expect("a primitive modulus");
+    /// GF(2^m) under its standard primitive polynomial.
+    fn standard_extension(m: usize) -> BinaryPrimeExt {
+        let modulus = PrimitivePolynomialDatabase::standard(m).expect("a standard polynomial");
+        BinaryPrimeExt::new(Gf2mField::new(m, modulus)).expect("a primitive modulus")
+    }
+
+    fn binary_narrow_sense(m: usize, designed_distance: u64) -> BinaryBchCode {
+        narrow_sense_over(standard_extension(m), designed_distance)
+    }
+
+    fn narrow_sense_over(extension: BinaryPrimeExt, designed_distance: u64) -> BinaryBchCode {
         BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
             extension,
             designed_distance: DesignedDistance::try_from(designed_distance)
@@ -4239,13 +4211,8 @@ mod tests {
         .expect("a valid primitive narrow-sense spec")
     }
 
-    fn dense_binary_narrow_sense(
-        m: usize,
-        modulus: u64,
-        designed_distance: u64,
-    ) -> DenseBchCode<BinaryPrimeExt> {
-        let extension =
-            BinaryPrimeExt::new(Gf2mField::new(m, modulus)).expect("a primitive modulus");
+    fn dense_binary_narrow_sense(m: usize, designed_distance: u64) -> DenseBchCode<BinaryPrimeExt> {
+        let extension = standard_extension(m);
         DenseBchCode::construct(BchSpec::PrimitiveNarrowSense {
             extension,
             designed_distance: DesignedDistance::try_from(designed_distance)
@@ -4256,14 +4223,8 @@ mod tests {
 
     /// A binary primitive code whose consecutive roots start at `first_root`,
     /// the flavor that reaches redundancies the narrow-sense one skips.
-    fn binary_first_root(
-        m: usize,
-        modulus: u64,
-        first_root: u64,
-        designed_distance: u64,
-    ) -> BinaryBchCode {
-        let extension =
-            BinaryPrimeExt::new(Gf2mField::new(m, modulus)).expect("a primitive modulus");
+    fn binary_first_root(m: usize, first_root: u64, designed_distance: u64) -> BinaryBchCode {
+        let extension = standard_extension(m);
         BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
             extension,
             first_root: RootExponent::from(first_root),
@@ -4371,8 +4332,8 @@ mod tests {
             point in 0usize..BINARY_POINTS.len(),
             seed: u64,
         ) {
-            let (m, modulus, _, _, t) = BINARY_POINTS[point];
-            let code = binary_narrow_sense(m, modulus, 2 * t as u64 + 1);
+            let (m, _, _, t) = BINARY_POINTS[point];
+            let code = binary_narrow_sense(m, 2 * t as u64 + 1);
             let message = seeded_bits(code.k(), seed);
             for &layout in LAYOUTS {
                 assert_encodes_a_codeword(&code, &message, layout);
@@ -4405,8 +4366,8 @@ mod tests {
 
     #[test]
     fn the_descending_layout_puts_the_highest_degree_first() {
-        for &(m, modulus, n, k, t) in BINARY_POINTS {
-            let code = binary_narrow_sense(m, modulus, 2 * t as u64 + 1);
+        for &(m, n, k, t) in BINARY_POINTS {
+            let code = binary_narrow_sense(m, 2 * t as u64 + 1);
             assert_eq!((code.n(), code.k()), (n, k));
 
             for seed in 0..4u64 {
@@ -4436,10 +4397,10 @@ mod tests {
 
     #[test]
     fn the_packed_path_agrees_with_the_field_generic_reference() {
-        for &(m, modulus, _, _, t) in BINARY_POINTS {
+        for &(m, _, _, t) in BINARY_POINTS {
             let designed_distance = 2 * t as u64 + 1;
-            let packed = binary_narrow_sense(m, modulus, designed_distance);
-            let reference = dense_binary_narrow_sense(m, modulus, designed_distance);
+            let packed = binary_narrow_sense(m, designed_distance);
+            let reference = dense_binary_narrow_sense(m, designed_distance);
             assert_eq!((reference.n(), reference.k()), (packed.n(), packed.k()));
 
             let bits = seeded_bits(packed.k(), 29);
@@ -4471,9 +4432,9 @@ mod tests {
     /// into a second word.
     fn word_boundary_codes() -> [(BinaryBchCode, usize); 5] {
         let codes = [
-            binary_narrow_sense(4, 0b10011, 1),
-            binary_first_root(4, 0b10011, 0, 2),
-            binary_narrow_sense(7, 0b10000011, 21),
+            binary_narrow_sense(4, 1),
+            binary_first_root(4, 0, 2),
+            binary_narrow_sense(7, 21),
             BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
                 extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
                 designed_distance: DesignedDistance::try_from(17).expect("positive"),
@@ -4637,8 +4598,8 @@ mod tests {
     fn the_field_register_holds_each_prefix_remainder_over_each_base_field() {
         let binary: Vec<Fp<2>> = (0..2).map(Fp::<2>::new).collect();
         for code in [
-            dense_binary_narrow_sense(4, 0b10011, 5),
-            dense_binary_narrow_sense(7, 0b10000011, 21),
+            dense_binary_narrow_sense(4, 5),
+            dense_binary_narrow_sense(7, 21),
         ] {
             for &layout in LAYOUTS {
                 let message = seeded_symbols(&binary, code.k(), code.n() as u64);
@@ -4774,7 +4735,7 @@ mod tests {
 
     #[test]
     fn the_layout_mapping_is_a_bijection_placing_the_message_first() {
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         for &layout in LAYOUTS {
             let plan = code.systematic_plan(layout);
             let mut seen = vec![false; code.n()];
@@ -4794,7 +4755,7 @@ mod tests {
 
     #[test]
     fn out_of_range_coordinates_are_typed_errors() {
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         let plan = code.systematic_plan(SystematicLayout::default());
         let expected = Err(CodeError::CoordinateOutOfRange {
             coordinate: 15,
@@ -4806,7 +4767,7 @@ mod tests {
 
     #[test]
     fn the_layout_materializes_as_a_coordinate_map() {
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         for &layout in LAYOUTS {
             let plan = code.systematic_plan(layout);
             let map = plan.to_coordinate_map().expect("a bijection");
@@ -4824,7 +4785,7 @@ mod tests {
 
     #[test]
     fn the_declared_layouts_present_one_internal_codeword() {
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         let ascending = code.systematic_plan(SystematicLayout::MessageParityAscending);
         let descending = code.systematic_plan(SystematicLayout::MessageParityDescending);
 
@@ -4863,7 +4824,7 @@ mod tests {
 
     #[test]
     fn every_declared_layout_round_trips_over_each_base_field() {
-        let binary = binary_narrow_sense(5, 0b100101, 7);
+        let binary = binary_narrow_sense(5, 7);
         let prime = gf5_code(5);
         for &layout in LAYOUTS {
             let message = seeded_bits(binary.k(), 7);
@@ -4883,7 +4844,7 @@ mod tests {
 
     #[test]
     fn the_full_space_code_encodes_the_identity_under_the_default_layout() {
-        let code = binary_narrow_sense(4, 0b10011, 1);
+        let code = binary_narrow_sense(4, 1);
         assert_eq!((code.n(), code.k()), (15, 15));
 
         let message = seeded_bits(15, 3);
@@ -4899,7 +4860,7 @@ mod tests {
 
     #[test]
     fn the_zero_dimensional_code_rejects_a_nonempty_message() {
-        let code = binary_narrow_sense(4, 0b10011, 16);
+        let code = binary_narrow_sense(4, 16);
         assert_eq!((code.n(), code.k()), (15, 0));
 
         let error = BlockEncoder::encode(&code, &BitVec::zeros(1))
@@ -4919,7 +4880,7 @@ mod tests {
 
     #[test]
     fn wrong_buffer_lengths_are_typed_errors() {
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         let message = BitVec::zeros(code.k());
 
         assert_eq!(
@@ -4979,7 +4940,7 @@ mod tests {
 
     #[test]
     fn a_dirty_codeword_buffer_is_overwritten() {
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         let message = seeded_bits(code.k(), 13);
         let expected = BlockEncoder::encode(&code, &message).expect("a k-bit message encodes");
 
@@ -5116,8 +5077,8 @@ mod tests {
             point in 0usize..BINARY_POINTS.len(),
             seed: u64,
         ) {
-            let (m, modulus, _, _, t) = BINARY_POINTS[point];
-            let code = binary_narrow_sense(m, modulus, 2 * t as u64 + 1);
+            let (m, _, _, t) = BINARY_POINTS[point];
+            let code = binary_narrow_sense(m, 2 * t as u64 + 1);
             let messages = seeded_bit_batch(code.k(), 9, seed);
             for &layout in LAYOUTS {
                 assert_every_path_agrees(&code, &messages, layout);
@@ -5158,9 +5119,9 @@ mod tests {
         // packed path pins: the register is empty, one bit, one word short,
         // exactly one word, and one bit into a second word.
         let codes = [
-            binary_narrow_sense(4, 0b10011, 1),
-            binary_first_root(4, 0b10011, 0, 2),
-            binary_narrow_sense(7, 0b10000011, 21),
+            binary_narrow_sense(4, 1),
+            binary_first_root(4, 0, 2),
+            binary_narrow_sense(7, 21),
             BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
                 extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
                 designed_distance: DesignedDistance::try_from(17).expect("positive"),
@@ -5286,8 +5247,8 @@ mod tests {
                 (code.mother().code().clone(), shortened)
             })
             .collect();
-        codes.push((binary_narrow_sense(10, 0b100_0000_1001, 61), 0));
-        codes.push((binary_narrow_sense(7, 0b10000011, 21), 0));
+        codes.push((binary_narrow_sense(10, 61), 0));
+        codes.push((binary_narrow_sense(7, 21), 0));
         codes.push((
             BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
                 extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
@@ -5373,15 +5334,15 @@ mod tests {
         // One code per remainder width W = 1 to 4 the chunk fold unrolls; each
         // admits the counts W + 1 to FOLD_MAX_ACCUMULATORS.
         let codes = [
-            binary_narrow_sense(7, 0b10000011, 21),
+            binary_narrow_sense(7, 21),
             BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
                 extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
                 first_root: RootExponent::from(0),
                 designed_distance: DesignedDistance::try_from(18).expect("positive"),
             })
             .expect("a valid GF(2^8) first-root spec"),
-            binary_narrow_sense(10, 0b100_0000_1001, 35),
-            binary_narrow_sense(10, 0b100_0000_1001, 45),
+            binary_narrow_sense(10, 35),
+            binary_narrow_sense(10, 45),
         ];
         let widths: Vec<usize> = codes
             .iter()
@@ -5451,7 +5412,7 @@ mod tests {
         }
         // A width the chunk fold does not unroll folds one block at a time
         // whatever the request.
-        let wide = binary_narrow_sense(10, 0b100_0000_1001, 61);
+        let wide = binary_narrow_sense(10, 61);
         assert_eq!(
             clmul_fold_accumulators(BlockCode::redundancy(&wide), wide.k()),
             0
@@ -5693,7 +5654,7 @@ mod tests {
                 code.mother().code().clone()
             })
             .collect();
-        for code in dvb.iter().chain([&binary_narrow_sense(7, 0b10000011, 21)]) {
+        for code in dvb.iter().chain([&binary_narrow_sense(7, 21)]) {
             let plan = code.systematic_plan(SystematicLayout::MessageParityDescending);
             let redundancy = plan.redundancy();
             let words = redundancy.div_ceil(64);
@@ -5912,7 +5873,7 @@ mod tests {
 
     #[test]
     fn the_selectors_shape_the_fold_preparation() {
-        let code = binary_narrow_sense(7, 0b10000011, 21);
+        let code = binary_narrow_sense(7, 21);
         let plan = code.systematic_plan(SystematicLayout::default());
         let mut registers = BitVec::registers(&plan);
         let structural = fold_run_shape(&registers).expect("a prepared fold");
@@ -5963,10 +5924,7 @@ mod tests {
     fn a_message_shorter_than_one_chunk_takes_the_block_fold() {
         // B1, BCH(15, 5), and B2, BCH(127, 64): one message block each,
         // fewer than the W + 1 accumulators any chunk holds.
-        let codes = [
-            binary_narrow_sense(4, 0b10011, 7),
-            binary_narrow_sense(7, 0b10000011, 21),
-        ];
+        let codes = [binary_narrow_sense(4, 7), binary_narrow_sense(7, 21)];
         for forced in [false, true] {
             for code in &codes {
                 for &layout in LAYOUTS {
@@ -6015,10 +5973,7 @@ mod tests {
         // B1, BCH(15, 5), and B2, BCH(127, 64): message and parity fit one
         // word each. Singletons, partial groups and the whole batch write
         // dirty outputs over one workspace that alternates layouts.
-        let codes = [
-            binary_narrow_sense(4, 0b10011, 7),
-            binary_narrow_sense(7, 0b10000011, 21),
-        ];
+        let codes = [binary_narrow_sense(4, 7), binary_narrow_sense(7, 21)];
         for forced in [false, true] {
             for code in &codes {
                 let code = force_scalar_encode_kernels(code.clone(), forced);
@@ -6051,8 +6006,8 @@ mod tests {
 
     #[test]
     fn frame_group_overrides_preserve_codewords_and_reuse_scratch() {
-        let short = binary_narrow_sense(7, 0b10000011, 21);
-        let multi_block = binary_narrow_sense(9, 0b1000010001, 87);
+        let short = binary_narrow_sense(7, 21);
+        let multi_block = binary_narrow_sense(9, 87);
         assert_eq!(multi_block.k(), 193);
         for forced in [false, true] {
             for code in [&short, &multi_block] {
@@ -6110,7 +6065,7 @@ mod tests {
 
     #[test]
     fn the_default_fold_run_is_the_whole_message() {
-        let code = binary_narrow_sense(7, 0b10000011, 21);
+        let code = binary_narrow_sense(7, 21);
         let layout = SystematicLayout::default();
         let plan = code.systematic_plan(layout);
         let registers = BitVec::registers(&plan);
@@ -6126,7 +6081,7 @@ mod tests {
 
     #[test]
     fn a_batch_keeps_its_input_order_at_every_worker_count() {
-        let code = binary_narrow_sense(6, 0b1000011, 7);
+        let code = binary_narrow_sense(6, 7);
         let messages = seeded_bit_batch(code.k(), 37, 0xAE03_BCD0);
         let reversed: Vec<BitVec> = messages.iter().rev().cloned().collect();
         let layout = SystematicLayout::default();
@@ -6160,7 +6115,7 @@ mod tests {
         // A worker count above the batch length leaves the surplus workspaces
         // unused, and a batch shorter than the partition still covers every
         // message exactly once.
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         let layout = SystematicLayout::default();
         for count in [0usize, 1, 2, 3, 5, 8, 13] {
             let messages = seeded_bit_batch(code.k(), count, count as u64 + 1);
@@ -6187,7 +6142,7 @@ mod tests {
     fn batches_the_worker_count_does_not_divide_match_the_sequential_path() {
         // Batch lengths the worker count does not divide, so some workspaces
         // stay idle; gf2-core's partition tests own the placement.
-        let code = binary_narrow_sense(6, 0b1000011, 7);
+        let code = binary_narrow_sense(6, 7);
         let layout = SystematicLayout::default();
 
         for (count, workers) in [(6usize, 4usize), (7, 3), (37, 8), (5, 5), (9, 2), (13, 4)] {
@@ -6213,7 +6168,7 @@ mod tests {
 
     #[test]
     fn the_full_space_code_batches_the_identity() {
-        let code = binary_narrow_sense(4, 0b10011, 1);
+        let code = binary_narrow_sense(4, 1);
         assert_eq!((code.n(), code.k()), (15, 15));
         let messages = seeded_bit_batch(code.k(), 4, 3);
         let layout = SystematicLayout::default();
@@ -6239,7 +6194,7 @@ mod tests {
 
     #[test]
     fn clones_and_views_share_one_preparation() {
-        let code = binary_narrow_sense(7, 0b10000011, 21);
+        let code = binary_narrow_sense(7, 21);
         let clone = code.clone();
         let view = LayoutView::new(code.clone(), SystematicLayout::MessageParityDescending);
         let portable = force_scalar_encode_kernels(code.clone(), true);
@@ -6269,9 +6224,9 @@ mod tests {
         // code's constants shows up as a wrong codeword here. The oracle is
         // the workspace path.
         let codes = [
-            binary_narrow_sense(4, 0b10011, 5),
-            binary_narrow_sense(7, 0b10000011, 21),
-            binary_first_root(4, 0b10011, 0, 2),
+            binary_narrow_sense(4, 5),
+            binary_narrow_sense(7, 21),
+            binary_first_root(4, 0, 2),
         ];
         let layout = SystematicLayout::default();
 
@@ -6300,7 +6255,7 @@ mod tests {
     fn concurrent_encodes_without_a_workspace_agree() {
         // `encode_into` takes `&self`: threads share the code's preparation
         // and own their registers.
-        let code = binary_narrow_sense(6, 0b1000011, 7);
+        let code = binary_narrow_sense(6, 7);
         let messages = seeded_bit_batch(code.k(), 24, 0x8F68_699B);
         let expected = LayoutView::new(code.clone(), SystematicLayout::default())
             .encode_batch(&messages)
@@ -6325,7 +6280,7 @@ mod tests {
 
     #[test]
     fn repeated_encodes_reuse_one_workspace() {
-        let code = binary_narrow_sense(7, 0b10000011, 21);
+        let code = binary_narrow_sense(7, 21);
         let mut workspace = code
             .encode_workspace()
             .expect("encode workspace preparation");
@@ -6364,7 +6319,7 @@ mod tests {
         // The redundancy is below the block width the table family reduces
         // in, so the workspace pays no table storage for a family it cannot
         // run; the bit-sliced family it can run carries its own scratch.
-        let code = binary_narrow_sense(4, 0b10011, 7);
+        let code = binary_narrow_sense(4, 7);
         let layout = SystematicLayout::default();
         assert!(!LayoutView::new(code.clone(), layout)
             .encode_family_available(EncodeFamily::TableRemainder));
@@ -6382,7 +6337,7 @@ mod tests {
         // The kernel entry is public, so registers assembled without the
         // family's preparation reach it. That is caller error with a typed
         // answer, not a panic.
-        let code = binary_narrow_sense(8, 0b100011101, 9);
+        let code = binary_narrow_sense(8, 9);
         let plan = code.systematic_plan(SystematicLayout::default());
         let mut registers = EncodeRegisters::<u64> {
             register: Vec::new(),
@@ -6412,12 +6367,8 @@ mod tests {
 
     #[test]
     fn the_cached_low_words_are_the_generator_coefficients() {
-        for (m, modulus, distance) in [
-            (4, 0b10011, 3),
-            (8, 0b100011101, 9),
-            (10, 0b10000001001, 21),
-        ] {
-            let code = binary_narrow_sense(m, modulus, distance);
+        for (m, distance) in [(4, 3), (8, 9), (10, 21)] {
+            let code = binary_narrow_sense(m, distance);
             let plan = code.systematic_plan(SystematicLayout::default());
             let redundancy = plan.redundancy();
             assert_eq!(plan.preparation.packed_low().len(), redundancy.div_ceil(64));
@@ -6435,7 +6386,7 @@ mod tests {
         // that reads prepared state. A workspace stripped of its table and
         // fold buffers still encodes: the constants are the code's, and the
         // staging falls back to the call's own.
-        let code = binary_narrow_sense(8, 0b100011101, 9);
+        let code = binary_narrow_sense(8, 9);
         let layout = SystematicLayout::default();
         let family = LayoutView::new(code.clone(), layout).selected_encode_family(1);
         assert!(matches!(
@@ -6526,8 +6477,9 @@ mod tests {
         // dimensions, their defining set, their base field, and their buffer
         // geometry, so the field presentation inside the stamp is the only
         // thing that can tell the two workspaces apart.
-        let code_a = binary_narrow_sense(4, 0b10011, 3);
-        let code_b = binary_narrow_sense(4, 0b11001, 3);
+        let code_a = binary_narrow_sense(4, 3);
+        let other_field = BinaryPrimeExt::new(Gf2mField::new(4, 0b11001)).unwrap();
+        let code_b = narrow_sense_over(other_field, 3);
         assert_eq!((code_a.n(), code_a.k()), (code_b.n(), code_b.k()));
         assert_eq!(code_a.defining_set(), code_b.defining_set());
 
@@ -6607,7 +6559,7 @@ mod tests {
 
     #[test]
     fn wrong_buffer_lengths_are_typed_errors_on_every_batch_path() {
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         let layout = SystematicLayout::default();
         let message = BitVec::zeros(code.k());
         let mut workspace = code
@@ -6702,7 +6654,7 @@ mod tests {
 
     #[test]
     fn the_empty_batch_encodes_to_the_empty_result() {
-        let code = binary_narrow_sense(4, 0b10011, 5);
+        let code = binary_narrow_sense(4, 5);
         let layout = SystematicLayout::default();
         let mut workspace = code
             .encode_workspace()
@@ -6746,7 +6698,7 @@ mod tests {
 
     #[test]
     fn bch_codes_satisfy_the_block_encoder_contract() {
-        let binary = binary_narrow_sense(4, 0b10011, 5);
+        let binary = binary_narrow_sense(4, 5);
         let message = seeded_bits(binary.k(), 19);
         conformance::block_encoder_contract(&binary, &message);
         conformance::block_encoder_contract(&binary, &message);
@@ -6931,7 +6883,7 @@ mod tests {
 
     #[test]
     fn the_field_generic_representation_offers_only_the_reference() {
-        let code = dense_binary_narrow_sense(8, 0b100011101, 9);
+        let code = dense_binary_narrow_sense(8, 9);
         let plan = code.systematic_plan(SystematicLayout::default());
         assert!(plan.redundancy() >= TABLE_REMAINDER_BLOCK_BITS);
         for &family in EncodeFamily::REGISTERED {
@@ -6948,7 +6900,7 @@ mod tests {
         // Both declared layouts run the message degrees over one contiguous
         // coordinate range, in opposite directions; the block read is where
         // that direction is resolved.
-        let code = binary_narrow_sense(8, 0b100011101, 9);
+        let code = binary_narrow_sense(8, 9);
         for &layout in LAYOUTS {
             let plan = code.systematic_plan(layout);
             let message = seeded_bits(plan.dimension(), 41);

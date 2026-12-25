@@ -66,14 +66,16 @@ impl Lcg {
         lo + (self.next_u32() as f64 / u32::MAX as f64) * (hi - lo)
     }
 
-    /// Returns a pseudo-uniform `usize` in `[0, n)`.
+    /// Returns a pseudo-uniform `usize` in `[0, n)`, scaled from the whole
+    /// state because its low bits have short periods.
     ///
     /// # Panics
     ///
     /// Panics if `n == 0`.
     #[inline]
     pub fn next_bounded_usize(&mut self, n: usize) -> usize {
-        (self.next_u64() as usize) % n
+        assert!(n != 0, "the range must be nonempty");
+        ((u128::from(self.next_u64()) * n as u128) >> 64) as usize
     }
 }
 
@@ -99,7 +101,23 @@ mod tests {
         let pf64 = rng.next_positive_f64(0.1, 0.9);
         assert!((0.1_f64..=0.9_f64).contains(&pf64));
 
-        let bu = rng.next_bounded_usize(7);
-        assert!(bu < 7);
+        for n in [1, 7, usize::MAX] {
+            assert!(rng.next_bounded_usize(n) < n);
+        }
+    }
+
+    /// The least significant bit of the state alternates.
+    #[test]
+    fn bounded_draws_from_two_values_do_not_alternate() {
+        let mut rng = Lcg::new(42);
+        let draws: Vec<usize> = (0..64).map(|_| rng.next_bounded_usize(2)).collect();
+        assert!(draws.windows(2).any(|pair| pair[0] == pair[1]));
+        assert!(draws.contains(&0) && draws.contains(&1));
+    }
+
+    #[test]
+    #[should_panic(expected = "the range must be nonempty")]
+    fn an_empty_range_panics() {
+        Lcg::new(0).next_bounded_usize(0);
     }
 }

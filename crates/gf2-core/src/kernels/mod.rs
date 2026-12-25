@@ -12,7 +12,7 @@ pub mod simd;
 #[cfg(test)]
 pub(crate) mod test_utils;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub mod x86;
 
 #[cfg(target_arch = "aarch64")]

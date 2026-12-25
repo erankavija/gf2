@@ -43,7 +43,7 @@ fn operands<F: FiniteField>(value: impl Fn(u64) -> F) -> (Vec<F>, Vec<F>, Vec<F>
 
 #[test]
 fn the_element_product_allocates_three_byte_buffers() {
-    let field = Gf2mField::new(8, 0x11d);
+    let field = Gf2mField::gf256();
     let (a, b_t, mut out) = operands(|v| field.element(v));
     let (m, k, n) = SHAPE;
 
@@ -177,7 +177,7 @@ fn a_lent_part_serves_the_warm_element_and_wide_products() {
         assert_eq!(own.allocations + own.reallocations, 3, "{own:?}");
         assert_eq!(out, lent);
     }
-    let field = Gf2mField::new(8, 0x11d);
+    let field = Gf2mField::gf256();
     check(|v| field.element(v));
     check(Gf2mWide::<1, Poly11d>::from_u64);
 }

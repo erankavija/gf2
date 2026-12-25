@@ -9,6 +9,7 @@ pub mod bundle;
 pub mod comparison_code;
 pub mod driver;
 pub mod fast;
+pub mod frames;
 pub mod pool;
 pub mod refill;
 pub mod refill_cost;

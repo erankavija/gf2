@@ -6,7 +6,7 @@ mod common;
 
 use gf2_coding::ldpc::encoding::{CacheKey, EncodingCache, RuEncodingMatrices};
 use gf2_coding::ldpc::LdpcCode;
-use gf2_coding::test_support::{ldpc_batch_code, ldpc_dvb_t2_codes};
+use gf2_coding::test_support::ldpc_batch_code;
 use gf2_coding::CodeRate;
 use gf2_core::sparse::SpBitMatrixDual;
 use gf2_core::test_scratch::scratch;
@@ -183,83 +183,6 @@ fn test_reload_encoding_nr_5g_codes() {
 fn test_reload_encoding_dvb_t2_code() {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate5_6);
     assert_reload_encodes_like_a_fresh_build("DVB-T2 short 5/6", code.tanner_matrix());
-}
-
-#[test]
-#[ignore = "slow: wall-clock assertions on cache load and lookup; set GF2_BENCH=1 on a quiesced host"]
-fn test_cache_load_is_fast() {
-    skip_unless_bench!(
-        "test_cache_load_is_fast",
-        "asserts cache load <500 ms and lookup <100 μs, which measures the host"
-    );
-
-    let temp_dir = scratch("gf2-ldpc-cache-io");
-
-    let cache1 = EncodingCache::new();
-    let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let h = code.tanner_matrix();
-    cache1.get_or_compute(h).expect("preprocess");
-    cache1.save_to_directory(temp_dir.path()).unwrap();
-
-    let start = std::time::Instant::now();
-    let cache2 = EncodingCache::from_directory(temp_dir.path()).unwrap();
-    let load_time = start.elapsed();
-
-    let key = CacheKey::from_code(&code);
-    let start = std::time::Instant::now();
-    let matrices = cache2.get(&key);
-    let lookup_time = start.elapsed();
-    assert!(matrices.is_some(), "entry must be present after load");
-
-    println!("Load time: {:?}", load_time);
-    println!("Lookup time: {:?}", lookup_time);
-
-    assert!(load_time.as_millis() < 500, "Load should be <500ms");
-    assert!(lookup_time.as_micros() < 100, "Lookup should be <100μs");
-}
-
-#[test]
-#[ignore = "slow: RREF preprocessing of every DVB-T2 code; set GF2_BENCH=1 on a quiesced host"]
-fn test_precompute_and_save_dvb_t2() {
-    skip_unless_bench!(
-        "test_precompute_and_save_dvb_t2",
-        "RREF-preprocesses every DVB-T2 code"
-    );
-
-    let temp_dir = scratch("gf2-ldpc-cache-io");
-
-    EncodingCache::precompute_and_save_dvb_t2(temp_dir.path()).unwrap();
-
-    let cache = EncodingCache::from_directory(temp_dir.path()).unwrap();
-    let keys: Vec<_> = ldpc_dvb_t2_codes()
-        .map(|(_, _, code)| key_of(code.tanner_matrix()))
-        .collect();
-    assert_entry_files(temp_dir.path(), &cache, &keys);
-}
-
-#[test]
-#[ignore = "slow: RREF preprocessing of every DVB-T2 code; set GF2_BENCH=1 on a quiesced host"]
-fn test_load_dvb_t2_cache() {
-    skip_unless_bench!(
-        "test_load_dvb_t2_cache",
-        "RREF-preprocesses every DVB-T2 code"
-    );
-
-    let temp_dir = scratch("gf2-ldpc-cache-io");
-
-    EncodingCache::precompute_and_save_dvb_t2(temp_dir.path()).unwrap();
-
-    let cache = EncodingCache::from_directory(temp_dir.path()).unwrap();
-
-    for (frame_size, rate, code) in ldpc_dvb_t2_codes() {
-        let start = std::time::Instant::now();
-        let matrices = cache.get(&CacheKey::from_code(&code));
-        let duration = start.elapsed();
-
-        println!("{:?} {:?}: {:?}", frame_size, rate, duration);
-        assert!(duration.as_micros() < 100, "Should be instant from cache");
-        assert_eq!(matrices.expect("config must be cached").k(), code.k());
-    }
 }
 
 #[test]

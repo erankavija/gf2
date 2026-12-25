@@ -5,14 +5,25 @@
 //!
 //! # Runtime dispatch
 //!
-//! The safe `detect` functions return bundles of function pointers; an
-//! `Option` result is `None` when the host lacks the required features, and
-//! callers then run scalar code. The [`bipedal`] modules also expose
-//! `unsafe fn` entry points with documented preconditions. Implemented
-//! targets: x86/x86_64, with per-bundle use of AVX2, FMA, BMI2, PCLMULQDQ,
-//! VPCLMULQDQ, SSE4.1, and POPCNT. Other architectures run scalar code.
+//! Every kernel family follows one convention:
+//!
+//! - `detect() -> Option<_>` returns the accelerated bundle of function
+//!   pointers, or the kernel itself where the family has one. It is `None`
+//!   unless the target is x86_64 and the host reports every feature the
+//!   bundle uses, drawn from AVX2, FMA, BMI2, PCLMULQDQ, VPCLMULQDQ, SSSE3,
+//!   SSE4.1 and POPCNT. A portable bundle is the type's `portable()`.
+//! - `detect` selects the kernels and caches nothing. The caller keeps the
+//!   result, and no kernel probes the host again.
+//! - The name of a function-pointer field ends in `_fn`.
+//!
+//! [`transpose::lane`] selects one named transpose kernel under the same
+//! feature check. The pointers are safe to call because only `detect` and
+//! `lane` publish them. A bundle whose methods reach vector code without a
+//! check of their own is `non_exhaustive`, so holding one proves the
+//! detection. The [`bipedal`] modules also expose `unsafe fn` entry points
+//! with documented preconditions.
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 mod x86;
 
 pub mod bch_encode;
@@ -20,7 +31,7 @@ pub mod bipedal;
 pub mod clmul_scalar;
 #[cfg(any(test, feature = "test-support"))]
 pub mod contract;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub mod cpu_features;
 mod entry_check;
 pub mod fp65537;
@@ -67,7 +78,7 @@ pub use table_rows::{
 ///
 /// A buffer shorter than one block reaches only the carry-save kernel's
 /// per-vector remainder loop.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub const POPCOUNT_CSA_BLOCK_WORDS: usize = x86::popcount::CSA_BLOCK_WORDS;
 
 /// Portable Gray-code table builder.
@@ -209,35 +220,31 @@ pub struct LogicalFns {
 
 /// The narrowest [`LogicalFns::vector_words`] over the bundles compiled for
 /// the target, or `usize::MAX` where none is compiled.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub const MIN_VECTOR_WORDS: usize = x86::MIN_VECTOR_WORDS;
+#[cfg(target_arch = "x86_64")]
+pub const MIN_VECTOR_WORDS: usize = x86::avx2::VECTOR_WORDS;
 
 /// The narrowest [`LogicalFns::vector_words`] over the bundles compiled for
 /// the target, or `usize::MAX` where none is compiled.
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(not(target_arch = "x86_64"))]
 pub const MIN_VECTOR_WORDS: usize = usize::MAX;
 
 /// Detect and return the best available logical function bundle.
 pub fn detect() -> Option<LogicalFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return x86::detect_x86();
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        return Some(x86::avx2::fns());
     }
-    #[allow(unreachable_code)]
     None
 }
 
 #[cfg(test)]
 mod vector_width_tests {
     #[test]
-    fn min_vector_words_is_the_narrowest_compiled_bundle() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        let widths = super::x86::BUNDLES.map(|(_, fns)| fns().vector_words);
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-        let widths: [usize; 0] = [];
-        assert_eq!(
-            super::MIN_VECTOR_WORDS,
-            widths.into_iter().min().unwrap_or(usize::MAX)
-        );
+    fn min_vector_words_is_the_width_of_the_compiled_bundle() {
+        #[cfg(target_arch = "x86_64")]
+        let width = super::x86::avx2::fns().vector_words;
+        #[cfg(not(target_arch = "x86_64"))]
+        let width = usize::MAX;
+        assert_eq!(super::MIN_VECTOR_WORDS, width);
     }
 }

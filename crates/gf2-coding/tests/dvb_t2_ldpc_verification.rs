@@ -1,80 +1,36 @@
-//! DVB-T2 LDPC encoding of the first 10 VV001-CR35 TP05 blocks against TP06
-//! (`@/citation/DvbVerification2010`).
+//! DVB-T2 LDPC encoding and decoding against the first VV001-CR35 TP05 and
+//! TP06 blocks (`@/citation/DvbVerification2010`).
 
-mod test_vectors;
+mod common;
 
-use gf2_coding::ldpc::encoding::EncodingCache;
-use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
+use common::stream_blocks;
+use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
+use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_coding::CodeRate;
-use std::path::PathBuf;
-
-fn try_load_cache() -> Option<EncodingCache> {
-    let cache_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ldpc/dvb_t2");
-    if cache_dir.exists() {
-        EncodingCache::from_directory(&cache_dir).ok()
-    } else {
-        None
-    }
-}
-
-fn create_encoder(code: LdpcCode, cache: Option<&EncodingCache>) -> LdpcEncoder {
-    match cache {
-        Some(c) => LdpcEncoder::with_cache(code, c),
-        None => {
-            eprintln!("Creating encoder without cache (this may take time)...");
-            LdpcEncoder::new(code)
-        }
-    }
-}
 
 #[test]
-#[ignore = "slow: reads the VV001-CR35 reference stream from $DVB_TEST_VECTORS_PATH"]
-fn test_ldpc_encoding_tp05_to_tp06() {
-    if !test_vectors::test_vectors_available() {
+fn tp05_encodes_to_tp06_and_tp06_decodes_to_tp05() {
+    let Some([tp05, tp06]) = stream_blocks(
+        "tp05_encodes_to_tp06_and_tp06_decodes_to_tp05",
+        "VV001-CR35",
+        ["05", "06"],
+        4,
+    ) else {
         return;
-    }
-
-    let base_path = test_vectors::test_vectors_path();
-
-    let vectors = test_vectors::TestVectorSet::load(&base_path, "VV001-CR35")
-        .expect("Failed to load test vectors");
-    let tp05 = vectors.tp05.as_ref().expect("TP05 not found");
-    let tp06 = vectors.tp06.as_ref().expect("TP06 not found");
-
-    let cache = try_load_cache();
+    };
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let encoder = create_encoder(code, cache.as_ref());
-
-    let mut successes = 0;
-    let mut failures = 0;
-
-    let test_blocks = 10.min(tp05.frame(0).len());
-    eprintln!("Testing LDPC encoding on {} blocks...", test_blocks);
-
-    for (block_idx, input_block) in tp05.frame(0).iter().take(test_blocks).enumerate() {
-        let expected_output = &tp06.frame(0)[block_idx];
-
-        let encoded = encoder.encode(&input_block.data).unwrap();
-
-        if encoded == expected_output.data {
-            successes += 1;
-        } else {
-            failures += 1;
-            eprintln!(
-                "Block {}: MISMATCH (expected {} bits, got {})",
-                block_idx + 1,
-                expected_output.data.len(),
-                encoded.len()
-            );
-        }
+    let encoder = LdpcEncoder::new(code.clone());
+    let mut decoder = LdpcDecoder::new(code.clone());
+    for (block, (message, fecframe)) in tp05.iter().zip(&tp06).enumerate() {
+        assert_eq!(encoder.encode(message).unwrap(), *fecframe, "block {block}");
+        assert!(code.is_valid_codeword(fecframe), "block {block}");
+        let llrs: Vec<Llr> = (0..fecframe.len())
+            .map(|i| Llr::new(if fecframe.get(i) { -10.0 } else { 10.0 }))
+            .collect();
+        let result = decoder.decode_iterative(&llrs, 50);
+        assert!(result.converged, "block {block}");
+        assert_eq!(result.decoded_bits, *message, "block {block}");
     }
-
-    assert_eq!(
-        failures,
-        0,
-        "LDPC encoding validation: {}/{} blocks match",
-        successes,
-        successes + failures
-    );
 }

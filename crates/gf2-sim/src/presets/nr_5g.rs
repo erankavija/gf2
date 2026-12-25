@@ -38,7 +38,6 @@ use gf2_coding::ldpc::nr_5g::{
 use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
 use gf2_coding::modem::DemapMethod;
 
-use crate::channels::Awgn;
 use crate::error::BuildError;
 use crate::graph::Chain;
 use crate::pipeline::Pipeline;
@@ -48,7 +47,7 @@ use crate::stages::nr_5g::{
 };
 use crate::PipelineConfig;
 
-use super::{default_run_config, DEFAULT_DEMAP};
+use super::{default_run_config, Channel, DEFAULT_DEMAP};
 
 /// A 5G NR LDPC base graph (`@/citation/ThreeGpp2017` Section 5.3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,73 +206,6 @@ impl Nr5gDecoderConfig {
     }
 }
 
-/// The channel [`build`](Builder::build) inserts between the forward
-/// (transmit) and inverse (receive) halves of the chain.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Channel {
-    /// An AWGN channel at the given Es/N0 (dB).
-    Awgn {
-        /// Channel Es/N0 in dB.
-        es_n0_db: EsN0Db,
-    },
-}
-
-impl Channel {
-    /// An AWGN channel at the given Es/N0 (dB).
-    #[must_use]
-    pub fn awgn(es_n0_db: EsN0Db) -> Self {
-        Channel::Awgn { es_n0_db }
-    }
-
-    fn into_stage(self, bits_per_symbol: usize) -> Box<dyn crate::stage::AnyStage> {
-        match self {
-            Channel::Awgn { es_n0_db } => erase(Awgn::new(es_n0_db, bits_per_symbol)),
-        }
-    }
-
-    /// The per-symbol total complex AWGN noise variance (`N0 = 2 sigma^2`) the
-    /// soft demapper assumes for this channel.
-    fn demap_noise_var(self) -> f32 {
-        match self {
-            Channel::Awgn { es_n0_db } => crate::channels::es_n0_db_to_n0(es_n0_db),
-        }
-    }
-
-    /// Validates this channel's parameters, returning the demapper `N0` it
-    /// implies on success.
-    ///
-    /// The rejected inputs are those that panic
-    /// [`NrGrayQamDemap::with_noise_var`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BuildError::InvalidChannel`] (with a human-readable reason)
-    /// when the Es/N0 is non-finite or the derived `N0` is non-finite or
-    /// `<= 0`.
-    fn validate(self) -> Result<f32, BuildError> {
-        match self {
-            Channel::Awgn { es_n0_db } => {
-                if !es_n0_db.0.is_finite() {
-                    return Err(BuildError::InvalidChannel {
-                        reason: format!("AWGN Es/N0 must be a finite number of dB, got {es_n0_db}"),
-                    });
-                }
-                let n0 = self.demap_noise_var();
-                if !n0.is_finite() || n0 <= 0.0 {
-                    return Err(BuildError::InvalidChannel {
-                        reason: format!(
-                            "AWGN Es/N0 = {es_n0_db} dB yields a demapper noise variance \
-                             N0 = {n0} that is not finite and strictly positive \
-                             (Es/N0 too large, underflowing N0 to zero)"
-                        ),
-                    });
-                }
-                Ok(n0)
-            }
-        }
-    }
-}
-
 /// Typestate marker: only [`Builder::base_graph`] is available.
 #[derive(Debug)]
 pub enum NeedsBaseGraph {}
@@ -403,7 +335,7 @@ impl Builder<Ready> {
     /// [`Pipeline`].
     ///
     /// The chain is [`Nr5gEncode`] → [`Nr5gBitInterleave`] → [`NrGrayQamMap`]
-    /// → [`Awgn`] → [`NrGrayQamDemap`] → [`Nr5gLlrDeinterleave`] →
+    /// → [`Awgn`](crate::channels::Awgn) → [`NrGrayQamDemap`] → [`Nr5gLlrDeinterleave`] →
     /// [`Nr5gDecode`]. The demapper's noise variance is derived from the
     /// channel's Es/N0. The code dimensions are
     /// `target_k = `[`max_payload_for_lifting`]`(BG, Z)` and
@@ -647,7 +579,8 @@ impl Pipeline {
     /// Run two QPSK points using the same rate-matched BG2 code.
     ///
     /// ```
-    /// use gf2_sim::presets::nr_5g::{BaseGraph, Channel, Nr5gRate};
+    /// use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gRate};
+    /// use gf2_sim::presets::Channel;
     /// use gf2_sim::Pipeline;
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {

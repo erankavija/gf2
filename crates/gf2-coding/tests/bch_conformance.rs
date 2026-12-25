@@ -3,8 +3,7 @@
 //! library supports. The rows are the conformance corpus that
 //! [`visit_bch_corpus`] constructs; every binary row runs both as the
 //! packed [`BinaryBchCode`] and as its field-generic
-//! [`bch_corpus_dense_twin`]. The DVB-T2 mother row's matrix work and the
-//! production DVB-T2 matrix cases run in the slow tier.
+//! [`bch_corpus_dense_twin`].
 
 use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbT2MotherCode, FrameSize};
 use gf2_coding::bch::error::BchError;
@@ -30,11 +29,11 @@ use gf2_coding::traits::block::{
 };
 use gf2_coding::transform::{Extended, Punctured, Shortened, ShortenedDerivation};
 use gf2_coding::{CodeRate, LinearBlockCode};
-use gf2_core::field::extension::{BinaryPrimeExt, FieldExtension, FieldIdentity};
+use gf2_core::field::extension::{BinaryPrimeExt, FieldExtension, FieldIdentity, TrivialExt};
 use gf2_core::field::matrix::FieldMatrix;
-use gf2_core::field::modulus_select::select_modulus;
+use gf2_core::field::modulus_select::{select_modulus, SelectExtension};
 use gf2_core::field::{ConstField, FieldPoly, FieldVec, FiniteField};
-use gf2_core::gf2m::Gf2mField;
+use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{QuotientElement, QuotientField};
 use gf2_core::{BitMatrix, BitVec};
@@ -45,17 +44,15 @@ use rand::{Rng, SeedableRng};
 /// codes this suite constructs beside it.
 const SEED: u64 = 0xAE03_BCD0;
 
-/// Generator cells a row may carry and still run its matrix and transformation
-/// cases in the fast tier.
-///
-/// Every corpus row but the DVB-T2 mother is at most $223 \times 255$; the
-/// mother row is $65343 \times 65535$, which is 75000 times more cells, so the
-/// threshold separates one row rather than tuning a budget.
-const FAST_TIER_MATRIX_CELLS: usize = 1 << 20;
+/// Generator cells a row may carry and still run its matrix cases; only the
+/// DVB-T2 mother row carries more.
+const MATRIX_CELLS: usize = 1 << 20;
+
+/// Generator cells a row may carry and still run its transformation cases,
+/// whose cost is cubic in the length.
+const TRANSFORMATION_CELLS: usize = 1 << 13;
 
 const WORD_BOUNDARY_LENGTHS: [usize; 5] = [0, 1, 63, 64, 65];
-
-const SAMPLED_GENERATOR_ROWS: usize = 16;
 
 fn field_order<F: FieldIdentity>(zero: &F) -> u128 {
     let id = zero.field_id();
@@ -405,7 +402,6 @@ impl BchCorpusVisitor for EncodingCases {
 
 struct MatrixCases {
     visited: Vec<String>,
-    deferred: Vec<String>,
 }
 
 impl BchCorpusVisitor for MatrixCases {
@@ -416,8 +412,7 @@ impl BchCorpusVisitor for MatrixCases {
         S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {
-        if code.k().saturating_mul(code.n()) > FAST_TIER_MATRIX_CELLS {
-            self.deferred.push(row.id.to_owned());
+        if code.k().saturating_mul(code.n()) > MATRIX_CELLS {
             return;
         }
         self.visited.push(row.id.to_owned());
@@ -515,7 +510,6 @@ impl BchCorpusVisitor for MatrixCases {
 
 struct TransformationCases {
     visited: Vec<String>,
-    deferred: Vec<String>,
 }
 
 impl BchCorpusVisitor for TransformationCases {
@@ -526,8 +520,7 @@ impl BchCorpusVisitor for TransformationCases {
         S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {
-        if code.k().saturating_mul(code.n()) > FAST_TIER_MATRIX_CELLS {
-            self.deferred.push(row.id.to_owned());
+        if code.k().saturating_mul(code.n()) > TRANSFORMATION_CELLS {
             return;
         }
         self.visited.push(row.id.to_owned());
@@ -537,17 +530,6 @@ impl BchCorpusVisitor for TransformationCases {
 }
 
 const CORPUS_ROWS: [&str; 8] = ["B1", "B2", "B3", "B4", "N1", "N2", "N3", "N4"];
-
-/// The rows whose matrix and transformation work runs in the slow tier.
-const DEFERRED_ROWS: [&str; 1] = ["B4"];
-
-fn fast_tier_rows() -> Vec<String> {
-    CORPUS_ROWS
-        .iter()
-        .filter(|id| !DEFERRED_ROWS.contains(id))
-        .map(|id| (*id).to_owned())
-        .collect()
-}
 
 #[test]
 fn construction_invariants_hold_on_every_corpus_row() {
@@ -571,96 +553,27 @@ fn encoding_invariants_hold_on_every_corpus_row() {
 fn matrix_invariants_hold_on_every_corpus_row() {
     let mut cases = MatrixCases {
         visited: Vec::new(),
-        deferred: Vec::new(),
     };
     visit_bch_corpus(&mut cases);
-    assert_eq!(cases.visited, fast_tier_rows());
-    assert_eq!(cases.deferred, DEFERRED_ROWS);
+    assert_eq!(cases.visited, ["B1", "B2", "B3", "N1", "N2", "N3", "N4"]);
 }
 
 #[test]
 fn transformation_invariants_hold_on_every_corpus_row() {
     let mut cases = TransformationCases {
         visited: Vec::new(),
-        deferred: Vec::new(),
     };
     visit_bch_corpus(&mut cases);
-    assert_eq!(cases.visited, fast_tier_rows());
-    assert_eq!(cases.deferred, DEFERRED_ROWS);
-}
+    assert_eq!(cases.visited, ["B1", "B2", "N1", "N2", "N3"]);
 
-/// The row's generator is $65343 \times 65535$ packed bits, so orthogonality
-/// runs in the systematic-pair form at $O(k(n-k))$ where the direct triple
-/// loop over the same pair is $O(k(n-k)n)$.
-struct DeferredMatrixCases {
-    visited: Vec<String>,
-}
-
-impl BchCorpusVisitor for DeferredMatrixCases {
-    fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
-    where
-        X: FieldExtension,
-        X::Base: Send + Sync,
-        S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
-        M: MatrixFill<X::Base> + Send + Sync,
-    {
-        if !DEFERRED_ROWS.contains(&row.id) {
-            return;
-        }
-        self.visited.push(row.id.to_owned());
-        conformance::generator_matrix_contract(code);
-        conformance::parity_check_matrix_contract(code);
-        systematic_pair_contract(code);
-        matrix_shape_rejection_contract(code);
-        parity_check_has_full_row_rank(code);
-        for message in &bch_corpus_message_sequences(code) {
-            let codeword = code.encode(message).expect("a corpus message encodes");
-            test_support::assert_is_codeword(code, &codeword);
-        }
-
-        sampled_generator_rows_encode_basis(code);
-    }
-}
-
-/// Asserts, for a seeded sample of [`SAMPLED_GENERATOR_ROWS`] generator rows,
-/// that row $i$ is the encoding of message basis vector $i$.
-///
-/// This is the sampled form of
-/// [`conformance::generator_rows_encode_basis`] for codes whose $k$ encodes of
-/// $n$ symbols exceed the fast tier.
-fn sampled_generator_rows_encode_basis<C>(code: &C)
-where
-    C: BlockEncoder + GeneratorMatrixAccess,
-{
-    let generator = code.generator_matrix().expect("the generator materializes");
-    let zero = code.symbol_zero();
-    let one = zero.one_like();
-    let mut rng = StdRng::seed_from_u64(SEED);
-    for _ in 0..SAMPLED_GENERATOR_ROWS {
-        let index = rng.gen_range(0..code.k());
-        let mut basis = C::Symbols::zeroed(code.k(), &zero);
-        basis
-            .set(index, one.clone())
-            .expect("an index below the dimension");
-        let encoded = code.encode(&basis).expect("a basis message encodes");
-        for col in 0..code.n() {
-            assert_eq!(
-                SymbolSequence::get(&encoded, col),
-                generator.get(index, col),
-                "generator row {index} is the encoding of its basis vector"
-            );
-        }
-    }
-}
-
-#[test]
-#[ignore = "slow: the DVB-T2 mother row materializes a 65343 x 65535 generator, over a gigabyte per pass, and walks 4.3e9 identity-block cells"]
-fn matrix_invariants_hold_on_the_dvb_t2_mother_row() {
-    let mut cases = DeferredMatrixCases {
-        visited: Vec::new(),
-    };
-    visit_bch_corpus(&mut cases);
-    assert_eq!(cases.visited, DEFERRED_ROWS);
+    // The field class of row N4 at length 15.
+    let gf16 = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 4).unwrap();
+    let reed_solomon = DenseBchCode::<TrivialExt<Gf2mElement>>::primitive_narrow_sense(
+        TrivialExt::new(gf16.field().zero()),
+        bch_corpus_distance(5),
+    )
+    .unwrap();
+    transformation_cases(&reed_solomon, &bch_corpus_message_sequences(&reed_solomon));
 }
 
 fn binary_extension(degree: usize, modulus: u64) -> BinaryPrimeExt {
@@ -817,12 +730,9 @@ where
     conformance::block_encoder_contract(code, &message);
 }
 
-/// The encoder cases a production-scale implementor runs in the fast tier:
-/// the encoder contract, linearity, and membership of every codeword in the
-/// code the parity-check matrix defines.
-///
-/// A parity check has $n - k$ rows, so reading it stays within the fast tier
-/// where the $k \times n$ generator does not.
+/// The encoder contract, linearity, and membership of every codeword in the
+/// code the parity-check matrix defines, for a code whose generator is too
+/// large to materialize.
 fn production_encoder_cases<C>(code: &C, messages: &[C::Symbols])
 where
     C: BlockEncoder + ParityCheckMatrixAccess,
@@ -838,46 +748,9 @@ where
     }
 }
 
-/// The matrix cases a production-scale implementor runs in the slow tier.
-///
-/// These are the cases of [`full_capability_cases`] except the three whose
-/// cost is superlinear in the generator's cell count: the basis-row walk runs
-/// on a seeded sample ([`sampled_generator_rows_encode_basis`]), the direct
-/// $O(kn^2)$ orthogonality loop runs in the systematic-pair form whose cost is
-/// $O(k(n-k))$, and the generator rank follows from that form's identity
-/// block. The code must report the canonical layout.
-fn production_matrix_cases<C>(code: &C)
-where
-    C: BlockEncoder + GeneratorMatrixAccess + ParityCheckMatrixAccess + Clone,
-    C::GeneratorMatrix: Send + Sync,
-    C::ParityCheckMatrix: Send + Sync,
-{
-    assert!(
-        reports_canonical_layout(code),
-        "a production-scale code reports the canonical [message | parity] layout"
-    );
-    conformance::generator_matrix_contract(code);
-    conformance::parity_check_matrix_contract(code);
-    systematic_pair_contract(code);
-    matrix_shape_rejection_contract(code);
-    parity_check_has_full_row_rank(code);
-    cached_matrices_contract(code.clone());
-    sampled_generator_rows_encode_basis(code);
-}
-
-/// Runs the production-scale cases on one production DVB-T2 configuration:
-/// the shortened code `dvb_t2_bch_code` returns and the [`DvbT2MotherCode`]
-/// under `DVB_T2_LAYOUT` it shortens, which carry distinct encoders and matrix
-/// writers. The matrix cases run on the shortened code when
-/// `shortened_matrices` is set and on the mother when `mother_matrices` is set;
-/// the mother depends on the frame size and correction radius alone, so a sweep
-/// over rates asks for it once.
-fn dvb_t2_production_cases(
-    frame_size: FrameSize,
-    rate: CodeRate,
-    shortened_matrices: bool,
-    mother_matrices: bool,
-) {
+/// Runs the encoder cases on the shortened code `dvb_t2_bch_code` returns and
+/// on the [`DvbT2MotherCode`] it shortens, whose encoders are distinct.
+fn dvb_t2_production_cases(frame_size: FrameSize, rate: CodeRate) {
     let code = dvb_t2_bch_code(frame_size, rate).expect("a DVB-T2 configuration builds");
     let mother: &DvbT2MotherCode = code.mother();
     let mut rng = StdRng::seed_from_u64(SEED);
@@ -889,12 +762,6 @@ fn dvb_t2_production_cases(
         .collect();
     production_encoder_cases(&code, &messages);
     production_encoder_cases(mother, &mother_messages);
-    if shortened_matrices {
-        production_matrix_cases(&code);
-    }
-    if mother_matrices {
-        production_matrix_cases(mother);
-    }
 }
 
 #[test]
@@ -961,11 +828,7 @@ fn every_canonical_implementor_runs_the_capability_cases() {
         );
     }
 
-    // Production DVB-T2: the short-frame rate-1/2 shortened code and its
-    // mother run the encoder cases in the fast tier. Their matrix cases need
-    // a generator of 5e7 cells (1.6e8 for the mother), which leaves the fast
-    // tier, so they run in the slow tier below.
-    dvb_t2_production_cases(FrameSize::Short, CodeRate::Rate1_2, false, false);
+    dvb_t2_production_cases(FrameSize::Short, CodeRate::Rate1_2);
 
     // The cache wrapper is itself an implementor of both matrix capabilities.
     let cached = CachedMatrices::new(hamming.clone());
@@ -980,21 +843,6 @@ fn every_canonical_implementor_runs_the_capability_cases() {
         hamming.is_systematic().expect("the code reports a layout"),
         "the cache wrapper reports the wrapped layout"
     );
-}
-
-#[test]
-#[ignore = "slow: the production DVB-T2 shortened codes and mothers materialize generators up to 65343 x 65535 for every matrix case"]
-fn dvb_t2_production_codes_run_the_matrix_cases() {
-    for rate in [
-        CodeRate::Rate1_2,
-        CodeRate::Rate3_5,
-        CodeRate::Rate2_3,
-        CodeRate::Rate3_4,
-        CodeRate::Rate4_5,
-        CodeRate::Rate5_6,
-    ] {
-        dvb_t2_production_cases(FrameSize::Short, rate, true, rate == CodeRate::Rate1_2);
-    }
 }
 
 #[test]

@@ -596,6 +596,7 @@ mod tests {
         let mut d2h = PinnedHostBuffer::<f32>::new(n, 0).expect("pinned out");
         let pending = completion::StreamCompletion::new(&stream);
         let submission = stream
+            .pending
             .submit([dev.owner(), h2d.owner(), d2h.owner()])
             .unwrap();
         // SAFETY: submit registers both endpoints with the stream, which

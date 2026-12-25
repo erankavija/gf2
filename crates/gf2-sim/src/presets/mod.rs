@@ -22,6 +22,9 @@ use std::num::NonZeroUsize;
 
 use gf2_coding::modem::DemapMethod;
 
+use crate::channels::Awgn;
+use crate::error::BuildError;
+use crate::stage::{erase, AnyStage};
 use crate::PipelineConfig;
 
 const DEFAULT_DEMAP: DemapMethod = DemapMethod::MaxLog;
@@ -42,6 +45,81 @@ fn default_run_config(es_n0_db: EsN0Db) -> PipelineConfig {
         diagnostic_dump_dir: None,
         inject_gpu_oom_modulus: None,
         interrupt: Default::default(),
+    }
+}
+
+/// The channel a preset inserts between the forward (transmit) and inverse
+/// (receive) halves of its BICM chain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Channel {
+    /// An AWGN channel at the given Es/N0 (dB).
+    Awgn {
+        /// Channel Es/N0 in dB.
+        es_n0_db: EsN0Db,
+    },
+}
+
+impl Channel {
+    /// An AWGN channel at the given Es/N0 (dB).
+    #[must_use]
+    pub fn awgn(es_n0_db: EsN0Db) -> Self {
+        Self::Awgn { es_n0_db }
+    }
+
+    fn into_stage(self, bits_per_symbol: usize) -> Box<dyn AnyStage> {
+        match self {
+            Self::Awgn { es_n0_db } => erase(Awgn::new(es_n0_db, bits_per_symbol)),
+        }
+    }
+
+    /// The per-symbol total complex AWGN noise variance (`N0 = 2 sigma^2`) the
+    /// soft demapper must assume to be physically consistent with this channel.
+    ///
+    /// Computed in `f64` and rounded once, `N0 = (2 * sigma_sq) as f32` with
+    /// `sigma_sq = 1 / (2 * 10^(Es/N0 / 10))`, matching
+    /// [`DvbT2BicmFrameSim::noise_var`](crate::frame_sim::DvbT2BicmFrameSim::noise_var)
+    /// bit for bit. Squaring the `f32` sigma the [`Awgn`] stage injects rounds
+    /// twice and can differ by an ULP.
+    ///
+    /// May be non-finite or zero if `es_n0_db` is non-finite or so large that
+    /// `sigma^2` underflows; [`Channel::validate`] rejects those cases.
+    fn demap_noise_var(self) -> f32 {
+        match self {
+            Self::Awgn { es_n0_db } => crate::channels::es_n0_db_to_n0(es_n0_db),
+        }
+    }
+
+    /// Validates this channel's parameters, returning the demapper `N0` it
+    /// implies on success.
+    ///
+    /// The rejected inputs are those that panic the demap stages'
+    /// `with_noise_var`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidChannel`] (with a human-readable reason) when
+    /// the Es/N0 is non-finite or the derived `N0` is non-finite or `<= 0`.
+    fn validate(self) -> Result<f32, BuildError> {
+        match self {
+            Self::Awgn { es_n0_db } => {
+                if !es_n0_db.0.is_finite() {
+                    return Err(BuildError::InvalidChannel {
+                        reason: format!("AWGN Es/N0 must be a finite number of dB, got {es_n0_db}"),
+                    });
+                }
+                let n0 = self.demap_noise_var();
+                if !n0.is_finite() || n0 <= 0.0 {
+                    return Err(BuildError::InvalidChannel {
+                        reason: format!(
+                            "AWGN Es/N0 = {es_n0_db} dB yields a demapper noise variance \
+                             N0 = {n0} that is not finite and strictly positive \
+                             (Es/N0 too large, underflowing N0 to zero)"
+                        ),
+                    });
+                }
+                Ok(n0)
+            }
+        }
     }
 }
 

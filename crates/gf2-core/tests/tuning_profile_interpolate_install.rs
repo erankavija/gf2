@@ -3,12 +3,11 @@
 //! division routes beneath it.
 
 use gf2_core::field::poly::{
-    batch_evaluate_auto_route, batch_evaluate_route, div_rem_auto_route, BatchEvaluateRoute,
-    DivRemAutoRoute, FieldPoly,
+    batch_evaluate_route, div_rem_auto_route, BatchEvaluateRoute, DivRemAutoRoute, FieldPoly,
 };
 use gf2_core::field::poly_interpolate::{
     interpolate, interpolate_auto, interpolate_auto_two_adic, interpolate_fast,
-    interpolate_fast_auto, interpolate_route, InterpolateRoute,
+    interpolate_fast_two_adic, interpolate_route, InterpolateRoute,
 };
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -40,7 +39,7 @@ fn check_entries(max: usize) {
             interpolate_auto(&pts).unwrap(),
             interpolate_auto_two_adic(&pts).unwrap(),
             interpolate_fast(&pts).unwrap(),
-            interpolate_fast_auto(&pts).unwrap(),
+            interpolate_fast_two_adic(&pts).unwrap(),
         ] {
             assert_eq!(l, expected, "{n}");
             assert!(pts.iter().all(|(x, y)| l.eval(x) == *y));
@@ -71,10 +70,6 @@ support::fresh_tuning_test!(
         // M′ has n coefficients and is evaluated at the n sample points.
         assert_eq!(
             batch_evaluate_route(2, 2),
-            BatchEvaluateRoute::SubproductTree
-        );
-        assert_eq!(
-            batch_evaluate_auto_route(2, 2),
             BatchEvaluateRoute::SubproductTree
         );
         assert_eq!(div_rem_auto_route(2, 2), DivRemAutoRoute::Fast);

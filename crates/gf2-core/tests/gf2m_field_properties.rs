@@ -396,7 +396,7 @@ mod poly_tests {
                 for bit in &bits {
                     bv.push_bit(*bit);
                 }
-                let field = Gf2mField::new(8, 0b100011101);
+                let field = Gf2mField::gf256();
 
                 let poly = Gf2mPoly_::from_bitvec(&bv, &field);
                 let recovered = poly.to_bitvec(bv.len());

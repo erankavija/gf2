@@ -1,6 +1,7 @@
 //! The binary fields `gf2-core` names. Each modulus has one definition here,
-//! read by every compile-time config, named [`super::Gf2mField`] constructor
-//! and [`crate::primitive_polys::PrimitivePolynomialDatabase`] entry of that
+//! read by every compile-time config of this crate, named
+//! [`super::Gf2mField`] constructor and
+//! [`crate::primitive_polys::PrimitivePolynomialDatabase`] entry of that
 //! modulus.
 
 use super::Gf2mWideConfig;
@@ -54,4 +55,15 @@ impl Gf2mWideConfig<1> for Poly11b {
     const M: usize = 8;
     const MODULUS: [u64; 1] = degree_8_tail(POLY_11B);
     const NAME: &'static str = "Poly11b";
+}
+
+/// The field of [`Gf2mField::gf65536`](super::Gf2mField::gf65536) as a
+/// compile-time config.
+#[cfg(any(test, feature = "test-support"))]
+pub struct DvbT2Degree16;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Gf2mWideConfig<1> for DvbT2Degree16 {
+    const M: usize = 16;
+    const MODULUS: [u64; 1] = [POLY_DVB_T2_16 ^ (1 << 16)];
 }

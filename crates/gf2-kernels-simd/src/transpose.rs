@@ -19,7 +19,7 @@ pub type Transpose64x64Fn = fn(&[u64; 64], &mut [u64; 64]);
 ///
 /// [`lane`] turns a variant into the callable kernel, and [`name`](Self::name)
 /// into the tag benchmark records carry. [`detect`] publishes
-/// the one [`PRODUCTION_PREFERENCE`] names first among those the host supports.
+/// [`Self::Avx2BitTwiddle`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum TransposeLane {
     /// Six mask-shift-XOR stages over general-purpose words. Available on
@@ -65,14 +65,6 @@ impl TransposeLane {
     }
 }
 
-/// The order [`detect`] resolves the production lane in.
-///
-/// The first entry whose [`lane`] is available on the host wins.
-/// [`TransposeLane::Scalar`] is last and always available, so the walk always
-/// ends in a usable kernel.
-pub const PRODUCTION_PREFERENCE: [TransposeLane; 2] =
-    [TransposeLane::Avx2BitTwiddle, TransposeLane::Scalar];
-
 /// Bundle of dispatched bit-matrix-transpose kernels.
 ///
 /// Exposes one 64×64 block primitive; callers tile arbitrary `rows × cols`
@@ -81,8 +73,8 @@ pub const PRODUCTION_PREFERENCE: [TransposeLane; 2] =
 pub struct TransposeFns {
     /// 64×64 bit-block transpose, reading from 64 input words and writing 64
     /// output words. The input and output buffers must not overlap.
-    pub transpose_64x64: Transpose64x64Fn,
-    /// The lane [`transpose_64x64`](Self::transpose_64x64) implements.
+    pub transpose_64x64_fn: Transpose64x64Fn,
+    /// The lane [`Self::transpose_64x64_fn`] implements.
     pub lane: TransposeLane,
     /// Human-readable tag of the chosen lane, equal to
     /// [`TransposeLane::name`] of [`lane`](Self::lane).
@@ -118,12 +110,8 @@ pub fn lane(lane: TransposeLane) -> Option<Transpose64x64Fn> {
         TransposeLane::Scalar => Some(transpose_64x64_scalar_safe),
         #[allow(unused_variables)]
         other => {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            {
-                use std::arch::is_x86_feature_detected;
-                if !is_x86_feature_detected!("avx2") {
-                    return None;
-                }
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx2") {
                 return Some(match other {
                     TransposeLane::Scalar => unreachable!("handled above"),
                     TransposeLane::Avx2BitTwiddle => transpose_64x64_avx2_safe,
@@ -132,7 +120,6 @@ pub fn lane(lane: TransposeLane) -> Option<Transpose64x64Fn> {
                     TransposeLane::Avx2Movemask => transpose_64x64_avx2_movemask_safe,
                 });
             }
-            #[allow(unreachable_code)]
             None
         }
     }
@@ -140,22 +127,19 @@ pub fn lane(lane: TransposeLane) -> Option<Transpose64x64Fn> {
 
 /// Detect and return the production bit-matrix-transpose kernels.
 ///
-/// The walk is [`PRODUCTION_PREFERENCE`], so this returns `None` only where
-/// even [`TransposeLane::Scalar`] is unavailable, which no supported target
-/// is. Callers may equally use `lane(TransposeLane::Scalar)` directly, which
-/// needs no processor feature.
+/// Returns `None` where the host lacks AVX2; callers then run
+/// [`transpose_64x64_scalar`].
 #[must_use]
 pub fn detect() -> Option<TransposeFns> {
-    PRODUCTION_PREFERENCE.into_iter().find_map(|candidate| {
-        lane(candidate).map(|transpose_64x64| TransposeFns {
-            transpose_64x64,
-            lane: candidate,
-            name: candidate.name(),
-        })
+    const LANE: TransposeLane = TransposeLane::Avx2BitTwiddle;
+    lane(LANE).map(|transpose_64x64_fn| TransposeFns {
+        transpose_64x64_fn,
+        lane: LANE,
+        name: LANE.name(),
     })
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn transpose_64x64_avx2_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     // SAFETY: `lane` publishes this pointer only when
     // `is_x86_feature_detected!("avx2")` holds, which is the whole safety
@@ -163,19 +147,19 @@ fn transpose_64x64_avx2_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     unsafe { crate::x86::transpose::transpose_64x64_avx2(input, output) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn transpose_64x64_avx2_ymm6_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     // SAFETY: as above; `lane` established the `avx2` feature.
     unsafe { crate::x86::transpose::transpose_64x64_avx2_ymm6(input, output) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn transpose_64x64_avx2_pshufb_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     // SAFETY: as above; `lane` established the `avx2` feature.
     unsafe { crate::x86::transpose::transpose_64x64_avx2_pshufb(input, output) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn transpose_64x64_avx2_movemask_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     // SAFETY: as above; `lane` established the `avx2` feature.
     unsafe { crate::x86::transpose::transpose_64x64_avx2_movemask(input, output) }
@@ -372,15 +356,14 @@ mod tests {
 
     #[test]
     fn detect_publishes_a_lane_of_the_family() {
-        let fns = detect().expect("the scalar lane makes detection total");
+        let fns = crate::contract::require_detected("transpose::detect()", detect());
         assert_eq!(fns.name, fns.lane.name());
-        assert!(PRODUCTION_PREFERENCE.contains(&fns.lane));
         assert_eq!(
             TransposeLane::from_name(fns.name),
             Some(fns.lane),
             "the reported tag names the lane it came from"
         );
-        assert_block_contract(fns.name, fns.transpose_64x64);
+        assert_block_contract(fns.name, fns.transpose_64x64_fn);
     }
 
     #[test]

@@ -434,12 +434,12 @@ fn karatsuba_16(
     let low: &mut [u64; 16] = low.try_into().expect("a 32-word product");
     let high: &mut [u64; 16] = high.try_into().expect("a 32-word product");
     record_clmul_wide_lane(fns.name);
-    (fns.clmul)(&a0, &b0, low);
-    (fns.clmul)(&a1, &b1, high);
+    (fns.clmul_fn)(&a0, &b0, low);
+    (fns.clmul_fn)(&a1, &b1, high);
     let sum_a: [u64; 8] = std::array::from_fn(|i| a0[i] ^ a1[i]);
     let sum_b: [u64; 8] = std::array::from_fn(|i| b0[i] ^ b1[i]);
     let mut middle = [0u64; 16];
-    (fns.clmul)(&sum_a, &sum_b, &mut middle);
+    (fns.clmul_fn)(&sum_a, &sum_b, &mut middle);
     for i in 0..8 {
         let shared = low[8 + i] ^ high[i];
         low[8 + i] = shared ^ low[i] ^ middle[i];
@@ -536,13 +536,13 @@ impl Kernels {
                         if let (Ok(x), Ok(y), Ok(z)) =
                             (a.try_into(), b.try_into(), (&mut *out).try_into())
                         {
-                            (fns.clmul)(x, y, z);
+                            (fns.clmul_fn)(x, y, z);
                         } else {
                             let (mut x, mut y) = ([0u64; $width], [0u64; $width]);
                             let mut z = [0u64; 2 * $width];
                             x[..m].copy_from_slice(a);
                             y[..m].copy_from_slice(b);
-                            (fns.clmul)(&x, &y, &mut z);
+                            (fns.clmul_fn)(&x, &y, &mut z);
                             out.copy_from_slice(&z[..2 * m]);
                         }
                         return;

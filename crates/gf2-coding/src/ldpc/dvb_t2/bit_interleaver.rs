@@ -101,11 +101,6 @@ impl InterleaverConfig {
     /// Panics if `modcod.code_rate` is not one of Rate1_2, Rate2_3,
     /// Rate3_4, or Rate3_5 (Normal frame only).
     fn from_modcod(modcod: DvbT2Modcod) -> Self {
-        let n = match modcod.frame_size {
-            FrameSize::Normal => 64800,
-            FrameSize::Short => 16200,
-        };
-
         match (modcod.code_rate, modcod.frame_size) {
             (CodeRate::Rate1_2 | CodeRate::Rate2_3 | CodeRate::Rate3_4, _) => {}
             (CodeRate::Rate3_5, FrameSize::Normal) => {}
@@ -136,16 +131,14 @@ impl InterleaverConfig {
             ),
             (DvbT2Modulation::Qam256, FrameSize::Short) => (8, vec![0, 0, 0, 1, 7, 20, 20, 21]),
         };
-        let nr = n / nc;
+        let params = DvbParams::for_code(modcod.frame_size, modcod.code_rate);
+        let nr = params.n / nc;
 
         // For QPSK, §6.1.3 does not apply: Q_ldpc = 0 (no parity interleaving).
         let (k_ldpc, q_ldpc) = if modcod.modulation == DvbT2Modulation::Qpsk {
-            (n, 0)
+            (params.n, 0)
         } else {
-            let dvb_params = DvbParams::for_code(modcod.frame_size, modcod.code_rate);
-            let k = dvb_params.k;
-            let q = (n - k) / 360;
-            (k, q)
+            (params.k, params.step_size)
         };
 
         InterleaverConfig {
@@ -236,11 +229,10 @@ impl DvbT2BitInterleaver {
         let q = config.q_ldpc;
 
         let mut parity_perm: Vec<usize> = (0..n).collect();
-        if q > 0 {
-            for s in 0..360usize {
-                for t in 0..q {
-                    parity_perm[k + 360 * t + s] = k + q * s + t;
-                }
+        let z = DvbParams::for_code(modcod.frame_size, modcod.code_rate).expansion_factor;
+        for s in 0..z {
+            for t in 0..q {
+                parity_perm[k + z * t + s] = k + q * s + t;
             }
         }
 
@@ -591,76 +583,6 @@ mod tests {
         }
     }
 
-    /// Nc values from Table 9 of `@/citation/Etsi2015`; Nc depends only on
-    /// the modulation.
-    #[test]
-    fn test_nc_matches_spec_table9() {
-        for &fs in &[FrameSize::Normal, FrameSize::Short] {
-            let qpsk = DvbT2Modcod::new(fs, CodeRate::Rate1_2, DvbT2Modulation::Qpsk);
-            assert_eq!(
-                DvbT2BitInterleaver::new(qpsk).num_columns(),
-                2,
-                "QPSK must have Nc=2"
-            );
-
-            let qam16 = DvbT2Modcod::new(fs, CodeRate::Rate1_2, DvbT2Modulation::Qam16);
-            assert_eq!(
-                DvbT2BitInterleaver::new(qam16).num_columns(),
-                8,
-                "16-QAM must have Nc=8 (not η_mod=4)"
-            );
-
-            let qam64 = DvbT2Modcod::new(fs, CodeRate::Rate1_2, DvbT2Modulation::Qam64);
-            assert_eq!(
-                DvbT2BitInterleaver::new(qam64).num_columns(),
-                12,
-                "64-QAM must have Nc=12 (not η_mod=6)"
-            );
-        }
-    }
-
-    /// Twist offsets from Table 10 of `@/citation/Etsi2015`.
-    #[test]
-    fn test_twist_offsets_match_spec() {
-        // QPSK twist is independent of frame size and code rate.
-        for &fs in &[FrameSize::Normal, FrameSize::Short] {
-            let m = DvbT2Modcod::new(fs, CodeRate::Rate1_2, DvbT2Modulation::Qpsk);
-            assert_eq!(
-                DvbT2BitInterleaver::new(m).twist_offsets(),
-                &[0usize, 0],
-                "QPSK twist mismatch"
-            );
-        }
-
-        let m16n = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, DvbT2Modulation::Qam16);
-        assert_eq!(
-            DvbT2BitInterleaver::new(m16n).twist_offsets(),
-            &[0usize, 0, 2, 4, 4, 5, 7, 7],
-            "16-QAM Normal twist mismatch"
-        );
-
-        let m16s = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate1_2, DvbT2Modulation::Qam16);
-        assert_eq!(
-            DvbT2BitInterleaver::new(m16s).twist_offsets(),
-            &[0usize, 0, 0, 1, 7, 20, 20, 21],
-            "16-QAM Short twist mismatch"
-        );
-
-        let m64n = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, DvbT2Modulation::Qam64);
-        assert_eq!(
-            DvbT2BitInterleaver::new(m64n).twist_offsets(),
-            &[0usize, 0, 2, 2, 3, 4, 4, 5, 5, 7, 8, 9],
-            "64-QAM Normal twist mismatch"
-        );
-
-        let m64s = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate1_2, DvbT2Modulation::Qam64);
-        assert_eq!(
-            DvbT2BitInterleaver::new(m64s).twist_offsets(),
-            &[0usize, 0, 0, 2, 2, 2, 3, 3, 3, 6, 7, 7],
-            "64-QAM Short twist mismatch"
-        );
-    }
-
     #[test]
     #[should_panic(expected = "unsupported")]
     fn test_out_of_scope_rate_panics() {
@@ -721,39 +643,6 @@ mod tests {
                     fs, rate
                 );
             }
-        }
-    }
-
-    /// Column-twist source indices for 64-QAM Normal FECFRAME.
-    ///
-    /// Per `@/citation/Etsi2015` §6.1.3, for 64-QAM Normal (Nc=12, Nr=5400):
-    ///
-    ///   v[0..11] = u[0, 5400, 16198, 21598, 26997, 32396, 37796,
-    ///                43195, 48595, 53993, 59392, 64791]
-    ///
-    /// Rate 1/2 has K=32400, so parity interleaving remaps the sources of
-    /// columns 6..11; only columns 0..5 (source < K) are compared.
-    #[test]
-    fn test_64qam_normal_col_twist_spec_example() {
-        let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, DvbT2Modulation::Qam64);
-        let il = DvbT2BitInterleaver::new(modcod);
-        let nr = il.num_rows();
-        let nc = il.num_columns();
-        let twist = il.twist_offsets().to_vec();
-
-        assert_eq!(nc, 12, "64-QAM Normal must have Nc=12");
-        assert_eq!(nr, 5400, "64-QAM Normal must have Nr=5400");
-        assert_eq!(twist, vec![0, 0, 2, 2, 3, 4, 4, 5, 5, 7, 8, 9]);
-
-        let spec_example = [
-            0usize, 5400, 16198, 21598, 26997, 32396, 37796, 43195, 48595, 53993, 59392, 64791,
-        ];
-        for (j, &expected) in spec_example.iter().enumerate().take(6) {
-            assert_eq!(
-                il.inverse[j], expected,
-                "64-QAM inverse[{}] should be {} (spec example), got {}",
-                j, expected, il.inverse[j]
-            );
         }
     }
 

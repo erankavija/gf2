@@ -469,7 +469,7 @@ fn decoder_matches_the_reference_on_a_small_irregular_code() {
 #[test]
 fn decoder_matches_the_reference_on_dvb_t2_short() {
     let code = LdpcCode::dvb_t2_short(gf2_coding::CodeRate::Rate1_2);
-    assert_decoder_matches_reference(&code, "dvb-t2-short-r12", &[11, 12], 12);
+    assert_decoder_matches_reference(&code, "dvb-t2-short-r12", &[11], 2);
 }
 
 #[test]

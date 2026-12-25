@@ -8,7 +8,7 @@ mod simd_equiv;
 
 use gf2_core::gf2m::barrett::{clmul, naive_reduce};
 use gf2_core::gf2m::batch::{batch_mul, batch_square};
-use gf2_core::gf2m::Gf2mField;
+use gf2_core::gf2m::{Gf2mField, Gf2mWideConfig, Poly11d};
 use gf2_core::kernels::backend::contract::{assert_each, Implementation};
 use simd_equiv::{assert_simd_matches_scalar, WORD_BOUNDARY_LENGTHS};
 
@@ -125,7 +125,7 @@ fn run_boundary_test(m: u32, poly: u64) {
 
 #[test]
 fn boundary_lengths_gf2_8() {
-    run_boundary_test(8, 0b100011101);
+    run_boundary_test(8, 0x100 | Poly11d::MODULUS[0]);
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn check_batch_products(m: u32, poly: u64) {
 
 #[test]
 fn proptest_batch_products_gf2_8() {
-    check_batch_products(8, 0b100011101);
+    check_batch_products(8, 0x100 | Poly11d::MODULUS[0]);
 }
 
 #[test]
