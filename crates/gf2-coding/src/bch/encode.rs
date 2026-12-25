@@ -2034,7 +2034,7 @@ fn packed_reflected_table_reduce(
     tables: &[u64],
 ) {
     register.fill(0);
-    let Some(first) = message.find_first_set() else {
+    let Some(first) = message.find_first_one() else {
         return;
     };
     let dimension = plan.dimension();
@@ -2793,7 +2793,7 @@ fn packed_reflected_fold_reduce(
     let (steps, reflected) = head[FOLD_HEADER_WORDS..].split_at(accumulators * words);
     let (finish, reflected_low) = reflected.split_at(accumulators * words);
     register.fill(0);
-    let Some(first) = message.find_first_set() else {
+    let Some(first) = message.find_first_one() else {
         return;
     };
     let coefficients = message.words();
@@ -2858,7 +2858,7 @@ impl ReflectedBlockFold<'_> {
         register: &mut [u64],
     ) {
         register.fill(0);
-        let Some(first) = message.find_first_set() else {
+        let Some(first) = message.find_first_one() else {
             return;
         };
         let dimension = plan.dimension();
@@ -2956,7 +2956,7 @@ fn highest_message_degree(plan: &SystematicPlan<'_, Fp<2>>, message: &BitVec) ->
     match plan.layout() {
         SystematicLayout::MessageParityAscending => message.find_last_set(),
         SystematicLayout::MessageParityDescending => message
-            .find_first_set()
+            .find_first_one()
             .map(|user| plan.dimension() - 1 - user),
     }
 }
@@ -3005,7 +3005,7 @@ fn packed_fold_frames(
             remainders.fill(0);
             let mut block = messages
                 .iter()
-                .filter_map(BitVec::find_first_set)
+                .filter_map(BitVec::find_first_one)
                 .min()
                 .map_or(total, |first| (first + shift) / 64);
             while block < total {

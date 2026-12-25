@@ -2264,7 +2264,6 @@ mod tests {
     };
     use crate::field::ConstField;
     use crate::gf2m::wide::Gf2mWide;
-    use crate::gf2m::wide_config::Gf2mWideConfig;
     use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
     use crate::gfp::Fp;
     use serial_test::serial;
@@ -2293,23 +2292,14 @@ mod tests {
     const MERSENNE_31: u64 = 2_147_483_647;
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
-
-    /// Gf2mWide<16>: Conway polynomial x^16 + x^5 + x^3 + x^2 + 1 (`@/citation/Lubeck2024`)
-    /// → low 16 bits 0x002D (with implicit leading one at bit 16).
-    struct PleGf2m16Cfg;
-    impl Gf2mWideConfig<1> for PleGf2m16Cfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-        const NAME: &'static str = "PleGf2m16Cfg";
-    }
-    type Gf2m16 = Gf2mWide<1, PleGf2m16Cfg>;
+    type Gf2m16 = Gf2mWide<1, crate::gf2m::DvbT2Degree16>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
         random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
     }
 
     fn random_gf2m16(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m16> {
-        random_gf2m_wide_1::<PleGf2m16Cfg>(rows, cols, seed)
+        random_gf2m_wide_1::<crate::gf2m::DvbT2Degree16>(rows, cols, seed)
     }
 
     fn oracle_tuple<F: FiniteField>(
@@ -3182,7 +3172,6 @@ mod tests {
 
     #[test]
     #[serial]
-    #[ignore = "slow: PLE decomposition on Fp<MERSENNE_31> 1024×1024 matrix"]
     fn test_ple_allocation_budget_n1024_fp_m31() {
         let a = random_fp::<MERSENNE_31>(1024, 1024, 0xC3FA);
         crate::field::panel_gemm::release_thread_scratch();
@@ -3235,363 +3224,6 @@ mod tests {
     // Word boundaries (0, 1, 63, 64, 65) and the 16-byte AVX2 boundary
     // (15, 16, 17).
     const PANEL_BOUNDARY_LENS: &[usize] = &[0, 1, 15, 16, 17, 63, 64, 65];
-
-    /// Prints the median of five `FieldMatrix::ple` timings on a `256 × 256`
-    /// GF(251) matrix; asserts nothing.
-    #[test]
-    #[ignore = "slow: wall-time probe for panelized PLE; informational only"]
-    fn test_ple_panelized_wall_time_probe_gf251_256_uniform() {
-        let n = 256;
-        let a = random_fp::<251>(n, n, 0xC3FAu64);
-        for _ in 0..3 {
-            let _ = a.clone().ple();
-        }
-        let mut samples: Vec<u128> = Vec::new();
-        for _ in 0..5 {
-            let work = a.clone();
-            let start = std::time::Instant::now();
-            let _ = work.ple();
-            samples.push(start.elapsed().as_micros());
-        }
-        samples.sort();
-        let median_us = samples[samples.len() / 2];
-        eprintln!("pluq GF(251) n=256 uniform median: {median_us} µs (samples {samples:?})");
-    }
-
-    #[test]
-    #[ignore = "slow: full panelized PLE wall-time sweep"]
-    fn test_ple_panelized_wall_time_full_sweep() {
-        const CELLS: &[(u64, &str, usize, &str)] = &[
-            (7, "GF(7)", 64, "uniform"),
-            (7, "GF(7)", 64, "deficient"),
-            (7, "GF(7)", 256, "uniform"),
-            (7, "GF(7)", 256, "deficient"),
-            (7, "GF(7)", 1024, "uniform"),
-            (7, "GF(7)", 1024, "deficient"),
-            (31, "GF(31)", 64, "uniform"),
-            (31, "GF(31)", 64, "deficient"),
-            (31, "GF(31)", 256, "uniform"),
-            (31, "GF(31)", 256, "deficient"),
-            (31, "GF(31)", 1024, "uniform"),
-            (31, "GF(31)", 1024, "deficient"),
-            (127, "GF(127)", 64, "uniform"),
-            (127, "GF(127)", 64, "deficient"),
-            (127, "GF(127)", 256, "uniform"),
-            (127, "GF(127)", 256, "deficient"),
-            (127, "GF(127)", 1024, "uniform"),
-            (127, "GF(127)", 1024, "deficient"),
-            (241, "GF(241)", 64, "uniform"),
-            (241, "GF(241)", 64, "deficient"),
-            (241, "GF(241)", 256, "uniform"),
-            (241, "GF(241)", 256, "deficient"),
-            (241, "GF(241)", 1024, "uniform"),
-            (241, "GF(241)", 1024, "deficient"),
-            (251, "GF(251)", 64, "uniform"),
-            (251, "GF(251)", 64, "deficient"),
-            (251, "GF(251)", 256, "uniform"),
-            (251, "GF(251)", 256, "deficient"),
-            (251, "GF(251)", 1024, "uniform"),
-            (251, "GF(251)", 1024, "deficient"),
-            (65521, "GF(65521)", 64, "uniform"),
-            (65521, "GF(65521)", 64, "deficient"),
-            (65521, "GF(65521)", 256, "uniform"),
-            (65521, "GF(65521)", 256, "deficient"),
-            (65521, "GF(65521)", 1024, "uniform"),
-            (65521, "GF(65521)", 1024, "deficient"),
-        ];
-        eprintln!("--- panelized-ple-sweep BEGIN ---");
-        eprintln!("op,field,n,regime,trial,wall_ns,wall_median_ns");
-        for &(p, field, n, regime) in CELLS {
-            let median_ns = match p {
-                7 => measure_cell::<7>(n, regime, field),
-                31 => measure_cell::<31>(n, regime, field),
-                127 => measure_cell::<127>(n, regime, field),
-                241 => measure_cell::<241>(n, regime, field),
-                251 => measure_cell::<251>(n, regime, field),
-                65521 => measure_cell::<65521>(n, regime, field),
-                _ => unreachable!(),
-            };
-            eprintln!("pluq,{field},{n},{regime},median,,{median_ns}");
-        }
-        eprintln!("--- panelized-ple-sweep END ---");
-    }
-
-    /// Median wall time in ns of five `ple` calls after three warm-ups; emits
-    /// one CSV row per trial to stderr.
-    fn measure_cell<const P: u64>(n: usize, regime: &str, field: &str) -> u128 {
-        let seed = P
-            .wrapping_mul(0x9E37_79B9)
-            .wrapping_add(n as u64)
-            .wrapping_add(if regime == "deficient" { 0x1234 } else { 0 });
-        let a = if regime == "deficient" {
-            let rank = (n / 2).max(1);
-            let f = random_fp::<P>(n, rank, seed);
-            let g = random_fp::<P>(rank, n, seed.wrapping_add(0xCAFE));
-            gemm(&f, &g)
-        } else {
-            random_fp::<P>(n, n, seed)
-        };
-        for _ in 0..3 {
-            let _ = a.clone().ple();
-        }
-        let mut samples: Vec<u128> = Vec::new();
-        for trial in 1..=5 {
-            let work = a.clone();
-            let start = std::time::Instant::now();
-            let _ = work.ple();
-            let elapsed_ns = start.elapsed().as_nanos();
-            samples.push(elapsed_ns);
-            eprintln!("pluq,{field},{n},{regime},{trial},{elapsed_ns},");
-        }
-        samples.sort();
-        samples[samples.len() / 2]
-    }
-
-    /// Median wall time in ns of five `row_echelon` calls after three
-    /// warm-ups; emits one CSV row per trial to stderr.
-    fn measure_echelon_cell<const P: u64>(n: usize, regime: &str, field: &str) -> u128 {
-        let seed = P
-            .wrapping_mul(0x9E37_79B9)
-            .wrapping_add(n as u64)
-            .wrapping_add(if regime == "deficient" { 0x1234 } else { 0 });
-        let a = if regime == "deficient" {
-            let rank = (n / 2).max(1);
-            let f = random_fp::<P>(n, rank, seed);
-            let g = random_fp::<P>(rank, n, seed.wrapping_add(0xCAFE));
-            gemm(&f, &g)
-        } else {
-            random_fp::<P>(n, n, seed)
-        };
-        for _ in 0..3 {
-            let _ = a.row_echelon();
-        }
-        let mut samples: Vec<u128> = Vec::new();
-        for trial in 1..=5 {
-            let start = std::time::Instant::now();
-            let _ = a.row_echelon();
-            let elapsed_ns = start.elapsed().as_nanos();
-            samples.push(elapsed_ns);
-            eprintln!("echelon,{field},{n},{regime},{trial},{elapsed_ns},");
-        }
-        samples.sort();
-        samples[samples.len() / 2]
-    }
-
-    #[test]
-    #[ignore = "slow: echelon wall-time sweep for A8 rows 18-33 and 72-73"]
-    fn test_echelon_wall_time_full_sweep() {
-        const CELLS: &[(u64, &str, usize, &str)] = &[
-            (7, "GF(7)", 64, "uniform"),
-            (7, "GF(7)", 64, "deficient"),
-            (7, "GF(7)", 256, "uniform"),
-            (7, "GF(7)", 256, "deficient"),
-            (7, "GF(7)", 1024, "uniform"),
-            (7, "GF(7)", 1024, "deficient"),
-            (31, "GF(31)", 64, "uniform"),
-            (31, "GF(31)", 64, "deficient"),
-            (31, "GF(31)", 256, "uniform"),
-            (31, "GF(31)", 256, "deficient"),
-            (31, "GF(31)", 1024, "uniform"),
-            (31, "GF(31)", 1024, "deficient"),
-            (251, "GF(251)", 64, "uniform"),
-            (251, "GF(251)", 64, "deficient"),
-            (251, "GF(251)", 256, "uniform"),
-            (251, "GF(251)", 256, "deficient"),
-            (251, "GF(251)", 1024, "uniform"),
-            (251, "GF(251)", 1024, "deficient"),
-            (65521, "GF(65521)", 64, "uniform"),
-            (65521, "GF(65521)", 64, "deficient"),
-            (65521, "GF(65521)", 256, "uniform"),
-            (65521, "GF(65521)", 256, "deficient"),
-            (65521, "GF(65521)", 1024, "uniform"),
-            (65521, "GF(65521)", 1024, "deficient"),
-            (2_147_483_647, "GF(M31)", 64, "uniform"),
-            (2_147_483_647, "GF(M31)", 64, "deficient"),
-            (2_147_483_647, "GF(M31)", 256, "uniform"),
-            (2_147_483_647, "GF(M31)", 256, "deficient"),
-            (2_147_483_647, "GF(M31)", 1024, "uniform"),
-            (2_147_483_647, "GF(M31)", 1024, "deficient"),
-        ];
-        eprintln!("--- echelon-sweep BEGIN ---");
-        eprintln!("op,field,n,regime,trial,wall_ns,wall_median_ns");
-        for &(p, field, n, regime) in CELLS {
-            let median_ns = match p {
-                7 => measure_echelon_cell::<7>(n, regime, field),
-                31 => measure_echelon_cell::<31>(n, regime, field),
-                251 => measure_echelon_cell::<251>(n, regime, field),
-                65521 => measure_echelon_cell::<65521>(n, regime, field),
-                2_147_483_647 => measure_echelon_cell::<2_147_483_647>(n, regime, field),
-                _ => unreachable!(),
-            };
-            eprintln!("echelon,{field},{n},{regime},median,,{median_ns}");
-        }
-        eprintln!("--- echelon-sweep END ---");
-    }
-
-    /// `rref_with_transform` with scalar back-substitution only: the reference the blocked
-    /// path is timed against.
-    fn rref_with_transform_scalar_state_a<const P: u64>(
-        a: &FieldMatrix<Fp<P>>,
-    ) -> (FieldMatrix<Fp<P>>, FieldMatrix<Fp<P>>) {
-        let (m, n) = a.shape();
-        if m == 0 || n == 0 {
-            return a.row_echelon();
-        }
-        let (mut x, mut e) = a.row_echelon();
-        let zero = a.get(0, 0).zero_like();
-        let one = zero.one_like();
-
-        let mut pivots: Vec<(usize, usize)> = Vec::new();
-        let mut last: isize = -1;
-        for i in 0..m {
-            let start = (last + 1).max(0) as usize;
-            let mut found: Option<usize> = None;
-            for j in start..n {
-                if e.get(i, j) != zero {
-                    found = Some(j);
-                    break;
-                }
-            }
-            if let Some(p) = found {
-                pivots.push((i, p));
-                last = p as isize;
-            } else {
-                break;
-            }
-        }
-
-        for &(pi, pc) in &pivots {
-            let pivot_val = e.get(pi, pc);
-            if pivot_val != one {
-                let inv = pivot_val.inv().unwrap_or_else(|| {
-                    panic!("rref_with_transform: pivot at ({pi}, {pc}) failed to invert")
-                });
-                for j in 0..n {
-                    let v = e.get(pi, j) * inv;
-                    e.set(pi, j, v);
-                }
-                for j in 0..m {
-                    let v = x.get(pi, j) * inv;
-                    x.set(pi, j, v);
-                }
-            }
-            for k in 0..m {
-                if k == pi {
-                    continue;
-                }
-                let factor = e.get(k, pc);
-                if factor == zero {
-                    continue;
-                }
-                for j in 0..n {
-                    let v = e.get(k, j) - factor * e.get(pi, j);
-                    e.set(k, j, v);
-                }
-                for j in 0..m {
-                    let v = x.get(k, j) - factor * x.get(pi, j);
-                    x.set(k, j, v);
-                }
-            }
-        }
-        (x, e)
-    }
-
-    /// Times scalar (`rref_with_transform_A`) and blocked (`rref_with_transform_B`) back-substitution on
-    /// one matrix; returns `(median_a_ns, median_b_ns)` and emits one CSV
-    /// line per trial to stderr.
-    fn measure_rref_paired_cell<const P: u64>(n: usize, regime: &str, field: &str) -> (u128, u128) {
-        let seed = P
-            .wrapping_mul(0x9E37_79B9)
-            .wrapping_add(n as u64)
-            .wrapping_add(if regime == "deficient" { 0x1234 } else { 0 });
-        let a = if regime == "deficient" {
-            let rank = (n / 2).max(1);
-            let f = random_fp::<P>(n, rank, seed);
-            let g = random_fp::<P>(rank, n, seed.wrapping_add(0xCAFE));
-            gemm(&f, &g)
-        } else {
-            random_fp::<P>(n, n, seed)
-        };
-        for _ in 0..3 {
-            let _ = rref_with_transform_scalar_state_a::<P>(&a);
-            let _ = a.rref_with_transform();
-        }
-        let mut samples_a: Vec<u128> = Vec::new();
-        let mut samples_b: Vec<u128> = Vec::new();
-        // Interleave A/B trials to share the same thermal/frequency state.
-        for trial in 1..=10 {
-            let t0 = std::time::Instant::now();
-            let _ = rref_with_transform_scalar_state_a::<P>(&a);
-            let ns_a = t0.elapsed().as_nanos();
-            samples_a.push(ns_a);
-            eprintln!("rref_with_transform_A,{field},{n},{regime},{trial},{ns_a},");
-
-            let t1 = std::time::Instant::now();
-            let _ = a.rref_with_transform();
-            let ns_b = t1.elapsed().as_nanos();
-            samples_b.push(ns_b);
-            eprintln!("rref_with_transform_B,{field},{n},{regime},{trial},{ns_b},");
-        }
-        samples_a.sort();
-        samples_b.sort();
-        (
-            samples_a[samples_a.len() / 2],
-            samples_b[samples_b.len() / 2],
-        )
-    }
-
-    /// Paired `rref_with_transform` timing, scalar against blocked back-substitution, as CSV
-    /// on stderr. Runs only under `GF2_BENCH=1`.
-    #[test]
-    #[ignore = "slow: paired scalar and blocked rref_with_transform wall-clock sweep; set GF2_BENCH=1 on a quiesced host"]
-    fn test_rref_with_transform_non_regression_wall_time() {
-        if !matches!(std::env::var("GF2_BENCH"), Ok(ref v) if v != "0") {
-            eprintln!(
-                "SKIP test_rref_with_transform_non_regression_wall_time: wall-clock sweep — \
-                 set GF2_BENCH=1 on a quiesced host to run it"
-            );
-            return;
-        }
-
-        const CELLS: &[(u64, &str, usize, &str)] = &[
-            (7, "GF(7)", 64, "uniform"),
-            (7, "GF(7)", 64, "deficient"),
-            (7, "GF(7)", 256, "uniform"),
-            (7, "GF(7)", 256, "deficient"),
-            (7, "GF(7)", 1024, "uniform"),
-            (7, "GF(7)", 1024, "deficient"),
-            (31, "GF(31)", 64, "uniform"),
-            (31, "GF(31)", 64, "deficient"),
-            (31, "GF(31)", 256, "uniform"),
-            (65521, "GF(65521)", 64, "uniform"),
-            (65521, "GF(65521)", 64, "deficient"),
-            (65521, "GF(65521)", 256, "uniform"),
-            (65521, "GF(65521)", 256, "deficient"),
-            (65521, "GF(65521)", 1024, "uniform"),
-            (65521, "GF(65521)", 1024, "deficient"),
-            (2_147_483_647, "GF(M31)", 64, "uniform"),
-            (2_147_483_647, "GF(M31)", 64, "deficient"),
-            (2_147_483_647, "GF(M31)", 256, "uniform"),
-            (2_147_483_647, "GF(M31)", 256, "deficient"),
-            (2_147_483_647, "GF(M31)", 1024, "uniform"),
-        ];
-        eprintln!("--- rref-with-transform-nonreg BEGIN ---");
-        eprintln!("op,field,n,regime,trial,wall_ns,wall_median_ns");
-        for &(p, field, n, regime) in CELLS {
-            let (med_a, med_b) = match p {
-                7 => measure_rref_paired_cell::<7>(n, regime, field),
-                31 => measure_rref_paired_cell::<31>(n, regime, field),
-                65521 => measure_rref_paired_cell::<65521>(n, regime, field),
-                2_147_483_647 => measure_rref_paired_cell::<2_147_483_647>(n, regime, field),
-                _ => unreachable!(),
-            };
-            eprintln!("rref_with_transform_A,{field},{n},{regime},median,,{med_a}");
-            eprintln!("rref_with_transform_B,{field},{n},{regime},median,,{med_b}");
-            let delta_pct = (med_b as f64 - med_a as f64) / med_a as f64 * 100.0;
-            eprintln!("rref_with_transform_delta,{field},{n},{regime},,{delta_pct:.2}%,");
-        }
-        eprintln!("--- rref-with-transform-nonreg END ---");
-    }
 
     #[test]
     fn test_ple_panelized_dispatch_active_for_small_primes() {
@@ -5571,7 +5203,10 @@ mod tests {
         ];
 
         /// A field and another of its degree, both fresh descriptors.
-        const FIELDS: [(usize, u64, u64); 2] = [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)];
+        const FIELDS: [(usize, u64, u64); 2] = [
+            (8, crate::gf2m::POLY_11D, crate::gf2m::POLY_11B),
+            (16, crate::gf2m::POLY_DVB_T2_16, 0x1100b),
+        ];
 
         fn field(degree: usize, modulus: u64, policy: ResourcePolicy) -> Gf2mField {
             Gf2mField::new(degree, modulus).with_resources(policy)
@@ -5887,7 +5522,7 @@ mod tests {
         /// nothing when one of them differs in field or policy.
         #[test]
         fn the_panel_hook_checks_each_entry_of_its_window() {
-            let own = field(8, 0x11d, Ordinary);
+            let own = field(8, crate::gf2m::POLY_11D, Ordinary);
             let (m, stride) = (19, 29);
             let a = dense(&own, m, stride);
             let run = |a: &Matrix, cols: &std::ops::Range<usize>| {
@@ -5913,9 +5548,9 @@ mod tests {
                     return;
                 }
                 for (field, admitted) in [
-                    (field(8, 0x11d, Ordinary), true),
-                    (field(8, 0x11d, Prohibit), false),
-                    (field(8, 0x11b, Ordinary), false),
+                    (field(8, crate::gf2m::POLY_11D, Ordinary), true),
+                    (field(8, crate::gf2m::POLY_11D, Prohibit), false),
+                    (field(8, crate::gf2m::POLY_11B, Ordinary), false),
                 ] {
                     for i in [0, 1, m - 1] {
                         for j in 0..stride {

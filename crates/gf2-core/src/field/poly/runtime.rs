@@ -203,7 +203,9 @@ fn factorization_resolves_every_coefficient_before_arithmetic() {
         }
     }
 
-    let foreign = Gf2mField::new(8, 0x11b).with_resources(Prohibit).one();
+    let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B)
+        .with_resources(Prohibit)
+        .one();
     for coefficients in [[foreign.clone(), e(1)], [e(1), foreign]] {
         assert!(matches!(
             factor(&Poly::new(coefficients.to_vec())),
@@ -246,7 +248,9 @@ fn mixed_ties_use_the_first_winner_even_under_forced_scalar_dispatch() {
 
 #[test]
 fn unused_foreign_entries_keep_their_context() {
-    let foreign = Gf2mField::new(8, 0x11b).with_resources(Prohibit).one();
+    let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B)
+        .with_resources(Prohibit)
+        .one();
     let x = primed().one();
     let linear = Poly::new(vec![foreign.clone(), x.clone()]);
     check(formal_derivative(&linear).leading_coeff().unwrap(), &x);
@@ -266,7 +270,9 @@ fn unused_foreign_entries_keep_their_context() {
 #[should_panic(expected = "different fields")]
 fn foreign_coefficients_are_never_relabelled() {
     let f = primed();
-    let foreign = Gf2mField::new(8, 0x11b).with_resources(Prohibit).one();
+    let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B)
+        .with_resources(Prohibit)
+        .one();
     let _ = Poly::new(vec![f.one(), foreign]) * Poly::constant(f.one());
 }
 

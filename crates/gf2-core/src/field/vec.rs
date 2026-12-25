@@ -1259,7 +1259,7 @@ mod tests {
 
     #[test]
     fn test_dot_product_gf2m_long_vector() {
-        let field = Gf2mField::new(8, 0x11B);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11B);
         let n = 10000;
         let a: FieldVec<Gf2mElement> = FieldVec::from(
             (0..n)
@@ -1573,7 +1573,7 @@ mod tests {
         dot: fn(&FieldVec<Gf2mElement>, &FieldVec<Gf2mElement>) -> Gf2mElement,
     ) -> Option<String> {
         let f = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
-        let other = Gf2mField::new(8, 0x11B).with_resources(foreign);
+        let other = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(foreign);
         let build = |plant: bool| -> FieldVec<Gf2mElement> {
             (0..n)
                 .map(|i| {

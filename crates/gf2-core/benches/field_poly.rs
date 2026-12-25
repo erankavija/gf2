@@ -4,7 +4,7 @@
 //! `div_rem`.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::field::poly::{batch_evaluate_subproduct, batch_evaluate_subproduct_auto};
+use gf2_core::field::poly::{batch_evaluate_subproduct, batch_evaluate_subproduct_two_adic};
 use gf2_core::field::FieldPoly;
 use gf2_core::gfp::Fp;
 
@@ -60,11 +60,11 @@ fn bench_batch_evaluate(c: &mut Criterion) {
             );
 
             group.bench_with_input(
-                BenchmarkId::new("subproduct_auto", &id_fmt),
+                BenchmarkId::new("subproduct_two_adic", &id_fmt),
                 &(&poly, &points),
                 |b, (p, xs)| {
                     b.iter(|| {
-                        black_box(batch_evaluate_subproduct_auto(
+                        black_box(batch_evaluate_subproduct_two_adic(
                             black_box(*p),
                             black_box(*xs),
                         ))
@@ -135,7 +135,7 @@ fn make_ntt_poly(n: usize, seed: u64) -> FieldPoly<F> {
 }
 
 fn bench_ntt_vs_karatsuba(c: &mut Criterion) {
-    use gf2_core::field::poly::mul_fast;
+    use gf2_core::field::poly::mul_two_adic;
 
     let mut group = c.benchmark_group("field_poly_mul_fp65537");
     group.sample_size(20);
@@ -152,9 +152,13 @@ fn bench_ntt_vs_karatsuba(c: &mut Criterion) {
             bh.iter(|| black_box(black_box(*p).mul_ntt(black_box(*q))));
         });
 
-        group.bench_with_input(BenchmarkId::new("mul_fast", n), &(&a, &b), |bh, (p, q)| {
-            bh.iter(|| black_box(mul_fast(black_box(*p), black_box(*q))));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("mul_two_adic", n),
+            &(&a, &b),
+            |bh, (p, q)| {
+                bh.iter(|| black_box(mul_two_adic(black_box(*p), black_box(*q))));
+            },
+        );
     }
 
     group.finish();

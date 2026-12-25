@@ -3222,7 +3222,7 @@ impl<F: FiniteField> MatrixLike<F> for SparseFieldMatrixCsc<F> {
 mod tests {
     use super::*;
     use crate::field::matrix::FieldMatrix;
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
+    use crate::gf2m::{DvbT2Degree16, Gf2mWide, Poly11b};
     use crate::gfp::Fp;
 
     type F7 = Fp<7>;
@@ -3825,14 +3825,7 @@ mod tests {
         let expected = a_dense.rref().0;
         assert_eq!(got.to_dense(), expected);
     }
-
-    struct Gf2m16TestCfg;
-    impl Gf2mWideConfig<1> for Gf2m16TestCfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-        const NAME: &'static str = "SparseTestsGf2m16Cfg";
-    }
-    type G16 = Gf2mWide<1, Gf2m16TestCfg>;
+    type G16 = Gf2mWide<1, DvbT2Degree16>;
 
     fn dense_random_g16(rows: usize, cols: usize, density: f64, seed: u64) -> FieldMatrix<G16> {
         use rand::{Rng, SeedableRng};

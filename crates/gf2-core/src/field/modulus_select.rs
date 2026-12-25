@@ -19,7 +19,8 @@
 use std::fmt;
 
 use crate::field::extension::{
-    is_prime_u64, BinaryPrimeExt, FieldError, FieldExtension, FieldId, FieldIdentity, ModulusId,
+    is_prime_u64, modulus_id, BinaryPrimeExt, FieldError, FieldExtension, FieldId, FieldIdentity,
+    ModulusId,
 };
 use crate::field::irreducibility::prove_irreducible;
 use crate::field::runtime_prime::RuntimePrime;
@@ -676,19 +677,6 @@ fn materialize_candidate<F: FieldIdentity>(
     }
     coefficients.push(base.one_like());
     Ok(FieldPoly::new(coefficients))
-}
-
-fn modulus_id<F: FieldIdentity>(
-    base: &FieldId,
-    polynomial: &FieldPoly<F>,
-) -> Result<ModulusId, FieldError> {
-    let mut coordinates = Vec::new();
-    let mut coefficient_coordinates = Vec::new();
-    for coefficient in polynomial.iter() {
-        coefficient.write_prime_coords(&mut coefficient_coordinates);
-        coordinates.extend_from_slice(&coefficient_coordinates);
-    }
-    ModulusId::new(base, coordinates)
 }
 
 #[cfg(test)]

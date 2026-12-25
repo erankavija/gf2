@@ -402,11 +402,6 @@ impl<F: FiniteField> FieldMatrix<F> {
 }
 
 impl<F: ConstField> FieldMatrix<F> {
-    /// Equivalent to [`FieldMatrix::zeros`]; named for Armadillo parity.
-    pub fn with_capacity(rows: usize, cols: usize) -> Self {
-        Self::zeros(rows, cols)
-    }
-
     /// Returns a `rows × cols` zero matrix.
     ///
     /// # Panics
@@ -4334,22 +4329,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_with_capacity_honours_requested_shape() {
-        let m = FieldMatrix::<F>::with_capacity(4, 5);
-        assert_eq!(m.shape(), (4, 5));
-        assert_eq!(m.rows(), 4);
-        assert_eq!(m.cols(), 5);
-        for r in 0..4 {
-            for c in 0..5 {
-                assert_eq!(m.get(r, c), f(0));
-            }
-        }
-        let mut m = FieldMatrix::<F>::with_capacity(4, 5);
-        m.set(3, 4, f(2));
-        assert_eq!(m.get(3, 4), f(2));
-    }
-
-    #[test]
     fn test_set_and_get_round_trip() {
         let mut m = FieldMatrix::<F>::zeros(2, 2);
         m.set(0, 1, f(3));
@@ -5262,15 +5241,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gemm_matches_naive_gf2_16_const() {
-        struct MatGf2m16Cfg;
-        impl crate::gf2m::Gf2mWideConfig<1> for MatGf2m16Cfg {
-            const M: usize = 16;
-            // x^16 + x^5 + x^3 + x^2 + 1, the DVB-T2 GF(2^16), without its
-            // implicit leading term.
-            const MODULUS: [u64; 1] = [0x002D];
-            const NAME: &'static str = "MatGf2m16Cfg";
-        }
-        type Gf2m16 = crate::gf2m::Gf2mWide<1, MatGf2m16Cfg>;
+        type Gf2m16 = crate::gf2m::Gf2mWide<1, crate::gf2m::DvbT2Degree16>;
         use rand::{Rng, SeedableRng};
         let mk_mat = |rows: usize, cols: usize, seed: u64| {
             let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -6131,21 +6102,19 @@ pub(crate) mod tests {
         assert_eq!(out.shape(), (0, 4));
     }
 
-    /// `a · b` through the scalar `Fp<P>` operators, bypassing every SIMD
-    /// path.
+    /// `a · b` in `u64` arithmetic with one reduction per cell, for `P` small
+    /// enough that no sum overflows.
     fn scalar_gemm_reference<const P: u64>(
         a: &FieldMatrix<Fp<P>>,
         b: &FieldMatrix<Fp<P>>,
     ) -> FieldMatrix<Fp<P>> {
         assert_eq!(a.cols, b.rows);
+        let [x, y] = [a, b].map(|m| m.data.iter().map(|v| v.value()).collect::<Vec<u64>>());
         let mut out = FieldMatrix::<Fp<P>>::zeros(a.rows, b.cols);
         for i in 0..a.rows {
             for j in 0..b.cols {
-                let mut acc = Fp::<P>::new(0);
-                for t in 0..a.cols {
-                    acc += a.get(i, t) * b.get(t, j);
-                }
-                out.set(i, j, acc);
+                let sum = (0..a.cols).map(|t| x[i * a.cols + t] * y[t * b.cols + j]);
+                out.set(i, j, Fp::new(sum.sum()));
             }
         }
         out
@@ -6191,19 +6160,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=7; scalar reference at n=1024"]
     fn check_small_prime_f32_p7() {
         check_small_prime_f32::<7>();
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=31; scalar reference at n=1024"]
     fn check_small_prime_f32_p31() {
         check_small_prime_f32::<31>();
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=251; scalar reference at n=1024"]
     fn check_small_prime_f32_p251() {
         check_small_prime_f32::<251>();
     }

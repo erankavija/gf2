@@ -15,7 +15,7 @@ pub enum InterpolateRoute {
     /// Use the quadratic barycentric [`interpolate`].
     Barycentric,
     /// Use the subproduct-tree fast path: [`interpolate_fast`] for
-    /// [`interpolate_auto`], [`interpolate_fast_auto`] for
+    /// [`interpolate_auto`], [`interpolate_fast_two_adic`] for
     /// [`interpolate_auto_two_adic`].
     SubproductTree,
 }
@@ -72,7 +72,7 @@ pub fn interpolate_auto<F: FiniteField>(
 
 /// [`TwoAdicField`]-specialised sibling of [`interpolate_auto`].
 ///
-/// Routes as [`interpolate_auto`], with [`interpolate_fast_auto`] as the
+/// Routes as [`interpolate_auto`], with [`interpolate_fast_two_adic`] as the
 /// subproduct-tree arm.
 ///
 /// # Errors
@@ -82,13 +82,13 @@ pub fn interpolate_auto<F: FiniteField>(
 /// # Complexity
 ///
 /// `O(n²)` field operations on the [`interpolate`] route and `O(n² log n)` on
-/// the [`interpolate_fast_auto`] route.
+/// the [`interpolate_fast_two_adic`] route.
 pub fn interpolate_auto_two_adic<F: TwoAdicField>(
     points: &[(F, F)],
 ) -> Result<FieldPoly<F>, InterpolationError> {
     match interpolate_route(points.len()) {
         InterpolateRoute::Barycentric => interpolate(points),
-        InterpolateRoute::SubproductTree => interpolate_fast_auto(points),
+        InterpolateRoute::SubproductTree => interpolate_fast_two_adic(points),
     }
 }
 
@@ -288,7 +288,7 @@ pub fn interpolate_fast<F: FiniteField>(
 /// [`TwoAdicField`]-specialised sibling of [`interpolate_fast`].
 ///
 /// Same contract as [`interpolate_fast`], with the `M'(x_i)` evaluation through
-/// [`FieldPoly::batch_evaluate_auto`].
+/// [`FieldPoly::batch_evaluate_two_adic`].
 ///
 /// # Errors
 ///
@@ -298,13 +298,13 @@ pub fn interpolate_fast<F: FiniteField>(
 /// # Complexity
 ///
 /// `O(n² log n)` field operations.
-pub fn interpolate_fast_auto<F: TwoAdicField>(
+pub fn interpolate_fast_two_adic<F: TwoAdicField>(
     points: &[(F, F)],
 ) -> Result<FieldPoly<F>, InterpolationError> {
-    interpolate_fast_with_batch_eval(points, |poly, xs| poly.batch_evaluate_auto(xs))
+    interpolate_fast_with_batch_eval(points, |poly, xs| poly.batch_evaluate_two_adic(xs))
 }
 
-/// Shared body of [`interpolate_fast`] and [`interpolate_fast_auto`];
+/// Shared body of [`interpolate_fast`] and [`interpolate_fast_two_adic`];
 /// `batch_eval` evaluates `M'` at the `x_i`.
 fn interpolate_fast_with_batch_eval<F, E>(
     points: &[(F, F)],
@@ -690,7 +690,7 @@ mod tests {
         }
 
         #[test]
-        fn prop_interpolate_fast_auto_matches_fast_fp65537_n32(
+        fn prop_interpolate_fast_two_adic_matches_fast_fp65537_n32(
             x_vals in prop::collection::hash_set(1u64..65537, 1..33usize),
             y_vals in prop::collection::vec(0u64..65537, 32..=32usize),
         ) {
@@ -702,8 +702,8 @@ mod tests {
                 .map(|(&x, &y)| (FP::new(x), FP::new(y)))
                 .collect();
             let fast = interpolate_fast(&points).unwrap();
-            let fast_auto = interpolate_fast_auto(&points).unwrap();
-            prop_assert_eq!(fast, fast_auto);
+            let fast_two_adic = interpolate_fast_two_adic(&points).unwrap();
+            prop_assert_eq!(fast, fast_two_adic);
         }
 
         #[test]
@@ -738,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn test_interpolate_auto_two_adic_routes_through_fast_auto_above_threshold() {
+    fn test_interpolate_auto_two_adic_routes_through_fast_two_adic_above_threshold() {
         type FP = Fp<65537>;
         // Well below SUBPRODUCT_THRESHOLD.
         let n = 20;
@@ -747,8 +747,8 @@ mod tests {
             .collect();
 
         let via_auto = interpolate_auto_two_adic(&points).unwrap();
-        let via_fast_auto = interpolate_fast_auto(&points).unwrap();
-        assert_eq!(via_auto, via_fast_auto);
+        let via_fast_two_adic = interpolate_fast_two_adic(&points).unwrap();
+        assert_eq!(via_auto, via_fast_two_adic);
 
         for (x, y) in &points {
             assert_eq!(via_auto.eval(x), *y);

@@ -16,13 +16,12 @@ use cases::{
 };
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::poly::{
-    batch_evaluate_auto_route, batch_evaluate_route, batch_evaluate_subproduct,
-    batch_evaluate_subproduct_auto, build_subproduct_tree, div_rem_auto_route, mul_fast,
-    mul_fast_route, mul_route,
+    batch_evaluate_route, batch_evaluate_subproduct, batch_evaluate_subproduct_two_adic,
+    build_subproduct_tree, div_rem_auto_route, mul_route, mul_two_adic, mul_two_adic_route,
 };
 use gf2_core::field::poly_interpolate::{
     interpolate, interpolate_auto, interpolate_auto_two_adic, interpolate_fast,
-    interpolate_fast_auto, interpolate_route, InterpolationError,
+    interpolate_fast_two_adic, interpolate_route, InterpolationError,
 };
 use gf2_core::field::two_adic::{BABYBEAR_P, KOALABEAR_P};
 use gf2_core::field::{ntt_inplace, FieldPoly, FiniteField, TwoAdicField};
@@ -106,12 +105,11 @@ fn routes(lhs: usize, rhs: usize) -> String {
     };
     let out = if nonzero { lhs + rhs - 1 } else { 0 };
     format!(
-        "mul_route={mul} mul_fast_route={:?} div_rem_auto_route={:?} \
-         batch_evaluate_route={:?} batch_evaluate_auto_route={:?} interpolate_route={:?}",
-        mul_fast_route(out),
+        "mul_route={mul} mul_two_adic_route={:?} div_rem_auto_route={:?} \
+         batch_evaluate_route={:?} interpolate_route={:?}",
+        mul_two_adic_route(out),
         div_rem_auto_route(lhs, rhs),
         batch_evaluate_route(lhs, rhs),
-        batch_evaluate_auto_route(lhs, rhs),
         interpolate_route(rhs),
     )
 }
@@ -182,7 +180,7 @@ fn products_two_adic<F: OracleField + TwoAdicField>(cases: &[ProductCase]) {
         } else {
             assert_eq!(residues(&a.mul_ntt(&b)), want, "mul_ntt: {ctx}");
         }
-        assert_eq!(residues(&mul_fast(&a, &b)), want, "mul_fast: {ctx}");
+        assert_eq!(residues(&mul_two_adic(&a, &b)), want, "mul_two_adic: {ctx}");
         // A transform shorter than the product folds it cyclically.
         if !c.a.is_empty() && !c.b.is_empty() {
             let n = c.a.len().max(c.b.len()).next_power_of_two();
@@ -369,15 +367,15 @@ fn evaluations_two_adic<F: OracleField + TwoAdicField>(cases: &[EvaluationCase])
         let f = poly::<F>(&c.poly);
         let points = lift_all::<F>(&c.points);
         assert_eq!(
-            values(&f.batch_evaluate_auto(&points)),
+            values(&f.batch_evaluate_two_adic(&points)),
             want,
-            "batch_evaluate_auto: {ctx}"
+            "batch_evaluate_two_adic: {ctx}"
         );
         if !points.is_empty() {
             assert_eq!(
-                values(&batch_evaluate_subproduct_auto(&f, &points)),
+                values(&batch_evaluate_subproduct_two_adic(&f, &points)),
                 want,
-                "batch_evaluate_subproduct_auto: {ctx}"
+                "batch_evaluate_subproduct_two_adic: {ctx}"
             );
         }
     }
@@ -495,9 +493,7 @@ macro_rules! two_adic_suite {
 
             #[test]
             fn padding_boundaries() {
-                super::padding_boundaries::<F>(
-                    cases::PADDING_MIN_LOG2..=cases::PADDING_FAST_MAX_LOG2,
-                );
+                super::padding_boundaries::<F>(cases::PADDING_MIN_LOG2..=cases::PADDING_MAX_LOG2);
             }
 
             #[test]
@@ -518,7 +514,7 @@ macro_rules! two_adic_suite {
                 super::interpolations::<F>(
                     &cases::interpolations(F::SPEC),
                     &[
-                        ("interpolate_fast_auto", interpolate_fast_auto),
+                        ("interpolate_fast_two_adic", interpolate_fast_two_adic),
                         ("interpolate_auto_two_adic", interpolate_auto_two_adic),
                     ],
                 );
@@ -586,28 +582,4 @@ mod fp65537_structured {
             let _ = F::two_adic_root_of_unity(F::TWO_ADICITY + 1);
         }));
     }
-}
-
-/// The BabyBear padding boundaries above the fast tier, below its limit
-/// `2^27`.
-#[test]
-#[ignore = "slow: BabyBear transform padding boundaries from 2^20 to 2^26"]
-fn babybear_padding_boundaries_below_field_limit() {
-    type F = Fp<{ BABYBEAR_P }>;
-    padding_boundaries::<F>(cases::PADDING_FAST_MAX_LOG2 + 1..=F::TWO_ADICITY - 1);
-}
-
-/// The BabyBear padding boundary at its limit `2^27`.
-#[test]
-#[ignore = "slow: BabyBear transform padding boundary at 2^27"]
-fn babybear_padding_boundary_at_field_limit() {
-    type F = Fp<{ BABYBEAR_P }>;
-    padding_boundaries::<F>(F::TWO_ADICITY..=F::TWO_ADICITY);
-}
-
-/// The KoalaBear padding boundaries above the fast tier, up to `2^24`.
-#[test]
-#[ignore = "slow: KoalaBear transform padding boundaries up to 2^24"]
-fn koalabear_padding_boundaries_up_to_field_limit() {
-    padding_boundaries::<Fp<{ KOALABEAR_P }>>(cases::PADDING_FAST_MAX_LOG2 + 1..=u32::MAX);
 }

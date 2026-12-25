@@ -73,18 +73,30 @@ impl SelectedBackend {
 
 /// The narrowest vector width in words over the bit-op bundles compiled for
 /// the target, four on x86_64 where AVX2 is the only bundle.
-#[cfg(feature = "simd")]
 pub(crate) const BIT_OP_VECTOR_WORDS: usize = gf2_kernels_simd::MIN_VECTOR_WORDS;
 
 /// The threshold of [`not_inplace`](crate::kernels::ops::not_inplace): two
 /// vector widths, saturating at `usize::MAX` where no bundle is compiled.
-#[cfg(feature = "simd")]
 pub(crate) const NOT_MIN_WORDS: usize = not_min_words(BIT_OP_VECTOR_WORDS);
 
 /// Two vector widths of `vector_words` words, saturating.
-#[cfg(any(test, feature = "simd"))]
 const fn not_min_words(vector_words: usize) -> usize {
     vector_words.saturating_mul(2)
+}
+
+/// The detected kernel bundle for `words` words at the structural threshold
+/// `min_words`, or `None` for the scalar route. It reads no process tuning.
+#[inline(always)]
+#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
+pub(crate) fn structural_fns(
+    words: usize,
+    min_words: usize,
+) -> Option<&'static gf2_kernels_simd::LogicalFns> {
+    #[cfg(feature = "simd")]
+    if words >= min_words {
+        return crate::simd::maybe_simd();
+    }
+    None
 }
 
 /// Selects the backend that the word operations of
@@ -109,7 +121,7 @@ const fn not_min_words(vector_words: usize) -> usize {
 #[inline]
 pub fn select_backend_for_size(_size: usize) -> SelectedBackend {
     #[cfg(feature = "simd")]
-    if _size >= BIT_OP_VECTOR_WORDS && crate::simd::maybe_simd().is_some() {
+    if structural_fns(_size, BIT_OP_VECTOR_WORDS).is_some() {
         return SelectedBackend::Simd;
     }
 
@@ -434,7 +446,6 @@ mod tests {
     fn not_takes_two_widths_and_saturates_without_a_bundle() {
         assert_eq!(not_min_words(4), 8);
         assert_eq!(not_min_words(usize::MAX), usize::MAX);
-        #[cfg(feature = "simd")]
         assert_eq!(NOT_MIN_WORDS, not_min_words(BIT_OP_VECTOR_WORDS));
     }
 

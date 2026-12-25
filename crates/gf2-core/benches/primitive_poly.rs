@@ -2,7 +2,7 @@
 //! the irreducibility test of `@/citation/Rabin1980` alone.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::gf2m::Gf2mField;
+use gf2_core::gf2m::{DvbT2Degree16, Gf2mField, Gf2mWideConfig, Poly11b, Poly11d};
 
 /// (degree, polynomial, is_primitive, description)
 const TEST_POLYNOMIALS: &[(usize, u64, bool, &str)] = &[
@@ -10,7 +10,12 @@ const TEST_POLYNOMIALS: &[(usize, u64, bool, &str)] = &[
     (3, 0b1011, true, "GF(8): x^3 + x + 1"),
     (4, 0b10011, true, "GF(16): x^4 + x + 1"),
     (5, 0b100101, true, "GF(32): x^5 + x^2 + 1"),
-    (8, 0b100011101, true, "GF(256): x^8 + x^4 + x^3 + x^2 + 1"),
+    (
+        8,
+        0x100 | Poly11d::MODULUS[0],
+        true,
+        "GF(256): x^8 + x^4 + x^3 + x^2 + 1",
+    ),
     (10, 0b10000001001, true, "DVB-T2 GF(1024): x^10 + x^3 + 1"),
     (
         14,
@@ -20,13 +25,13 @@ const TEST_POLYNOMIALS: &[(usize, u64, bool, &str)] = &[
     ),
     (
         16,
-        0b10000000000101101,
+        1 << 16 | DvbT2Degree16::MODULUS[0],
         true,
         "DVB-T2 GF(65536): x^16 + x^5 + x^3 + x^2 + 1",
     ),
     (
         8,
-        0b100011011,
+        0x100 | Poly11b::MODULUS[0],
         false,
         "AES polynomial (irreducible but NOT primitive)",
     ),

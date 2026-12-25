@@ -418,6 +418,31 @@ fn right_hand_side_length_mismatch_is_rejected() {
 }
 
 #[test]
+fn contradicting_result_fields_are_reported_as_such() {
+    let a = random_matrix(4, 6, 0.5, 7);
+    let valid = ordered_column_elimination(&a, &natural_preference(6)).expect("valid preference");
+    let rank = valid.rank;
+    let rhs = BitVec::zeros(4);
+    let error = |transform_rows, reduced_rows, rank| OrderedEliminationError::InconsistentResult {
+        transform_rows,
+        reduced_rows,
+        rank,
+    };
+
+    let mut short_transform = valid.clone();
+    short_transform.transform = BitMatrix::zeros(3, 4);
+    assert_eq!(
+        short_transform.apply_transform(&rhs),
+        Err(error(3, 4, rank))
+    );
+
+    let mut excess_rank = valid;
+    excess_rank.rank = 5;
+    assert_eq!(excess_rank.is_consistent(&rhs), Err(error(4, 4, 5)));
+    assert!(!error(4, 4, 5).to_string().is_empty());
+}
+
+#[test]
 fn errors_describe_themselves() {
     let rendered = format!(
         "{}",
