@@ -6,8 +6,7 @@
 use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FieldPoly;
 use gf2_core::gf2m::{Gf2mField, Gf2mPoly};
-use gf2_kernels_hip::host::device_mem_info;
-use gf2_kernels_hip::launch_bch_syndrome::{gf_mul_device_batch, BchFieldTables, GpuBchSyndrome};
+use gf2_kernels_hip::launch_bch_syndrome::{BchFieldTables, GpuBchSyndrome};
 
 /// GF(2^4) with the standard primitive polynomial x^4 + x + 1 (`0b10011`).
 fn gf16() -> Gf2mField {
@@ -35,43 +34,7 @@ fn eval_points(field: &Gf2mField, two_t: usize) -> Vec<u16> {
 }
 
 #[test]
-#[ignore = "sim: exhaustive GF(2^4) GPU gf_mul vs CPU Gf2mField (gfx1030-gated)"]
-fn test_gpu_gf16_mul_exhaustive_matches_cpu() {
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_gf16_mul_exhaustive_matches_cpu: no usable GPU");
-        return;
-    }
-    let field = gf16();
-    let tables = tables_from(&field);
-
-    let mut a_in: Vec<u16> = Vec::with_capacity(256);
-    let mut b_in: Vec<u16> = Vec::with_capacity(256);
-    for a in 0u16..16 {
-        for b in 0u16..16 {
-            a_in.push(a);
-            b_in.push(b);
-        }
-    }
-    let gpu = gf_mul_device_batch(&tables, &a_in, &b_in, 0).expect("device gf_mul");
-    assert_eq!(gpu.len(), 256);
-
-    for (idx, (&a, &b)) in a_in.iter().zip(b_in.iter()).enumerate() {
-        let cpu = (&field.element(a as u64) * &field.element(b as u64)).value() as u16;
-        assert_eq!(
-            gpu[idx], cpu,
-            "gf_mul({a}, {b}) GPU {} != CPU {cpu}",
-            gpu[idx]
-        );
-    }
-}
-
-#[test]
-#[ignore = "sim: device exp/log table equality for GF(2^14)/GF(2^16) (gfx1030-gated)"]
 fn test_gpu_uploaded_tables_equal_cpu_for_dvb_fields() {
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_uploaded_tables_equal_cpu_for_dvb_fields: no usable GPU");
-        return;
-    }
     // GF(2^14) (DVB-T2 Short) and GF(2^16) (DVB-T2 Normal) primitive polys
     // (`@/citation/Etsi2015`).
     for &(m, poly) in &[
@@ -87,7 +50,7 @@ fn test_gpu_uploaded_tables_equal_cpu_for_dvb_fields() {
         let two_t = 24usize;
         let pts = eval_points(&field, two_t);
         let n = 100usize;
-        let mut ev = GpuBchSyndrome::new(&tables, &pts, n, 12, 4, 0).expect("build evaluator");
+        let ev = GpuBchSyndrome::new(&tables, &pts, n, 4, 0).expect("build evaluator");
         let words_per_frame = n.div_ceil(64);
         let out = ev
             .evaluate_batch(&vec![0u64; words_per_frame], 1)
@@ -101,12 +64,7 @@ fn test_gpu_uploaded_tables_equal_cpu_for_dvb_fields() {
 }
 
 #[test]
-#[ignore = "sim: small BCH(15)/GF(2^4) Horner fixture GPU vs hand value vs CPU (gfx1030-gated)"]
 fn test_gpu_bch15_horner_fixture_matches_cpu_and_hand() {
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_bch15_horner_fixture_matches_cpu_and_hand: no usable GPU");
-        return;
-    }
     let field = gf16();
     let tables = tables_from(&field);
     let two_t = 4usize; // t = 2
@@ -146,10 +104,12 @@ fn test_gpu_bch15_horner_fixture_matches_cpu_and_hand() {
         stream[d >> 6] |= 1u64 << (d & 63);
     }
 
-    let mut ev = GpuBchSyndrome::new(&tables, &pts, n, 2, 4, 0).expect("build evaluator");
-    let gpu = ev.evaluate_batch(&stream, 1).expect("evaluate");
+    // An odd point count is as valid as the `2t` of a narrow-sense code.
+    for points in [two_t, two_t - 1] {
+        let ev = GpuBchSyndrome::new(&tables, &pts[..points], n, 4, 0).expect("build evaluator");
+        let gpu = ev.evaluate_batch(&stream, 1).expect("evaluate");
 
-    assert_eq!(gpu.len(), two_t);
-    assert_eq!(gpu, cpu, "GPU syndromes must equal CPU oracle");
-    assert_eq!(gpu[0], hand_s1, "GPU S1 must equal hand-derived value");
+        assert_eq!(gpu, cpu[..points], "GPU syndromes must equal CPU oracle");
+        assert_eq!(gpu[0], hand_s1, "GPU S1 must equal hand-derived value");
+    }
 }

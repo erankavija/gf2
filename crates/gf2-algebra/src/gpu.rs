@@ -53,17 +53,14 @@ use gf2_kernels_hip::permanent::{init_permanent_gf7_from_slices, permanent_gf7_b
 ///
 /// # Errors
 ///
-/// Returns the non-zero HIP status of the upload; the next call retries a
+/// Returns the error of the upload; the next call retries a
 /// failed upload.
 #[cfg(feature = "f7")]
-pub fn initialise_permanent_gf7_luts() -> Result<(), i32> {
+pub fn initialise_permanent_gf7_luts() -> Result<(), HipError> {
     let upload = || init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT);
     #[cfg(test)]
     let upload = || upload_seam::next().unwrap_or_else(upload);
-    match upload() {
-        0 => Ok(()),
-        rc => Err(rc),
-    }
+    upload()
 }
 
 /// Unit-test seam: scripted statuses stand in for the next LUT uploads on the
@@ -80,10 +77,16 @@ mod upload_seam {
         SCRIPT.set(statuses);
     }
 
-    pub(super) fn next() -> Option<i32> {
-        let (first, rest) = SCRIPT.get().split_first()?;
+    pub(super) fn next() -> Option<Result<(), super::HipError>> {
+        let (&code, rest) = SCRIPT.get().split_first()?;
         SCRIPT.set(rest);
-        Some(*first)
+        Some(match code {
+            0 => Ok(()),
+            _ => Err(super::HipError::Hip {
+                code,
+                context: "scripted upload",
+            }),
+        })
     }
 }
 
@@ -96,17 +99,17 @@ fn check_gpu_order(first: Option<usize>) {
 }
 
 /// A `gf2_kernels_hip::permanent` batch dispatcher over serialised matrices.
-type BatchDispatch = fn(&[u8], usize, usize) -> Result<Vec<u64>, HipError>;
+type BatchDispatch = fn(&[u8], usize, usize, i32) -> Result<Vec<u64>, HipError>;
 
 /// The `m` permanents `dispatch` computes for the `n × n` matrices in
-/// `host_buf`, or its error.
+/// `host_buf` on device 0, or its error.
 fn permanents_from<const P: u64>(
     dispatch: BatchDispatch,
     host_buf: &[u8],
     n: usize,
     m: usize,
 ) -> Result<Vec<Fp<P>>, HipError> {
-    Ok(dispatch(host_buf, n, m)?
+    Ok(dispatch(host_buf, n, m, 0)?
         .into_iter()
         .map(Fp::<P>::new)
         .collect())
@@ -239,7 +242,7 @@ pub fn serialise_permanent_packed7(matrices: &[Packed7Matrix]) -> (Vec<u8>, usiz
 
 /// Compute permanents for a batch of `n × n` matrices over **F_3** on the GPU.
 ///
-/// Launches `gf2_kernels_hip::permanent::compute_permanent_gf3_batch`, a
+/// Launches `gf2_kernels_hip::permanent::permanent_gf3_batch_dispatch`, a
 /// Ryser/Gray-code walk with Bipedal3 column-sum arithmetic, with one block
 /// per matrix, and returns a `Vec<Fp<3>>` of length `M`.
 ///
@@ -269,7 +272,7 @@ pub fn permanent_batch_bipedal3(matrices: &[Bipedal3Matrix]) -> Result<Vec<Fp<3>
 
 /// Compute permanents for a batch of `n × n` matrices over **F_5** on the GPU.
 ///
-/// Launches `gf2_kernels_hip::permanent::compute_permanent_gf5_batch`, a
+/// Launches `gf2_kernels_hip::permanent::permanent_gf5_batch_dispatch`, a
 /// Ryser/Gray-code walk with byte-arithmetic F_5 column sums, with one block
 /// per matrix, and returns a `Vec<Fp<5>>` of length `M`.
 ///
@@ -295,7 +298,7 @@ pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>
 /// Compute permanents for a batch of `n × n` matrices over **F_7** on the GPU.
 ///
 /// Uploads the F_7 LUTs to each device before its first F_7 launch, launches
-/// `gf2_kernels_hip::permanent::compute_permanent_gf7_batch`, a
+/// `gf2_kernels_hip::permanent::permanent_gf7_batch_dispatch`, a
 /// Ryser/Gray-code walk with LUT-based F_7 column-sum arithmetic, with one
 /// block per matrix, and returns a `Vec<Fp<7>>` of length `M`.
 ///
@@ -320,10 +323,7 @@ pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>
 pub fn permanent_batch_bipedal7(matrices: &[Packed7Matrix]) -> Result<Vec<Fp<7>>, HipError> {
     check_gpu_order(matrices.first().map(Packed7Matrix::cols));
     let (host_buf, n) = serialise_permanent_packed7(matrices);
-    initialise_permanent_gf7_luts().map_err(|code| HipError::Hip {
-        code,
-        context: "init_permanent_gf7",
-    })?;
+    initialise_permanent_gf7_luts()?;
     permanents_from(permanent_gf7_batch_dispatch, &host_buf, n, matrices.len())
 }
 
@@ -347,14 +347,14 @@ mod tests {
         assert_eq!(bytes, [0, 1, 2, 1]);
     }
 
-    fn exhausted_device(_: &[u8], _: usize, _: usize) -> Result<Vec<u64>, HipError> {
+    fn exhausted_device(_: &[u8], _: usize, _: usize, _: i32) -> Result<Vec<u64>, HipError> {
         Err(HipError::OutOfMemory {
             device_id: 0,
             bytes_requested: 1 << 40,
         })
     }
 
-    fn driver_failure(_: &[u8], _: usize, _: usize) -> Result<Vec<u64>, HipError> {
+    fn driver_failure(_: &[u8], _: usize, _: usize, _: i32) -> Result<Vec<u64>, HipError> {
         Err(HipError::Hip {
             code: 700,
             context: "hipDeviceSynchronize",
@@ -367,7 +367,10 @@ mod tests {
     #[test]
     fn a_failed_lut_upload_is_retried_by_the_next_call() {
         upload_seam::script(&[2, 0]);
-        assert_eq!(initialise_permanent_gf7_luts(), Err(2));
+        assert_eq!(
+            initialise_permanent_gf7_luts().map_err(|error| error.code()),
+            Err(2)
+        );
         assert_eq!(initialise_permanent_gf7_luts(), Ok(()));
     }
 

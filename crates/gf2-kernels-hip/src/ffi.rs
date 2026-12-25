@@ -251,54 +251,6 @@ extern "C" {
     pub fn hip_stream_synchronize(stream: *mut c_void) -> c_int;
     pub fn hip_stream_query(stream: *mut c_void) -> c_int;
 
-    /// Creates a timing-enabled HIP event and writes its opaque handle to
-    /// `event` on success.
-    ///
-    /// # Safety
-    ///
-    /// `event` must be a valid, writable out-pointer. On success its returned
-    /// handle must be destroyed exactly once with [`hip_event_destroy`].
-    pub fn hip_event_create(event: *mut *mut c_void) -> c_int;
-
-    /// Destroys a timing-enabled HIP event created by [`hip_event_create`].
-    ///
-    /// # Safety
-    ///
-    /// `event` must be a live event handle created by `hip_event_create` that
-    /// has not already been destroyed. It must not be used after this call.
-    pub fn hip_event_destroy(event: *mut c_void) -> c_int;
-
-    /// Records `event` on `stream` (null selects HIP's default stream).
-    ///
-    /// # Safety
-    ///
-    /// `event` must be a live HIP event and `stream` must be a live
-    /// `hipStream_t` or null for the default stream. Both handles must belong
-    /// to the active HIP context.
-    pub fn hip_event_record(event: *mut c_void, stream: *mut c_void) -> c_int;
-
-    /// Non-blockingly queries whether `event` has completed.
-    ///
-    /// # Safety
-    ///
-    /// `event` must be a live HIP event in the active context. It must not be
-    /// concurrently destroyed for the duration of this call.
-    pub fn hip_event_query(event: *mut c_void) -> c_int;
-
-    /// Writes the elapsed device time in milliseconds from `start` to `stop`.
-    ///
-    /// # Safety
-    ///
-    /// `milliseconds` must be a valid writable `f32` out-pointer. `start` and
-    /// `stop` must be live timing-enabled HIP events recorded on the same
-    /// device; callers must establish that `stop` has completed before asking
-    /// for elapsed time.
-    pub fn hip_event_elapsed_time(
-        milliseconds: *mut f32,
-        start: *mut c_void,
-        stop: *mut c_void,
-    ) -> c_int;
-
     pub fn hip_set_device(device_id: c_int) -> c_int;
     pub fn hip_get_device(device_id: *mut c_int) -> c_int;
     pub fn hip_device_get_count(count: *mut c_int) -> c_int;
@@ -335,7 +287,7 @@ extern "C" {
 extern "C" {
     /// Launch the batch BCH syndrome evaluator.
     ///
-    /// For each frame and each evaluation point `β_i` (`i = 0..two_t-1`),
+    /// For each frame and each evaluation point `β_i` (`i = 0..points-1`),
     /// computes the syndrome `S_i = r(β_i)` by Horner's rule over
     /// GF(2^m) using the uploaded `exp` / `log` tables. One device thread per
     /// `(frame, point)`.
@@ -344,13 +296,13 @@ extern "C" {
     /// - `d_coeffs`: device ptr, `[batch_size * words_per_frame]` u64 packed
     ///   coefficient streams, little-endian bit order, bit `i` the coefficient
     ///   of `x^i`.
-    /// - `d_points`: device ptr, `[two_t]` u16 evaluation points.
+    /// - `d_points`: device ptr, `[points]` u16 evaluation points.
     /// - `d_log`: device ptr, `[2^m]` u16 discrete-log table.
     /// - `d_exp`: device ptr, `[2^m - 1]` u16 antilog table.
-    /// - `d_syndromes`: device ptr (output), `[batch_size * two_t]` u16
+    /// - `d_syndromes`: device ptr (output), `[batch_size * points]` u16
     ///   syndromes, row-major per frame.
     /// - `n`: codeword length (coefficient count).
-    /// - `two_t`: number of syndromes per frame (`2t`).
+    /// - `points`: number of evaluation points, one syndrome each per frame.
     /// - `words_per_frame`: `ceil(n / 64)` u64 words per packed coeff stream.
     /// - `order`: `2^m - 1` (the multiplicative-group order / modulus).
     /// - `batch_size`: number of frames.
@@ -365,7 +317,7 @@ extern "C" {
         d_exp: *const u16,
         d_syndromes: *mut u16,
         n: c_int,
-        two_t: c_int,
+        points: c_int,
         words_per_frame: c_int,
         order: u32,
         batch_size: c_int,
@@ -389,6 +341,7 @@ extern "C" {
     ///
     /// # Returns
     /// 0 on success (hipSuccess), nonzero on error.
+    #[cfg(any(feature = "test-support", test))]
     pub fn launch_gf_mul_test(
         d_a: *const u16,
         d_b: *const u16,

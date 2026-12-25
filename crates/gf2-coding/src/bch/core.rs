@@ -861,7 +861,6 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
         use gf2_kernels_hip::{BchFieldTables, GpuBchSyndrome};
 
         let length = self.code.n();
-        let points = self.syndrome_points.len();
         let words_per_frame = length.div_ceil(64);
         let field = self.code.extension().field();
 
@@ -876,19 +875,11 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
             .to_vec();
         let tables = BchFieldTables::new(field.degree(), exp, log);
 
-        // The evaluator takes its points in pairs, the `2t` of a narrow-sense
-        // code. A defining set whose orbit representatives make the count odd
-        // is padded with a repeat of the last point, whose column is dropped
-        // below; the repeat changes no other value.
-        let mut device_points: Vec<u16> = self
+        let device_points: Vec<u16> = self
             .syndrome_points
             .iter()
             .map(|point| point.value().as_u64_truncated() as u16)
             .collect();
-        if points % 2 == 1 {
-            device_points.push(device_points[points - 1]);
-        }
-        let stride = device_points.len();
 
         // Coordinate `i` is the coefficient of `x^i` in both the construction
         // model and the device coefficient stream, so a canonical word is
@@ -898,19 +889,13 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
             streams.extend_from_slice(&frame.words()[..words_per_frame]);
         }
 
-        let mut evaluator =
-            GpuBchSyndrome::new(&tables, &device_points, length, stride / 2, frames.len(), 0)?;
+        let evaluator = GpuBchSyndrome::new(&tables, &device_points, length, frames.len(), 0)?;
         let evaluated = evaluator.evaluate_batch(&streams, frames.len())?;
 
-        let mut out = Vec::with_capacity(frames.len() * points);
-        for row in evaluated.chunks_exact(stride) {
-            out.extend(
-                row[..points]
-                    .iter()
-                    .map(|&value| field.element(V::from_u16(value))),
-            );
-        }
-        Ok(out)
+        Ok(evaluated
+            .into_iter()
+            .map(|value| field.element(V::from_u16(value)))
+            .collect())
     }
 
     /// Evaluates the syndromes of a batch of received words on the GPU.

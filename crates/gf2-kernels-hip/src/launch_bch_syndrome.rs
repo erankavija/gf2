@@ -1,13 +1,13 @@
 //! Safe host wrapper for the device batch BCH syndrome evaluator
 //! (`hip/bch_syndrome.hip`): [`GpuBchSyndrome`] evaluates `S_i = r(β_i)` over
-//! GF(2^m) at each of `2t` evaluation points by Horner's rule, using `exp` /
-//! `log` tables uploaded from the CPU field. Berlekamp-Massey and Chien search
+//! GF(2^m) at each evaluation point by Horner's rule, using `exp` / `log`
+//! tables uploaded from the CPU field. Berlekamp-Massey and Chien search
 //! stay on the CPU.
 
 use std::ptr;
 
 use crate::host::DeviceBuffer;
-use crate::{check_hip, ffi, HipError};
+use crate::{check_hip, check_kernel_sizes, ffi, HipError};
 
 /// The GF(2^m) `exp` / `log` tables a [`GpuBchSyndrome`] uploads to the device.
 ///
@@ -81,7 +81,7 @@ impl BchFieldTables {
 
 /// A reusable device-side batch BCH syndrome evaluator.
 ///
-/// The field tables and the `2t` evaluation points are uploaded once; the
+/// The field tables and the evaluation points are uploaded once; the
 /// per-batch input and output buffers are sized for `max_batch` frames at
 /// construction.
 pub struct GpuBchSyndrome {
@@ -91,7 +91,7 @@ pub struct GpuBchSyndrome {
     d_coeffs: DeviceBuffer<u64>,
     d_syndromes: DeviceBuffer<u16>,
     n: usize,
-    two_t: usize,
+    points: usize,
     order: u32,
     words_per_frame: usize,
     max_batch: usize,
@@ -102,9 +102,8 @@ impl GpuBchSyndrome {
     /// Builds an evaluator on `device_id`, sized for up to `max_batch` frames
     /// per [`evaluate_batch`](Self::evaluate_batch).
     ///
-    /// `eval_points` holds the `2t` syndrome evaluation points as u16 field
-    /// values; `n` is the codeword length and `t` the error-correction
-    /// capability.
+    /// `eval_points` holds the syndrome evaluation points as u16 field values,
+    /// and each frame gets one syndrome per point; `n` is the codeword length.
     ///
     /// # Errors
     ///
@@ -113,28 +112,26 @@ impl GpuBchSyndrome {
     ///
     /// # Panics
     ///
-    /// Panics if `eval_points.len() != 2 * t`, `t == 0`, or `n == 0`.
+    /// Panics if `eval_points` is empty, `n == 0`, or `n`, `max_batch` or the
+    /// point count exceeds `i32::MAX`.
     ///
     /// # Complexity
     ///
-    /// O(`2^m + max_batch * (ceil(n/64) + 2t)`) device memory.
+    /// O(`2^m + max_batch * (ceil(n/64) + eval_points.len())`) device memory.
     pub fn new(
         tables: &BchFieldTables,
         eval_points: &[u16],
         n: usize,
-        t: usize,
         max_batch: usize,
         device_id: i32,
     ) -> Result<Self, HipError> {
         assert!(n > 0, "GpuBchSyndrome::new: n must be > 0");
-        assert!(t > 0, "GpuBchSyndrome::new: t must be > 0");
-        let two_t = 2 * t;
-        assert_eq!(
-            eval_points.len(),
-            two_t,
-            "GpuBchSyndrome::new: eval_points.len() {} != 2t ({two_t})",
-            eval_points.len()
+        assert!(
+            !eval_points.is_empty(),
+            "GpuBchSyndrome::new: eval_points must not be empty"
         );
+        let points = eval_points.len();
+        check_kernel_sizes(&[n, points, max_batch]);
 
         let words_per_frame = n.div_ceil(64);
 
@@ -142,11 +139,11 @@ impl GpuBchSyndrome {
         d_log.copy_from_host(&tables.log)?;
         let d_exp = DeviceBuffer::<u16>::new(tables.exp.len(), device_id)?;
         d_exp.copy_from_host(&tables.exp)?;
-        let d_points = DeviceBuffer::<u16>::new(two_t, device_id)?;
+        let d_points = DeviceBuffer::<u16>::new(points, device_id)?;
         d_points.copy_from_host(eval_points)?;
 
         let d_coeffs = DeviceBuffer::<u64>::new(max_batch * words_per_frame, device_id)?;
-        let d_syndromes = DeviceBuffer::<u16>::new(max_batch * two_t, device_id)?;
+        let d_syndromes = DeviceBuffer::<u16>::new(max_batch * points, device_id)?;
 
         Ok(Self {
             d_log,
@@ -155,7 +152,7 @@ impl GpuBchSyndrome {
             d_coeffs,
             d_syndromes,
             n,
-            two_t,
+            points,
             order: tables.order,
             words_per_frame,
             max_batch,
@@ -167,12 +164,6 @@ impl GpuBchSyndrome {
     #[must_use]
     pub fn n(&self) -> usize {
         self.n
-    }
-
-    /// Number of syndromes per frame (`2t`).
-    #[must_use]
-    pub fn two_t(&self) -> usize {
-        self.two_t
     }
 
     /// `ceil(n / 64)` — the u64 word count of each packed coefficient stream.
@@ -193,14 +184,14 @@ impl GpuBchSyndrome {
         self.device_id
     }
 
-    /// Evaluates the `2t` BCH syndromes for a batch of `batch` frames on the
-    /// default stream.
+    /// Evaluates the BCH syndromes of a batch of `batch` frames on the default
+    /// stream.
     ///
     /// `coeff_streams` is `batch * words_per_frame` u64 words: frame `f`'s
     /// packed coefficient stream is `coeff_streams[f * wpf .. (f+1) * wpf]`,
     /// little-endian bit order with bit `i` the coefficient of `x^i`. Returns
-    /// `batch * 2t` u16 syndromes, row-major per frame, one per evaluation
-    /// point in upload order.
+    /// one u16 syndrome per evaluation point in upload order, row-major per
+    /// frame.
     ///
     /// # Errors
     ///
@@ -217,9 +208,9 @@ impl GpuBchSyndrome {
     ///
     /// # Complexity
     ///
-    /// O(`batch * 2t * n`) device work.
+    /// O(`batch * eval_points.len() * n`) device work.
     pub fn evaluate_batch(
-        &mut self,
+        &self,
         coeff_streams: &[u64],
         batch: usize,
     ) -> Result<Vec<u16>, HipError> {
@@ -254,8 +245,8 @@ impl GpuBchSyndrome {
             // `max_batch` frames; `batch <= max_batch` and
             // `coeff_streams.len() == batch * words_per_frame` (both asserted). The
             // kernel reads the leading `batch * words_per_frame` coeff words, the
-            // `2t` points, and the field tables, and writes the leading
-            // `batch * 2t` syndrome elements. The null stream is the default stream.
+            // evaluation points, and the field tables, and writes the leading
+            // `batch * points` syndrome elements. The null stream is the default stream.
             check_hip(
                 unsafe {
                     ffi::launch_bch_syndrome(
@@ -265,7 +256,7 @@ impl GpuBchSyndrome {
                         self.d_exp.as_ptr() as *const u16,
                         self.d_syndromes.as_mut_ptr() as *mut u16,
                         self.n as i32,
-                        self.two_t as i32,
+                        self.points as i32,
                         self.words_per_frame as i32,
                         self.order,
                         batch as i32,
@@ -276,88 +267,10 @@ impl GpuBchSyndrome {
             )
         })?;
 
-        let mut out = vec![0u16; batch * self.two_t];
+        let mut out = vec![0u16; batch * self.points];
         self.d_syndromes.copy_to_host(&mut out)?;
         Ok(out)
     }
-}
-
-/// Computes `out[j] = a[j] * b[j]` over GF(2^m) on the device with the
-/// `gf_mul` of the syndrome kernel. The tables are uploaded on each call.
-///
-/// # Errors
-///
-/// Returns [`HipError`] on device allocation, memcpy, launch, or sync failure.
-/// A failed device wait retains pending default-stream storage for the life of the
-/// process. Later default-stream submissions and device waits on that device return
-/// the saved cause.
-///
-/// # Panics
-///
-/// Panics if `a.len() != b.len()`.
-pub fn gf_mul_device_batch(
-    tables: &BchFieldTables,
-    a: &[u16],
-    b: &[u16],
-    device_id: i32,
-) -> Result<Vec<u16>, HipError> {
-    assert_eq!(
-        a.len(),
-        b.len(),
-        "gf_mul_device_batch: a.len() {} != b.len() {}",
-        a.len(),
-        b.len()
-    );
-    let count = a.len();
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-
-    let device = crate::host::DefaultStream::select(device_id)?;
-    drop(device.target().state().admit()?);
-    let d_log = DeviceBuffer::<u16>::new(tables.log.len(), device_id)?;
-    let d_exp = DeviceBuffer::<u16>::new(tables.exp.len(), device_id)?;
-    let d_a = DeviceBuffer::<u16>::new(count, device_id)?;
-    let d_b = DeviceBuffer::<u16>::new(count, device_id)?;
-    let d_out = DeviceBuffer::<u16>::new(count, device_id)?;
-
-    let operands = [
-        d_a.owner(),
-        d_b.owner(),
-        d_log.owner(),
-        d_exp.owner(),
-        d_out.owner(),
-    ];
-    device.run(operands, || {
-        d_log.copy_from_host(&tables.log)?;
-        d_exp.copy_from_host(&tables.exp)?;
-        d_a.copy_from_host(a)?;
-        d_b.copy_from_host(b)?;
-
-        // SAFETY: all five device buffers were just allocated (`d_a`/`d_b`/`d_out`
-        // sized `count`, the tables sized to their slices). The kernel reads the
-        // `count` operands and tables and writes `count` products. Null = default
-        // stream.
-        check_hip(
-            unsafe {
-                ffi::launch_gf_mul_test(
-                    d_a.as_ptr() as *const u16,
-                    d_b.as_ptr() as *const u16,
-                    d_log.as_ptr() as *const u16,
-                    d_exp.as_ptr() as *const u16,
-                    d_out.as_mut_ptr() as *mut u16,
-                    tables.order,
-                    count as i32,
-                    ptr::null_mut(),
-                )
-            },
-            "launch_gf_mul_test",
-        )
-    })?;
-
-    let mut out = vec![0u16; count];
-    d_out.copy_to_host(&mut out)?;
-    Ok(out)
 }
 
 // `GpuBchSyndrome` is `Send` by auto-derive; this assertion keeps it so.
@@ -365,6 +278,10 @@ const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<GpuBchSyndrome>();
 };
+
+#[cfg(any(feature = "test-support", test))]
+#[doc(hidden)]
+pub mod test_support;
 
 #[cfg(test)]
 mod tests {
@@ -374,15 +291,7 @@ mod tests {
     fn syndromes_wait_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_bch_syndrome", 5, 0, || {
             let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
-            GpuBchSyndrome::new(&tables, &[1, 1], 1, 1, 1, 0)?.evaluate_batch(&[1], 1)
-        });
-    }
-
-    #[test]
-    fn products_wait_on_every_exit() {
-        crate::host::completion::seam::check_device_launch("launch_gf_mul_test", 5, 0, || {
-            let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
-            gf_mul_device_batch(&tables, &[1], &[1], 0)
+            GpuBchSyndrome::new(&tables, &[1, 1], 1, 1, 0)?.evaluate_batch(&[1], 1)
         });
     }
 

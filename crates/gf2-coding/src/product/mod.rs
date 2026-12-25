@@ -695,6 +695,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 n,
                 component.k(),
                 n,
+                0,
             );
             let siso = gpu_bcjr_engine(device, &h)?;
             return Ok(Self::with_engine(component, config, siso));

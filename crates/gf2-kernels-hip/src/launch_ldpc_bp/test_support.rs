@@ -29,7 +29,7 @@ pub fn host_check_row(values: &[f32], algorithm: GpuBpAlgorithm) -> Vec<f32> {
         .collect()
 }
 
-/// Run one degree-three check update per frame and return the edge messages.
+/// Run one degree-three check update per frame on `device_id` and return the edge messages.
 ///
 /// # Errors
 ///
@@ -43,6 +43,7 @@ pub fn host_check_row(values: &[f32], algorithm: GpuBpAlgorithm) -> Vec<f32> {
 pub fn device_check_rows(
     rows: &[[f32; 3]],
     algorithm: GpuBpAlgorithm,
+    device_id: i32,
 ) -> Result<Vec<[f32; 3]>, HipError> {
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -58,9 +59,9 @@ pub fn device_check_rows(
         var_col_ptr: vec![0, 1, 2, 3],
         var_edge_to_check_edge: vec![0, 1, 2],
     };
-    let device = DefaultStream::select(0)?;
+    let device = DefaultStream::select(device_id)?;
     drop(device.target().state().admit()?);
-    let decoder = GpuLdpcBp::new(&layout, rows.len(), 0)?;
+    let decoder = GpuLdpcBp::new(&layout, rows.len(), device_id)?;
     let operands = [
         decoder.d_v2c.owner(),
         decoder.d_c2v.owner(),
@@ -111,6 +112,6 @@ pub fn device_check_rows(
 #[test]
 fn check_rows_waits_on_every_exit() {
     crate::host::completion::seam::check_device_launch("launch_ldpc_check_update", 4, 0, || {
-        device_check_rows(&[[1.0; 3]], GpuBpAlgorithm::MinSum)
+        device_check_rows(&[[1.0; 3]], GpuBpAlgorithm::MinSum, 0)
     });
 }

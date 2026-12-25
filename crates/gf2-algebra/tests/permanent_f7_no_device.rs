@@ -1,6 +1,6 @@
 //! F_7 permanent entry points in a process with no visible HIP device: the
 //! init entry point needs no caller-established runtime state and reports the
-//! missing device as a HIP status code, and the LUT checksum launch reports it
+//! missing device as an error carrying the HIP status code, and the LUT checksum launch reports it
 //! the same way.
 
 #![cfg(all(feature = "hip", feature = "f7"))]
@@ -37,8 +37,9 @@ fn in_no_device_child(test_name: &str) -> bool {
 #[test]
 fn test_init_permanent_gf7_from_slices_without_device_returns_status() {
     if in_no_device_child("test_init_permanent_gf7_from_slices_without_device_returns_status") {
-        let rc = init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT);
-        assert_ne!(rc, 0, "an upload with no visible device must fail");
+        let error = init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT)
+            .expect_err("an upload with no visible device must fail");
+        assert_ne!(error.code(), 0);
     }
 }
 
@@ -48,7 +49,8 @@ fn test_compute_lut_checksum_gpu_without_device_returns_status() {
         // SAFETY: with every device hidden the launch fails before the kernel
         // runs, and only the kernel dereferences the output pointer, so null
         // satisfies the contract's no-visible-device case.
-        let rc = unsafe { compute_lut_checksum_gpu(std::ptr::null_mut()) };
-        assert_ne!(rc, 0, "a launch with no visible device must fail");
+        let error = unsafe { compute_lut_checksum_gpu(std::ptr::null_mut()) }
+            .expect_err("a launch with no visible device must fail");
+        assert_ne!(error.code(), 0);
     }
 }

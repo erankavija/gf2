@@ -24,7 +24,7 @@ fn test_gpu_cpu_batch64_throughput() {
     let h = code.parity_check_matrix().unwrap();
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h);
-    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 64).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 64, 0).unwrap();
 
     let batch_size = 64;
     let inputs: Vec<Vec<f32>> = (0..batch_size)

@@ -301,7 +301,7 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
 }
 
 // ---------------------------------------------------------------------------
-// Batched entry point (new, per ad55b777)
+// Batched entry point
 //
 // Launches permanent_bipedal3_kernel with M blocks, one per matrix.
 // Thread-block size is fixed at 1 (only thread 0 does work per block).
@@ -319,12 +319,10 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
 //
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal3_hip_batch_on_stream(const unsigned char* matrices_ptr,
-                                                       int n,
-                                                       int m,
-                                                       unsigned long long* out_ptr,
-                                                       void* stream,
-                                                       void* kernel_start_event) {
+extern "C" int permanent_bipedal3_hip_batch(const unsigned char* matrices_ptr,
+                                            int n,
+                                            int m,
+                                            unsigned long long* out_ptr) {
     if (m <= 0) return 0; // hipSuccess — nothing to do
     if (n <= 0 || n > 63) return 1; // hipErrorInvalidValue
 
@@ -333,49 +331,16 @@ extern "C" int permanent_bipedal3_hip_batch_on_stream(const unsigned char* matri
     // immediately (idle). The GPU win comes from M blocks in flight.
     dim3 grid((unsigned int)m, 1, 1);
     dim3 block(1, 1, 1);
-    hipStream_t hip_stream = reinterpret_cast<hipStream_t>(stream);
-
-    // The instrumented Rust path supplies this timing event. Record it in the
-    // launch wrapper, immediately before the kernel submission, so its device
-    // timestamp is a real kernel-start boundary rather than a queued marker.
-    if (kernel_start_event != nullptr) {
-        hipError_t record_status = hipEventRecord(
-            reinterpret_cast<hipEvent_t>(kernel_start_event), hip_stream);
-        if (record_status != hipSuccess) return (int)record_status;
-    }
 
     hipLaunchKernelGGL(permanent_bipedal3_kernel,
                        grid,
                        block,
                        /*sharedMemBytes=*/0,
-                       hip_stream,
+                       /*stream=*/0,
                        matrices_ptr,
                        n,
                        m,
                        out_ptr);
 
     return (int)hipGetLastError();
-}
-
-// Default-stream compatibility entry point. Keep this symbol and its
-// behaviour unchanged for existing Rust and C callers; stream-aware callers
-// use permanent_bipedal3_hip_batch_on_stream directly.
-extern "C" int permanent_bipedal3_hip_batch(const unsigned char* matrices_ptr,
-                                             int n,
-                                             int m,
-                                             unsigned long long* out_ptr) {
-    return permanent_bipedal3_hip_batch_on_stream(
-        matrices_ptr, n, m, out_ptr, nullptr, nullptr);
-}
-
-// ---------------------------------------------------------------------------
-// Single-matrix entry point (retained from the scaffold; now delegates to
-// the batched variant with m=1 to avoid code duplication).
-//
-// SSOT: the real computation now lives in permanent_bipedal3_hip_batch.
-// ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal3_hip(const unsigned char* matrix_ptr,
-                                       int n,
-                                       unsigned long long* out_ptr) {
-    return permanent_bipedal3_hip_batch(matrix_ptr, n, 1, out_ptr);
 }
