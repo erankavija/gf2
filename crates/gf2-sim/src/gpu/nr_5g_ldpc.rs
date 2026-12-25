@@ -220,10 +220,11 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use gf2_coding::ldpc::nr_5g::NrBaseGraph;
         use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
 
         fn small_code() -> Arc<Nr5gRateMatchedCode> {
-            Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap())
+            Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap())
         }
 
         #[test]

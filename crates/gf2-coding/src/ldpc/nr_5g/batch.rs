@@ -37,14 +37,14 @@ use std::num::NonZeroUsize;
 /// # Examples
 ///
 /// ```
-/// use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedBatchDecoder;
+/// use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, NrBaseGraph};
 /// use gf2_coding::ldpc::QuasiCyclicLdpc;
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
 /// use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 /// use gf2_core::BitVec;
 ///
-/// let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap();
+/// let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 49).unwrap();
 /// let messages: Vec<BitVec> = (0..11)
 ///     .map(|seed| BitVec::random_seeded(code.k(), seed))
 ///     .collect();
@@ -283,6 +283,7 @@ mod tests {
     use super::*;
     use crate::channel::AwgnChannel;
     use crate::ldpc::nr_5g::Nr5gRateMatchedDecoder;
+    use crate::ldpc::nr_5g::NrBaseGraph;
     use crate::ldpc::{DecoderAlgorithm, LaneBackend, QuasiCyclicLdpc};
     use crate::test_support::{bpsk_awgn_llrs, ldpc_batch_routes as routes};
     use crate::traits::block::BlockEncoder;
@@ -311,17 +312,20 @@ mod tests {
     /// Codes of both base graphs with punctured systematic columns, truncated
     /// parity and filler bits.
     fn cases() -> Vec<Case> {
-        [(1, 600, 200, 0.9), (2, 256, 49, 1.0)]
-            .into_iter()
-            .map(|(base_graph, n, k, sigma)| {
-                let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
-                let params = code.params();
-                assert!(params.num_punctured_systematic > 0, "bg{base_graph}");
-                assert!(params.num_punctured_parity > 0, "bg{base_graph}");
-                assert!(params.num_shortened > 0, "bg{base_graph}");
-                Case { code, sigma }
-            })
-            .collect()
+        [
+            (NrBaseGraph::Bg1, 600, 200, 0.9),
+            (NrBaseGraph::Bg2, 256, 49, 1.0),
+        ]
+        .into_iter()
+        .map(|(base_graph, n, k, sigma)| {
+            let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
+            let params = code.params();
+            assert!(params.num_punctured_systematic > 0, "{base_graph:?}");
+            assert!(params.num_punctured_parity > 0, "{base_graph:?}");
+            assert!(params.num_shortened > 0, "{base_graph:?}");
+            Case { code, sigma }
+        })
+        .collect()
     }
 
     /// [`FRAMES`] random messages of `case` and their transmitted words
@@ -466,14 +470,14 @@ mod tests {
 
     #[test]
     fn the_default_constructor_reads_the_active_coding_section() {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap();
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 49).unwrap();
         let decoder = Nr5gRateMatchedBatchDecoder::new(code).with_max_iterations(CAP);
         assert_eq!(decoder.selectors(), tuning::active().section.decode());
     }
 
     fn decode_with_shapes(frame_len: usize, words: usize, outcomes: usize) {
         let mut decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
-            QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap(),
+            QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 49).unwrap(),
             DecoderConfig::new(DecoderAlgorithm::MinSum, true),
             DecodeSelectors::CONSERVATIVE,
         )

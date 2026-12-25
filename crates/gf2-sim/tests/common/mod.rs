@@ -218,7 +218,7 @@ pub fn build_dvb_t2_graph_chain(
 /// do, and if the chain fails to build.
 #[allow(clippy::too_many_arguments)]
 pub fn build_nr_5g_graph_chain(
-    base_graph: u8,
+    base_graph: gf2_coding::ldpc::nr_5g::NrBaseGraph,
     target_n: usize,
     target_k: usize,
     q_m: usize,
@@ -252,7 +252,7 @@ pub fn build_nr_5g_graph_chain(
 /// As [`build_nr_5g_graph_chain`].
 #[allow(clippy::too_many_arguments)]
 pub fn build_nr_5g_graph_chain_with_decode(
-    base_graph: u8,
+    base_graph: gf2_coding::ldpc::nr_5g::NrBaseGraph,
     target_n: usize,
     target_k: usize,
     q_m: usize,
@@ -285,7 +285,7 @@ pub fn build_nr_5g_graph_chain_with_decode(
 /// Builds the same NR chain with caller-supplied channel and decoder stages.
 #[allow(clippy::too_many_arguments)]
 pub fn nr_graph_with_channel_and_decode(
-    base_graph: u8,
+    base_graph: gf2_coding::ldpc::nr_5g::NrBaseGraph,
     target_n: usize,
     target_k: usize,
     q_m: usize,

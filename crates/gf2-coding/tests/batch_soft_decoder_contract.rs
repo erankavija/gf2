@@ -5,6 +5,7 @@
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::gldpc::{self, GldpcDecoder, QcGldpcCode};
 use gf2_coding::grand::{OrbGrand, OrbGrandConfig};
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::nr_5g::{
     Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedCode, Nr5gRateMatchedDecoder,
 };
@@ -111,7 +112,7 @@ fn gldpc_code() -> QcGldpcCode {
 }
 
 fn nr_code() -> Nr5gRateMatchedCode {
-    QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap()
+    QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 49).unwrap()
 }
 
 #[test]

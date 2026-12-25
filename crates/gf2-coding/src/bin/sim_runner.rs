@@ -2,6 +2,7 @@
 //! GLDPC curves and runs each through [`SimulationRunner`].
 
 use gf2_coding::{EbN0Db, EsN0Db};
+use serde::de::Error as _;
 use serde::Deserialize;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use gf2_coding::drm::DrmCode;
 use gf2_coding::fading::{QpskRicianChannelModel, RicianConfig};
 use gf2_coding::gldpc::{GldpcDecoder, GldpcDecoderConfig, QcGldpcCode};
 use gf2_coding::grand::OrbGrandConfig;
-use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
+use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedDecoder, NrBaseGraph};
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::product::{
     ChasePyndiahConfig, ChasePyndiahDecoder, ExtendedBchComponent, ProductCode, TurboDecoder,
@@ -175,6 +176,15 @@ enum CurveType {
     Gldpc,
 }
 
+fn base_graph_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NrBaseGraph>, D::Error> {
+    let number = u8::deserialize(deserializer)?;
+    NrBaseGraph::from_number(number)
+        .map(Some)
+        .ok_or_else(|| D::Error::custom(format!("`base_graph` must be 1 or 2, got {number}")))
+}
+
 /// Configuration for a single simulation curve.
 #[derive(Debug, Deserialize)]
 struct CurveConfig {
@@ -183,8 +193,9 @@ struct CurveConfig {
     #[serde(rename = "type")]
     curve_type: CurveType,
 
-    /// 5G NR base graph (1 or 2).
-    base_graph: Option<u8>,
+    /// 5G NR base graph, written as 1 or 2.
+    #[serde(default, deserialize_with = "base_graph_number")]
+    base_graph: Option<NrBaseGraph>,
     /// Target codeword length after rate matching.
     n: Option<usize>,
     /// Target message length after rate matching.
@@ -519,9 +530,6 @@ fn run_curve(
                 .ok_or("ldpc curve requires `algorithm`")?;
             let algorithm = resolve_algorithm(alg_name, curve.scale)?;
 
-            if !matches!(bg, 1 | 2) {
-                return Err(format!("`base_graph` must be 1 or 2, got {bg}"));
-            }
             if n <= k {
                 return Err(format!(
                     "`n` must be greater than `k`, got n = {n}, k = {k}"
@@ -930,7 +938,9 @@ fn print_dry_run(
             CurveType::Ldpc => {
                 println!(
                     "    base_graph: {}",
-                    curve.base_graph.map_or("-".into(), |v| v.to_string())
+                    curve
+                        .base_graph
+                        .map_or("-".into(), |v| v.number().to_string())
                 );
                 println!(
                     "    n:          {}",
@@ -1202,7 +1212,7 @@ max_frames = 1000
         let ldpc = &config.curve[0];
         assert_eq!(ldpc.name, "test_ldpc_nms");
         assert_eq!(ldpc.curve_type, CurveType::Ldpc);
-        assert_eq!(ldpc.base_graph, Some(2));
+        assert_eq!(ldpc.base_graph, Some(NrBaseGraph::Bg2));
         assert_eq!(ldpc.n, Some(256));
         assert_eq!(ldpc.k, Some(121));
         assert_eq!(ldpc.algorithm.as_deref(), Some("nms"));
@@ -1397,7 +1407,7 @@ max_frames = 1
     fn an_ldpc_curve_no_lifting_size_serves_is_an_error() {
         let mut campaign: CampaignConfig = toml::from_str(SAMPLE_TOML).unwrap();
         let curve = &mut campaign.curve[0];
-        (curve.base_graph, curve.n, curve.k) = (Some(1), Some(26_000), Some(8_448));
+        (curve.base_graph, curve.n, curve.k) = (Some(NrBaseGraph::Bg1), Some(26_000), Some(8_448));
         let result = run_curve(
             &campaign.curve[0],
             &campaign.campaign.output_dir,
@@ -1406,6 +1416,22 @@ max_frames = 1
             &Default::default(),
         );
         assert!(result.err().unwrap().contains("25344"));
+    }
+
+    #[test]
+    fn a_base_graph_other_than_1_or_2_fails_to_parse() {
+        for number in ["0", "3"] {
+            let replaced =
+                SAMPLE_TOML.replacen("base_graph = 2", &format!("base_graph = {number}"), 1);
+            let error = toml::from_str::<CampaignConfig>(&replaced)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(
+                error.contains(&format!("`base_graph` must be 1 or 2, got {number}")),
+                "{error}"
+            );
+        }
     }
 
     /// Each case replaces one part of a runnable curve, named by its index in
@@ -1430,18 +1456,6 @@ max_frames = 1
         let scaled_nms = "algorithm = \"nms\"\nscale = 0.75";
         let sample_product = format!("{ebch}\n{turbo}");
         let cases: Vec<(usize, &str, String, &str)> = vec![
-            (
-                LDPC,
-                "base_graph = 2",
-                "base_graph = 0".into(),
-                "base_graph",
-            ),
-            (
-                LDPC,
-                "base_graph = 2",
-                "base_graph = 3".into(),
-                "base_graph",
-            ),
             (LDPC, "n = 256", "n = 121".into(), "`n`"),
             (LDPC, "n = 256", "n = 100".into(), "`n`"),
             (LDPC, "scale = 0.75", "scale = 0.0".into(), "scale"),

@@ -5,6 +5,7 @@ use crate::arm::{
     Schedule, Stopping, StoppingKind, ARM_RESULT_SCHEMA,
 };
 use crate::driver::{report_iterations, run_cell, CellRun, IterationSource};
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::DecoderAlgorithm;
 use gf2_coding::ldpc::QcRouteBounds;
 pub use gf2_coding::ldpc::{BatchRoute, LaneBackend};
@@ -401,7 +402,7 @@ pub fn corpus_structure(corpus: &str) -> Result<QuasiCyclicLdpc, String> {
             .quasi_cyclic()
             .expect("DVB-T2 codes retain their structure")
             .clone()),
-        "nr-bg1-r12" => Ok(QuasiCyclicLdpc::nr_5g(1, 384)),
+        "nr-bg1-r12" => Ok(QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, 384)),
         other => Err(format!("no block description for {other}")),
     }
 }
@@ -810,6 +811,7 @@ mod tests {
         LANES, ROUTE_WORKERS,
     };
     use crate::reference::{config, Gf2Worker};
+    use gf2_coding::ldpc::nr_5g::NrBaseGraph;
     use gf2_coding::ldpc::{BatchRoute, LaneBackend, LdpcCode, LdpcEncoder, QuasiCyclicLdpc};
     use gf2_coding::traits::block::BlockEncoder;
     use gf2_core::BitVec;
@@ -826,7 +828,7 @@ mod tests {
     }
 
     fn attached_nr_bg1_z384() -> LdpcCode {
-        LdpcCode::nr_5g(1, 384)
+        LdpcCode::nr_5g(NrBaseGraph::Bg1, 384)
     }
 
     /// Recorded-style f32 LLRs of `frames` noisy codewords; the noise grows

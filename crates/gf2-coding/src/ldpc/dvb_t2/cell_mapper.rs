@@ -3,7 +3,7 @@
 
 use crate::bch::CodeRate;
 use crate::ldpc::dvb_t2::bit_interleaver::{DvbT2Modcod, DvbT2Modulation};
-use crate::ldpc::dvb_t2::params::{DvbParams, FrameSize};
+use crate::ldpc::dvb_t2::{DvbParams, FrameSize};
 use crate::llr::Llr;
 use crate::modem::ModemSpec;
 use crate::modem::{

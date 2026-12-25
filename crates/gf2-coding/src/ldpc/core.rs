@@ -6,6 +6,7 @@ use crate::ldpc::edge_layout::EdgeLayout;
 use crate::ldpc::encoding::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
 use crate::ldpc::flooding_profile::FloodingProfile;
 use crate::ldpc::min_sum::{min_sum_check_row, MinSumRule};
+use crate::ldpc::nr_5g::NrBaseGraph;
 use crate::llr::Llr;
 use crate::traits::block::{
     copy_binary_matrix, validate_batch, validate_length, validate_matrix_shape, BatchEncoder,
@@ -28,12 +29,13 @@ use std::sync::{Arc, OnceLock};
 /// Decode a 5G NR mother-code frame from channel log-likelihood ratios.
 ///
 /// ```
+/// use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 /// use gf2_coding::ldpc::{LayeredDecoder, LdpcCode, LdpcEncoder};
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
 /// use gf2_core::BitVec;
 ///
-/// let code = LdpcCode::nr_5g(2, 8);
+/// let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 8);
 /// let mut decoder = LayeredDecoder::new(&code).unwrap();
 /// let encoder = LdpcEncoder::new(code.clone()).unwrap();
 /// let mut message = BitVec::zeros(code.k());
@@ -223,9 +225,9 @@ impl LdpcCode {
     ///
     /// # Panics
     ///
-    /// Panics if `base_graph` is neither 1 nor 2 or `lifting_factor` is
+    /// Panics if `lifting_factor` is
     /// outside the [5G NR lifting sizes](super::nr_5g::all_lifting_sizes).
-    pub fn nr_5g(base_graph: u8, lifting_factor: usize) -> Self {
+    pub fn nr_5g(base_graph: NrBaseGraph, lifting_factor: usize) -> Self {
         Self::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, lifting_factor))
     }
 
@@ -233,10 +235,10 @@ impl LdpcCode {
     /// `@/citation/Etsi2015` tables, retaining the block description of
     /// [`Self::quasi_cyclic`] with Z = 360.
     pub fn dvb_t2_short(rate: crate::bch::CodeRate) -> Self {
-        use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params};
+        use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params, FrameSize};
 
-        let params = params::DvbParams::for_code(params::FrameSize::Short, rate);
-        let table = dvb_t2_matrices::code_table(params::FrameSize::Short, rate);
+        let params = params::DvbParams::for_code(FrameSize::Short, rate);
+        let table = dvb_t2_matrices::code_table(FrameSize::Short, rate);
 
         let edges = builder::build_dvb_edges(table, &params);
         let mut code = Self::from_edges(params.m, params.n, &edges);
@@ -244,7 +246,7 @@ impl LdpcCode {
             table, &params,
         )));
         code.flooding_profile = Some(FloodingProfile::DvbT2 {
-            frame_size: params::FrameSize::Short,
+            frame_size: FrameSize::Short,
             rate,
         });
         code
@@ -254,10 +256,10 @@ impl LdpcCode {
     /// `@/citation/Etsi2015` tables, retaining the block description of
     /// [`Self::quasi_cyclic`] with Z = 360.
     pub fn dvb_t2_normal(rate: crate::bch::CodeRate) -> Self {
-        use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params};
+        use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params, FrameSize};
 
-        let params = params::DvbParams::for_code(params::FrameSize::Normal, rate);
-        let table = dvb_t2_matrices::code_table(params::FrameSize::Normal, rate);
+        let params = params::DvbParams::for_code(FrameSize::Normal, rate);
+        let table = dvb_t2_matrices::code_table(FrameSize::Normal, rate);
 
         let edges = builder::build_dvb_edges(table, &params);
         let mut code = Self::from_edges(params.m, params.n, &edges);
@@ -265,7 +267,7 @@ impl LdpcCode {
             table, &params,
         )));
         code.flooding_profile = Some(FloodingProfile::DvbT2 {
-            frame_size: params::FrameSize::Normal,
+            frame_size: FrameSize::Normal,
             rate,
         });
         code
@@ -2715,7 +2717,7 @@ mod algorithm_tests {
         use crate::traits::block::BlockEncoder;
         use crate::traits::IterativeSoftDecoder;
 
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
         let target_k = rm_code.params().target_k;
         let target_n = rm_code.params().target_n;
 

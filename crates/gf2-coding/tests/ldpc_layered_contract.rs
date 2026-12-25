@@ -1,5 +1,6 @@
 //! The layered quantized decoder's contract, run on each kernel backend.
 use gf2_coding::channel::AwgnChannel;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::nr_5g::{all_lifting_sizes, FILLER_LLR};
 use gf2_coding::ldpc::{
     LaneBackend, LayerError, LayeredConfig, LayeredDecoder, LayeredRule, LdpcCode, LdpcEncoder,
@@ -42,9 +43,9 @@ impl Case {
     }
 }
 
-fn nr(base_graph: u8, z: usize, sigma: f64) -> Case {
+fn nr(base_graph: NrBaseGraph, z: usize, sigma: f64) -> Case {
     Case {
-        name: format!("nr bg{base_graph} z{z}"),
+        name: format!("nr {base_graph:?} z{z}"),
         code: LdpcCode::nr_5g(base_graph, z),
         layers: None,
         sigma,
@@ -100,12 +101,12 @@ fn small_qc_explicit() -> Case {
 fn cases() -> Vec<Case> {
     vec![
         small_qc(),
-        nr(1, 2, 0.6),
-        nr(1, 15, 0.7),
-        nr(1, 40, 0.75),
-        nr(2, 3, 0.6),
-        nr(2, 52, 0.75),
-        nr(2, 64, 0.8),
+        nr(NrBaseGraph::Bg1, 2, 0.6),
+        nr(NrBaseGraph::Bg1, 15, 0.7),
+        nr(NrBaseGraph::Bg1, 40, 0.75),
+        nr(NrBaseGraph::Bg2, 3, 0.6),
+        nr(NrBaseGraph::Bg2, 52, 0.75),
+        nr(NrBaseGraph::Bg2, 64, 0.8),
         dvb_t2_short(CodeRate::Rate5_6, 0.5),
         small_qc_explicit(),
     ]
@@ -223,7 +224,10 @@ fn backends_agree_on_posteriors_words_and_outcomes() {
 
 #[test]
 fn a_reused_decoder_equals_a_fresh_one() {
-    for case in [nr(1, 15, 0.7), dvb_t2_short(CodeRate::Rate5_6, 0.5)] {
+    for case in [
+        nr(NrBaseGraph::Bg1, 15, 0.7),
+        dvb_t2_short(CodeRate::Rate5_6, 0.5),
+    ] {
         let frames = frames(case.code.n(), case.sigma, 0xfee1);
         for mut reused in backends(&case, standard()) {
             for llrs in frames.iter().chain(frames.iter().rev()) {
@@ -245,7 +249,7 @@ fn a_reused_decoder_equals_a_fresh_one() {
 fn cap_zero_reports_the_quantized_channel_and_its_syndrome() {
     for case in [
         small_qc(),
-        nr(2, 3, 0.6),
+        nr(NrBaseGraph::Bg2, 3, 0.6),
         dvb_t2_short(CodeRate::Rate1_2, 0.85),
     ] {
         let code = &case.code;
@@ -377,7 +381,10 @@ fn the_default_guard_multiple_reproduces_the_multiple_two_scale() {
             LayeredConfig::dvb_t2(),
             LdpcCode::dvb_t2_short(CodeRate::Rate1_2),
         ),
-        (LayeredConfig::nr_5g(), LdpcCode::nr_5g(1, 384)),
+        (
+            LayeredConfig::nr_5g(),
+            LdpcCode::nr_5g(NrBaseGraph::Bg1, 384),
+        ),
     ];
     for (config, code) in cases {
         assert_eq!(config.guard_multiple(), 2.0);
@@ -474,7 +481,10 @@ fn settling_requires_unchanged_decisions_and_satisfied_singletons() {
 
 #[test]
 fn termination_follows_the_syndrome_and_the_cap() {
-    for case in [nr(1, 15, 0.7), dvb_t2_short(CodeRate::Rate5_6, 0.5)] {
+    for case in [
+        nr(NrBaseGraph::Bg1, 15, 0.7),
+        dvb_t2_short(CodeRate::Rate5_6, 0.5),
+    ] {
         termination_case(&case);
     }
 }
@@ -513,13 +523,16 @@ fn termination_case(case: &Case) {
 /// `FILLER_LLR`; frames below the waterfall decode to their messages.
 #[test]
 fn rate_matched_nr_frames_decode_to_their_messages() {
-    for (base_graph, n, k, sigma) in [(1, 600, 200, 0.6), (2, 256, 49, 0.6)] {
+    for (base_graph, n, k, sigma) in [
+        (NrBaseGraph::Bg1, 600, 200, 0.6),
+        (NrBaseGraph::Bg2, 256, 49, 0.6),
+    ] {
         let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
         let params = code.params();
         assert!(params.num_punctured_systematic > 0 && params.num_punctured_parity > 0);
         assert!(params.num_shortened > 0);
         let case = Case {
-            name: format!("rate-matched bg{base_graph}"),
+            name: format!("rate-matched {base_graph:?}"),
             code: code.mother_code().clone(),
             layers: None,
             sigma,
@@ -648,25 +661,25 @@ fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, 
 
 #[test]
 fn nr_constructor_matches_qc_expansion_and_layered_preset() {
-    for base_graph in [1, 2] {
+    for base_graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
         for z in all_lifting_sizes().into_iter().map(usize::from) {
             let code = LdpcCode::nr_5g(base_graph, z);
             let expected = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, z));
             assert_eq!(
                 code.tanner_matrix(),
                 expected.tanner_matrix(),
-                "NR BG{base_graph} Z={z}"
+                "NR {base_graph:?} Z={z}"
             );
             assert_eq!(
                 code.quasi_cyclic()
                     .expect("NR code retains its QC structure"),
                 expected.quasi_cyclic().unwrap(),
-                "NR BG{base_graph} Z={z}"
+                "NR {base_graph:?} Z={z}"
             );
             assert_eq!(
                 LayeredConfig::for_code(&code),
                 LayeredConfig::nr_5g(),
-                "NR BG{base_graph} Z={z}"
+                "NR {base_graph:?} Z={z}"
             );
         }
     }
@@ -711,10 +724,10 @@ fn nr_lifting_sizes_off_the_lane_grid_decode_on_every_backend() {
     let sizes = all_lifting_sizes()
         .into_iter()
         .filter(|&z| z < 64 && z != 32);
-    for base_graph in [1, 2] {
+    for base_graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
         for z in sizes.clone() {
             let code = LdpcCode::nr_5g(base_graph, z.into());
-            let name = format!("nr bg{base_graph} z{z}");
+            let name = format!("nr {base_graph:?} z{z}");
             decodes_random_codewords(&name, &code, LayeredConfig::for_code(&code), u64::from(z));
         }
     }

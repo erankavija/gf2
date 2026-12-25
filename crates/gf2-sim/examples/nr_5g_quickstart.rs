@@ -12,8 +12,9 @@ use gf2_coding::ldpc::nr_5g::lifting_set_index;
 use gf2_coding::modem::DemapMethod;
 use gf2_core::BitVec;
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch};
-use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::nr_5g::{Nr5gDecoderConfig, Nr5gRate, NrModulation};
 use gf2_sim::presets::Channel;
 use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
 
@@ -22,7 +23,7 @@ fn main() {
     assert_eq!(i_ls, 1, "Z = 384 is in lifting set i_LS = 1");
 
     let pipeline = Pipeline::nr_5g()
-        .base_graph(BaseGraph::Bg1)
+        .base_graph(NrBaseGraph::Bg1)
         .lifting_set(i_ls)
         .lifting_size(384)
         .rate(Nr5gRate::R1_2)

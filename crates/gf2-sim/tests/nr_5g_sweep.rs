@@ -10,11 +10,12 @@ use std::sync::{
 };
 
 use gf2_coding::ldpc::nr_5g::max_payload_for_lifting;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::simulation::count_bit_errors;
 use gf2_core::BitVec;
 use gf2_sim::channels::{es_n0_db_to_n0, Awgn};
-use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::nr_5g::{Nr5gDecoderConfig, Nr5gRate, NrModulation};
 use gf2_sim::presets::Channel;
 use gf2_sim::stages::batch_decode::BatchDecodeScratch;
 use gf2_sim::stages::nr_5g::Nr5gDecode;
@@ -34,7 +35,7 @@ const POINTS: [EsN0Db; 2] = [EsN0Db(-8.0), EsN0Db(20.0)];
 
 fn pipeline(es_n0_db: EsN0Db, workers: usize, dir: Option<PathBuf>) -> Pipeline {
     let mut pipeline = Pipeline::nr_5g()
-        .base_graph(BaseGraph::Bg2)
+        .base_graph(NrBaseGraph::Bg2)
         .lifting_size(Z)
         .rate(Nr5gRate::R1_2)
         .decoder(Nr5gDecoderConfig::normalized_min_sum(6))
@@ -90,7 +91,7 @@ impl Stage<LlrBatch, HardDecisionBatch> for ObservedDecode {
 }
 
 fn direct_point(db: EsN0Db) -> SnrPointResult {
-    let k = max_payload_for_lifting(2, Z);
+    let k = max_payload_for_lifting(NrBaseGraph::Bg2, Z);
     let mut ctx = WorkerCtx::new(SEED, db.into());
     let mut counters = WorkerCounters::default();
     for frame in 0..FRAMES {
@@ -101,7 +102,7 @@ fn direct_point(db: EsN0Db) -> SnrPointResult {
         let channel = PositionedAwgn(Awgn::new(db, 2), ctx.rng_mut().clone());
         let iterations = Arc::new(AtomicU64::new(0));
         let graph = common::nr_graph_with_channel_and_decode(
-            2,
+            NrBaseGraph::Bg2,
             2 * k,
             k,
             2,

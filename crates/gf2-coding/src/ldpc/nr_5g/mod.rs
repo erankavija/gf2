@@ -14,6 +14,50 @@ pub mod lifting;
 pub use batch::Nr5gRateMatchedBatchDecoder;
 pub use lifting::{all_lifting_sizes, is_valid_lifting_size, lifting_set_index};
 
+/// NR base-graph identity, independent of lifting size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NrBaseGraph {
+    /// Base graph 1.
+    Bg1,
+    /// Base graph 2.
+    Bg2,
+}
+
+impl NrBaseGraph {
+    /// The graph of number 1 or 2.
+    pub fn from_number(number: u8) -> Option<Self> {
+        match number {
+            1 => Some(Self::Bg1),
+            2 => Some(Self::Bg2),
+            _ => None,
+        }
+    }
+
+    /// The graph number of `@/citation/ThreeGpp2017`, 1 or 2.
+    pub fn number(self) -> u8 {
+        match self {
+            Self::Bg1 => 1,
+            Self::Bg2 => 2,
+        }
+    }
+
+    /// Number of systematic base columns K_b in the mother code.
+    pub fn systematic_columns(self) -> usize {
+        match self {
+            Self::Bg1 => bg1::BG1_KB,
+            Self::Bg2 => bg2::BG2_KB,
+        }
+    }
+
+    /// Number of base columns, including parity.
+    pub fn columns(self) -> usize {
+        match self {
+            Self::Bg1 => bg1::BG1_COLS,
+            Self::Bg2 => bg2::BG2_COLS,
+        }
+    }
+}
+
 /// Returns the raw per-`i_LS` shift table for a base graph.
 ///
 /// Entries are the verbatim `V` values from `@/citation/ThreeGpp2017` Table 5.3.2-2
@@ -27,23 +71,18 @@ pub use lifting::{all_lifting_sizes, is_valid_lifting_size, lifting_set_index};
 ///
 /// # Panics
 ///
-/// Panics if `base_graph` is not 1 or 2, or if `i_ls >= 8`.
-pub fn shift_table(base_graph: u8, i_ls: usize) -> Vec<Vec<i16>> {
-    assert!(
-        base_graph == 1 || base_graph == 2,
-        "base_graph must be 1 or 2, got {base_graph}"
-    );
+/// Panics if `i_ls >= 8`.
+pub fn shift_table(base_graph: NrBaseGraph, i_ls: usize) -> Vec<Vec<i16>> {
     assert!(i_ls < 8, "i_ls must be in 0..8, got {i_ls}");
     match base_graph {
-        1 => bg1::bg1_raw_shift_table(i_ls)
+        NrBaseGraph::Bg1 => bg1::bg1_raw_shift_table(i_ls)
             .iter()
             .map(|row| row.to_vec())
             .collect(),
-        2 => bg2::bg2_raw_shift_table(i_ls)
+        NrBaseGraph::Bg2 => bg2::bg2_raw_shift_table(i_ls)
             .iter()
             .map(|row| row.to_vec())
             .collect(),
-        _ => unreachable!(),
     }
 }
 
@@ -82,18 +121,10 @@ pub(crate) fn reduce_shifts(table: &[impl AsRef<[i16]>], z: usize) -> Vec<Vec<i3
 /// `8` for `192 < B <= 560`, and `6` for `B <= 192`. The standard selects a
 /// larger lifting size (and thus a larger mother code) for small information
 /// blocks.
-///
-/// # Panics
-///
-/// Panics if `base_graph` is not 1 or 2.
-pub fn kb_for_z_selection(base_graph: u8, target_k: usize) -> usize {
-    assert!(
-        base_graph == 1 || base_graph == 2,
-        "base_graph must be 1 or 2, got {base_graph}"
-    );
+pub fn kb_for_z_selection(base_graph: NrBaseGraph, target_k: usize) -> usize {
     match base_graph {
-        1 => bg1::BG1_KB,
-        2 => {
+        NrBaseGraph::Bg1 => bg1::BG1_KB,
+        NrBaseGraph::Bg2 => {
             if target_k > 640 {
                 10
             } else if target_k > 560 {
@@ -104,7 +135,6 @@ pub fn kb_for_z_selection(base_graph: u8, target_k: usize) -> usize {
                 6
             }
         }
-        _ => unreachable!(),
     }
 }
 
@@ -132,30 +162,25 @@ pub fn kb_for_z_selection(base_graph: u8, target_k: usize) -> usize {
 ///
 /// # Panics
 ///
-/// Panics if `base_graph` is not 1 or 2, or if `z` is not a valid 5G NR
-/// lifting size.
+/// Panics if `z` is not a valid 5G NR lifting size.
 ///
 /// # Examples
 ///
 /// ```
-/// use gf2_coding::ldpc::nr_5g::max_payload_for_lifting;
+/// use gf2_coding::ldpc::nr_5g::{max_payload_for_lifting, NrBaseGraph};
 /// use gf2_coding::ldpc::QuasiCyclicLdpc;
 ///
 /// // BG1: always the full 22 * Z systematic payload.
-/// assert_eq!(max_payload_for_lifting(1, 384), 22 * 384);
+/// assert_eq!(max_payload_for_lifting(NrBaseGraph::Bg1, 384), 22 * 384);
 ///
 /// // BG2, Z = 52: the full 10 * 52 = 520 payload would select Z = 72
 /// // (kb_for_z = 9 for 520 <= 640); the largest self-consistent payload
 /// // is 8 * 52 = 416.
-/// assert_eq!(max_payload_for_lifting(2, 52), 416);
-/// let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 832, 416).unwrap();
+/// assert_eq!(max_payload_for_lifting(NrBaseGraph::Bg2, 52), 416);
+/// let rm = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 832, 416).unwrap();
 /// assert_eq!(rm.params().lifting_factor, 52);
 /// ```
-pub fn max_payload_for_lifting(base_graph: u8, z: usize) -> usize {
-    assert!(
-        base_graph == 1 || base_graph == 2,
-        "base_graph must be 1 or 2, got {base_graph}"
-    );
+pub fn max_payload_for_lifting(base_graph: NrBaseGraph, z: usize) -> usize {
     assert!(
         z <= u16::MAX as usize && is_valid_lifting_size(z as u16),
         "Z={z} is not a valid 5G NR lifting size"
@@ -164,9 +189,8 @@ pub fn max_payload_for_lifting(base_graph: u8, z: usize) -> usize {
     // has the §5.2.2 bands {10, 9, 8, 6}. The first self-consistent candidate
     // yields the largest payload (payload is monotone in K_b').
     let candidates: &[usize] = match base_graph {
-        1 => &[bg1::BG1_KB],
-        2 => &[10, 9, 8, 6],
-        _ => unreachable!(),
+        NrBaseGraph::Bg1 => &[bg1::BG1_KB],
+        NrBaseGraph::Bg2 => &[10, 9, 8, 6],
     };
     candidates
         .iter()
@@ -181,11 +205,11 @@ pub fn max_payload_for_lifting(base_graph: u8, z: usize) -> usize {
             // Unreachable for any valid lifting size: the BG2 bands cover
             // every Z in Table 5.3.2-1 (kb=10 for Z >= 72, kb=9 for Z = 64,
             // kb=8 for 26 <= Z <= 60, kb=6 for Z <= 24); BG1 is constant.
-            panic!("no self-consistent K_b for BG{base_graph} Z={z}")
+            panic!("no self-consistent K_b for BG{} Z={z}", base_graph.number())
         })
 }
 
-use super::flooding_profile::{FloodingProfile, NrBaseGraph, NrFloodingProfile};
+use super::flooding_profile::{FloodingProfile, NrFloodingProfile};
 use super::{DecoderAlgorithm, DecoderConfig, LdpcCode, LdpcDecoder, QuasiCyclicLdpc};
 use crate::llr::Llr;
 use crate::traits::block::{validate_length, BlockCode as CanonicalBlockCode, BlockEncoder};
@@ -200,8 +224,8 @@ use gf2_core::BitVec;
 pub enum NrRateMatchError {
     /// The message is longer than the largest lifting size holds.
     MessageTooLong {
-        /// Base graph number.
-        base_graph: u8,
+        /// Base graph.
+        base_graph: NrBaseGraph,
         /// Requested message length.
         target_k: usize,
         /// Longest message of the base graph.
@@ -210,8 +234,8 @@ pub enum NrRateMatchError {
     /// The codeword is longer than the mother code transmits for the message at
     /// the largest lifting size `Z` with `2 * Z <= target_k`.
     CodewordTooLong {
-        /// Base graph number.
-        base_graph: u8,
+        /// Base graph.
+        base_graph: NrBaseGraph,
         /// Requested codeword length.
         target_n: usize,
         /// Longest codeword of the base graph for the message length.
@@ -236,7 +260,8 @@ impl std::fmt::Display for NrRateMatchError {
                 limit,
             } => write!(
                 f,
-                "message length {target_k} exceeds the {limit} of BG{base_graph}"
+                "message length {target_k} exceeds the {limit} of BG{}",
+                base_graph.number()
             ),
             Self::CodewordTooLong {
                 base_graph,
@@ -244,8 +269,9 @@ impl std::fmt::Display for NrRateMatchError {
                 limit,
             } => write!(
                 f,
-                "codeword length {target_n} exceeds the {limit} of BG{base_graph} \
-                 for this message length"
+                "codeword length {target_n} exceeds the {limit} of BG{} \
+                 for this message length",
+                base_graph.number()
             ),
             Self::MessageTooShort {
                 target_k,
@@ -262,7 +288,7 @@ impl std::error::Error for NrRateMatchError {}
 
 // The constructor and profile witnesses share both Z-selection constraints.
 pub(crate) fn select_lifting_factor(
-    base_graph: u8,
+    base_graph: NrBaseGraph,
     target_n: usize,
     target_k: usize,
 ) -> Option<usize> {
@@ -276,16 +302,15 @@ pub(crate) fn select_lifting_factor(
 
 /// Base columns transmitted beyond the message: the parity columns less the
 /// two punctured systematic ones.
-fn transmitted_columns_beyond_message(base_graph: u8) -> usize {
-    let bg = NrBaseGraph::from_number(base_graph);
-    bg.columns() - bg.systematic_columns() - 2
+fn transmitted_columns_beyond_message(base_graph: NrBaseGraph) -> usize {
+    base_graph.columns() - base_graph.systematic_columns() - 2
 }
 
 /// Checks that a lifting size serves the dimensions: `Z` meets the constraints
 /// of [`select_lifting_factor`] and rate matching punctures no more than the
 /// message, `2 * Z <= target_k`.
 fn check_dimensions(
-    base_graph: u8,
+    base_graph: NrBaseGraph,
     target_n: usize,
     target_k: usize,
 ) -> Result<(), NrRateMatchError> {
@@ -317,34 +342,25 @@ fn check_dimensions(
 
 impl QuasiCyclicLdpc {
     /// Creates the 5G NR quasi-cyclic structure of base graph `base_graph`
-    /// (1 or 2) with lifting size `lifting_factor`: each base entry V becomes
+    /// with lifting size `lifting_factor`: each base entry V becomes
     /// a Z x Z circulant with shift `V mod Z`, or a zero block if V = -1.
     ///
     /// # Panics
     ///
-    /// Panics if:
-    /// - `base_graph` is not 1 or 2
-    /// - `lifting_factor` is not a valid 5G NR lifting size
-    pub fn nr_5g(base_graph: u8, lifting_factor: usize) -> Self {
-        assert!(
-            base_graph == 1 || base_graph == 2,
-            "base_graph must be 1 or 2, got {base_graph}"
-        );
+    /// Panics if `lifting_factor` is not a valid 5G NR lifting size.
+    pub fn nr_5g(base_graph: NrBaseGraph, lifting_factor: usize) -> Self {
         assert!(
             lifting_factor <= u16::MAX as usize && is_valid_lifting_size(lifting_factor as u16),
             "lifting_factor {lifting_factor} is not a valid 5G NR lifting size"
         );
 
         let base_matrix = match base_graph {
-            1 => bg1::bg1_base_matrix(lifting_factor),
-            2 => bg2::bg2_base_matrix(lifting_factor),
-            _ => unreachable!(),
+            NrBaseGraph::Bg1 => bg1::bg1_base_matrix(lifting_factor),
+            NrBaseGraph::Bg2 => bg2::bg2_base_matrix(lifting_factor),
         };
 
         let mut qc = Self::new(base_matrix, lifting_factor);
-        qc.constructor_profile = Some(FloodingProfile::Nr5g(NrFloodingProfile::mother(
-            NrBaseGraph::from_number(base_graph),
-        )));
+        qc.constructor_profile = Some(FloodingProfile::Nr5g(NrFloodingProfile::mother(base_graph)));
         qc
     }
 
@@ -368,37 +384,24 @@ impl QuasiCyclicLdpc {
     ///
     /// # Panics
     ///
-    /// Panics if `base_graph` is not 1 or 2, or if `target_n <= target_k`.
+    /// Panics if `target_n <= target_k`.
     ///
     /// # Complexity
     ///
     /// O(N_b * Z) beyond the mother code's expansion.
     pub fn nr_5g_rate_matched(
-        base_graph: u8,
+        base_graph: NrBaseGraph,
         target_n: usize,
         target_k: usize,
     ) -> Result<Nr5gRateMatchedCode, NrRateMatchError> {
-        assert!(
-            base_graph == 1 || base_graph == 2,
-            "base_graph must be 1 or 2, got {base_graph}"
-        );
         assert!(
             target_n > target_k,
             "target_n ({target_n}) must be greater than target_k ({target_k})"
         );
 
         // K_b for code dimension: always the maximum for the base graph.
-        let kb = match base_graph {
-            1 => bg1::BG1_KB,
-            2 => bg2::BG2_KB,
-            _ => unreachable!(),
-        };
-
-        let nb = match base_graph {
-            1 => bg1::BG1_COLS,
-            2 => bg2::BG2_COLS,
-            _ => unreachable!(),
-        };
+        let kb = base_graph.systematic_columns();
+        let nb = base_graph.columns();
 
         // `@/citation/ThreeGpp2017` Section 5.2.2: K_b for Z selection depends
         // on B (the input block size) for BG2.
@@ -445,13 +448,9 @@ impl QuasiCyclicLdpc {
             .and_then(QuasiCyclicLdpc::base_matrix)
             .expect("an NR code keeps its base matrix");
         let encoder = encode::NrQcEncoder::new(&base, kb, z, target_k, num_punct_sys, parity_kept);
-        mother_code.flooding_profile =
-            Some(FloodingProfile::Nr5g(NrFloodingProfile::rate_matched(
-                NrBaseGraph::from_number(base_graph),
-                target_k,
-                z,
-                parity_kept,
-            )));
+        mother_code.flooding_profile = Some(FloodingProfile::Nr5g(
+            NrFloodingProfile::rate_matched(base_graph, target_k, z, parity_kept),
+        ));
 
         Ok(Nr5gRateMatchedCode {
             mother_code,
@@ -464,8 +463,8 @@ impl QuasiCyclicLdpc {
 /// Parameters of the `@/citation/ThreeGpp2017` rate matching applied to a 5G NR LDPC code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NrRateMatchParams {
-    /// Base graph number (1 or 2).
-    pub base_graph: u8,
+    /// Base graph.
+    pub base_graph: NrBaseGraph,
     /// Lifting factor Z_c used for QC expansion.
     pub lifting_factor: usize,
     /// Target codeword length after rate matching.
@@ -552,11 +551,12 @@ pub const FILLER_LLR: f32 = 15.0;
 /// # Examples
 ///
 /// ```
+/// use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 /// use gf2_coding::ldpc::QuasiCyclicLdpc;
 /// use gf2_coding::traits::block::BlockEncoder;
 /// use gf2_core::BitVec;
 ///
-/// let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+/// let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
 /// assert_eq!(rm_code.n(), 256);
 /// assert_eq!(rm_code.k(), 121);
 ///
@@ -867,7 +867,7 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg2_z2_dimensions() {
-        let qc = QuasiCyclicLdpc::nr_5g(2, 2);
+        let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg2, 2);
         assert_eq!(qc.base_rows(), 42);
         assert_eq!(qc.base_cols(), 52);
         assert_eq!(qc.expansion_factor(), 2);
@@ -877,7 +877,7 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg1_z2_dimensions() {
-        let qc = QuasiCyclicLdpc::nr_5g(1, 2);
+        let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, 2);
         assert_eq!(qc.base_rows(), 46);
         assert_eq!(qc.base_cols(), 68);
         assert_eq!(qc.expansion_factor(), 2);
@@ -887,7 +887,7 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg2_z384_dimensions() {
-        let qc = QuasiCyclicLdpc::nr_5g(2, 384);
+        let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg2, 384);
         assert_eq!(qc.base_rows(), 42);
         assert_eq!(qc.base_cols(), 52);
         assert_eq!(qc.expansion_factor(), 384);
@@ -897,22 +897,25 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg1_z384_dimensions() {
-        let qc = QuasiCyclicLdpc::nr_5g(1, 384);
+        let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, 384);
         assert_eq!(qc.base_rows(), 46);
         assert_eq!(qc.base_cols(), 68);
         assert_eq!(qc.expansion_factor(), 384);
     }
 
     #[test]
-    #[should_panic(expected = "base_graph must be 1 or 2")]
-    fn test_nr_5g_invalid_base_graph() {
-        QuasiCyclicLdpc::nr_5g(3, 2);
+    fn only_the_two_graph_numbers_name_a_base_graph() {
+        for number in 0..=u8::MAX {
+            let graph = NrBaseGraph::from_number(number);
+            assert_eq!(graph.is_some(), matches!(number, 1 | 2), "{number}");
+            assert!(graph.is_none_or(|graph| graph.number() == number));
+        }
     }
 
     #[test]
     #[should_panic(expected = "not a valid 5G NR lifting size")]
     fn test_nr_5g_invalid_lifting_factor() {
-        QuasiCyclicLdpc::nr_5g(2, 100);
+        QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg2, 100);
     }
 
     #[test]
@@ -924,12 +927,12 @@ mod tests {
     #[test]
     #[should_panic(expected = "not a valid 5G NR lifting size")]
     fn test_nr_5g_rejects_truncated_lifting_factor() {
-        QuasiCyclicLdpc::nr_5g(2, usize::from(u16::MAX) + 3);
+        QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg2, usize::from(u16::MAX) + 3);
     }
 
     #[test]
     fn test_nr_5g_bg2_z2_valid_code() {
-        let code = LdpcCode::nr_5g(2, 2);
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 2);
         assert_eq!(code.n(), 104);
         assert_eq!(code.m(), 84);
         assert_eq!(code.k(), 20);
@@ -937,7 +940,7 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg2_z52_valid_code() {
-        let code = LdpcCode::nr_5g(2, 52);
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 52);
         assert_eq!(code.n(), 52 * 52);
         assert_eq!(code.m(), 42 * 52);
         assert_eq!(code.k(), 10 * 52);
@@ -945,28 +948,28 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg2_zero_codeword_is_valid() {
-        let code = LdpcCode::nr_5g(2, 2);
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 2);
         let zero = gf2_core::BitVec::zeros(code.n());
         assert!(code.is_valid_codeword(&zero));
     }
 
     #[test]
     fn test_nr_5g_bg1_zero_codeword_is_valid() {
-        let code = LdpcCode::nr_5g(1, 2);
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 2);
         let zero = gf2_core::BitVec::zeros(code.n());
         assert!(code.is_valid_codeword(&zero));
     }
 
     #[test]
     fn test_nr_5g_bg2_z7_zero_codeword() {
-        let code = LdpcCode::nr_5g(2, 7);
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 7);
         let zero = gf2_core::BitVec::zeros(code.n());
         assert!(code.is_valid_codeword(&zero));
     }
 
     #[test]
     fn test_nr_5g_bg1_z7_zero_codeword() {
-        let code = LdpcCode::nr_5g(1, 7);
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 7);
         let zero = gf2_core::BitVec::zeros(code.n());
         assert!(code.is_valid_codeword(&zero));
     }
@@ -975,7 +978,7 @@ mod tests {
     fn test_nr_5g_bg2_all_lifting_sizes() {
         for z in all_lifting_sizes() {
             let z = z as usize;
-            let qc = QuasiCyclicLdpc::nr_5g(2, z);
+            let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg2, z);
             assert_eq!(qc.expansion_factor(), z, "Z={z}: expansion factor mismatch");
             assert_eq!(qc.base_rows(), 42, "Z={z}: wrong base rows");
             assert_eq!(qc.base_cols(), 52, "Z={z}: wrong base cols");
@@ -986,7 +989,7 @@ mod tests {
     fn test_nr_5g_bg1_all_lifting_sizes() {
         for z in all_lifting_sizes() {
             let z = z as usize;
-            let qc = QuasiCyclicLdpc::nr_5g(1, z);
+            let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, z);
             assert_eq!(qc.expansion_factor(), z, "Z={z}: expansion factor mismatch");
             assert_eq!(qc.base_rows(), 46, "Z={z}: wrong base rows");
             assert_eq!(qc.base_cols(), 68, "Z={z}: wrong base cols");
@@ -1074,11 +1077,11 @@ mod tests {
 
     #[test]
     fn test_rate_matched_bg2_256_121_exact_dimensions() {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
         let params = rm_code.params();
         assert_eq!(rm_code.n(), 256, "n mismatch");
         assert_eq!(rm_code.k(), 121, "k mismatch");
-        assert_eq!(params.base_graph, 2);
+        assert_eq!(params.base_graph, NrBaseGraph::Bg2);
         assert_eq!(params.lifting_factor, 22);
         assert_eq!(params.full_k, 220); // 10 * 22
         assert_eq!(params.full_n, 1144); // 52 * 22
@@ -1095,11 +1098,11 @@ mod tests {
     fn test_rate_matched_bg2_256_49_exact_dimensions() {
         // By the §5.2.2 K_b rules, target_k=49 <= 192 so K_b_for_z=6,
         // smallest Z with 6*Z >= 49 is Z=9.
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 49).unwrap();
         let params = rm_code.params();
         assert_eq!(rm_code.n(), 256, "n mismatch");
         assert_eq!(rm_code.k(), 49, "k mismatch");
-        assert_eq!(params.base_graph, 2);
+        assert_eq!(params.base_graph, NrBaseGraph::Bg2);
         assert_eq!(params.lifting_factor, 9); // Z=9 via K_b_for_z=6
         assert_eq!(params.full_k, 90); // 10 * 9
         assert_eq!(params.full_n, 468); // 52 * 9
@@ -1111,11 +1114,11 @@ mod tests {
 
     #[test]
     fn test_rate_matched_bg2_625_225_exact_dimensions() {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 625, 225).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 625, 225).unwrap();
         let params = rm_code.params();
         assert_eq!(rm_code.n(), 625, "n mismatch");
         assert_eq!(rm_code.k(), 225, "k mismatch");
-        assert_eq!(params.base_graph, 2);
+        assert_eq!(params.base_graph, NrBaseGraph::Bg2);
         assert_eq!(params.lifting_factor, 30);
         assert_eq!(params.full_k, 300);
         assert_eq!(params.num_shortened, 75);
@@ -1126,11 +1129,11 @@ mod tests {
 
     #[test]
     fn test_rate_matched_bg2_1024_441_exact_dimensions() {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 1024, 441).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 1024, 441).unwrap();
         let params = rm_code.params();
         assert_eq!(rm_code.n(), 1024, "n mismatch");
         assert_eq!(rm_code.k(), 441, "k mismatch");
-        assert_eq!(params.base_graph, 2);
+        assert_eq!(params.base_graph, NrBaseGraph::Bg2);
         assert_eq!(params.lifting_factor, 56);
         assert_eq!(params.full_k, 560);
         assert_eq!(params.num_shortened, 119);
@@ -1141,11 +1144,11 @@ mod tests {
 
     #[test]
     fn test_rate_matched_bg1_1024_640_exact_dimensions() {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 640).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 1024, 640).unwrap();
         let params = rm_code.params();
         assert_eq!(rm_code.n(), 1024, "n mismatch");
         assert_eq!(rm_code.k(), 640, "k mismatch");
-        assert_eq!(params.base_graph, 1);
+        assert_eq!(params.base_graph, NrBaseGraph::Bg1);
         assert_eq!(params.lifting_factor, 30);
         assert_eq!(params.full_k, 660); // 22 * 30
         assert_eq!(params.num_shortened, 20);
@@ -1156,11 +1159,11 @@ mod tests {
 
     #[test]
     fn test_rate_matched_bg1_4096_3249_exact_dimensions() {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(1, 4096, 3249).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 4096, 3249).unwrap();
         let params = rm_code.params();
         assert_eq!(rm_code.n(), 4096, "n mismatch");
         assert_eq!(rm_code.k(), 3249, "k mismatch");
-        assert_eq!(params.base_graph, 1);
+        assert_eq!(params.base_graph, NrBaseGraph::Bg1);
         assert_eq!(params.lifting_factor, 160);
         assert_eq!(params.full_k, 3520); // 22 * 160
         assert_eq!(params.num_shortened, 271);
@@ -1173,16 +1176,20 @@ mod tests {
     fn test_kb_for_z_selection_bands() {
         // BG1: constant 22 regardless of block size.
         for k in [1usize, 192, 193, 560, 561, 640, 641, 8448] {
-            assert_eq!(kb_for_z_selection(1, k), 22, "BG1 K_b' at k={k}");
+            assert_eq!(
+                kb_for_z_selection(NrBaseGraph::Bg1, k),
+                22,
+                "BG1 K_b' at k={k}"
+            );
         }
         // BG2: the §5.2.2 bands with exact boundary semantics (>, not >=).
-        assert_eq!(kb_for_z_selection(2, 641), 10);
-        assert_eq!(kb_for_z_selection(2, 640), 9);
-        assert_eq!(kb_for_z_selection(2, 561), 9);
-        assert_eq!(kb_for_z_selection(2, 560), 8);
-        assert_eq!(kb_for_z_selection(2, 193), 8);
-        assert_eq!(kb_for_z_selection(2, 192), 6);
-        assert_eq!(kb_for_z_selection(2, 1), 6);
+        assert_eq!(kb_for_z_selection(NrBaseGraph::Bg2, 641), 10);
+        assert_eq!(kb_for_z_selection(NrBaseGraph::Bg2, 640), 9);
+        assert_eq!(kb_for_z_selection(NrBaseGraph::Bg2, 561), 9);
+        assert_eq!(kb_for_z_selection(NrBaseGraph::Bg2, 560), 8);
+        assert_eq!(kb_for_z_selection(NrBaseGraph::Bg2, 193), 8);
+        assert_eq!(kb_for_z_selection(NrBaseGraph::Bg2, 192), 6);
+        assert_eq!(kb_for_z_selection(NrBaseGraph::Bg2, 1), 6);
     }
 
     #[test]
@@ -1190,16 +1197,16 @@ mod tests {
         // For every valid lifting size and both base graphs, the returned
         // payload's own K_b' band must reproduce the K_b' that built it (the
         // fixed point that makes the Z-selection land on exactly z).
-        for bg in [1u8, 2] {
+        for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
             for z in all_lifting_sizes() {
                 let z = z as usize;
                 let payload = max_payload_for_lifting(bg, z);
                 let kb = payload / z;
-                assert_eq!(payload % z, 0, "BG{bg} Z={z}: payload {payload} not kb*z");
+                assert_eq!(payload % z, 0, "{bg:?} Z={z}: payload {payload} not kb*z");
                 assert_eq!(
                     kb_for_z_selection(bg, payload),
                     kb,
-                    "BG{bg} Z={z}: payload {payload} is not self-consistent"
+                    "{bg:?} Z={z}: payload {payload} is not self-consistent"
                 );
             }
         }
@@ -1213,8 +1220,12 @@ mod tests {
     /// one, columns `0..full_k` systematic.
     #[test]
     fn test_parity_part_is_invertible_lower_block_triangular_for_all_z() {
-        for bg in [1u8, 2] {
-            let kb = if bg == 1 { bg1::BG1_KB } else { bg2::BG2_KB };
+        for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
+            let kb = if bg == NrBaseGraph::Bg1 {
+                bg1::BG1_KB
+            } else {
+                bg2::BG2_KB
+            };
             for z in all_lifting_sizes() {
                 let z = z as usize;
                 let (core_lo, core_hi) = (kb * z, (kb + 4) * z);
@@ -1226,18 +1237,18 @@ mod tests {
                     if row < 4 * z {
                         assert!(
                             col < core_hi,
-                            "BG{bg} Z={z}: core row {row} reaches column {col}"
+                            "{bg:?} Z={z}: core row {row} reaches column {col}"
                         );
                         core.set(row, col - core_lo, true);
                     } else if col >= core_hi {
                         assert_eq!(
                             col - core_hi,
                             row - 4 * z,
-                            "BG{bg} Z={z}: extension row {row} column {col}"
+                            "{bg:?} Z={z}: extension row {row} column {col}"
                         );
                     }
                 }
-                assert!(core.inv().is_some(), "BG{bg} Z={z}: singular core");
+                assert!(core.inv().is_some(), "{bg:?} Z={z}: singular core");
             }
         }
     }
@@ -1249,8 +1260,8 @@ mod tests {
     #[test]
     fn test_encode_is_the_layout_of_the_unique_mother_codeword_for_all_z() {
         use crate::traits::block::BlockEncoder;
-        for bg in [1u8, 2] {
-            let (kb, nb) = if bg == 1 {
+        for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
+            let (kb, nb) = if bg == NrBaseGraph::Bg1 {
                 (bg1::BG1_KB, bg1::BG1_COLS)
             } else {
                 (bg2::BG2_KB, bg2::BG2_COLS)
@@ -1263,7 +1274,7 @@ mod tests {
                 let widest =
                     QuasiCyclicLdpc::nr_5g_rate_matched(bg, systematic + total_parity, k).unwrap();
                 assert_eq!(widest.params().lifting_factor, z);
-                let message = BitVec::random_seeded(k, (bg as u64) << 32 | z as u64);
+                let message = BitVec::random_seeded(k, (bg.number() as u64) << 32 | z as u64);
                 let wide = widest.encode(&message).unwrap();
 
                 let full_k = kb * z;
@@ -1273,7 +1284,7 @@ mod tests {
                 assert_eq!(
                     widest.mother_code().syndrome(&mother).count_ones(),
                     0,
-                    "BG{bg} Z={z}"
+                    "{bg:?} Z={z}"
                 );
 
                 for parity_kept in [
@@ -1291,7 +1302,7 @@ mod tests {
                     assert_eq!(
                         code.encode(&message).unwrap(),
                         expected,
-                        "BG{bg} Z={z} parity {parity_kept}"
+                        "{bg:?} Z={z} parity {parity_kept}"
                     );
                 }
             }
@@ -1300,14 +1311,14 @@ mod tests {
 
     #[test]
     fn test_max_payload_realizes_exact_z() {
-        for bg in [1u8, 2] {
+        for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
             for z in all_lifting_sizes() {
                 let z = z as usize;
                 let k = max_payload_for_lifting(bg, z);
                 assert_eq!(
                     select_lifting_factor(bg, 2 * k, k),
                     Some(z),
-                    "BG{bg} Z={z}: payload {k} must realize exactly Z"
+                    "{bg:?} Z={z}: payload {k} must realize exactly Z"
                 );
             }
         }
@@ -1315,7 +1326,7 @@ mod tests {
 
     #[test]
     fn test_prepare_llrs_writes_filler_llr_at_every_filler_position() {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
         let channel = Llr::new(-1.0);
         let full_llrs = rm_code.prepare_llrs(&[channel; 256]);
         let count = |value: Llr| full_llrs.iter().filter(|&&llr| llr == value).count();
@@ -1325,14 +1336,19 @@ mod tests {
 
     #[test]
     fn test_prepare_llrs_into_replaces_every_element() {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
         let channel: Vec<Llr> = (0..256).map(|i| Llr::new(i as f32 - 100.5)).collect();
         let mut full_llrs = vec![Llr::new(f32::NAN); rm_code.params().full_n];
         rm_code.prepare_llrs_into(&channel, &mut full_llrs);
         assert_eq!(full_llrs, rm_code.prepare_llrs(&channel));
     }
 
-    fn assert_bp_converges_rate_matched(bg: u8, target_n: usize, target_k: usize, label: &str) {
+    fn assert_bp_converges_rate_matched(
+        bg: NrBaseGraph,
+        target_n: usize,
+        target_k: usize,
+        label: &str,
+    ) {
         let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, target_n, target_k).unwrap();
         let mut decoder = Nr5gRateMatchedDecoder::new(rm_code);
         // All-zero codeword: positive LLR means "likely 0"
@@ -1350,38 +1366,38 @@ mod tests {
 
     #[test]
     fn test_rate_matched_bg2_256_121_bp_converges() {
-        assert_bp_converges_rate_matched(2, 256, 121, "BG2 (256,121)");
+        assert_bp_converges_rate_matched(NrBaseGraph::Bg2, 256, 121, "BG2 (256,121)");
     }
 
     #[test]
     fn test_rate_matched_bg2_256_49_bp_converges() {
-        assert_bp_converges_rate_matched(2, 256, 49, "BG2 (256,49)");
+        assert_bp_converges_rate_matched(NrBaseGraph::Bg2, 256, 49, "BG2 (256,49)");
     }
 
     #[test]
     fn test_rate_matched_bg2_625_225_bp_converges() {
-        assert_bp_converges_rate_matched(2, 625, 225, "BG2 (625,225)");
+        assert_bp_converges_rate_matched(NrBaseGraph::Bg2, 625, 225, "BG2 (625,225)");
     }
 
     #[test]
     fn test_rate_matched_bg2_1024_441_bp_converges() {
-        assert_bp_converges_rate_matched(2, 1024, 441, "BG2 (1024,441)");
+        assert_bp_converges_rate_matched(NrBaseGraph::Bg2, 1024, 441, "BG2 (1024,441)");
     }
 
     #[test]
     fn test_rate_matched_bg1_1024_640_bp_converges() {
-        assert_bp_converges_rate_matched(1, 1024, 640, "BG1 (1024,640)");
+        assert_bp_converges_rate_matched(NrBaseGraph::Bg1, 1024, 640, "BG1 (1024,640)");
     }
 
     #[test]
     fn test_rate_matched_bg1_4096_3249_bp_converges() {
-        assert_bp_converges_rate_matched(1, 4096, 3249, "BG1 (4096,3249)");
+        assert_bp_converges_rate_matched(NrBaseGraph::Bg1, 4096, 3249, "BG1 (4096,3249)");
     }
 
     #[test]
     fn test_rate_matched_bg2_256_121_zero_encode() {
         use crate::traits::block::BlockEncoder;
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
         let msg = BitVec::zeros(121);
         let cw = rm_code.encode(&msg).unwrap();
         assert_eq!(cw.len(), 256);
@@ -1392,7 +1408,7 @@ mod tests {
     #[test]
     fn test_rate_matched_bg1_1024_640_zero_encode() {
         use crate::traits::block::BlockEncoder;
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 640).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 1024, 640).unwrap();
         let msg = BitVec::zeros(640);
         let cw = rm_code.encode(&msg).unwrap();
         assert_eq!(cw.len(), 1024);
@@ -1401,7 +1417,7 @@ mod tests {
 
     #[test]
     fn test_rate_matched_effective_rate() {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
         let rate = rm_code.rate();
         assert!(
             (rate - 121.0 / 256.0).abs() < 1e-6,
@@ -1412,9 +1428,10 @@ mod tests {
     #[test]
     fn dimensions_no_lifting_size_serves_are_rejected() {
         let error = |bg, n, k| QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).err();
-        for (base_graph, target_n, target_k, limit) in
-            [(1, 10_000, 9_000, 8_448), (2, 5_000, 4_000, 3_840)]
-        {
+        for (base_graph, target_n, target_k, limit) in [
+            (NrBaseGraph::Bg1, 10_000, 9_000, 8_448),
+            (NrBaseGraph::Bg2, 5_000, 4_000, 3_840),
+        ] {
             assert_eq!(
                 error(base_graph, target_n, target_k),
                 Some(NrRateMatchError::MessageTooLong {
@@ -1424,9 +1441,10 @@ mod tests {
                 })
             );
         }
-        for (base_graph, target_n, target_k, limit) in
-            [(1, 26_000, 8_448, 25_344), (2, 19_201, 3_840, 19_200)]
-        {
+        for (base_graph, target_n, target_k, limit) in [
+            (NrBaseGraph::Bg1, 26_000, 8_448, 25_344),
+            (NrBaseGraph::Bg2, 19_201, 3_840, 19_200),
+        ] {
             assert_eq!(
                 error(base_graph, target_n, target_k),
                 Some(NrRateMatchError::CodewordTooLong {
@@ -1444,11 +1462,11 @@ mod tests {
     #[test]
     fn the_reported_codeword_limit_builds_and_one_beyond_fails() {
         let build = QuasiCyclicLdpc::nr_5g_rate_matched;
-        for base_graph in [1, 2] {
+        for base_graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
             for target_k in [4, 5, 100, 767, 768, 3_840] {
                 let limit = match build(base_graph, 1_000_000, target_k).err() {
                     Some(NrRateMatchError::CodewordTooLong { limit, .. }) => limit,
-                    other => panic!("BG{base_graph} k={target_k}: {other:?}"),
+                    other => panic!("{base_graph:?} k={target_k}: {other:?}"),
                 };
                 let code = build(base_graph, limit, target_k).unwrap();
                 assert_eq!((code.n(), code.k()), (limit, target_k));
@@ -1474,15 +1492,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "base_graph must be 1 or 2")]
-    fn test_rate_matched_invalid_bg() {
-        QuasiCyclicLdpc::nr_5g_rate_matched(3, 256, 121).unwrap();
-    }
-
-    #[test]
     #[should_panic(expected = "target_n")]
     fn test_rate_matched_n_le_k() {
-        QuasiCyclicLdpc::nr_5g_rate_matched(2, 100, 200).unwrap();
+        QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 100, 200).unwrap();
     }
 
     #[test]
@@ -1540,7 +1552,7 @@ mod tests {
 
     #[test]
     fn test_bg2_edge_count_z2() {
-        let qc = QuasiCyclicLdpc::nr_5g(2, 2);
+        let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg2, 2);
         let edges = qc.to_edges();
         let matrix = bg2::bg2_base_matrix(2);
         let non_neg_count: usize = matrix
@@ -1561,13 +1573,13 @@ mod tests {
 
     #[test]
     fn test_rate_matched_params_consistency() {
-        let cases: &[(u8, usize, usize)] = &[
-            (2, 256, 121),
-            (2, 256, 49),
-            (2, 625, 225),
-            (2, 1024, 441),
-            (1, 1024, 640),
-            (1, 4096, 3249),
+        let cases: &[(NrBaseGraph, usize, usize)] = &[
+            (NrBaseGraph::Bg2, 256, 121),
+            (NrBaseGraph::Bg2, 256, 49),
+            (NrBaseGraph::Bg2, 625, 225),
+            (NrBaseGraph::Bg2, 1024, 441),
+            (NrBaseGraph::Bg1, 1024, 640),
+            (NrBaseGraph::Bg1, 4096, 3249),
         ];
         for &(bg, n, k) in cases {
             let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).unwrap();
@@ -1577,23 +1589,23 @@ mod tests {
             assert_eq!(
                 params.active_systematic_bits() + params.transmitted_parity_bits(),
                 n,
-                "BG{bg} ({n},{k}): active_sys + parity != target_n"
+                "{bg:?} ({n},{k}): active_sys + parity != target_n"
             );
             assert_eq!(
                 params.num_punctured_systematic,
                 2 * params.lifting_factor,
-                "BG{bg} ({n},{k}): punctured_systematic != 2*Z"
+                "{bg:?} ({n},{k}): punctured_systematic != 2*Z"
             );
             assert_eq!(
                 params.num_shortened,
                 params.full_k - k,
-                "BG{bg} ({n},{k}): shortened != full_k - target_k"
+                "{bg:?} ({n},{k}): shortened != full_k - target_k"
             );
         }
     }
 
     fn ber_acceptance(
-        bg: u8,
+        bg: NrBaseGraph,
         target_n: usize,
         target_k: usize,
         eb_n0_db: f64,
@@ -1669,27 +1681,67 @@ mod tests {
 
     #[test]
     fn test_ber_bg2_256_121_6db() {
-        ber_acceptance(2, 256, 121, 6.0, 1e-3, 20, "BG2 (256,121) @ 6dB");
+        ber_acceptance(
+            NrBaseGraph::Bg2,
+            256,
+            121,
+            6.0,
+            1e-3,
+            20,
+            "BG2 (256,121) @ 6dB",
+        );
     }
 
     #[test]
     fn test_ber_bg2_256_49_6db() {
-        ber_acceptance(2, 256, 49, 6.0, 1e-3, 20, "BG2 (256,49) @ 6dB");
+        ber_acceptance(
+            NrBaseGraph::Bg2,
+            256,
+            49,
+            6.0,
+            1e-3,
+            20,
+            "BG2 (256,49) @ 6dB",
+        );
     }
 
     #[test]
     fn test_ber_bg2_1024_441_6db() {
-        ber_acceptance(2, 1024, 441, 6.0, 1e-3, 10, "BG2 (1024,441) @ 6dB");
+        ber_acceptance(
+            NrBaseGraph::Bg2,
+            1024,
+            441,
+            6.0,
+            1e-3,
+            10,
+            "BG2 (1024,441) @ 6dB",
+        );
     }
 
     #[test]
     fn test_ber_bg2_625_225_6db() {
-        ber_acceptance(2, 625, 225, 6.0, 1e-3, 10, "BG2 (625,225) @ 6dB");
+        ber_acceptance(
+            NrBaseGraph::Bg2,
+            625,
+            225,
+            6.0,
+            1e-3,
+            10,
+            "BG2 (625,225) @ 6dB",
+        );
     }
 
     #[test]
     fn test_ber_bg1_1024_640_8db() {
-        ber_acceptance(1, 1024, 640, 8.0, 1e-3, 10, "BG1 (1024,640) @ 8dB");
+        ber_acceptance(
+            NrBaseGraph::Bg1,
+            1024,
+            640,
+            8.0,
+            1e-3,
+            10,
+            "BG1 (1024,640) @ 8dB",
+        );
     }
 
     #[test]
@@ -1697,7 +1749,7 @@ mod tests {
         use crate::traits::block::BlockEncoder;
         use crate::traits::SoftDecoder;
 
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
         let msg = gf2_core::BitVec::zeros(121);
         let cw = rm_code.encode(&msg).unwrap();
 

@@ -6,6 +6,7 @@ use aff3ct_ldpc_gaps::batch::{
     config, layered_worker, qc_worker, ArmPolicy, BatchRoute, BatchWorker, LaneBackend,
     STACK_FRAMES,
 };
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{LdpcBatchDecoder, LdpcCode, QuasiCyclicLdpc};
 use thread_allocations::{count, CountingAllocator};
 
@@ -58,7 +59,7 @@ fn timed_calls_allocate_nothing_after_the_first() {
         });
     }
 
-    let nr = LdpcCode::nr_5g(1, 384);
+    let nr = LdpcCode::nr_5g(NrBaseGraph::Bg1, 384);
     let input = llrs(&nr, 2);
     let mut worker = layered_worker(&nr, "nr-bg1-r12", 2, false).expect("layered");
     assert_second_call_allocates_nothing("layered", || worker.decode_batch(&input));

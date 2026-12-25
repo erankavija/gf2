@@ -29,6 +29,7 @@
 //! the requested one.
 
 use crate::EsN0Db;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -48,28 +49,6 @@ use crate::stages::nr_5g::{
 use crate::PipelineConfig;
 
 use super::{default_run_config, Channel, DEFAULT_DEMAP};
-
-/// A 5G NR LDPC base graph (`@/citation/ThreeGpp2017` Section 5.3.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BaseGraph {
-    /// Base graph 1: 46x68, K_b = 22.
-    Bg1,
-    /// Base graph 2: 42x52, K_b = 10.
-    Bg2,
-}
-
-impl BaseGraph {
-    /// The base-graph number (`1` or `2`) the `gf2-coding` `nr_5g`
-    /// constructors take.
-    #[inline]
-    #[must_use]
-    pub fn number(self) -> u8 {
-        match self {
-            BaseGraph::Bg1 => 1,
-            BaseGraph::Bg2 => 2,
-        }
-    }
-}
 
 /// A 5G NR LDPC code rate selector for the preset.
 ///
@@ -238,7 +217,7 @@ pub struct Builder<State> {
     // The `cfg_` prefix keeps field names distinct from the setter names, so
     // an out-of-order call reports "no method named `lifting_size`" instead of
     // "private field, not a method".
-    cfg_base_graph: Option<BaseGraph>,
+    cfg_base_graph: Option<NrBaseGraph>,
     cfg_lifting_set: Option<usize>,
     cfg_lifting_size: Option<usize>,
     cfg_rate: Option<Nr5gRate>,
@@ -280,7 +259,7 @@ impl Builder<NeedsBaseGraph> {
     }
 
     /// Selects the base graph, advancing to [`NeedsLifting`].
-    pub fn base_graph(self, base_graph: BaseGraph) -> Builder<NeedsLifting> {
+    pub fn base_graph(self, base_graph: NrBaseGraph) -> Builder<NeedsLifting> {
         self.with_state(|b| b.cfg_base_graph = Some(base_graph))
     }
 }
@@ -407,7 +386,7 @@ impl Builder<Ready> {
             }
         }
 
-        if base_graph == BaseGraph::Bg2 && rate == Nr5gRate::R5_6 {
+        if base_graph == NrBaseGraph::Bg2 && rate == Nr5gRate::R5_6 {
             return Err(BuildError::InvalidNr5gParams {
                 reason: format!(
                     "rate {} is outside BG2's operating region \
@@ -424,7 +403,7 @@ impl Builder<Ready> {
         // E = floor(k*den / (num*Q_m)) * Q_m: the floor only shrinks E, so the
         // realized rate k/E is >= num/den and E stays within the mother code's
         // transmission budget.
-        let target_k = max_payload_for_lifting(base_graph.number(), z);
+        let target_k = max_payload_for_lifting(base_graph, z);
         let (num, den) = rate.num_den();
         let q_m = modulation.bits_per_symbol();
         let target_n = (target_k * den) / (num * q_m) * q_m;
@@ -458,7 +437,7 @@ impl Builder<Ready> {
 
         channel.validate()?;
         let code = Arc::new(
-            QuasiCyclicLdpc::nr_5g_rate_matched(base_graph.number(), target_n, target_k).map_err(
+            QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, target_n, target_k).map_err(
                 |error| BuildError::InvalidNr5gParams {
                     reason: error.to_string(),
                 },
@@ -494,7 +473,7 @@ impl Builder<Ready> {
 /// The code, modulation and decoder used at every Es/N0 of an NR sweep.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Nr5gRunPlan {
-    pub(crate) base_graph: BaseGraph,
+    pub(crate) base_graph: NrBaseGraph,
     pub(crate) lifting_size: usize,
     pub(crate) rate: Nr5gRate,
     pub(crate) modulation: NrModulation,
@@ -504,7 +483,7 @@ pub struct Nr5gRunPlan {
 
 impl Nr5gRunPlan {
     pub(crate) fn message_bits(&self) -> usize {
-        max_payload_for_lifting(self.base_graph.number(), self.lifting_size)
+        max_payload_for_lifting(self.base_graph, self.lifting_size)
     }
 
     pub(crate) fn point_pipeline(
@@ -596,13 +575,14 @@ impl Pipeline {
     /// Run two QPSK points using the same rate-matched BG2 code.
     ///
     /// ```
-    /// use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gRate};
+    /// use gf2_coding::ldpc::nr_5g::NrBaseGraph;
+    /// use gf2_sim::presets::nr_5g::Nr5gRate;
     /// use gf2_sim::presets::Channel;
     /// use gf2_sim::Pipeline;
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let pipeline = Pipeline::nr_5g()
-    ///     .base_graph(BaseGraph::Bg2)
+    ///     .base_graph(NrBaseGraph::Bg2)
     ///     .lifting_size(52)
     ///     .rate(Nr5gRate::R1_3)
     ///     .channel(Channel::awgn(gf2_sim::EsN0Db(3.0)))
@@ -632,7 +612,7 @@ mod tests {
 
     fn small_builder() -> Builder<NeedsChannel> {
         Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
             .decoder(nms25())
@@ -687,7 +667,7 @@ mod tests {
     #[test]
     fn test_build_rejects_invalid_lifting_size() {
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg1)
+            .base_graph(NrBaseGraph::Bg1)
             .lifting_size(100) // not a lifting size
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
@@ -707,7 +687,7 @@ mod tests {
     fn test_build_rejects_oversized_lifting_size_without_panicking() {
         // Larger than any u16 lifting size; the u16 narrowing must not panic.
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg1)
+            .base_graph(NrBaseGraph::Bg1)
             .lifting_size(1 << 20)
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
@@ -721,7 +701,7 @@ mod tests {
     fn test_build_rejects_inconsistent_lifting_set() {
         // Z = 384 belongs to i_LS = 1; requesting set 0 is a mismatch.
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg1)
+            .base_graph(NrBaseGraph::Bg1)
             .lifting_set(0)
             .lifting_size(384)
             .rate(Nr5gRate::R1_2)
@@ -744,7 +724,7 @@ mod tests {
     #[test]
     fn test_build_accepts_consistent_lifting_set() {
         let pipeline = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_set(lifting_set_index(52).unwrap()) // i_LS = 6 (a = 13)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
@@ -759,7 +739,7 @@ mod tests {
     #[test]
     fn test_build_rejects_bg2_rate_5_6() {
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_size(104)
             .rate(Nr5gRate::R5_6)
             .decoder(nms25())
@@ -783,7 +763,7 @@ mod tests {
         // BG1 Z = 320 (a 5-divisible Z): k = 7040, n = 6k/5 = 8448 exactly;
         // 8448 % 4 == 0 so 16-QAM works too.
         let pipeline = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg1)
+            .base_graph(NrBaseGraph::Bg1)
             .lifting_size(320)
             .rate(Nr5gRate::R5_6)
             .decoder(nms25())
@@ -799,7 +779,7 @@ mod tests {
         // BG1 Z = 384 rate 5/6 16-QAM: exact n would be 8448 * 6/5 = 10137.6;
         // floor to a multiple of Q_m = 4 gives E = 10136.
         let pipeline = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg1)
+            .base_graph(NrBaseGraph::Bg1)
             .lifting_size(384)
             .rate(Nr5gRate::R5_6)
             .decoder(nms25())
@@ -820,7 +800,7 @@ mod tests {
     #[test]
     fn test_e_exact_when_divisible() {
         let pipeline = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg1)
+            .base_graph(NrBaseGraph::Bg1)
             .lifting_size(16)
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
@@ -840,7 +820,7 @@ mod tests {
     #[test]
     fn test_build_rejects_zero_decoder_iterations() {
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
             .decoder(Nr5gDecoderConfig::new(DecoderAlgorithm::SumProduct, 0))
@@ -853,7 +833,7 @@ mod tests {
     #[test]
     fn test_build_rejects_invalid_min_sum_scale_without_panicking() {
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
             .decoder(Nr5gDecoderConfig::new(
@@ -866,7 +846,7 @@ mod tests {
         assert!(matches!(result, Err(BuildError::InvalidNr5gParams { .. })));
 
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
             .decoder(Nr5gDecoderConfig::new(
@@ -882,7 +862,7 @@ mod tests {
     #[test]
     fn test_build_rejects_nan_es_n0_without_panicking() {
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
             .decoder(nms25())
@@ -895,7 +875,7 @@ mod tests {
     #[test]
     fn test_build_rejects_underflowing_es_n0_without_panicking() {
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
             .decoder(nms25())
@@ -918,7 +898,7 @@ mod tests {
         // Z = 20 gives k = 440, n = 528.
         for rate in bg1_rates {
             let pipeline = Pipeline::nr_5g()
-                .base_graph(BaseGraph::Bg1)
+                .base_graph(NrBaseGraph::Bg1)
                 .lifting_size(20)
                 .rate(rate)
                 .decoder(nms25())
@@ -942,7 +922,7 @@ mod tests {
             for rate in bg2_rates {
                 for modulation in modulations {
                     let pipeline = Pipeline::nr_5g()
-                        .base_graph(BaseGraph::Bg2)
+                        .base_graph(NrBaseGraph::Bg2)
                         .lifting_size(z)
                         .rate(rate)
                         .decoder(nms25())
@@ -969,7 +949,7 @@ mod tests {
         use gf2_core::BitVec;
 
         let pipeline = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg1)
+            .base_graph(NrBaseGraph::Bg1)
             .lifting_size(16)
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
@@ -1074,7 +1054,7 @@ mod tests {
     #[test]
     fn test_build_rejects_offset_min_sum_nan() {
         let result = Pipeline::nr_5g()
-            .base_graph(BaseGraph::Bg2)
+            .base_graph(NrBaseGraph::Bg2)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
             .decoder(Nr5gDecoderConfig::new(

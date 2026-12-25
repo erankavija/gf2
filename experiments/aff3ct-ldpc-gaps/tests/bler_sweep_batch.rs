@@ -2,6 +2,7 @@
 //! per-frame `decode_iterative` loop, for one worker and for the default pool,
 //! an early stop does not depend on the worker count, and no two frames of a seed share noise.
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use std::sync::{Arc, Mutex};
 
 use aff3ct_ldpc_gaps::bler_sweep::{run_point, slice_errors, NMS_SCALE, SLICE_FRAMES, WAVE_FRAMES};
@@ -36,7 +37,7 @@ fn reference_errors(code: &LdpcCode, seed: u64, es_n0_db: EsN0Db) -> u64 {
 
 #[test]
 fn sweep_errors_match_single_frame_path_across_workers() {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121)
         .unwrap()
         .mother_code()
         .clone();
@@ -70,7 +71,7 @@ fn sweep_errors_match_single_frame_path_across_workers() {
 
 #[test]
 fn early_stop_does_not_depend_on_the_worker_count() {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121)
         .unwrap()
         .mother_code()
         .clone();

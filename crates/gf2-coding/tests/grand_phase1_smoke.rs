@@ -1,6 +1,7 @@
 //! Smoke tests for the product-code and NR LDPC AWGN pipelines.
 
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner};
@@ -67,16 +68,16 @@ fn test_fig3_ebch_product_encode_decode() {
 
 #[test]
 fn test_fig3_nr5g_ldpc_construction() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
     assert_eq!(rm_code.n(), 256);
     assert_eq!(rm_code.k(), 121);
-    assert_eq!(rm_code.params().base_graph, 2);
+    assert_eq!(rm_code.params().base_graph, NrBaseGraph::Bg2);
     assert_eq!(rm_code.params().lifting_factor, 22);
 }
 
 #[test]
 fn test_fig3_nr5g_ldpc_encode_decode() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
     let mut decoder = Nr5gRateMatchedDecoder::new(rm_code.clone());
 
     let channel = BpskAwgnChannel;
@@ -107,7 +108,7 @@ fn test_fig3_nr5g_ldpc_encode_decode() {
 
 #[test]
 fn test_fig3_ldpc_simulation_runner() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
     let encoder = rm_code.clone();
     let mut decoder = Nr5gRateMatchedDecoder::new(rm_code);
     let channel = BpskAwgnChannel;
@@ -137,15 +138,15 @@ fn test_fig3_ldpc_simulation_runner() {
 
 #[test]
 fn test_fig1_nr5g_ldpc_construction() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 1024, 441).unwrap();
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 1024, 441).unwrap();
     assert_eq!(rm_code.n(), 1024);
     assert_eq!(rm_code.k(), 441);
-    assert_eq!(rm_code.params().base_graph, 2);
+    assert_eq!(rm_code.params().base_graph, NrBaseGraph::Bg2);
 }
 
 #[test]
 fn test_fig1_nr5g_ldpc_encode_decode() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 1024, 441).unwrap();
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 1024, 441).unwrap();
     let mut decoder = Nr5gRateMatchedDecoder::new(rm_code.clone());
 
     let channel = BpskAwgnChannel;
