@@ -207,8 +207,8 @@ pub enum NrRateMatchError {
         /// Longest message of the base graph.
         limit: usize,
     },
-    /// The codeword is longer than the mother code of the largest lifting size
-    /// transmits for the message.
+    /// The codeword is longer than the mother code transmits for the message at
+    /// the largest lifting size `Z` with `2 * Z <= target_k`.
     CodewordTooLong {
         /// Base graph number.
         base_graph: u8,
@@ -222,7 +222,7 @@ pub enum NrRateMatchError {
     MessageTooShort {
         /// Requested message length.
         target_k: usize,
-        /// Lifting size `Z` the dimensions select.
+        /// Smallest lifting size `Z`.
         lifting_factor: usize,
     },
 }
@@ -281,23 +281,38 @@ fn transmitted_columns_beyond_message(base_graph: u8) -> usize {
     bg.columns() - bg.systematic_columns() - 2
 }
 
-/// The constraint of [`select_lifting_factor`] that the largest lifting size
-/// violates.
-fn no_lifting_factor(base_graph: u8, target_n: usize, target_k: usize) -> NrRateMatchError {
-    let z = all_lifting_sizes().into_iter().max().map_or(0, usize::from);
-    let limit = kb_for_z_selection(base_graph, target_k) * z;
+/// Checks that a lifting size serves the dimensions: `Z` meets the constraints
+/// of [`select_lifting_factor`] and rate matching punctures no more than the
+/// message, `2 * Z <= target_k`.
+fn check_dimensions(
+    base_graph: u8,
+    target_n: usize,
+    target_k: usize,
+) -> Result<(), NrRateMatchError> {
+    let sizes: Vec<usize> = all_lifting_sizes().into_iter().map(usize::from).collect();
+    let limit = kb_for_z_selection(base_graph, target_k) * sizes[sizes.len() - 1];
     if target_k > limit {
-        return NrRateMatchError::MessageTooLong {
+        return Err(NrRateMatchError::MessageTooLong {
             base_graph,
             target_k,
             limit,
-        };
+        });
     }
-    NrRateMatchError::CodewordTooLong {
-        base_graph,
-        target_n,
-        limit: target_k + transmitted_columns_beyond_message(base_graph) * z,
+    let Some(&z) = sizes.iter().rfind(|&&z| 2 * z <= target_k) else {
+        return Err(NrRateMatchError::MessageTooShort {
+            target_k,
+            lifting_factor: sizes[0],
+        });
+    };
+    let limit = target_k + transmitted_columns_beyond_message(base_graph) * z;
+    if target_n > limit {
+        return Err(NrRateMatchError::CodewordTooLong {
+            base_graph,
+            target_n,
+            limit,
+        });
     }
+    Ok(())
 }
 
 impl QuasiCyclicLdpc {
@@ -347,9 +362,9 @@ impl QuasiCyclicLdpc {
     /// # Errors
     ///
     /// Returns [`NrRateMatchError::MessageTooLong`] or
-    /// [`NrRateMatchError::CodewordTooLong`] if no lifting size meets the two
-    /// constraints, and [`NrRateMatchError::MessageTooShort`] if
-    /// `target_k < 2 * Z` for the selected one.
+    /// [`NrRateMatchError::CodewordTooLong`] if no lifting size with
+    /// `2 * Z <= target_k` meets the two constraints, and
+    /// [`NrRateMatchError::MessageTooShort`] if no lifting size is that small.
     ///
     /// # Panics
     ///
@@ -387,14 +402,11 @@ impl QuasiCyclicLdpc {
 
         // `@/citation/ThreeGpp2017` Section 5.2.2: K_b for Z selection depends
         // on B (the input block size) for BG2.
+        check_dimensions(base_graph, target_n, target_k)?;
+        // The largest `Z` with `2 * Z <= target_k` meets both constraints, so
+        // the smallest that does punctures no more than the message.
         let z = select_lifting_factor(base_graph, target_n, target_k)
-            .ok_or_else(|| no_lifting_factor(base_graph, target_n, target_k))?;
-        if target_k < 2 * z {
-            return Err(NrRateMatchError::MessageTooShort {
-                target_k,
-                lifting_factor: z,
-            });
-        }
+            .expect("checked dimensions have a lifting size");
 
         let full_k = kb * z;
         let full_n = nb * z;
@@ -1424,6 +1436,40 @@ mod tests {
                 })
             );
             assert_eq!(error(base_graph, limit, target_k), None);
+        }
+    }
+
+    /// The punctured `2 * Z` bits bound the lifting size by the message, below
+    /// the largest one for `k < 768`.
+    #[test]
+    fn the_reported_codeword_limit_builds_and_one_beyond_fails() {
+        let build = QuasiCyclicLdpc::nr_5g_rate_matched;
+        for base_graph in [1, 2] {
+            for target_k in [4, 5, 100, 767, 768, 3_840] {
+                let limit = match build(base_graph, 1_000_000, target_k).err() {
+                    Some(NrRateMatchError::CodewordTooLong { limit, .. }) => limit,
+                    other => panic!("BG{base_graph} k={target_k}: {other:?}"),
+                };
+                let code = build(base_graph, limit, target_k).unwrap();
+                assert_eq!((code.n(), code.k()), (limit, target_k));
+                assert_eq!(
+                    build(base_graph, limit + 1, target_k).err(),
+                    Some(NrRateMatchError::CodewordTooLong {
+                        base_graph,
+                        target_n: limit + 1,
+                        limit
+                    })
+                );
+            }
+            for (target_n, target_k) in [(10, 3), (1_000_000, 3), (1_000_000, 0)] {
+                assert_eq!(
+                    build(base_graph, target_n, target_k).err(),
+                    Some(NrRateMatchError::MessageTooShort {
+                        target_k,
+                        lifting_factor: 2
+                    })
+                );
+            }
         }
     }
 
