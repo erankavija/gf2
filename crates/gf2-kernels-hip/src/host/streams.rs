@@ -211,10 +211,8 @@ unsafe impl Send for HipStream {}
 // hipMemcpyAsync, kernel launches and hipStreamSynchronize it also rests on
 // tests that use a real stream from a thread other than its creator, one
 // thread at a time; hipEventRecord and hipLaunchHostFunc have no such test.
-// The gf2-sim hybrid-scheduler tests (`hybrid_two_run_byte_identical`,
-// `hybrid_drain_resume_smoke`, `hybrid_partial_point_restore`, and the ignored
-// `hybrid_gpu_cpu_overlap_exceeds_50pct` and `hybrid_resume_parity_*`) create
-// streams on the calling thread and make hipMemcpyAsync, kernel launches and
+// The gf2-sim `hybrid_scheduler` and `hybrid_resume` tests create streams on
+// the calling thread and make hipMemcpyAsync, kernel launches and
 // hipStreamSynchronize on them from rayon workers. No test makes these calls
 // concurrently on one real stream. The concurrent-waiter tests,
 // e.g. `empty_second_wait_publishes_first_waiters_batch` and

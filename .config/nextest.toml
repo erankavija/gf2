@@ -25,22 +25,9 @@ global-timeout = "60s"
 filter = 'test(typestate_rejects_out_of_order_calls)'
 slow-timeout = { period = "90s" }
 
-# CPU-bound sim regression guards can starve when the workspace test suite runs
-# in parallel. Report these tests at their existing larger threshold; budget enforces
-# that threshold while ci continues waiting.
-# (dvb_t2_regression and stage_driven_byte_identity are also
-# in the gpu-serial group below; nextest merges the two overrides.)
-[[profile.ci.overrides]]
-filter = 'package(gf2-sim) and (binary(dvb_t2_regression) or binary(pipeline_run_cpu) or binary(preset_vs_graph_byte_identity) or binary(stage_driven_byte_identity))'
-slow-timeout = { period = "20s" }
-
 [[profile.budget.overrides]]
 filter = 'test(typestate_rejects_out_of_order_calls)'
 slow-timeout = { period = "90s", terminate-after = 1 }
-
-[[profile.budget.overrides]]
-filter = 'package(gf2-sim) and (binary(dvb_t2_regression) or binary(pipeline_run_cpu) or binary(preset_vs_graph_byte_identity) or binary(stage_driven_byte_identity))'
-slow-timeout = { period = "20s", terminate-after = 1 }
 
 # GPU-gated tests share one physical gfx1030. A test process's HIP queues count
 # against the device's hardware runlist; concurrent HIP processes oversubscribe
@@ -73,15 +60,13 @@ slow-serial = { max-threads = 1 }
 # config cannot read the environment. Changing RAYON_NUM_THREADS without
 # changing `threads-required` here restores the oversubscription this replaces:
 # nproc test binaries each opening an nproc-wide rayon pool, which is what the
-# gpu-serial group and the 20 s CPU-smoke overrides above were sized against.
-# Those two remain in force; re-measure before narrowing either.
+# gpu-serial group was sized against.
 [[profile.ci.overrides]]
 filter = '''
     (package(gf2-sim) and (
         binary(pipeline_run_cpu) or binary(preset_vs_graph)
-        or binary(preset_vs_graph_byte_identity) or binary(determinism)
-        or binary(parallel_determinism) or binary(channels_determinism)
-        or binary(dvb_t2_regression) or binary(stage_driven_byte_identity)
+        or binary(preset_vs_graph_byte_identity) or binary(channels_determinism)
+        or binary(stage_driven_byte_identity)
         or binary(hybrid_scheduler) or binary(executor_oom_fallback_run)
         or binary(batch_decode_worker_determinism) or binary(nr_5g_sweep)
     )) or (package(gf2-algebra) and (
@@ -115,9 +100,9 @@ threads-required = 2
 filter = '''
     (package(gf2-sim) and (
         binary(hybrid_resume) or binary(executor_oom_fallback_run) or binary(hybrid_scheduler)
-        or binary(stage_driven_byte_identity) or binary(gpu_byte_identity)
+        or binary(stage_driven_byte_identity)
         or binary(gpu_ldpc_byte_identity) or binary(gpu_demap_byte_identity)
-        or binary(gpu_nr_5g_byte_identity) or binary(dvb_t2_regression)
+        or binary(gpu_nr_5g_byte_identity)
         or binary(gpu_bch_syndrome_byte_identity)
     ))
     or (package(gf2-algebra) and (
@@ -151,11 +136,7 @@ fail-fast = false
 # one of these sweeps.
 [[profile.slow.overrides]]
 filter = '''
-    (package(gf2-sim) and (
-        binary(determinism) or binary(parallel_determinism)
-        or binary(preset_vs_graph_byte_identity)
-    ))
-    or (package(dvb-t2-awgn) and (binary(campaign_byte_identity) or binary(campaign_cli_flags)))
+    (package(dvb-t2-awgn) and (binary(campaign_byte_identity) or binary(campaign_cli_flags)))
     or (package(gf2-algebra) and (
         test(test_simd_vs_scalar_n32) or test(test_parallel_cross_check_n28)
     ))

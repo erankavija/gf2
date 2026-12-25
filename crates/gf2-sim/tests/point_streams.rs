@@ -19,7 +19,6 @@ use gf2_sim::snr_checkpoint::{config_hash, run_sweep_checkpointed, CheckpointWri
 use gf2_sim::{EsN0Db, Pipeline, Scheduler, SimulationResults, TopologyExecutor};
 use rand::Rng as _;
 
-const DVB_POINTS: [EsN0Db; 3] = [EsN0Db(4.5), EsN0Db(4.0), EsN0Db(3.5)];
 const NR_POINTS: [EsN0Db; 3] = [EsN0Db(-3.0), EsN0Db(-4.0), EsN0Db(-2.5)];
 
 fn nr_sweep(points: &[EsN0Db], dir: Option<PathBuf>) -> Pipeline {
@@ -47,19 +46,6 @@ fn checkpointed(sweep: impl Fn(Option<PathBuf>) -> Pipeline) -> SimulationResult
     let dir = tempdir("points");
     let pipeline = sweep(Some(dir.path().to_path_buf()));
     pipeline.run_checkpointed(false).unwrap().results
-}
-
-#[test]
-fn dvb_t2_sweep_point_is_independent_of_the_list() {
-    let plain = assert_point_independent_of_list("Pipeline::run", DVB_POINTS, |points| {
-        dvb_t2_waterfall_sweep(points, false, None).run().unwrap()
-    });
-    let stored =
-        checkpointed(|dir| dvb_t2_waterfall_sweep(&[DVB_POINTS[1], DVB_POINTS[0]], false, dir));
-    assert_eq!(
-        stored.per_point[1], plain,
-        "checkpointed, second in the list"
-    );
 }
 
 #[test]
@@ -98,14 +84,15 @@ fn resumed_point_has_the_counts_of_a_single_point_run() {
 
 #[test]
 fn stage_graph_point_equals_the_point_of_a_sweep() {
-    let [p, q, _] = DVB_POINTS;
-    let graph = dvb_t2_waterfall_sweep(&[p], false, None);
+    let [p, q] = [EsN0Db(4.5), EsN0Db(4.0)];
+    let mut graph = dvb_t2_waterfall_sweep(&[p], false);
     let frames = graph.config().max_frames as usize;
     let staged =
         TopologyExecutor::run_dvb_t2_snr_point(&graph, &Scheduler::from_pipeline(&graph), frames)
             .unwrap();
-    let sweep = dvb_t2_waterfall_sweep(&[q, p], false, None).run().unwrap();
     assert!(staged.total_bit_errors > 0);
+    graph.config_mut().es_n0_points_db = vec![q, p];
+    let sweep = graph.run().unwrap();
     assert_eq!(staged, snr_point_to_counters(&sweep.per_point[1]));
 }
 

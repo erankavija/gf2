@@ -278,7 +278,6 @@ Results do not depend on worker count or scheduling
 
 The `gf2-sim` [crate documentation](../../crates/gf2-sim/src/lib.rs) states
 which result columns are byte-identical across worker counts, across
-checkpoint resume and between CPU and GPU runs.
-[`determinism.rs`](../../crates/gf2-sim/tests/determinism.rs),
-[`parallel_determinism.rs`](../../crates/gf2-sim/tests/parallel_determinism.rs)
-and the `gpu_*_byte_identity.rs` tests in the same directory check them.
+checkpoint resume and between CPU and GPU runs, and names the tests that check them.
+The `gpu_*_byte_identity.rs` tests in the same directory compare the CPU and
+GPU stages.
