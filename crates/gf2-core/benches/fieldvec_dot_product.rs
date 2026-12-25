@@ -3,7 +3,7 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::FieldVec;
-use gf2_core::gf2m::Gf2mField;
+use gf2_core::gf2m::{Gf2mField, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
 
 const SMALL_PRIME: u64 = 65521;
@@ -110,7 +110,7 @@ fn bench_dot_gf2m_8(c: &mut Criterion) {
 
     for &n in LENGTHS {
         group.throughput(Throughput::Elements(n as u64));
-        let (_field, a, b) = make_gf2m_vecs(8, 0x11b, n);
+        let (_field, a, b) = make_gf2m_vecs(8, 0x100 | Poly11b::MODULUS[0], n);
 
         group.bench_with_input(BenchmarkId::new("scalar", n), &n, |bench, _| {
             bench.iter(|| black_box(&a).dot_product(black_box(&b)));

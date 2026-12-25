@@ -5823,7 +5823,7 @@ mod tests {
 mod campaign_owner {
     use super::*;
     use gf2_core::field::vec::{DotChunkCandidate, FieldVec};
-    use gf2_core::gf2m::{Gf2mElement, Gf2mField};
+    use gf2_core::gf2m::{Gf2mElement, Gf2mField, Gf2mWideConfig, Poly11b};
     use serde::{Deserialize, Serialize};
     use tuning_campaign_support::{seed, statistics, transport};
 
@@ -8081,7 +8081,7 @@ mod campaign_owner {
     }
     fn capability_report() -> Result<CanonicalJson, String> {
         preflight()?;
-        let field = Gf2mField::new(8, 0x11b);
+        let field = Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]);
         let length = DotChunkCandidate::ALL
             .into_iter()
             .map(|candidate| candidate.chunk_len())

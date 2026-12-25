@@ -2398,18 +2398,18 @@ pub trait FieldExtension: Clone + fmt::Debug + Eq {
 ///
 /// ```
 /// use gf2_core::field::extension::{convert_element, FieldError, FieldIdentity};
-/// use gf2_core::gf2m::{Gf2mField, Gf2mField_};
+/// use gf2_core::gf2m::{Gf2mField, Gf2mField_, Gf2mWideConfig, Poly11b, Poly11d};
 ///
 /// // Two carriers of the same GF(2^8) presentation: u64-backed and u128-backed.
 /// let narrow = Gf2mField::gf256();
-/// let wide = Gf2mField_::<u128>::new(8, 0b100011101);
+/// let wide = Gf2mField_::<u128>::new(8, 0x100 | u128::from(Poly11d::MODULUS[0]));
 /// assert_eq!(narrow.element(0x53).field_id(), wide.element(0x53).field_id());
 ///
 /// let transported = convert_element(&narrow.element(0x53), &wide.zero())?;
 /// assert_eq!(transported, wide.element(0x53));
 ///
 /// // A different defining polynomial is a different presentation.
-/// let other = Gf2mField::new(8, 0b100011011);
+/// let other = Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]);
 /// assert!(matches!(
 ///     convert_element(&narrow.element(0x53), &other.zero()),
 ///     Err(FieldError::IdentityMismatch { .. })

@@ -772,10 +772,7 @@ fn gf2m_two_descriptor_strategy(left: &Gf2mField, right: &Gf2mField) -> BoxedStr
 
 #[test]
 fn test_gf2_8_two_descriptor_field_axioms() {
-    let (left, right) = (
-        Gf2mField::new(8, 0b1_0001_1101),
-        Gf2mField::new(8, 0b1_0001_1101),
-    );
+    let (left, right) = (Gf2mField::gf256(), Gf2mField::gf256());
     test_field_axioms(gf2m_two_descriptor_strategy(&left, &right), 2);
 }
 

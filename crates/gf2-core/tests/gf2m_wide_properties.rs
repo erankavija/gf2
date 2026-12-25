@@ -4,7 +4,7 @@ mod tests {
     use gf2_core::gf2m::wide::clmul_wide_slice_portable;
     #[cfg(feature = "test-support")]
     use gf2_core::gf2m::ScalarDispatch;
-    use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+    use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11d};
     use proptest::prelude::*;
 
     include!("support/gf2m_wide_configs.rs");
@@ -440,7 +440,7 @@ mod tests {
         }
         check!(1, 1, [1]);
         check!(1, 2, [3]);
-        check!(1, 8, [0x1d]);
+        check!(1, 8, Poly11d::MODULUS);
         check!(1, 63, [3]);
         check!(1, 64, [0x1b]);
         check!(2, 65, [(1 << 18) | 1, 0]);

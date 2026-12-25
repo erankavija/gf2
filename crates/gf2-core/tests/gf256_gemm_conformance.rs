@@ -26,8 +26,8 @@ use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
     last_gf256_table_lane, take_last_gf256_gemm_route, with_gf256_classical_for_test,
-    Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig,
-    Poly11b, Poly11d, ScalarDispatch, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    DvbT2Degree16, Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide,
+    Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 
@@ -38,13 +38,6 @@ const POLY_11B: u8 = 0x1b;
 const POLY_11D: u8 = 0x1d;
 
 const SWEEP_POLYNOMIALS: [u8; 2] = [POLY_11B, POLY_11D];
-
-/// GF(2^16), a single-word configuration the dispatch declines on degree.
-struct Gf2m16Cfg;
-impl Gf2mWideConfig<1> for Gf2m16Cfg {
-    const M: usize = 16;
-    const MODULUS: [u64; 1] = [0x002d];
-}
 
 /// GF(2^256), a multi-word configuration the dispatch declines on width.
 struct Gf2m256Cfg;
@@ -1015,8 +1008,8 @@ fn declined_case<F: FiniteField>(
 
 #[test]
 fn another_degree_declines_and_keeps_its_result() {
-    for (m, poly) in [(4usize, 0b1_0011u64), (16, 0b1_0000_0000_0010_1101)] {
-        let field = Gf2mField::new(m, poly);
+    for field in [Gf2mField::new(4, 0b1_0011), Gf2mField::gf65536()] {
+        let m = field.degree();
         let mask = (1u64 << m) - 1;
         let (product, naive, lane) = declined_case((9, 7, 5), |v| field.element(v & mask));
         assert_eq!(lane, GF256_SCALAR_LANE, "degree {m}");
@@ -1026,7 +1019,7 @@ fn another_degree_declines_and_keeps_its_result() {
 
 #[test]
 fn another_backing_width_declines_and_keeps_its_result() {
-    let field = Gf2mField_::<u128>::new(8, 0x11d);
+    let field = Gf2mField_::<u128>::new(8, 0x100 | u128::from(Poly11d::MODULUS[0]));
 
     let (product, naive, lane) =
         declined_case::<Gf2mElement_<u128>>((9, 7, 5), |v| field.element(u128::from(v) & 0xff));
@@ -1046,7 +1039,7 @@ fn a_multi_word_configuration_declines_and_keeps_its_result() {
 #[test]
 fn a_single_word_configuration_of_another_degree_declines_and_keeps_its_result() {
     let (product, naive, lane) = declined_case((9, 7, 5), |v| {
-        Gf2mWide::<1, Gf2m16Cfg>::from_u64(v & 0xffff)
+        Gf2mWide::<1, DvbT2Degree16>::from_u64(v & 0xffff)
     });
 
     assert_eq!(lane, GF256_SCALAR_LANE);

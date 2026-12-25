@@ -2,7 +2,7 @@ use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use gf2_core::field::axiom_tests::test_field_axioms_with_cases;
 use gf2_core::field::{prove_irreducible, FieldPoly, FiniteField};
-use gf2_core::gf2m::Gf2mField_;
+use gf2_core::gf2m::{Gf2mField_, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
 use gf2_kernels_simd::gf2m::{detect, Gf2mMulFn};
 use proptest::prelude::*;
@@ -19,9 +19,8 @@ fn test_gf256_mul() {
 
     let fns = detect().unwrap();
 
-    // GF(2^8) with x^8 + x^4 + x^3 + x + 1
     let m = 8;
-    let p = 0x11B;
+    let p = 0x100 | Poly11b::MODULUS[0];
 
     assert_eq!((fns.mul_fn)(1, 5, m, p), 5);
     assert_eq!((fns.mul_fn)(5, 1, m, p), 5);

@@ -880,7 +880,7 @@ mod tests {
         let second = split_tables(key);
         assert!(std::ptr::eq(first, second));
 
-        let other = split_tables(0x1b);
+        let other = split_tables(crate::gf2m::POLY_11B as u8);
         assert!(!std::ptr::eq(first, other));
     }
 

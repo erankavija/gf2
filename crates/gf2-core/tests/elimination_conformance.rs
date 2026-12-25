@@ -590,7 +590,7 @@ conformance!(
 conformance!(
     runtime_binary_extension_field_matrix,
     FieldFixture<Gf2mElement>,
-    FieldFixture(Gf2mField::new(8, 0x11d).element(0))
+    FieldFixture(Gf2mField::gf256().element(0))
 );
 
 #[test]

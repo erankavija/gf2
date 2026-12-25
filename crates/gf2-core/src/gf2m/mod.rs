@@ -37,8 +37,10 @@ pub use gf256::{Gf256, Gf2mByte};
 pub use gf256_karatsuba::product as gf256_karatsuba_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub use newton_john::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
+#[cfg(any(test, feature = "test-support"))]
+pub use presets::DvbT2Degree16;
 #[cfg(test)]
-pub(crate) use presets::{DvbT2Degree16, POLY_11B};
+pub(crate) use presets::POLY_11B;
 pub use presets::{Poly11b, Poly11d};
 pub(crate) use presets::{POLY_11D, POLY_DVB_T2_16};
 pub use uint_ext::UintExt;

@@ -5,15 +5,12 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use gf2_core::bench_seed::gf2m_wide_1_sparse_from_seed;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mWide, Poly11b};
+use gf2_core::gf2m::{DvbT2Degree16, Gf2mWide, Poly11b};
 
-#[path = "common/gf2m16.rs"]
-mod gf2m16;
-use gf2m16::Gf2m16Cfg;
 type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with `x^16 + x^5 + x^3 + x^2 + 1`.
-type Gf2m16 = Gf2mWide<1, Gf2m16Cfg>;
+type Gf2m16 = Gf2mWide<1, DvbT2Degree16>;
 
 /// `(n, density, label)` cells.
 fn cells() -> Vec<(usize, f64, &'static str)> {
@@ -52,7 +49,7 @@ fn bench_gf2m16(c: &mut Criterion) {
     bench_with_label::<Gf2m16, _>(
         c,
         "Gf2m_u16_Conway",
-        gf2m_wide_1_sparse_from_seed::<Gf2m16Cfg>,
+        gf2m_wide_1_sparse_from_seed::<DvbT2Degree16>,
     );
 }
 

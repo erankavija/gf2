@@ -89,7 +89,10 @@ fn every_product_inverse_and_quotient_matches<Cfg: Gf2mWideConfig<1>>(field: &Gf
 #[test]
 fn byte_arithmetic_matches_the_runtime_field_of_each_modulus() {
     every_product_inverse_and_quotient_matches::<Poly11d>(&Gf2mField::gf256());
-    every_product_inverse_and_quotient_matches::<Poly11b>(&Gf2mField::new(8, 0x11b));
+    every_product_inverse_and_quotient_matches::<Poly11b>(&Gf2mField::new(
+        8,
+        0x100 | Poly11b::MODULUS[0],
+    ));
 }
 
 fn vector_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64) {
@@ -125,7 +128,7 @@ fn vector_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64)
 #[test]
 fn vector_operations_match_the_wide_representation_and_the_byte_api() {
     vector_operations_agree::<Poly11d>(&Gf2mField::gf256(), 1);
-    vector_operations_agree::<Poly11b>(&Gf2mField::new(8, 0x11b), 2);
+    vector_operations_agree::<Poly11b>(&Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]), 2);
 }
 
 fn matrix_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64) {
@@ -175,7 +178,7 @@ fn matrix_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64)
 #[test]
 fn matrix_operations_match_the_wide_representation_and_the_byte_api() {
     matrix_operations_agree::<Poly11d>(&Gf2mField::gf256(), 3);
-    matrix_operations_agree::<Poly11b>(&Gf2mField::new(8, 0x11b), 4);
+    matrix_operations_agree::<Poly11b>(&Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]), 4);
 }
 
 /// Shapes with an empty dimension, each paired with an extent past one or both
@@ -312,7 +315,10 @@ fn byte_storage_runs_the_element_api<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, 
 #[test]
 fn a_byte_buffer_runs_field_vec_and_field_matrix_operations_in_place() {
     byte_storage_runs_the_element_api::<Poly11d>(&Gf2mField::gf256(), 5);
-    byte_storage_runs_the_element_api::<Poly11b>(&Gf2mField::new(8, 0x11b), 6);
+    byte_storage_runs_the_element_api::<Poly11b>(
+        &Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]),
+        6,
+    );
 }
 
 #[test]
