@@ -7,11 +7,11 @@ layer; application code calls the safe APIs of `gf2-core`, `gf2-algebra` and
 
 ## Role
 
-The kernel families export safe `detect` functions that return bundles of
-function pointers. Most return `Option` and yield `None` when the host lacks a
-required CPU extension, and consuming crates run scalar code on `None`. The
-`modem` and `transpose` detectors return a bundle on every host, with scalar
-entries where no vector kernel applies. The families
+Each kernel family exports a safe `detect` function that returns
+`Option` of its accelerated kernels, usually a bundle of function pointers. It
+yields `None` when the host lacks a required CPU extension, and consuming
+crates then run scalar code. Consumers keep the result; the
+[crate documentation](src/lib.rs) states the convention. The families
 include logical bit operations and population counts, $\mathrm{GF}(p)$ and
 $\mathrm{GF}(2^m)$ arithmetic, BCH encoding, LLR and modem arithmetic, and
 packed $\mathbb{F}_3$/$\mathbb{F}_5$/$\mathbb{F}_7$ operations. The
@@ -20,8 +20,8 @@ architecture is described in
 
 ## Supported targets
 
-- x86 and x86_64; a bundle requires extensions drawn from AVX2, FMA, BMI2,
-  PCLMULQDQ, VPCLMULQDQ, SSE4.1 and POPCNT.
+- x86_64; a bundle requires extensions drawn from AVX2, FMA, BMI2,
+  PCLMULQDQ, VPCLMULQDQ, SSSE3, SSE4.1 and POPCNT.
 - AVX-512 hosts run the AVX2 kernels.
 - AArch64 and other architectures run scalar code.
 

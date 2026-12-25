@@ -494,7 +494,7 @@ pub(crate) unsafe fn fp_small_gemm_row_panel_chunk<const MERGE: bool>(
 pub unsafe fn fp_small_sub_scaled(buf: &mut [u8], chain_j: &[u8], alpha: u8, p: u8, mu: u16) {
     // SAFETY: the kernel is annotated `#[target_feature(enable = "avx2")]`
     // and the caller has already verified AVX2 availability via the
-    // `SmallPrimeFns` dispatch table returned by `detect_x86`. All
+    // `SmallPrimeFns` dispatch table returned by `crate::fp_small::detect`. All
     // intrinsics below are AVX2 (256-bit lane) or SSE2 (128-bit lane)
     // and require no fences. The inline `asm!` block is a single
     // `vpmulhuw` (AVX2 packed 16-bit unsigned high-multiply) with pure

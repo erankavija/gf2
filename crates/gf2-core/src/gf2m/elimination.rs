@@ -337,11 +337,11 @@ pub(super) fn ple_panel<F: ByteCarrier>(
             .expect("nonzero pivot")
             .byte();
         let factors = &mut left[start + 1..col * pitch + m];
-        (region.scale)(&tables[usize::from(inv)], factors);
+        (region.scale_fn)(&tables[usize::from(inv)], factors);
         for column in right.chunks_exact_mut(pitch) {
             let coeff = column[rank];
             if coeff != 0 {
-                (region.mul_add)(
+                (region.mul_add_fn)(
                     &tables[usize::from(coeff)],
                     factors,
                     &mut column[rank + 1..m],
@@ -492,13 +492,13 @@ fn substitute<F: FiniteField, const UPPER: bool>(
                 let op = if UPPER { "trsm_upper" } else { "trsm_lower" };
                 panic!("{op}: zero pivot at A[{i}, {i}] = 0 — matrix is singular");
             });
-            (region.scale)(&tables[usize::from(encode(&inv)?)], pivot);
+            (region.scale_fn)(&tables[usize::from(encode(&inv)?)], pivot);
         }
         let (start, remaining) = if UPPER { (0, before) } else { (i + 1, after) };
         for (k, row) in remaining.chunks_exact_mut(n).enumerate() {
             let coeff = encode(&a.row_slice(start + k)[i])?;
             if coeff != 0 {
-                (region.mul_add)(&tables[usize::from(coeff)], pivot, row);
+                (region.mul_add_fn)(&tables[usize::from(coeff)], pivot, row);
             }
         }
     }
@@ -516,7 +516,7 @@ fn add_multiples<F: ByteCarrier>(
     for (c, other) in coefficients.iter().zip(rows.chunks_exact(row.len())) {
         let c = c.byte();
         if c != 0 {
-            (region.mul_add)(&tables[usize::from(c)], other, row);
+            (region.mul_add_fn)(&tables[usize::from(c)], other, row);
         }
     }
 }
@@ -536,7 +536,7 @@ fn accumulate<F: ByteCarrier, const UPPER: bool>(
         let coefficients = a.row_slice(i);
         let (before, tail) = rhs.split_at_mut(i * n);
         let (row, after) = tail.split_at_mut(n);
-        (region.scale)(&tables[usize::from(coefficients[i].byte())], row);
+        (region.scale_fn)(&tables[usize::from(coefficients[i].byte())], row);
         let (coefficients, others) = if UPPER {
             (&coefficients[i + 1..], &*after)
         } else {
@@ -678,7 +678,7 @@ impl PackedTriangle<'_> {
             false,
             Some(aligned),
         );
-        (region.xor)(out, product);
+        (region.xor_fn)(out, product);
     }
 }
 

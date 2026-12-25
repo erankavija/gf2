@@ -1633,7 +1633,7 @@ pub(super) fn fp_small_try_gemm<const P: u64, M: ResourceMarker>(
             let Some(tables) = small_prime_tables::<P, M>() else {
                 return false;
             };
-            skinny_panel::gemm(a, right, (m, k, n), out, tables, fns_panel.packed_tile_fn);
+            skinny_panel::gemm(a, right, (m, k, n), out, tables, fns_panel);
             return true;
         }
 

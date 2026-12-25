@@ -9,9 +9,6 @@
 
 use crate::ldpc_lanes::LaneMinSumRule;
 use crate::ldpc_qc::{check_block_scalar, QcAccumulation, QcBlock, QcKernels};
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 use std::ops::Range;
 

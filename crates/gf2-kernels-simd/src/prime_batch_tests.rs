@@ -2,7 +2,7 @@ use std::fmt::Debug;
 
 use proptest::prelude::*;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub(crate) const BYTE_LANE_BOUNDARY_PRIMES: [u8; 6] = [3, 5, 7, 17, 241, 251];
 
 /// Newton iteration doubles the precision of the inverse of the odd modulus.

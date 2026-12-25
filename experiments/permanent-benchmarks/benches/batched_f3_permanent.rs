@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return self_check();
     }
 
-    let Some(fns) = gf2_kernels_simd::bipedal::detect_avx2() else {
+    let Some(fns) = gf2_kernels_simd::bipedal::detect() else {
         return Err(
             "AVX2 is required: refusing to publish a scalar fallback as an AVX2 measurement".into(),
         );

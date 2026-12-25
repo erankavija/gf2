@@ -246,7 +246,7 @@ unsafe fn run_one_m_block<const M_EFF: usize>(
         .zip(a_pack.chunks_exact_mut(k_padded / 2))
         .take(M_EFF)
     {
-        crate::fp_small_panel::pack_pairs(row, u16::from, dst);
+        pack_pairs_avx2(row, u16::from, dst);
     }
 
     for panel_idx in 0..n_panels {

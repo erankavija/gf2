@@ -2,9 +2,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::ldpc_signs::{check_word_count, pack_signs_scalar, PackSignsFn};
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 pub(crate) fn detect() -> Option<PackSignsFn> {

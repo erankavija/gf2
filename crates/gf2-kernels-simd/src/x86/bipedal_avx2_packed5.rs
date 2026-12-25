@@ -4,9 +4,6 @@
 //! `n % 4 == 0`; `n = 0` is a no-op. The private helpers carry no
 //! `#[target_feature]` and are called only from the AVX2 entry points.
 
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 /// Decode a triple of AVX2 lanes `(b0, b1, b2)` into five selector lanes.

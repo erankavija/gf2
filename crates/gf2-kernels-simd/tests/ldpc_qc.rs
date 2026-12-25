@@ -3,7 +3,7 @@ use gf2_kernels_simd::ldpc_qc::{detect, QcAccumulation, QcBlock, QcKernels, QcSe
 
 fn backends() -> Vec<QcKernels> {
     let mut kernels = vec![QcKernels::portable()];
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     assert_eq!(
         detect().is_some(),
         std::arch::is_x86_feature_detected!("avx2")

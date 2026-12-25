@@ -1,8 +1,5 @@
 //! AVX2 nibble-shuffle operations on four packed F_7 words at a time.
 
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 const ADD: u8 = 0;

@@ -93,7 +93,7 @@ pub(crate) fn shift_left(data: &mut [u64], word_shift: usize, bit_shift: u32, sc
     match funnel {
         Funnel::Portable => portable_shift_left_funnel(data, word_shift, bit_shift),
         #[cfg(feature = "simd")]
-        Funnel::Bmi2(fns) => (fns.shift_left_funnel)(data, word_shift, bit_shift),
+        Funnel::Bmi2(fns) => (fns.shift_left_funnel_fn)(data, word_shift, bit_shift),
     }
     // The lowest surviving word has no lower neighbour to funnel in.
     data[word_shift] = data[0] << bit_shift;
@@ -116,7 +116,7 @@ pub(crate) fn shift_right(data: &mut [u64], word_shift: usize, bit_shift: u32, s
     match funnel {
         Funnel::Portable => portable_shift_right_funnel(data, word_shift, bit_shift),
         #[cfg(feature = "simd")]
-        Funnel::Bmi2(fns) => (fns.shift_right_funnel)(data, word_shift, bit_shift),
+        Funnel::Bmi2(fns) => (fns.shift_right_funnel_fn)(data, word_shift, bit_shift),
     }
     let last = data.len() - 1;
     // The topmost surviving word has no higher neighbour to funnel in.

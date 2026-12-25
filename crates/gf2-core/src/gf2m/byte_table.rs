@@ -399,7 +399,7 @@ pub(super) fn gemm_packed(
         width: n,
     };
     if plan.grain == m && k <= blocking.depth() && n <= blocking.width() {
-        (plan.region.gemm_block)(&whole, c, n);
+        (plan.region.gemm_block_fn)(&whole, c, n);
     } else {
         gemm_blocked(&whole, c, blocking, &plan);
     }
@@ -415,7 +415,7 @@ pub(super) fn gemm_packed(
 
 fn gemm_blocked(whole: &GemmBlock<'_>, c: &mut [u8], blocking: Gf256GemmBlocking, plan: &GemmPlan) {
     let (k, n) = (whole.depth, whole.width);
-    let kernel = plan.region.gemm_block;
+    let kernel = plan.region.gemm_block_fn;
     let multiply = |start: usize, output: &mut [u8]| {
         let rows = output.len() / n;
         for depth_start in (0..k).step_by(blocking.depth()) {

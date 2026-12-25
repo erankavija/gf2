@@ -337,11 +337,9 @@ impl QcKernels {
 /// AVX2 kernels when supported by the host; `None` on other targets or hosts.
 #[must_use]
 pub fn detect() -> Option<QcKernels> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return crate::x86::ldpc_qc::detect();
-    }
-    #[allow(unreachable_code)]
+    #[cfg(target_arch = "x86_64")]
+    return crate::x86::ldpc_qc::detect();
+    #[cfg(not(target_arch = "x86_64"))]
     None
 }
 

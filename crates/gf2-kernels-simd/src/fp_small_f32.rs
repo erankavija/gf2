@@ -86,22 +86,12 @@ pub struct SmallPrimeF32Fns {
 /// Detect and return the best available small-prime f32-FMA SIMD
 /// function bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// either AVX2 or FMA3.
 pub fn detect() -> Option<SmallPrimeF32Fns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detect_x86() -> Option<SmallPrimeF32Fns> {
-    use std::arch::is_x86_feature_detected;
+    #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-        Some(SmallPrimeF32Fns {
+        return Some(SmallPrimeF32Fns {
             batch_gemm_fn: batch_gemm_safe,
             batch_gemm_route_a_fn: batch_gemm_route_a_safe,
             schur_tile_unchecked_fn: |a, b, p, sums| {
@@ -109,13 +99,12 @@ fn detect_x86() -> Option<SmallPrimeF32Fns> {
                 // SAFETY: detection proves AVX2/FMA, and both panels cover every step.
                 unsafe { crate::x86::fp_small_f32::schur_tile(a, b, p, sums) }
             },
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn batch_gemm_safe(
     a: &[f32],
@@ -130,13 +119,13 @@ fn batch_gemm_safe(
     crate::entry_check::assert_shape("fp_small_f32_gemm", "a", a.len(), m, k);
     crate::entry_check::assert_shape("fp_small_f32_gemm", "bt", bt.len(), n, k);
     crate::entry_check::assert_shape("fp_small_f32_gemm", "c", c.len(), m, n);
-    // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are available
+    // SAFETY: `detect` only returns this pointer when AVX2 and FMA3 are available
     // at runtime. The assertions above keep the shape products from wrapping
     // in the kernel's own length assertions.
     unsafe { crate::x86::fp_small_f32::fp_small_f32_gemm(a, bt, m, k, n, p, k_chunk_cap, c) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn batch_gemm_route_a_safe(
     a: &[f32],
@@ -151,7 +140,7 @@ fn batch_gemm_route_a_safe(
     crate::entry_check::assert_shape("fp_small_f32_gemm_route_a", "a", a.len(), m, k);
     crate::entry_check::assert_shape("fp_small_f32_gemm_route_a", "bt", bt.len(), n, k);
     crate::entry_check::assert_shape("fp_small_f32_gemm_route_a", "c", c.len(), m, n);
-    // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are available
+    // SAFETY: `detect` only returns this pointer when AVX2 and FMA3 are available
     // at runtime. The assertions above keep the shape products from wrapping
     // in the kernel's own length assertions.
     unsafe {
@@ -166,13 +155,13 @@ mod tests {
     #[test]
     fn detect_returns_some_only_when_avx2_fma_present() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             let expected = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
             assert_eq!(fns.is_some(), expected);
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             assert!(fns.is_none());
         }

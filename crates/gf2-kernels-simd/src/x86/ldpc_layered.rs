@@ -4,9 +4,6 @@
 use crate::ldpc_layered::{
     update_layer_scalar, LayerKernel, LayerParams, LayeredRule, LAYER_LANES,
 };
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 pub(crate) fn detect() -> Option<LayerKernel> {

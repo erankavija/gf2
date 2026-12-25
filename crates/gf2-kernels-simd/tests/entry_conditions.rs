@@ -3,7 +3,7 @@
 //! access, and accepts the shapes with a zero dimension that its contract
 //! admits.
 
-#![cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -297,7 +297,7 @@ fn gf2m_mul_kernel_rejects_degrees_outside_its_domain() {
 
 #[test]
 fn bipedal_binary_kernels_reject_slice_shapes() {
-    let fns = detected!(bipedal::detect_avx2());
+    let fns = detected!(bipedal::detect());
     let (four, eight, three) = ([0u64; 4], [0u64; 8], [0u64; 3]);
     for (name, kernel) in [
         ("add", fns.add_fn),
@@ -321,7 +321,7 @@ fn bipedal_binary_kernels_reject_slice_shapes() {
 
 #[test]
 fn bipedal_unary_kernel_rejects_slice_shapes() {
-    let fns = detected!(bipedal::detect_avx2());
+    let fns = detected!(bipedal::detect());
     let label = "bipedal neg kernel";
     (fns.neg_fn)(&[0; 4], &[0; 4], &mut [0; 4], &mut [0; 4]);
     (fns.neg_fn)(&[], &[], &mut [], &mut []);
@@ -335,7 +335,7 @@ fn bipedal_unary_kernel_rejects_slice_shapes() {
 
 #[test]
 fn f5_binary_kernels_reject_slice_shapes() {
-    let fns = detected!(packed5::detect_avx2_f5());
+    let fns = detected!(packed5::detect());
     let (four, eight, three) = ([0u64; 4], [0u64; 8], [0u64; 3]);
     for (name, kernel) in [
         ("add", fns.add_fn),
@@ -365,7 +365,7 @@ fn f5_binary_kernels_reject_slice_shapes() {
 
 #[test]
 fn f5_unary_kernel_rejects_slice_shapes() {
-    let fns = detected!(packed5::detect_avx2_f5());
+    let fns = detected!(packed5::detect());
     let label = "F_5 neg kernel";
     (fns.neg_fn)(
         &[0; 4],
@@ -400,7 +400,7 @@ fn f5_unary_kernel_rejects_slice_shapes() {
 
 #[test]
 fn f7_binary_kernels_reject_slice_shapes() {
-    let fns = detected!(packed7::detect_avx2_f7());
+    let fns = detected!(packed7::detect());
     for (name, kernel) in [
         ("add", fns.add_fn),
         ("sub", fns.sub_fn),
@@ -423,7 +423,7 @@ fn f7_binary_kernels_reject_slice_shapes() {
 
 #[test]
 fn f7_unary_kernel_rejects_slice_shapes() {
-    let fns = detected!(packed7::detect_avx2_f7());
+    let fns = detected!(packed7::detect());
     let label = "F_7 neg kernel";
     (fns.neg_fn)(&[0; 4], &mut [0; 4]);
     (fns.neg_fn)(&[], &mut []);
@@ -532,23 +532,6 @@ fn medium_prime_f64_gemm_rejects_wrapping_shape() {
     }
 }
 
-/// One contract for both precisions, over the scalar and the detected bundle.
-macro_rules! pam_cases {
-    ($cell:ty, $($fns:expr),+) => {
-        let levels: [$cell; 4] = [-3.0, -1.0, 1.0, 3.0];
-        for fns in [$($fns),+] {
-            let kernel = fns.pam_sq_distances_fn;
-            kernel(&[0.5], &[1.0], &[2.0], &levels, &mut [0.0; 4]);
-            kernel(&[], &[], &[], &levels, &mut []);
-            kernel(&[0.5], &[1.0], &[2.0], &[], &mut []);
-            let short_output = catch_unwind(AssertUnwindSafe(|| {
-                kernel(&[0.5], &[1.0], &[2.0], &levels, &mut [0.0; 3])
-            }));
-            assert!(short_output.is_err());
-        }
-    };
-}
-
 /// The wrapped product of two slice lengths needs operands no test holds, so
 /// these cases cover the length assertion the checked product feeds; the unit
 /// test of `entry_check::checked_cells` covers the overflow branch. The
@@ -556,8 +539,23 @@ macro_rules! pam_cases {
 /// no message.
 #[test]
 fn pam_distance_kernels_reject_output_shape() {
-    pam_cases!(f32, modem::scalar_fns_f32(), modem::detect_f32());
-    pam_cases!(f64, modem::scalar_fns_f64(), modem::detect_f64());
+    let levels = [-3.0, -1.0, 1.0, 3.0];
+    for fns in [
+        Some(modem::GrayPamDistanceFnsF64::portable()),
+        modem::detect(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let kernel = fns.pam_sq_distances_fn;
+        kernel(&[0.5], &[1.0], &[2.0], &levels, &mut [0.0; 4]);
+        kernel(&[], &[], &[], &levels, &mut []);
+        kernel(&[0.5], &[1.0], &[2.0], &[], &mut []);
+        let short_output = catch_unwind(AssertUnwindSafe(|| {
+            kernel(&[0.5], &[1.0], &[2.0], &levels, &mut [0.0; 3])
+        }));
+        assert!(short_output.is_err());
+    }
 }
 
 #[test]
