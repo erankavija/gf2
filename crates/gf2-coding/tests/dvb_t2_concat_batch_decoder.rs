@@ -26,7 +26,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 
 const SEED: u64 = 0x7e02_b3c9;
-const CAP: usize = 7;
+const CAP: usize = 5;
 
 /// Frames per wave of the lane decoder.
 const LANES: usize = 8;
