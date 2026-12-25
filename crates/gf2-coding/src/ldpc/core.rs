@@ -88,6 +88,10 @@ impl LdpcCode {
     ///
     /// Beyond building H, construction stamps its content for batch-workspace
     /// checks in one O(m + nnz(H)) traversal.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an edge lies outside `m × n`.
     pub fn from_edges(m: usize, n: usize, edges: &[(usize, usize)]) -> Self {
         let h = SpBitMatrixDual::from_coo(m, n, edges);
         Self {
@@ -2177,6 +2181,18 @@ mod decoder_tests {
 mod tests {
     use super::*;
     use crate::traits::block::GeneratorMatrixAccess;
+
+    #[test]
+    #[should_panic(expected = "row index 2 out of bounds")]
+    fn an_edge_past_the_last_check_panics() {
+        LdpcCode::from_edges(2, 4, &[(2, 0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "col index 4 out of bounds")]
+    fn an_edge_past_the_last_variable_panics() {
+        LdpcCode::from_edges(2, 4, &[(0, 4)]);
+    }
 
     #[test]
     fn projected_checks_keep_original_pivots_and_ira_order() {
