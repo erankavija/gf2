@@ -391,8 +391,10 @@ clippy_lint() {
 run_step clippy clippy_lint
 if /bin/sh crates/gf2-kernels-hip/find-rocm.sh >/dev/null 2>&1; then
   run_step hip-crate-default-features-clippy cargo clippy --manifest-path crates/gf2-kernels-hip/Cargo.toml --all-targets -- -D warnings
+  run_step hip-crate-all-features-clippy cargo clippy --manifest-path crates/gf2-kernels-hip/Cargo.toml --all-targets --all-features -- -D warnings
 else
   skip_step hip-crate-default-features-clippy "no ROCm hipcc (crates/gf2-kernels-hip/find-rocm.sh)"
+  skip_step hip-crate-all-features-clippy "no ROCm hipcc (crates/gf2-kernels-hip/find-rocm.sh)"
 fi
 
 # Test builds and tests.
