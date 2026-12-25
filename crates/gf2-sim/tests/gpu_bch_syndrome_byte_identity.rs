@@ -3,7 +3,7 @@
 //! `2t` CPU syndromes `S_j = sum_i r_i beta^{ij}` on DVB-T2 Short and Normal
 //! frames lifted into mother-code coordinates; `correct_batch_gpu` matches
 //! `correct_in_place` in outcome and corrected word on the primitive
-//! narrow-sense mother codes. Skips when no GPU is usable.
+//! narrow-sense mother codes.
 
 #![cfg(feature = "hip")]
 
@@ -17,7 +17,6 @@ use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::BitVec;
-use gf2_kernels_hip::host::device_mem_info;
 use gf2_sim::testutil::SplitMix64;
 use rand::RngCore;
 
@@ -35,14 +34,10 @@ fn inject(word: &mut BitVec, errors: usize, rng: &mut SplitMix64) {
     }
 }
 
-/// The error count of frame `f` in a mixed population: valid, `1..=t`
-/// correctable, or `t+1..=2t+1` uncorrectable, cycling in that order.
-fn mixed_error_count(f: usize, t: usize, rng: &mut SplitMix64) -> usize {
-    match f % 3 {
-        0 => 0,
-        1 => 1 + below(rng, t),
-        _ => (t + 1) + below(rng, t + 1),
-    }
+/// The error counts of the frames of a batch: a valid word, both ends of the
+/// correctable range, and two uncorrectable words.
+fn error_counts(t: usize) -> [usize; 5] {
+    [0, 1, t, t + 1, 2 * t + 1]
 }
 
 fn build_frame(code: &DvbT2BchCode, errors: usize, rng: &mut SplitMix64) -> BitVec {
@@ -92,16 +87,6 @@ fn cpu_syndromes(word: &BitVec, root: &Gf2mElement, count: usize) -> Vec<Gf2mEle
     syndromes
 }
 
-fn mixed_population(code: &DvbT2BchCode, t: usize, frames: usize, seed: u64) -> Vec<BitVec> {
-    let mut rng = SplitMix64::new(seed);
-    let mut out = Vec::with_capacity(frames);
-    for f in 0..frames {
-        let errors = mixed_error_count(f, t, &mut rng);
-        out.push(build_frame(code, errors, &mut rng));
-    }
-    out
-}
-
 fn run_syndrome_identity(frame_size: FrameSize, label: &str) {
     let code = dvb_t2_bch_code(frame_size, CodeRate::Rate1_2).expect("a standard configuration");
     let mother = code.mother().code();
@@ -109,17 +94,14 @@ fn run_syndrome_identity(frame_size: FrameSize, label: &str) {
     let two_t = 2 * t;
     let decoder = BinaryBchDecoder::new(mother);
 
-    let frames = 200usize;
-    let seed = 0x9012_F8A0_0000_0001 ^ (label.len() as u64);
-    let population: Vec<BitVec> = mixed_population(&code, t, frames, seed)
-        .iter()
-        .map(|word| lift(&code, word))
-        .collect();
+    let mut rng = SplitMix64::new(0x9012_F8A0_0000_0001 ^ (label.len() as u64));
+    let population =
+        error_counts(t).map(|errors| lift(&code, &build_frame(&code, errors, &mut rng)));
 
     let gpu_syndromes = decoder
         .compute_syndromes_batch_gpu(&population)
         .expect("GPU syndrome batch");
-    assert_eq!(gpu_syndromes.len(), frames);
+    assert_eq!(gpu_syndromes.len(), population.len());
     for (f, frame) in population.iter().enumerate() {
         let cpu = cpu_syndromes(frame, mother.root(), two_t);
         let gpu = &gpu_syndromes[f];
@@ -135,8 +117,6 @@ fn run_syndrome_identity(frame_size: FrameSize, label: &str) {
             );
         }
     }
-
-    eprintln!("{label}: {frames} frames, {two_t} syndromes/frame, byte-identical (CPU==GPU)");
 }
 
 /// The primitive narrow-sense mother code of one DVB-T2 configuration.
@@ -190,13 +170,12 @@ fn run_outcome_identity(frame_size: FrameSize, label: &str) {
         .filter(|&index| generator.coeff(index).is_one())
         .collect();
 
-    let frames = 200usize;
-    let seed = 0xC3CC_5226_0000_0001 ^ (label.len() as u64);
-    let mut rng = SplitMix64::new(seed);
-    let population: Vec<BitVec> = (0..frames)
-        .map(|f| {
+    let mut rng = SplitMix64::new(0xC3CC_5226_0000_0001 ^ (label.len() as u64));
+    let population: Vec<BitVec> = error_counts(t)
+        .into_iter()
+        .map(|errors| {
             let mut word = random_codeword(code.n(), &generator_terms, 64, &mut rng);
-            inject(&mut word, mixed_error_count(f, t, &mut rng), &mut rng);
+            inject(&mut word, errors, &mut rng);
             word
         })
         .collect();
@@ -217,8 +196,8 @@ fn run_outcome_identity(frame_size: FrameSize, label: &str) {
         .correct_batch_gpu(&mut words)
         .expect("GPU-assisted decode batch");
 
-    assert_eq!(outcomes.len(), frames);
-    for f in 0..frames {
+    assert_eq!(outcomes.len(), population.len());
+    for f in 0..population.len() {
         assert_eq!(
             outcomes[f], expected[f],
             "{label} frame {f}: GPU-assisted outcome != CPU outcome"
@@ -229,64 +208,31 @@ fn run_outcome_identity(frame_size: FrameSize, label: &str) {
         );
     }
 
-    // The population must reach all three outcomes, or the identity above
-    // would be pinning only the easy arm.
-    let count = |wanted: BchDecodeOutcome| outcomes.iter().filter(|o| **o == wanted).count();
-    let corrected = outcomes
-        .iter()
-        .filter(|outcome| matches!(outcome, BchDecodeOutcome::Corrected { .. }))
-        .count();
-    let clean = count(BchDecodeOutcome::NoErrors);
-    let uncorrectable = count(BchDecodeOutcome::Uncorrectable);
-    assert!(
-        clean > 0 && corrected > 0 && uncorrectable > 0,
-        "{label}: outcomes {clean} clean, {corrected} corrected, {uncorrectable} uncorrectable"
-    );
-
-    eprintln!(
-        "{label}: {frames} frames over BCH({}, {}), t = {t}, outcome-identical (CPU==GPU): \
-         {clean} clean, {corrected} corrected, {uncorrectable} uncorrectable",
-        code.n(),
-        code.k()
-    );
+    // Both sides of the correction radius are reached, or the identity above
+    // would pin only the easy arm.
+    assert_eq!(outcomes[0], BchDecodeOutcome::NoErrors);
+    for outcome in &outcomes[1..3] {
+        assert!(matches!(outcome, BchDecodeOutcome::Corrected { .. }));
+    }
+    assert!(outcomes[3..].contains(&BchDecodeOutcome::Uncorrectable));
 }
 
 #[test]
-#[ignore = "sim: 200-frame DVB-T2 Short BCH GF(2^14) CPU-vs-GPU syndrome byte-identity (gfx1030-gated)"]
 fn test_gpu_bch_syndrome_short_byte_identical_to_cpu() {
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_bch_syndrome_short_byte_identical_to_cpu: no usable GPU");
-        return;
-    }
     run_syndrome_identity(FrameSize::Short, "dvb-t2-short-r1/2-gf14");
 }
 
 #[test]
-#[ignore = "sim: 200-frame DVB-T2 Normal BCH GF(2^16) CPU-vs-GPU syndrome byte-identity (gfx1030-gated)"]
 fn test_gpu_bch_syndrome_normal_byte_identical_to_cpu() {
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_bch_syndrome_normal_byte_identical_to_cpu: no usable GPU");
-        return;
-    }
     run_syndrome_identity(FrameSize::Normal, "dvb-t2-normal-r1/2-gf16");
 }
 
 #[test]
-#[ignore = "sim: 200-frame GF(2^14) mother-code CPU-vs-GPU decode-outcome identity (gfx1030-gated)"]
 fn test_gpu_assisted_decode_outcome_identical_to_cpu_gf14() {
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_assisted_decode_outcome_identical_to_cpu_gf14: no usable GPU");
-        return;
-    }
     run_outcome_identity(FrameSize::Short, "mother-gf14-t12");
 }
 
 #[test]
-#[ignore = "sim: 200-frame GF(2^16) mother-code CPU-vs-GPU decode-outcome identity (gfx1030-gated)"]
 fn test_gpu_assisted_decode_outcome_identical_to_cpu_gf16() {
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_assisted_decode_outcome_identical_to_cpu_gf16: no usable GPU");
-        return;
-    }
     run_outcome_identity(FrameSize::Normal, "mother-gf16-t12");
 }

@@ -463,12 +463,7 @@ mod imp {
 
         #[test]
         fn test_demap_on_stream_matches_default_stream() {
-            use gf2_kernels_hip::host::{device_mem_info, HipStream};
-
-            if device_mem_info().is_err() {
-                eprintln!("skipping test_demap_on_stream_matches_default_stream: no usable GPU");
-                return;
-            }
+            use gf2_kernels_hip::host::HipStream;
 
             let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
             let n = 48usize;

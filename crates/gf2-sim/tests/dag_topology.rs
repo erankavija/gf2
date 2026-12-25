@@ -863,13 +863,6 @@ mod gpu {
 
     #[test]
     fn test_unknown_gpu_only_stage_with_active_pool_is_typed_error() {
-        if !crate::common::gpu_present() {
-            eprintln!(
-                "skipping test_unknown_gpu_only_stage_with_active_pool_is_typed_error: \
-                 no usable GPU"
-            );
-            return;
-        }
         let mut chain = Chain::new();
         let gpu = chain.add(erase(UnknownGpuProbe));
         let cpu = chain.add(erase(CpuIdentityProbe));
@@ -895,12 +888,6 @@ mod gpu {
 
     #[test]
     fn test_gpu_awgn_routes_on_worker_stream_byte_identical() {
-        if !crate::common::gpu_present() {
-            eprintln!(
-                "skipping test_gpu_awgn_routes_on_worker_stream_byte_identical: no usable GPU"
-            );
-            return;
-        }
         let stage = GpuAwgn::new(EsN0Db(6.0), 4).with_seed(SEED);
         let input = SymbolBatch::new(
             vec![vec![0.25_f32; 64], vec![-0.75_f32; 64]],
@@ -944,12 +931,6 @@ mod gpu {
 
     #[test]
     fn test_gpu_demap_routes_on_worker_stream_byte_identical() {
-        if !crate::common::gpu_present() {
-            eprintln!(
-                "skipping test_gpu_demap_routes_on_worker_stream_byte_identical: no usable GPU"
-            );
-            return;
-        }
         let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
         let i: Vec<f32> = (0..40).map(|k| 0.09 * k as f32 - 1.8).collect();
         let q: Vec<f32> = (0..40).map(|k| 1.6 - 0.08 * k as f32).collect();

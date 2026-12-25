@@ -1,7 +1,7 @@
 //! Runs the DVB-T2 BICM pipeline CPU-only (`with_gpu(false)`) and on the hybrid
 //! CPU+GPU path (`with_gpu(true)`) at one waterfall SNR point and asserts that
 //! `fer` / `frames` / `errors` are byte-identical; `mean_iters` is logged only.
-//! Exits 0 with a notice when no usable GPU is present. Run with
+//! Needs a GPU. Run with
 //! `cargo run -p gf2-sim --example gpu_hybrid --features hip --release`.
 
 #[cfg(not(feature = "hip"))]
@@ -20,7 +20,6 @@ fn main() {
     use gf2_coding::modem::DemapMethod;
     use gf2_coding::CodeRate;
 
-    use gf2_kernels_hip::host::device_mem_info;
     use gf2_sim::executor::SnrPointResult;
     use gf2_sim::presets::dvb_t2::{Channel, Modcod};
     use gf2_sim::Pipeline;
@@ -30,11 +29,6 @@ fn main() {
     const SEED: u64 = 0x14F5_9C2D_0012_0010;
     const ES_N0_DB: gf2_sim::EsN0Db = gf2_sim::EsN0Db(6.4_f32 as f64);
     const FRAMES: u64 = 200;
-
-    if device_mem_info().is_err() {
-        eprintln!("skipping gpu_hybrid: no usable GPU (device_mem_info failed)");
-        return;
-    }
 
     let run_arm = |gpu: bool| -> SnrPointResult {
         let pipeline = Pipeline::dvb_t2()

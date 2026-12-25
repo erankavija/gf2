@@ -463,18 +463,10 @@ mod imp {
 
         #[test]
         fn test_gpu_chacha_raw_words_full_range_byte_identical() {
-            use gf2_kernels_hip::host::device_mem_info;
             use gf2_kernels_hip::GpuChaChaAwgn;
             use rand::RngCore as _;
             use rand::SeedableRng as _;
             use rand_chacha::ChaCha20Rng;
-
-            if device_mem_info().is_err() {
-                eprintln!(
-                    "skipping test_gpu_chacha_raw_words_full_range_byte_identical: no usable GPU"
-                );
-                return;
-            }
 
             let key = point_key(0xDEAD_BEEF, EsN0Db(6.5).into()).to_bytes();
             // 32 words/frame spans two ChaCha blocks (16 words/block), exercising
@@ -505,18 +497,10 @@ mod imp {
         #[test]
         fn test_gpu_box_muller_within_1_ulp_over_1024_frames() {
             use gf2_coding::dvb_t2_bicm_harness::box_muller_cos;
-            use gf2_kernels_hip::host::device_mem_info;
             use gf2_kernels_hip::GpuChaChaAwgn;
             use rand::Rng as _;
             use rand::SeedableRng as _;
             use rand_chacha::ChaCha20Rng;
-
-            if device_mem_info().is_err() {
-                eprintln!(
-                    "skipping test_gpu_box_muller_within_1_ulp_over_1024_frames: no usable GPU"
-                );
-                return;
-            }
 
             let key = point_key(0x0102_0304_0506_0708, EsN0Db(6.5).into()).to_bytes();
             // 64 samples = 256 words per frame.
@@ -550,12 +534,6 @@ mod imp {
         #[test]
         fn test_gpu_awgn_matches_cpu_within_1_ulp() {
             use crate::parallel::WorkerCtx;
-            use gf2_kernels_hip::host::device_mem_info;
-
-            if device_mem_info().is_err() {
-                eprintln!("skipping test_gpu_awgn_matches_cpu_within_1_ulp: no usable GPU");
-                return;
-            }
 
             let seed = 0xC0FFEE_u64;
             let num_symbols = 512usize;
@@ -602,14 +580,6 @@ mod imp {
         /// holds them.
         #[test]
         fn test_points_of_one_seed_draw_their_own_device_noise() {
-            use gf2_kernels_hip::host::device_mem_info;
-
-            if device_mem_info().is_err() {
-                eprintln!(
-                    "skipping test_points_of_one_seed_draw_their_own_device_noise: no usable GPU"
-                );
-                return;
-            }
             const SEED: u64 = 42;
             let frame_words = |db| {
                 let stage = GpuAwgn::new(EsN0Db(db), 4).with_seed(SEED);
@@ -628,12 +598,6 @@ mod imp {
         #[test]
         fn test_process_matches_apply_for_frame() {
             use crate::stage::Stage;
-            use gf2_kernels_hip::host::device_mem_info;
-
-            if device_mem_info().is_err() {
-                eprintln!("skipping test_process_matches_apply_for_frame: no usable GPU");
-                return;
-            }
 
             let seed = 0xABCD_1234_u64;
             let num_symbols = 300usize;
@@ -667,12 +631,7 @@ mod imp {
 
         #[test]
         fn test_apply_on_stream_matches_default_stream() {
-            use gf2_kernels_hip::host::{device_mem_info, HipStream};
-
-            if device_mem_info().is_err() {
-                eprintln!("skipping test_apply_on_stream_matches_default_stream: no usable GPU");
-                return;
-            }
+            use gf2_kernels_hip::host::HipStream;
 
             let seed = 0xDE16_0FC5_u64;
             let num_symbols = 300usize;

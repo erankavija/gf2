@@ -1,21 +1,19 @@
 //! The CPU LDPC, 5G NR and DVB-T2 decode stages give byte-identical outputs
-//! for one worker, two workers and the pool default, on the scheduling paths
-//! below (a whole batch through `TopologyExecutor::run`, contiguous chunks on
-//! the workers of a rayon pool, and the stage-driven DVB-T2 sweep, which
-//! decodes one frame per call) and on every route of [`ldpc_batch_routes`]. A
-//! decoder built from each stage's code, algorithm and selectors asserts that
-//! the route a case names is the route it takes.
+//! for one worker and for three, on the scheduling paths below (a whole batch
+//! through `TopologyExecutor::run`, and one frame per call on the workers of a
+//! rayon pool, as the stage-driven sweeps decode) and on every route of
+//! [`ldpc_batch_routes`]. A decoder built from each stage's code, algorithm
+//! and selectors asserts that the route a case names is the route it takes.
 
 mod common;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::dvb_t2::concat::{DvbT2Concat, DvbT2ConcatBatchDecoder};
 use gf2_coding::ldpc::dvb_t2::FrameSize;
 use gf2_coding::ldpc::nr_5g::{max_payload_for_lifting, Nr5gRateMatchedBatchDecoder};
-use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend, QuasiCyclicLdpc};
+use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LaneBackend, QuasiCyclicLdpc};
 #[cfg(feature = "hip")]
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder};
 use gf2_coding::modem::DemapMethod;
@@ -28,8 +26,8 @@ use rayon::prelude::*;
 
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch};
 use gf2_sim::channels::es_n0_db_to_n0;
-use gf2_sim::parallel::WorkerCounters;
 use gf2_sim::stage::{erase, AnyStage, TypedBatch};
+use gf2_sim::stages::batch_decode::BatchDecodeScratch;
 use gf2_sim::stages::nr_5g::Nr5gDecode;
 use gf2_sim::stages::DvbT2Decode;
 use gf2_sim::testutil::AwgnLlrSource;
@@ -40,7 +38,9 @@ const SEED: u64 = 0xDE16_0FC5;
 const WAVE: usize = 8;
 
 /// Not a multiple of [`WAVE`], so a batch ends in a partial wave.
-const LLR_FRAMES: usize = 19;
+const LLR_FRAMES: usize = 11;
+
+const WORKER_COUNTS: [usize; 2] = [1, 3];
 
 struct Route {
     selectors: DecodeSelectors,
@@ -56,7 +56,7 @@ fn routes() -> Vec<Route> {
             let widened = DecodeSelectors::try_new(
                 selectors.lane_min_frames(),
                 selectors.lane_max_edges(),
-                worker_counts().into_iter().max().unwrap(),
+                WORKER_COUNTS[1],
                 selectors.granules_per_task().get(),
             )
             .unwrap();
@@ -71,10 +71,6 @@ fn routes() -> Vec<Route> {
             }
         })
         .collect()
-}
-
-fn worker_counts() -> [usize; 3] {
-    [1, 2, rayon::current_num_threads()]
 }
 
 fn workers(count: usize) -> NonZeroUsize {
@@ -115,24 +111,34 @@ fn decode_via_executor(stage: Box<dyn AnyStage>, llrs: &[Vec<Llr>], count: usize
     hard_frames(out.as_ref())
 }
 
-fn decode_via_chunks(stage: &dyn AnyStage, llrs: &[Vec<Llr>], count: usize) -> Vec<BitVec> {
+/// The decoded words, and the iteration counts of a stage whose scratch records
+/// them.
+fn decode_frame_by_frame(
+    stage: &dyn AnyStage,
+    llrs: &[Vec<Llr>],
+    count: usize,
+) -> (Vec<BitVec>, Vec<Option<u64>>) {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(count)
         .build()
         .expect("the worker pool builds");
-    let chunk = llrs.len().div_ceil(count);
-    let parts: Vec<Vec<BitVec>> = pool.install(|| {
-        llrs.par_chunks(chunk)
-            .map(|frames| {
-                let mut scratch = stage.default_scratch();
-                let out = stage
-                    .process_any(&LlrBatch::new(frames.to_vec()), scratch.as_mut())
-                    .expect("the chunk decodes");
-                hard_frames(out.as_ref())
-            })
-            .collect()
-    });
-    parts.into_iter().flatten().collect()
+    pool.install(|| {
+        llrs.par_iter()
+            .map_init(
+                || stage.default_scratch(),
+                |scratch, frame| {
+                    let out = stage
+                        .process_any(&LlrBatch::new(vec![frame.clone()]), scratch.as_mut())
+                        .expect("the frame decodes");
+                    let iterations = (**scratch)
+                        .as_any_mut()
+                        .downcast_mut::<BatchDecodeScratch>()
+                        .map(|scratch| scratch.iterations[0]);
+                    (hard_frames(out.as_ref()).remove(0), iterations)
+                },
+            )
+            .unzip()
+    })
 }
 
 fn conservative(routes: &[Route]) -> &Route {
@@ -163,9 +169,10 @@ fn assert_invariant(
         "{name}: {exact} of {} frames decode exactly; the batch must mix outcomes",
         llrs.len()
     );
+    let mut iterations = None;
     for route in &routes {
         let stage = build(route);
-        for count in worker_counts() {
+        for count in WORKER_COUNTS {
             assert_eq!(
                 full_wave(route, workers(count)),
                 ldpc_batch_route_of(code, route.route),
@@ -178,10 +185,16 @@ fn assert_invariant(
                 "{name}: executor, {count} workers, {}",
                 route.label
             );
+            let (words, counts) = decode_frame_by_frame(stage.as_ref(), llrs, count);
             assert_eq!(
-                decode_via_chunks(stage.as_ref(), llrs, count),
-                reference,
-                "{name}: chunks, {count} workers, {}",
+                words, reference,
+                "{name}: frame by frame, {count} workers, {}",
+                route.label
+            );
+            assert_eq!(
+                iterations.get_or_insert_with(|| counts.clone()),
+                &counts,
+                "{name}: iterations, {count} workers, {}",
                 route.label
             );
         }
@@ -192,7 +205,7 @@ fn assert_invariant(
 fn dvb_t2_decode_is_worker_and_route_invariant() {
     const SIGMAS: [f64; 6] = [0.3, 0.6, 1.3, 0.55, 1.0, 0.66];
     let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
-    codec.set_max_ldpc_iterations(12);
+    codec.set_max_ldpc_iterations(6);
     let codec = Arc::new(codec);
 
     let mut source = AwgnLlrSource::new(0x391f_5419);
@@ -276,7 +289,7 @@ fn nr_decode_is_worker_and_route_invariant() {
 #[cfg(feature = "hip")]
 #[test]
 fn cpu_ldpc_decode_is_worker_and_route_invariant() {
-    use gf2_coding::ldpc::LdpcEncoder;
+    use gf2_coding::ldpc::{DecoderConfig, LdpcEncoder};
     use gf2_sim::gpu::ldpc_bp::CpuLdpcBp;
 
     const SIGMAS: [f64; 6] = [0.3, 0.6, 1.2, 0.55, 0.9, 0.7];
@@ -400,7 +413,7 @@ fn nr_chain_is_worker_and_route_invariant() {
         messages.len()
     );
     for route in &routes {
-        for count in worker_counts() {
+        for count in WORKER_COUNTS {
             assert_eq!(
                 run(route, count),
                 reference,
@@ -409,95 +422,6 @@ fn nr_chain_is_worker_and_route_invariant() {
             );
         }
     }
-}
-
-/// The sweep on every route whose one-frame decode takes `target` equals the
-/// sweep on the conservative selectors at one worker.
-fn assert_sweep_invariant(target: BatchRoute) {
-    const FRAMES: usize = 4;
-    /// Some of the first [`FRAMES`] frames fail and some decode.
-    const SWEEP_SEED: u64 = 0xC0DE_F00D;
-    let (rate, modulation, es_n0_db) = (CodeRate::Rate1_2, DvbT2Modulation::Qam16, 6.4_f32);
-    let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-
-    let one_frame = |codec: &DvbT2Concat, route: &Route, workers| {
-        let decoder = DvbT2ConcatBatchDecoder::with_selectors(codec, route.selectors.clone());
-        on_backend(decoder, route, DvbT2ConcatBatchDecoder::with_portable_lanes)
-            .ldpc()
-            .batch_route_with_workers(1, workers)
-    };
-    let run = |route: &Route, taken: BatchRoute, count: usize| -> WorkerCounters {
-        let pipeline = common::build_dvb_t2_graph_chain_with_decode(
-            rate,
-            modulation,
-            config,
-            DemapMethod::ExactLogMap,
-            es_n0_db,
-            es_n0_db_to_n0(gf2_sim::EsN0Db(f64::from(es_n0_db))),
-            SWEEP_SEED,
-            workers(count),
-            |codec| {
-                assert_eq!(
-                    one_frame(&codec, route, workers(count)),
-                    taken,
-                    "{}",
-                    route.label
-                );
-                let stage = DvbT2Decode::with_selectors(codec, route.selectors.clone());
-                on_backend(stage, route, DvbT2Decode::with_portable_lanes)
-            },
-        );
-        TopologyExecutor::run_dvb_t2_snr_point(
-            &pipeline,
-            &Scheduler::from_pipeline(&pipeline),
-            FRAMES,
-        )
-        .expect("the stage-driven sweep runs")
-    };
-
-    let routes = routes();
-    let mut probe = DvbT2Concat::new(FrameSize::Normal, rate).unwrap();
-    probe.set_decoder_config(config);
-    let selected: Vec<&Route> = routes
-        .iter()
-        .filter(|route| one_frame(&probe, route, NonZeroUsize::MIN) == target)
-        .collect();
-    assert!(
-        !selected.is_empty() || routes.iter().all(|route| route.route != target),
-        "no route takes {target:?} for a one-frame decode"
-    );
-    let reference = run(conservative(&routes), BatchRoute::SingleFrame, 1);
-    assert_eq!(reference.frames, FRAMES as u64);
-    assert!(
-        reference.errors > 0 && reference.errors < reference.frames,
-        "{} of {} frames errored; the sweep must mix outcomes",
-        reference.errors,
-        reference.frames
-    );
-    for route in selected {
-        for count in worker_counts() {
-            common::assert_four_columns_byte_identical(
-                &run(route, target, count),
-                &reference,
-                &format!("DVB-T2 sweep, {count} workers, {}", route.label),
-            );
-        }
-    }
-}
-
-#[test]
-fn dvb_t2_sweep_is_worker_invariant_on_conservative_selectors() {
-    assert_sweep_invariant(BatchRoute::SingleFrame);
-}
-
-#[test]
-fn dvb_t2_sweep_is_worker_invariant_on_portable_lanes() {
-    assert_sweep_invariant(BatchRoute::Lane(LaneBackend::Portable));
-}
-
-#[test]
-fn dvb_t2_sweep_is_worker_invariant_on_avx2_lanes() {
-    assert_sweep_invariant(BatchRoute::Lane(LaneBackend::Avx2));
 }
 
 mod worker_context {

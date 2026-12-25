@@ -340,18 +340,7 @@ mod imp {
 
         #[test]
         fn test_forced_oom_returns_recoverable_not_panic() {
-            use gf2_kernels_hip::host::{device_mem_info, DeviceBuffer};
-
-            // `new_with_fallback` guarantees a structured OOM only when it can
-            // read total device memory via `device_mem_info`; without a usable
-            // GPU the request falls through to `hipMalloc` and a non-OOM error.
-            if device_mem_info().is_err() {
-                eprintln!(
-                    "skipping test_forced_oom_returns_recoverable_not_panic: \
-                     no usable GPU (device_mem_info failed)"
-                );
-                return;
-            }
+            use gf2_kernels_hip::host::DeviceBuffer;
 
             // 256 GiB of u8 exceeds total device memory.
             let huge: usize = 256 * 1024 * 1024 * 1024;

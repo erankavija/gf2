@@ -3,7 +3,7 @@
 //! [`FastGrayQamDemapper`] LLRs element-wise within [`MAX_LOG_ULP_TOLERANCE`]
 //! ulp or [`MAX_LOG_ABS_TOLERANCE`] absolute. The absolute floor covers LLRs
 //! near zero, where a difference of two O(1) squared distances leaves a
-//! residual of many value-relative ulps (@/issue/d3f1616a). Skips when no GPU is usable.
+//! residual of many value-relative ulps (@/issue/d3f1616a).
 
 #![cfg(feature = "hip")]
 
@@ -12,7 +12,6 @@ use gf2_coding::modem::{
     BatchSoftDemapper, DemapInput, DemapMethod, FastGrayQamDemapper, ModemSpec,
 };
 use gf2_coding::Llr;
-use gf2_kernels_hip::host::device_mem_info;
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::gpu::demap::GpuGrayQamDemapper;
 
@@ -55,8 +54,7 @@ fn within_tolerance(g: f32, c: f32) -> bool {
     ulp_gap(g, c) <= u64::from(MAX_LOG_ULP_TOLERANCE)
 }
 
-/// Returns the worst absolute LLR difference.
-fn check_modulation(modulation: DvbT2Modulation, seed: u64) -> f32 {
+fn check_modulation(modulation: DvbT2Modulation, seed: u64) {
     let m = modulation.bits_per_cell();
     let order = 1usize << m;
     let num_symbols = 4096usize;
@@ -95,46 +93,20 @@ fn check_modulation(modulation: DvbT2Modulation, seed: u64) -> f32 {
         "GPU/CPU LLR vector length mismatch for {modulation:?}"
     );
 
-    let mut max_abs = 0.0f32;
-    let mut worst_ulp_at_unit_scale = 0u64;
     for (k, (g, c)) in gpu_llrs.iter().zip(cpu_llrs.iter()).enumerate() {
         let (gv, cv) = (g.value(), c.value());
-        let adiff = (gv - cv).abs();
-        if adiff > max_abs {
-            max_abs = adiff;
-        }
-        // Value-relative ulp is meaningful only where the LLR magnitude is O(1).
-        if gv.abs().max(cv.abs()) >= 1.0 {
-            worst_ulp_at_unit_scale = worst_ulp_at_unit_scale.max(ulp_gap(gv, cv));
-        }
         assert!(
             within_tolerance(gv, cv),
             "{modulation:?}: LLR[{k}] GPU={gv} CPU={cv} outside combined tolerance \
-             (|diff|={adiff:e} > abs {MAX_LOG_ABS_TOLERANCE:e} AND ulp gap {} > {MAX_LOG_ULP_TOLERANCE})",
+             (|diff|={:e} > abs {MAX_LOG_ABS_TOLERANCE:e} AND ulp gap {} > {MAX_LOG_ULP_TOLERANCE})",
+            (gv - cv).abs(),
             ulp_gap(gv, cv),
         );
     }
-    println!(
-        "{modulation:?}: PASS — max |GPU-CPU| = {max_abs:e} (abs floor {MAX_LOG_ABS_TOLERANCE:e}); \
-         worst ulp gap at |LLR|>=1.0 = {worst_ulp_at_unit_scale} (combined bound above)"
-    );
-    max_abs
 }
 
 #[test]
-#[ignore = "sim: GPU Gray-QAM max-log byte-identity (gfx1030-gated; builds presets + device demapper)"]
 fn gpu_demap_max_log_byte_identical_to_cpu() {
-    if device_mem_info().is_err() {
-        eprintln!("skipping gpu_demap_max_log_byte_identical_to_cpu: no usable GPU");
-        return;
-    }
-
-    let abs_16 = check_modulation(DvbT2Modulation::Qam16, 0xD3F1_616A_0010);
-    let abs_64 = check_modulation(DvbT2Modulation::Qam64, 0xD3F1_616A_0040);
-
-    println!(
-        "recorded tolerances: MAX_LOG_ULP_TOLERANCE = {MAX_LOG_ULP_TOLERANCE} ulp (at unit LLR \
-         scale), MAX_LOG_ABS_TOLERANCE = {MAX_LOG_ABS_TOLERANCE:e}"
-    );
-    println!("measured worst |GPU-CPU|: 16-QAM {abs_16:e}, 64-QAM {abs_64:e}");
+    check_modulation(DvbT2Modulation::Qam16, 0xD3F1_616A_0010);
+    check_modulation(DvbT2Modulation::Qam64, 0xD3F1_616A_0040);
 }
