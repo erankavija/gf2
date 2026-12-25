@@ -850,8 +850,7 @@ impl TopologyExecutor {
     ///
     /// # Complexity
     ///
-    /// `O(max_frames)` frame chains across the workers; the chain's shared
-    /// codec serialises LDPC decodes on its internal lock.
+    /// `O(max_frames)` frame chains across the workers.
     pub fn run_dvb_t2_snr_point(
         pipeline: &Pipeline,
         scheduler: &Scheduler,

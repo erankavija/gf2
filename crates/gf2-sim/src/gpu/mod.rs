@@ -294,14 +294,7 @@ mod imp {
         fn test_dispatcher_acquires_stream_and_allocates() {
             use gf2_kernels_hip::host::DeviceBuffer;
 
-            let target = match GfxTarget::detect_device(0) {
-                Ok(target) => target,
-                Err(error) if error.code() == HipError::NoDevice.code() => {
-                    eprintln!("Skipping device allocation: no HIP device is visible");
-                    return;
-                }
-                Err(error) => panic!("detect HIP device: {error:?}"),
-            };
+            let target = GfxTarget::detect_device(0).expect("detect HIP device");
             let mut disp = HipDispatcher::new(0, 4).expect("build dispatcher on detected device");
             assert_eq!(disp.device_id(), 0);
             assert_eq!(disp.target(), target);

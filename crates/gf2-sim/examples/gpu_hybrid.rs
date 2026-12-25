@@ -22,7 +22,7 @@ fn main() {
 
     use gf2_sim::executor::SnrPointResult;
     use gf2_sim::presets::{dvb_t2::Modcod, Channel};
-    use gf2_sim::Pipeline;
+    use gf2_sim::{Pipeline, Scheduler};
 
     // Waterfall point for NMS(0.75) max-log at this seed: a mix of errored and
     // clean frames.
@@ -50,6 +50,7 @@ fn main() {
             .with_gpu(gpu)
             .build()
             .expect("r1/2 16-QAM Normal is an in-scope MODCOD");
+        assert_eq!(Scheduler::from_pipeline(&pipeline).gpu_active(), gpu);
         pipeline
             .run()
             .expect("the DVB-T2 sweep runs end-to-end")

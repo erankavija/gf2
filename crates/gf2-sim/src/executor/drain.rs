@@ -219,7 +219,7 @@ impl Scheduler {
     /// interrupt checkpointing and resume support.
     ///
     /// A recoverable GPU dispatch retries the same prepared batch through the
-    /// registered CPU decoder. Strict GPU mode promotes an OOM to a fatal error.
+    /// stage's CPU fallback. Strict GPU mode promotes an OOM to a fatal error.
     ///
     /// Per SNR point: when this scheduler is GPU-active and the pipeline
     /// carries a `GpuOnly` LDPC stage, the point runs on the **checkpointed
