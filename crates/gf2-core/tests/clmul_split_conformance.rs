@@ -52,10 +52,21 @@ fn operand_pairs(n: usize) -> Vec<(Vec<u64>, Vec<u64>)> {
     ]
 }
 
+/// In a `simd` build, fails on a host where the dispatched lane would be the
+/// portable one.
+fn require_dispatched_lane() {
+    #[cfg(feature = "simd")]
+    gf2_kernels_simd::contract::require_detected(
+        "pclmulqdq+sse4.1",
+        gf2_kernels_simd::gf2m_wide::detect(),
+    );
+}
+
 /// Every split, structural or overridden, accumulates the schoolbook product
 /// into a dirty destination, or replaces it with the product, on both lanes.
 #[test]
 fn every_split_accumulates_or_writes_the_schoolbook_product_on_both_lanes() {
+    require_dispatched_lane();
     let split = |base: usize, leaf: usize| {
         ClmulSplit::new(
             NonZeroUsize::new(base).unwrap(),
@@ -129,6 +140,7 @@ fn assert_width<const N: usize, const M: usize>(forced: bool) {
 /// widths, on both lanes.
 #[test]
 fn the_long_widths_match_the_portable_schoolbook_on_both_lanes() {
+    require_dispatched_lane();
     for forced in [false, true] {
         assert_width::<16, 32>(forced);
         assert_width::<64, 128>(forced);

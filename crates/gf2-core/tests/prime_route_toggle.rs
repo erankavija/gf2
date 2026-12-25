@@ -70,7 +70,7 @@ support::fresh_tuning_test!(
     {
         check_route(None);
     },
-    gf251_integer_panel,
+    gf251_integer_panel_request,
     {
         check_route(Some(PrimeGemmRoute::U8Panel));
     },

@@ -310,7 +310,7 @@ support::fresh_tuning_test!(
         ));
         byte_neighbour_cases();
     },
-    forced_f32_depth,
+    f32_depth_override_follows_the_kernel,
     {
         #[cfg(feature = "simd")]
         {

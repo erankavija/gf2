@@ -5173,6 +5173,16 @@ pub(crate) mod tests {
         out
     }
 
+    /// In a `simd` build, fails on a host where the GEMM tests would run
+    /// without their kernel.
+    fn require_gemm_kernel() {
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+vpclmulqdq+pclmulqdq+sse4.1",
+            crate::simd::maybe_gf2m_gemm(),
+        );
+    }
+
     fn random_gf2m_wide1_matrix<F>(rows: usize, cols: usize, seed: u64, mask: u64) -> FieldMatrix<F>
     where
         F: crate::field::ConstField + FromGf2mU64,
@@ -5263,6 +5273,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gf2m_batch_gemm_matches_scalar_for_supported_degrees_and_boundaries() {
+        require_gemm_kernel();
         struct MatGf2m16Cfg;
         impl crate::gf2m::Gf2mWideConfig<1> for MatGf2m16Cfg {
             const M: usize = 16;
@@ -5315,6 +5326,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_runtime_gf2m_batch_gemm_matches_scalar_for_rectangular_shapes() {
+        require_gemm_kernel();
         for (field, mask) in [
             (crate::gf2m::Gf2mField::gf256(), 0xFF),
             (crate::gf2m::Gf2mField::gf65536(), 0xFFFF),
@@ -5332,6 +5344,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gf2m_batch_gemm_covers_rectangular_shapes() {
+        require_gemm_kernel();
         struct RectGf2m16Cfg;
         impl crate::gf2m::Gf2mWideConfig<1> for RectGf2m16Cfg {
             const M: usize = 16;

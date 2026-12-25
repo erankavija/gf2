@@ -133,6 +133,7 @@ proptest! {
         seed_a in 1u64..=200,
         seed_b in 201u64..=400,
     ) {
+        gf2_kernels_simd::contract::require_detected("avx2+fma", gf2_kernels_simd::fp_medium_f64::detect());
         check_dispatch_vs_scalar_rect::<257>(m, k, n, seed_a, seed_b);
         check_dispatch_vs_scalar_rect::<32749>(m, k, n, seed_a, seed_b);
         check_dispatch_vs_scalar_rect::<65521>(m, k, n, seed_a, seed_b);

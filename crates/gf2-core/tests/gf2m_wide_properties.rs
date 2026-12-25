@@ -279,6 +279,16 @@ mod tests {
                 })
         }
 
+        /// In a `simd` build, fails on a host where the dispatch would take
+        /// the portable lane the reference runs on.
+        fn require_wide_kernel() {
+            #[cfg(feature = "simd")]
+            gf2_kernels_simd::contract::require_detected(
+                "pclmulqdq+sse4.1",
+                gf2_kernels_simd::gf2m_wide::detect(),
+            );
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(32))]
 
@@ -360,6 +370,7 @@ mod tests {
                 xs in any_4_words(),
                 ys in any_4_words(),
             ) {
+                require_wide_kernel();
                 let a = Gf2mWide::<4, Gf2m256TestConfig>::new(xs);
                 let b = Gf2mWide::<4, Gf2m256TestConfig>::new(ys);
                 let got = a * b;
@@ -375,6 +386,7 @@ mod tests {
                 xs in any_9_words_m571(),
                 ys in any_9_words_m571(),
             ) {
+                require_wide_kernel();
                 let a = Gf2mWide::<9, Gf2m571TestConfig>::new(xs);
                 let b = Gf2mWide::<9, Gf2m571TestConfig>::new(ys);
                 let got = a * b;

@@ -455,6 +455,8 @@ mod tests {
     /// empty-batch return.
     #[test]
     fn test_batch_size_sweep_crosses_avx2_boundary() {
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::modem::detect());
         let methods = [DemapMethod::ExactLogMap, DemapMethod::MaxLog];
         let sizes = [0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32];
         for &order in &PRESET_ORDERS {

@@ -443,6 +443,11 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
 /// scalar dispatch, gives the per-element scalar sum.
 #[test]
 fn word_dot_product_matches_scalar_sum_on_every_lane() {
+    #[cfg(feature = "simd")]
+    gf2_kernels_simd::contract::require_detected(
+        "pclmulqdq+sse4.1",
+        gf2_kernels_simd::gf2m::detect(),
+    );
     fn check<C: Gf2mWideConfig<1>>() {
         let len = 65;
         let word = |i: usize, step: u64| (i as u64 * step + 3) & ((1 << C::M) - 1);
