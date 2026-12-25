@@ -1294,17 +1294,6 @@ def packed.bipedal3.Bipedal3Vec.neg_assign
       { start := 0#usize, «end» := i } self.mag self.sgn
   packed.bipedal3.Bipedal3Vec.mask_tail { self with sgn := v }
 
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Vec}::as_raw]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Vec.as_raw
-  (self : packed.bipedal3.Bipedal3Vec) :
-  Result ((Slice Std.U64) × (Slice Std.U64))
-  := do
-  let s := alloc.vec.Vec.deref self.mag
-  let s1 := alloc.vec.Vec.deref self.sgn
-  ok (s, s1)
-
 /-- [gf2_algebra::packed::bipedal3::{impl core::cmp::PartialEq<gf2_algebra::packed::bipedal3::Bipedal3Vec> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::eq]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/

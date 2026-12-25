@@ -1,17 +1,17 @@
 //! GPU bit-identity test for the F_3 HIP permanent kernel against the CPU
-//! reference `permanent_bipedal3_singleword`, and the dispatcher's order bounds.
+//! reference `permanent_bipedal3`, and the dispatcher's order bounds.
 
 #![cfg(feature = "hip")]
 
 use gf2_algebra::packed::Bipedal3Matrix;
-use gf2_algebra::permanent::permanent_bipedal3_singleword;
+use gf2_algebra::permanent::permanent_bipedal3;
 use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
 use gf2_kernels_hip::permanent::permanent_gf3_batch_dispatch;
 
 /// Compares `m_count` random n×n GF(3) matrices, drawn from the stream of
-/// `seed`, between the GPU batch kernel and `permanent_bipedal3_singleword`.
+/// `seed`, between the GPU batch kernel and `permanent_bipedal3`.
 fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
     assert!((1..=63).contains(&n), "n must be in 1..=63");
     assert!(m_count >= 1, "m_count must be >= 1");
@@ -29,7 +29,7 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
             let slice = &host_matrices[i * mat_bytes..(i + 1) * mat_bytes];
             let fp3_data: Vec<Fp<3>> = slice.iter().map(|&v| Fp::<3>::new(v as u64)).collect();
             let mat = Bipedal3Matrix::from_row_major(&fp3_data, n, n);
-            permanent_bipedal3_singleword(&mat).value()
+            permanent_bipedal3(&mat).value()
         })
         .collect();
 

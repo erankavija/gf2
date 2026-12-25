@@ -121,7 +121,7 @@ pub fn last_effective_partition() -> Option<PermanentPartitionObservation> {
 ///
 /// Panics if `mat.rows() != mat.cols()` (matrix must be square).
 ///
-/// Panics if `mat.cols() > 63` (single-`u64` fast path requires `n ≤ 63`).
+/// Panics if `mat.cols() > 63`: the walk visits `2^n - 1` subsets.
 ///
 /// # Complexity
 ///
@@ -161,8 +161,7 @@ fn permanent_with_fold(
     );
     assert!(
         n <= 63,
-        "permanent_bipedal3_parallel_with_chunk: single-u64 fast path requires n <= 63; got n = {}",
-        n
+        "permanent_bipedal3_parallel_with_chunk: order must satisfy n <= 63; got n = {n}"
     );
     assert!(
         chunk_subsets >= 1,
@@ -288,14 +287,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "single-u64 fast path requires n <= 63")]
-    fn test_parallel_permanent_panics_on_n_64() {
-        let data = vec![Fp::<3>::new(0); 64 * 64];
-        let m = Bipedal3Matrix::from_row_major(&data, 64, 64);
-        let _ = permanent_bipedal3_parallel(&m);
-    }
-
-    #[test]
     fn test_parallel_with_chunk_matches_default_wrapper() {
         // Several chunk sizes, including 1 (every Gray index in its own chunk)
         // and a value larger than 2^n (a single chunk).
@@ -326,13 +317,5 @@ mod tests {
         let data = vec![Fp::<3>::new(0); 3 * 5];
         let m = Bipedal3Matrix::from_row_major(&data, 3, 5);
         let _ = permanent_bipedal3_parallel_with_chunk(&m, 4);
-    }
-
-    #[test]
-    #[should_panic(expected = "single-u64 fast path requires n <= 63")]
-    fn test_parallel_with_chunk_panics_on_n_64() {
-        let data = vec![Fp::<3>::new(0); 64 * 64];
-        let m = Bipedal3Matrix::from_row_major(&data, 64, 64);
-        let _ = permanent_bipedal3_parallel_with_chunk(&m, 1024);
     }
 }

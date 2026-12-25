@@ -230,6 +230,19 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_of_order_63_reaches_the_dispatcher() {
+        fn check_order(bytes: &[u8], n: usize, m: usize, _: i32) -> Result<Vec<u64>, HipError> {
+            assert_eq!((bytes.len(), n, m), (63 * 63, 63, 1));
+            Ok(vec![2])
+        }
+        let matrix = Bipedal3Matrix::from_row_major(&[Fp::new(0); 63 * 63], 63, 63);
+        assert_eq!(
+            permanents_from(check_order, &[matrix]),
+            Ok(vec![Fp::new(2)])
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "must be square and share an order")]
     fn a_batch_of_mixed_orders_panics_before_the_dispatch() {
         let two_by_two = Bipedal3Matrix::from_row_major(&[Fp::new(1); 4], 2, 2);

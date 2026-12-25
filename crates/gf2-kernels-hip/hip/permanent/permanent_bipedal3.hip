@@ -7,8 +7,8 @@
 // the per-step work is a few u64 ops + one O(1) fold). GPU parallelism
 // comes from having many matrices in flight simultaneously.
 //
-// Algorithm mirrors `permanent_bipedal3_singleword` at
-// `crates/gf2-algebra/src/permanent/bipedal3.rs:242` (SSOT). The SSOT
+// Algorithm mirrors `permanent_bipedal3` at
+// `crates/gf2-algebra/src/permanent/bipedal3.rs` (SSOT). The SSOT
 // must be kept bit-identical to this device kernel.
 //
 // Bipedal3 encoding (SSOT: `crates/gf2-algebra/src/packed/bipedal3.rs`):
@@ -37,12 +37,12 @@
 //
 // All of these mirror the Rust impl in
 // `crates/gf2-algebra/src/packed/bipedal3.rs`.
-// SSOT for add: `Bipedal3::add` at bipedal3.rs:491
-// SSOT for sub: `Bipedal3::sub` at bipedal3.rs:530
+// SSOT for add: `Bipedal3::add` at bipedal3.rs
+// SSOT for sub: `Bipedal3::sub` at bipedal3.rs
 // ---------------------------------------------------------------------------
 
 // bipedal3_add_mag — magnitude word of (a + b) over F_3.
-// Mirrors `Bipedal3::add` at `crates/gf2-algebra/src/packed/bipedal3.rs:491` (SSOT).
+// Mirrors `Bipedal3::add` at `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 // 6 ops with CSE: t = am ^ as ^ bs; u = bm & t; mag = u | (am ^ bm)
 __device__ __forceinline__ uint64_t bipedal3_add_mag(uint64_t am, uint64_t asg,
                                                       uint64_t bm, uint64_t bsg) {
@@ -52,7 +52,7 @@ __device__ __forceinline__ uint64_t bipedal3_add_mag(uint64_t am, uint64_t asg,
 }
 
 // bipedal3_add_sgn — sign word of (a + b) over F_3.
-// Mirrors `Bipedal3::add` at `crates/gf2-algebra/src/packed/bipedal3.rs:491` (SSOT).
+// Mirrors `Bipedal3::add` at `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 // 6 ops with CSE (t, u shared with mag): sgn = u ^ as
 __device__ __forceinline__ uint64_t bipedal3_add_sgn(uint64_t am, uint64_t asg,
                                                       uint64_t bm, uint64_t bsg) {
@@ -62,7 +62,7 @@ __device__ __forceinline__ uint64_t bipedal3_add_sgn(uint64_t am, uint64_t asg,
 }
 
 // bipedal3_sub_mag — magnitude word of (a - b) over F_3.
-// Mirrors `Bipedal3::sub` at `crates/gf2-algebra/src/packed/bipedal3.rs:530` (SSOT).
+// Mirrors `Bipedal3::sub` at `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 // 6 ops: t = as ^ bs; u = am & t; mag = u | (am ^ bm)
 __device__ __forceinline__ uint64_t bipedal3_sub_mag(uint64_t am, uint64_t asg,
                                                       uint64_t bm, uint64_t bsg) {
@@ -72,7 +72,7 @@ __device__ __forceinline__ uint64_t bipedal3_sub_mag(uint64_t am, uint64_t asg,
 }
 
 // bipedal3_sub_sgn — sign word of (a - b) over F_3.
-// Mirrors `Bipedal3::sub` at `crates/gf2-algebra/src/packed/bipedal3.rs:530` (SSOT).
+// Mirrors `Bipedal3::sub` at `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 // 6 ops (t, u shared with mag): sgn = u ^ (bm ^ bs)
 __device__ __forceinline__ uint64_t bipedal3_sub_sgn(uint64_t am, uint64_t asg,
                                                       uint64_t bm, uint64_t bsg) {
@@ -84,7 +84,7 @@ __device__ __forceinline__ uint64_t bipedal3_sub_sgn(uint64_t am, uint64_t asg,
 // fold_mul_first_n — horizontal product of the first n active lanes.
 //
 // Mirrors `Bipedal3::fold_mul_first_n` at
-// `crates/gf2-algebra/src/packed/bipedal3.rs:346` (SSOT).
+// `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 //
 // Steps:
 //   1. Build used_mask = bits 0..n-1 all set (for n==64, all bits set).
@@ -184,8 +184,7 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
     // The supported range is 1 <= n <= 63. The GPU sequential Gray walk at
     // n=64 would take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps), so n=64 is
     // computationally infeasible and is excluded from the supported range.
-    // The CPU reference permanent_bipedal3_singleword has the same bound,
-    // n <= 63.
+    // The CPU reference permanent_bipedal3 has the same bound, n <= 63.
     //
     // Empty-matrix case (n == 0): permanent of the empty matrix is 1
     // (the empty permutation has product 1 — vacuous product). The host
@@ -312,8 +311,7 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
 //   n            — matrix dimension (square, n×n); must satisfy 1 <= n <= 63.
 //                  n=64 is excluded: the GPU sequential Gray walk at n=64 would
 //                  take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps).
-//                  The CPU reference permanent_bipedal3_singleword has the
-//                  same bound, n <= 63.
+//                  The CPU reference permanent_bipedal3 has the same bound.
 //   m            — batch size (number of matrices).
 //   out_ptr      — device pointer to M uint64_t outputs.
 //

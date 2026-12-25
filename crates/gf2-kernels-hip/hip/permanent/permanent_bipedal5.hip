@@ -7,8 +7,8 @@
 // the per-step work is O(n) byte ops + one O(n) fold). GPU parallelism
 // comes from having many matrices in flight simultaneously.
 //
-// Algorithm mirrors `permanent_bipedal5_singleword` at
-// `crates/gf2-algebra/src/permanent/bipedal5.rs:173` (SSOT). The SSOT
+// Algorithm mirrors `permanent_bipedal5` at
+// `crates/gf2-algebra/src/permanent/bipedal5.rs` (SSOT). The SSOT
 // must be kept bit-identical to this device kernel.
 //
 // Encoding choice (F_5 GPU kernel):
@@ -107,7 +107,7 @@ __global__ void permanent_bipedal5_kernel(const unsigned char* __restrict__ matr
     // out-of-range rejection.
     //
     // Supported range: 1 <= n <= 63. The CPU reference
-    // permanent_bipedal5_singleword has the same bound, n <= 63. GPU
+    // permanent_bipedal5 has the same bound, n <= 63. GPU
     // sequential Gray walk at n=64 would take ~600 years on gfx1030 —
     // infeasible.
     //
@@ -231,7 +231,7 @@ __global__ void permanent_bipedal5_kernel(const unsigned char* __restrict__ matr
 //   n            — matrix dimension (square, n×n); must satisfy 1 <= n <= 63.
 //                  n=64 is excluded: the GPU sequential Gray walk at n=64 would
 //                  take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps).
-//                  The CPU reference permanent_bipedal5_singleword has the
+//                  The CPU reference permanent_bipedal5 has the
 //                  same bound, n <= 63.
 //   m            — batch size (number of matrices).
 //   out_ptr      — device pointer to M uint64_t outputs.
