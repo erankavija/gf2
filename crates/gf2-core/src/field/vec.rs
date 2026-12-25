@@ -774,6 +774,13 @@ mod tests {
     use crate::field::resources::ResourcePolicy;
     use crate::gf2m::{Gf2mElement, Gf2mField};
 
+    /// In a `simd` build, fails on a host without the kernel behind
+    /// `simd_dot_product`, which would answer with the portable dot.
+    fn require_dot_kernel() {
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected("pclmulqdq+sse4.1", crate::simd::maybe_gf2m());
+    }
+
     #[test]
     fn test_new_is_empty() {
         let v = FieldVec::<Gf2mElement>::new();
@@ -1489,6 +1496,7 @@ mod tests {
             xs in proptest::collection::vec(0u64..256, 2..500),
             ys in proptest::collection::vec(0u64..256, 2..500),
         ) {
+            require_dot_kernel();
             let f = Gf2mField::gf256();
             let len = xs.len().min(ys.len());
             let a: FieldVec<Gf2mElement> = xs[..len].iter().map(|&v| f.element(v)).collect();
@@ -1500,6 +1508,7 @@ mod tests {
 
     #[test]
     fn test_simd_dot_product_matches_scalar_all_m() {
+        require_dot_kernel();
         use crate::primitive_polys::PrimitivePolynomialDatabase;
 
         for m in 2..=16usize {
@@ -1529,6 +1538,7 @@ mod tests {
 
     #[test]
     fn test_simd_dot_product_matches_scalar_gf256_1000() {
+        require_dot_kernel();
         let f = Gf2mField::gf256();
         let a_vals: Vec<Gf2mElement> = (0..1000).map(|i| f.element((i * 37 + 13) % 256)).collect();
         let b_vals: Vec<Gf2mElement> = (0..1000).map(|i| f.element((i * 53 + 7) % 256)).collect();
@@ -1541,6 +1551,7 @@ mod tests {
 
     #[test]
     fn test_simd_dot_product_length_one() {
+        require_dot_kernel();
         let f = Gf2mField::gf256();
         let a = FieldVec::from(vec![f.element(0x53)]);
         let b = FieldVec::from(vec![f.element(0xCA)]);
@@ -1549,6 +1560,7 @@ mod tests {
 
     #[test]
     fn test_simd_dot_product_length_two() {
+        require_dot_kernel();
         let f = Gf2mField::gf256();
         let a = FieldVec::from(vec![f.element(0x53), f.element(0xCA)]);
         let b = FieldVec::from(vec![f.element(0x12), f.element(0x34)]);
@@ -1642,6 +1654,7 @@ mod tests {
     /// operand bits above bit 15.
     #[test]
     fn simd_dot_product_matches_scalar_at_boundaries() {
+        require_dot_kernel();
         use crate::primitive_polys::PrimitivePolynomialDatabase;
 
         let lengths = [
@@ -1818,10 +1831,10 @@ mod tests {
         }
     }
 
-    /// Reaches the fallback only without the `simd` feature or without a
-    /// runtime batch kernel; otherwise the kernel path runs.
+    /// Reaches the fallback without the `simd` feature, the kernel path with it.
     #[test]
     fn test_simd_dot_product_fallback_correctness() {
+        require_dot_kernel();
         let f = Gf2mField::new(4, 0b10011); // GF(2^4), x^4 + x + 1
         let a = FieldVec::from(vec![
             f.element(0x3),

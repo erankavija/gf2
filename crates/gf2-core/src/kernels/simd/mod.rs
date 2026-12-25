@@ -125,14 +125,8 @@ mod tests {
 
     #[test]
     fn test_simd_backend_detection() {
-        let backend = SimdBackend::detect();
-
-        if let Some(backend) = backend {
-            println!("SIMD backend available: {}", backend.name());
-            assert!(!backend.name().is_empty());
-        } else {
-            println!("SIMD backend not available on this CPU");
-        }
+        let backend = gf2_kernels_simd::contract::require_detected("avx2", SimdBackend::detect());
+        assert!(!backend.name().is_empty());
     }
 
     #[test]

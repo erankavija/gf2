@@ -163,12 +163,13 @@ fn host_has_avx2() -> bool {
 }
 
 /// Decoders on the backends of this build and host: the portable kernel, and
-/// the AVX2 kernel a `simd` build must select on an AVX2 host.
+/// the AVX2 kernel a `simd` build must select.
 fn backends(case: &Case, config: LayeredConfig) -> Vec<LayeredDecoder> {
     let default = case.decoder(config);
     let portable = case.decoder(config).with_portable_kernel();
     assert_eq!(portable.backend(), LaneBackend::Portable);
-    if cfg!(feature = "simd") && host_has_avx2() {
+    if cfg!(feature = "simd") {
+        gf2_kernels_simd::contract::require(&[("avx2", host_has_avx2())]);
         assert_eq!(default.backend(), LaneBackend::Avx2);
         vec![portable, default]
     } else {

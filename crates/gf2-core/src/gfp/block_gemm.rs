@@ -624,11 +624,12 @@ mod tests {
                 ..Default::default()
             };
             let (m, k, n) = (a.rows(), a.cols(), b.cols());
-            let plan = select_digits::<P>([m, k, n], options, 0, false);
-            assert_eq!(
-                plan.is_some(),
-                m != 0 && k != 0 && n != 0 && gf2_kernels_simd::fp_medium_f64::detect().is_some()
+            gf2_kernels_simd::contract::require_detected(
+                "avx2+fma",
+                gf2_kernels_simd::fp_medium_f64::detect(),
             );
+            let plan = select_digits::<P>([m, k, n], options, 0, false);
+            assert_eq!(plan.is_some(), m != 0 && k != 0 && n != 0);
             if let Some(plan) = plan {
                 let bt = b.transpose();
                 let mut out = vec![Fp::one(); m * n];

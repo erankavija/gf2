@@ -574,6 +574,8 @@ mod tests {
     #[test]
     fn karatsuba_fits_the_scratch_bound() {
         let kernels = Kernels::detect(false);
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected("pclmulqdq+sse4.1", kernels.k4);
         let reference = Plan {
             basecase: 1,
             leaf: 1,

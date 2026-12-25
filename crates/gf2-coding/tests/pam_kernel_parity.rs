@@ -64,7 +64,7 @@ fn run_parity_f64(axis_len: usize, num_symbols: usize, seed: u64) {
     let mut out_scalar = vec![0.0_f64; len];
     let mut out_detected = vec![0.0_f64; len];
     scalar_pam_sq_distances_f64(&z, &g, &inv_n0, &pam, &mut out_scalar);
-    let fns = detect().unwrap_or_else(GrayPamDistanceFnsF64::portable);
+    let fns = gf2_kernels_simd::contract::require_detected("avx2", detect());
     (fns.pam_sq_distances_fn)(&z, &g, &inv_n0, &pam, &mut out_detected);
     for i in 0..len {
         let a = out_scalar[i];
@@ -96,6 +96,6 @@ fn test_parity_zero_symbols_noop() {
     let inv: [f64; 0] = [];
     let mut out: [f64; 0] = [];
     scalar_pam_sq_distances_f64(&z, &g, &inv, &pam, &mut out);
-    let fns = detect().unwrap_or_else(GrayPamDistanceFnsF64::portable);
+    let fns = gf2_kernels_simd::contract::require_detected("avx2", detect());
     (fns.pam_sq_distances_fn)(&z, &g, &inv, &pam, &mut out);
 }

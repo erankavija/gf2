@@ -1090,7 +1090,8 @@ mod tests {
         }
 
         #[cfg(feature = "simd")]
-        if crate::simd::maybe_fp_generic().is_some() {
+        {
+            gf2_kernels_simd::contract::require_detected("avx2", crate::simd::maybe_fp_generic());
             let (out_c0, out_c1) = <Fp<GENERIC_P> as SimdKaratsubaHook>::try_simd_karatsuba::<
                 CfgGeneric,
             >(ba.coeff(0), ba.coeff(1), bb.coeff(0), bb.coeff(1))

@@ -5151,6 +5151,15 @@ mod tests {
         }
     }
 
+    /// Whether this build publishes `bundle`. A `simd` build must, so a host
+    /// without `features` fails there.
+    fn published<T>(features: &str, bundle: Option<T>) -> bool {
+        cfg!(feature = "simd") && {
+            gf2_kernels_simd::contract::require_detected(features, bundle);
+            true
+        }
+    }
+
     /// Runs the reference check on every host, then `accelerated` when the
     /// kernel bundle behind `dispatch` is published.
     fn assert_against_reference<const P: u64>(
@@ -5198,6 +5207,9 @@ mod tests {
                     .collect();
                 let matrix = FieldMatrix::from_raw_parts(m, k, a);
                 let packed = Fp::<P>::try_prepack_matvec(matrix.as_data_slice(), m, k);
+                if cfg!(feature = "simd") && m > 0 && k > 0 {
+                    gf2_kernels_simd::contract::require_detected("avx2", packed.as_ref());
+                }
                 if P >= 1 << 16 && P < 1 << 32 {
                     assert_eq!(
                         packed.is_some(),
@@ -5460,7 +5472,7 @@ mod tests {
     fn test_small_prime_gemm_dispatch_boundary_lengths() {
         const BOUNDARY_LENS: &[usize] = &[0, 1, 15, 16, 17, 63, 64, 65, 128, 129];
 
-        let published = crate::simd::maybe_fp_small().is_some();
+        let published = published("avx2", crate::simd::maybe_fp_small());
         assert_against_reference::<7>("fp_small_try_gemm_classical", published, &|| {
             check_small_prime_gemm_dispatch::<7>(BOUNDARY_LENS)
         });
@@ -5521,7 +5533,7 @@ mod tests {
             };
             let mut implementations: Vec<Implementation<Fill<'_>>> =
                 vec![Implementation::new("Fp<251> dot-product loop", &reference)];
-            if crate::simd::maybe_fp_small().is_some() {
+            if published("avx2", crate::simd::maybe_fp_small()) {
                 implementations.push(Implementation::new(
                     "fp_small_try_gemm_classical, P = 251",
                     &accelerated,
@@ -5578,7 +5590,7 @@ mod tests {
             };
             let mut implementations: Vec<Implementation<Fill<'_>>> =
                 vec![Implementation::new("Fp<251> dot-product loop", &reference)];
-            if crate::simd::maybe_fp_small().is_some() {
+            if published("avx2", crate::simd::maybe_fp_small()) {
                 implementations.push(Implementation::new(
                     "fp_try_prepack_matvec, P = 251",
                     &accelerated,
@@ -5596,7 +5608,7 @@ mod tests {
     }
 
     fn check_generic_prime<const P: u64>() {
-        let published = crate::simd::maybe_fp_generic().is_some();
+        let published = published("avx2", crate::simd::maybe_fp_generic());
         assert_against_reference::<P>("generic Montgomery vector operations", published, &|| {
             for &len in WORD_BOUNDARY_LENS {
                 let a: Vec<Fp<P>> = (0..len as u64)
@@ -5640,7 +5652,7 @@ mod tests {
     }
 
     fn check_small_prime<const P: u64>() {
-        let published = crate::simd::maybe_fp_small().is_some();
+        let published = published("avx2", crate::simd::maybe_fp_small());
         assert_against_reference::<P>("small-prime vector operations", published, &|| {
             for &len in WORD_BOUNDARY_LENS {
                 let a: Vec<Fp<P>> = (0..len as u64)
@@ -5667,7 +5679,7 @@ mod tests {
     }
 
     fn check_medium_prime<const P: u64>() {
-        let published = crate::simd::maybe_fp_medium().is_some();
+        let published = published("avx2", crate::simd::maybe_fp_medium());
         assert_against_reference::<P>("medium-prime vector operations", published, &|| {
             for &len in WORD_BOUNDARY_LENS {
                 let a: Vec<Fp<P>> = (0..len as u64)
@@ -5738,7 +5750,7 @@ mod tests {
     fn m31_simd_mul_matches_scalar_across_boundary_lens() {
         const P: u64 = M31;
 
-        let published = crate::simd::maybe_mersenne().is_some();
+        let published = published("avx2", crate::simd::maybe_mersenne());
         assert_against_reference::<P>("Mersenne-31 try_simd_mul_vec", published, &|| {
             for &len in WORD_BOUNDARY_LENS {
                 let a: Vec<Fp<P>> = (0..len as u64)
@@ -5781,13 +5793,13 @@ mod tests {
 
         let a65537 = [Fp::<65537>::new(3), Fp::<65537>::new(5)];
         let b65537 = [Fp::<65537>::new(7), Fp::<65537>::new(11)];
-        if crate::simd::maybe_fp65537().is_some() {
+        if published("avx2", crate::simd::maybe_fp65537()) {
             assert!(<Fp<65537> as SimdVecOps>::try_simd_mul_vec(&a65537, &b65537).is_some());
         }
 
         let m31_a = [Fp::<{ (1u64 << 31) - 1 }>::new(3)];
         let m31_b = [Fp::<{ (1u64 << 31) - 1 }>::new(7)];
-        if crate::simd::maybe_mersenne().is_some() {
+        if published("avx2", crate::simd::maybe_mersenne()) {
             let got = <Fp<{ (1u64 << 31) - 1 }> as SimdVecOps>::try_simd_mul_vec(&m31_a, &m31_b)
                 .expect("M31 SIMD multiply");
             assert_eq!(got, vec![m31_a[0] * m31_b[0]]);

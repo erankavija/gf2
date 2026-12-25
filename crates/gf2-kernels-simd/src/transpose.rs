@@ -318,32 +318,29 @@ mod tests {
     use super::contract::{assert_block_contract, block, naive};
     use super::*;
 
-    /// Every available lane, with the label a failure reports.
-    fn available_lanes() -> Vec<(&'static str, Transpose64x64Fn)> {
+    /// Every lane, with the label a failure reports; a host without AVX2
+    /// fails.
+    fn lanes() -> Vec<(&'static str, Transpose64x64Fn)> {
         TransposeLane::ALL
             .into_iter()
-            .filter_map(|candidate| lane(candidate).map(|kernel| (candidate.name(), kernel)))
+            .map(|candidate| {
+                let kernel = crate::contract::require_detected("avx2", lane(candidate));
+                (candidate.name(), kernel)
+            })
             .collect()
     }
 
     #[test]
-    fn every_available_lane_answers_the_block_contract() {
-        let lanes = available_lanes();
-        assert!(
-            lanes
-                .iter()
-                .any(|(name, _)| *name == TransposeLane::Scalar.name()),
-            "the scalar lane is available on every host"
-        );
-        for (name, kernel) in lanes {
+    fn every_lane_answers_the_block_contract() {
+        for (name, kernel) in lanes() {
             assert_block_contract(name, kernel);
         }
     }
 
     #[test]
-    fn every_available_lane_agrees_with_the_scalar_reference() {
+    fn every_lane_agrees_with_the_scalar_reference() {
         let scalar = lane(TransposeLane::Scalar).expect("always available");
-        for (name, kernel) in available_lanes() {
+        for (name, kernel) in lanes() {
             for seed in 0..32u64 {
                 let input = block(seed);
                 let (mut expected, mut actual) = ([0u64; 64], [0u64; 64]);

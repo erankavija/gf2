@@ -255,7 +255,10 @@ fn prime_byte_lane_products<const P: u64>() {
     #[cfg(feature = "simd")]
     use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 
-    let byte_lane = gf2_kernels_simd::fp_small::detect().is_some();
+    let byte_lane = cfg!(feature = "simd");
+    if byte_lane {
+        gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::fp_small::detect());
+    }
     let zero = Fp::<P>::zero();
     for m in [3, 5] {
         for k in [31, 32, 33, 63, 64, 65] {
@@ -717,8 +720,12 @@ fn gf251_forced_skinny_products() {
             let (product, _observed) = observe_gemm(|| gemm(&a, &b));
             assert_eq!(product, expected, "shape 5×{depth}×{n}");
             #[cfg(feature = "simd")]
-            if gf2_kernels_simd::fp_small_panel::detect().is_some() {
+            {
                 use gf2_core::gfp::simd_ops::PrimeGemmRoute;
+                gf2_kernels_simd::contract::require_detected(
+                    "avx2",
+                    gf2_kernels_simd::fp_small_panel::detect(),
+                );
                 assert_eq!(_observed.prime_route(), Some(PrimeGemmRoute::U8Panel));
             }
         }
@@ -772,7 +779,12 @@ fn small_prime_matvec_boundaries<const P: u64>(depths: [usize; 3]) {
             let expected = [Fp::new(k as u64 % P); 4];
             assert_eq!(a.matvec(&x).as_slice(), &expected[..m], "shape {m}×{k}");
             let rows = vec![minus_one; m * k];
-            if let Some(packed) = Fp::<P>::try_prepack_matvec(&rows, m, k) {
+            // A build without `simd` packs nothing.
+            if cfg!(feature = "simd") {
+                let packed = gf2_kernels_simd::contract::require_detected(
+                    "avx2",
+                    Fp::<P>::try_prepack_matvec(&rows, m, k),
+                );
                 let mut out = [Fp::zero(); 4];
                 packed.matvec(x.as_slice(), &mut out[..m]);
                 assert_eq!(out[..m], expected[..m], "packed shape {m}×{k}");

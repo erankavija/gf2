@@ -374,7 +374,7 @@ fn scalar_dispatch_keeps_one_word_products_portable() {
     #[cfg(feature = "simd")]
     {
         gf2_kernels_simd::contract::require_detected(
-            "avx2+vpclmulqdq+sse4.1",
+            "pclmulqdq+sse4.1",
             gf2_kernels_simd::gf2m_wide::detect(),
         );
         assert_ne!(last_clmul_wide_lane(), PORTABLE_LANE);

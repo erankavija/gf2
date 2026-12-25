@@ -4056,6 +4056,17 @@ mod tests {
     use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
     use proptest::prelude::*;
 
+    /// The detected bundle, which a `simd` build must have.
+    fn required_plan_kernels() -> &'static PlanKernels {
+        if cfg!(feature = "simd") {
+            gf2_kernels_simd::contract::require_detected(
+                "avx2+pclmulqdq+sse4.1+ssse3",
+                bch_encode::detect(),
+            );
+        }
+        detected_encode_plan_kernels()
+    }
+
     #[test]
     fn batch_contract_in_declared_bch_layouts() {
         let code = binary_narrow_sense(4, 3);
@@ -5213,7 +5224,7 @@ mod tests {
                         length: dimension + redundancy,
                         dimension,
                         layout,
-                        kernels: detected_encode_plan_kernels(),
+                        kernels: required_plan_kernels(),
                     };
                     let seed = (dimension * 1000 + redundancy) as u64;
                     let message = seeded_bits(dimension, seed);
@@ -5750,7 +5761,7 @@ mod tests {
             let kernels = if forced {
                 portable_plan_kernels()
             } else {
-                detected_encode_plan_kernels()
+                required_plan_kernels()
             };
             for redundancy in [
                 1usize, 2, 31, 32, 33, 63, 64, 65, 128, 129, 192, 255, 256, 257, 320,
@@ -5810,7 +5821,7 @@ mod tests {
     fn the_prepared_paths_hold_at_the_word_boundaries() {
         // Every family through the code's preparation, over call-local and
         // workspace registers, singly and batched, on both bundles.
-        for (kernels, redundancy) in [detected_encode_plan_kernels(), portable_plan_kernels()]
+        for (kernels, redundancy) in [required_plan_kernels(), portable_plan_kernels()]
             .into_iter()
             .flat_map(|kernels| {
                 [1, 32, 63, 64, 65, 95, 96, 128, 129, 192, 193, 224, 256, 257].map(|r| (kernels, r))

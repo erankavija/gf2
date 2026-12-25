@@ -1679,15 +1679,10 @@ mod tests {
         const LANE_DIMENSIONS: &[usize] = &[0, 1, 63, 64, 65];
         const LANE_REDUNDANCIES: &[usize] = &[1, 63, 64, 65];
         const LANE_BATCHES: &[usize] = &[0, 1, 63, 64, 65];
-        let mut ran = 0usize;
         for lane in crate::transpose::TransposeLane::ALL {
-            let Some(fns) = bundle_with_lane(lane) else {
-                continue;
-            };
+            let fns = crate::contract::require_detected("avx2", bundle_with_lane(lane));
             check_bundle_over(&fns, LANE_DIMENSIONS, LANE_REDUNDANCIES, LANE_BATCHES);
-            ran += 1;
         }
-        assert!(ran > 0, "the scalar lane is available on every host");
     }
 
     #[test]
@@ -1697,13 +1692,13 @@ mod tests {
 
     #[test]
     fn the_detected_bundle_matches_the_per_frame_reference() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         check_bundle(&fns);
     }
 
     #[test]
     fn the_detected_bundle_matches_the_scalar_bundle_word_for_word() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         let mut seeded = Seeded(0x2b69_68d3_0000_0002);
         for &redundancy in REDUNDANCIES {
             let masks: Vec<u64> = (0..redundancy)
@@ -1830,13 +1825,13 @@ mod tests {
 
     #[test]
     fn the_detected_fold_matches_the_per_frame_reference() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         check_fold(&fns);
     }
 
     #[test]
     fn the_detected_fold_matches_the_scalar_fold_word_for_word() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         let mut seeded = Seeded(0x2b69_68d3_0000_0005);
         // 300 is past the unrolled widths, the one-block-at-a-time arm.
         for &redundancy in REDUNDANCIES.iter().chain(&[255, 256, 257, 300]) {
@@ -1925,13 +1920,13 @@ mod tests {
 
     #[test]
     fn the_detected_reflected_fold_divides_by_the_folded_degrees() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         check_reflected_fold(&fns);
     }
 
     #[test]
     fn the_detected_reflected_fold_matches_the_scalar_one_word_for_word() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         let mut seeded = Seeded(0x9d1c_580c_0000_0002);
         for redundancy in [1usize, 63, 64, 65, 192, 256, 257, 300] {
             let words = redundancy.div_ceil(64);
@@ -2044,7 +2039,7 @@ mod tests {
 
     #[test]
     fn detected_frame_fold_matches_independent_remainders() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         check_frame_fold(&fns);
     }
 
@@ -2135,13 +2130,13 @@ mod tests {
 
     #[test]
     fn the_detected_chunk_fold_matches_the_per_frame_reference() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         check_chunk_fold(&fns);
     }
 
     #[test]
     fn the_detected_chunk_fold_matches_the_scalar_chunk_fold_word_for_word() {
-        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        let fns = crate::contract::require_detected("avx2+pclmulqdq+sse4.1+ssse3", detect());
         let mut seeded = Seeded(0x2b69_68d3_0000_0008);
         for &redundancy in CHUNK_REDUNDANCIES {
             let words = redundancy.div_ceil(64);

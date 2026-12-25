@@ -158,13 +158,21 @@ pub mod contract {
     }
 
     /// Every [`Backend`] of this build: the scalar reference, present on
-    /// every host, and the detected SIMD backend under the `simd` feature.
+    /// every host, and the SIMD backend under the `simd` feature.
+    ///
+    /// # Panics
+    ///
+    /// Panics in a `simd` build on a host without AVX2.
     pub fn backends() -> Vec<Implementation<&'static dyn Backend>> {
         let scalar: &'static dyn Backend = &crate::kernels::scalar::SCALAR_BACKEND;
         #[allow(unused_mut)]
         let mut backends = vec![Implementation::new(scalar.name(), scalar)];
         #[cfg(feature = "simd")]
-        if let Some(simd) = crate::kernels::simd::maybe_simd() {
+        {
+            let simd = gf2_kernels_simd::contract::require_detected(
+                "avx2",
+                crate::kernels::simd::maybe_simd(),
+            );
             backends.push(Implementation::new(simd.name(), simd as &dyn Backend));
         }
         backends

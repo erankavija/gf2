@@ -15,9 +15,14 @@ use simd_equiv::{assert_simd_matches_scalar, WORD_BOUNDARY_LENGTHS};
 /// The kernel `batch_mul` and `batch_square` run for `m ∈ {8, 16, 32}`.
 fn dispatched_kernel() -> &'static str {
     #[cfg(feature = "simd")]
-    if gf2_core::kernels::simd::maybe_gf2m_batch().is_some() {
-        return "the GF(2^m) batch SIMD kernel";
+    {
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+vpclmulqdq+pclmulqdq+sse4.1",
+            gf2_core::kernels::simd::maybe_gf2m_batch(),
+        );
+        "the GF(2^m) batch SIMD kernel"
     }
+    #[cfg(not(feature = "simd"))]
     "the scalar loop"
 }
 

@@ -91,11 +91,18 @@ fn assert_matrix_contract(label: &str, kernel: Transpose64x64Fn) {
     }
 }
 
-/// The lanes this host can run, with the tag a failure reports.
+/// The lanes this host can run, with the tag a failure reports; every lane in
+/// a `simd` build.
 fn available_lanes() -> Vec<(&'static str, Transpose64x64Fn)> {
     TransposeLane::ALL
         .into_iter()
-        .filter_map(|candidate| lane(candidate).map(|kernel| (candidate.name(), kernel)))
+        .filter_map(|candidate| {
+            let mut kernel = lane(candidate);
+            if cfg!(feature = "simd") {
+                kernel = Some(gf2_kernels_simd::contract::require_detected("avx2", kernel));
+            }
+            kernel.map(|kernel| (candidate.name(), kernel))
+        })
         .collect()
 }
 

@@ -117,9 +117,12 @@ fn prime_matvec<const P: u64>(n: usize) -> bool {
     let x = FieldVec::from(vec![minus_one; n]);
     assert_eq!(a.matvec(&x).as_slice(), vec![sum; n]);
 
-    let Some(packed) = Fp::<P>::try_prepack_matvec(&vec![minus_one; n * n], n, n) else {
+    let packed = Fp::<P>::try_prepack_matvec(&vec![minus_one; n * n], n, n);
+    if !cfg!(feature = "simd") {
+        assert!(packed.is_none());
         return false;
-    };
+    }
+    let packed = gf2_kernels_simd::contract::require_detected("avx2", packed);
     let mut out = vec![Fp::zero(); n];
     packed.matvec(x.as_slice(), &mut out);
     assert_eq!(out, vec![sum; n]);

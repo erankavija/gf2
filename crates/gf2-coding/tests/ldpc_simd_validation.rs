@@ -8,6 +8,9 @@ use gf2_coding::traits::IterativeSoftDecoder;
 fn test_ldpc_decode_with_simd() {
     use gf2_coding::bch::CodeRate;
 
+    #[cfg(feature = "simd")]
+    gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::llr::detect());
+
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     let mut decoder = LdpcDecoder::new(code.clone());
 

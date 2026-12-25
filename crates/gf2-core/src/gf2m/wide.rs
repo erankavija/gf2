@@ -1773,7 +1773,10 @@ mod tests {
         use proptest::prelude::*;
 
         #[cfg(feature = "simd")]
-        let simd = crate::simd::maybe_gf2m_gemm();
+        let simd = Some(gf2_kernels_simd::contract::require_detected(
+            "avx2+vpclmulqdq+pclmulqdq+sse4.1",
+            crate::simd::maybe_gf2m_gemm(),
+        ));
         #[cfg(not(feature = "simd"))]
         let simd: Option<&gf2_kernels_simd::gf2m_gemm::Gf2mGemmFns> = None;
 

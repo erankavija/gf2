@@ -2205,11 +2205,14 @@ mod tests {
     fn scalar_dispatch_drops_the_cached_multiplication_kernels() {
         let field = Gf2mField::gf65536();
         let scalar_field = field.clone().with_scalar_dispatch(true);
-        let host = crate::simd::maybe_gf2m();
-        assert_eq!(field.params.simd_mul_fn.is_some(), host.is_some());
+        let host = gf2_kernels_simd::contract::require_detected(
+            "pclmulqdq+sse4.1",
+            crate::simd::maybe_gf2m(),
+        );
+        assert!(field.params.simd_mul_fn.is_some());
         assert_eq!(
             field.params.clmul_barrett_fn.is_some(),
-            host.is_some_and(|fns| fns.clmul_barrett_fn.is_some())
+            host.clmul_barrett_fn.is_some()
         );
         assert!(scalar_field.params.simd_mul_fn.is_none());
         assert!(scalar_field.params.clmul_fn.is_none());

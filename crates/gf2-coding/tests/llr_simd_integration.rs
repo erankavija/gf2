@@ -4,6 +4,8 @@ use gf2_coding::llr::Llr;
 
 #[test]
 fn test_boxplus_minsum_n_scalar_matches_simd() {
+    #[cfg(feature = "simd")]
+    gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::llr::detect());
     let test_cases = vec![
         vec![Llr::new(1.0f32), Llr::new(2.0f32), Llr::new(3.0f32)],
         vec![Llr::new(-1.0f32), Llr::new(-2.0f32), Llr::new(-3.0f32)],
@@ -96,16 +98,12 @@ fn test_large_batch_performance() {
     assert_eq!(bits.len(), llrs.len());
 }
 
-#[cfg(feature = "simd")]
-#[test]
-fn test_simd_detection() {
-    let llrs = vec![Llr::new(1.0f32), Llr::new(2.0f32)];
-    let _ = Llr::boxplus_minsum_n(&llrs);
-}
-
 #[test]
 fn llr_batches_match_scalar_at_vector_boundaries() {
-    let avx2 = gf2_kernels_simd::llr::detect();
+    let mut avx2 = gf2_kernels_simd::llr::detect();
+    if cfg!(feature = "simd") {
+        avx2 = Some(gf2_kernels_simd::contract::require_detected("avx2", avx2));
+    }
 
     let values = [
         f32::NEG_INFINITY,

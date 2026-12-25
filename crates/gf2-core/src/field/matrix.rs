@@ -6611,6 +6611,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gemm_axpy_into_view_mersenne31_simd_path() {
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected("avx2", crate::simd::maybe_mersenne());
         const P: u64 = (1u64 << 31) - 1;
         // 16³ equals the conservative default of
         // `gemm.axpy_fast_path_min_volume`, which the inclusive dispatch

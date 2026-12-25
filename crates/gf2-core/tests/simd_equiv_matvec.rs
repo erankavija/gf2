@@ -70,6 +70,7 @@ fn matvec_strategy() -> impl Strategy<Value = MatvecFixture> {
 
 #[test]
 fn matvec_word_boundary_lengths_match_scalar_reference() {
+    simd_equiv::require_simd();
     for &n in WORD_BOUNDARY_LENGTHS
         .iter()
         .filter(|&&n| matches!(n, 0 | 1 | 63 | 64 | 65 | 127 | 128 | 129))
@@ -168,6 +169,7 @@ fn matvec_is_exact_on_both_sides_of_each_threshold_stride() {
 }
 
 fn assert_boundary_shapes(column_counts: impl IntoIterator<Item = usize> + Clone) {
+    simd_equiv::require_simd();
     for rows in [0, 1, 63, 64, 65] {
         for cols in column_counts.clone() {
             let context = format!("rows={rows} cols={cols}");
@@ -214,6 +216,7 @@ const STRIDE_BOUNDARY_COLS: [usize; 7] = [0, 64, 4032, 4095, 4096, 4097, 4160];
 
 #[test]
 fn each_route_matches_the_reference_at_stride_and_word_boundaries() {
+    simd_equiv::require_simd();
     for rows in [0, 1, 65] {
         for cols in BOUNDARY_COLS.into_iter().chain(STRIDE_BOUNDARY_COLS) {
             let mut matrix = BitMatrix::zeros(rows, cols);

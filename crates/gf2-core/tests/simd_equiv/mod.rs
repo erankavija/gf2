@@ -15,6 +15,13 @@ pub const WORD_BOUNDARY_LENGTHS: &[usize] = &[0, 1, 63, 64, 65, 127, 128, 129, 2
 /// default of 256 to fit the fast-tier per-test budget.
 pub const DEFAULT_CASES: u32 = 64;
 
+/// In a `simd` build, fails on a host without the AVX2 kernels, where the
+/// `simd` side would be the scalar one.
+pub fn require_simd() {
+    #[cfg(feature = "simd")]
+    gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::detect());
+}
+
 /// Runs `gen` through proptest and asserts that `scalar` and `simd` return
 /// equal values and leave equal post-call state in `T`. Each function
 /// receives its own clone of the generated input.
@@ -51,6 +58,7 @@ pub fn assert_simd_matches_scalar_with_config<T, R, F, G, S>(
     G: Fn(&mut T) -> R,
     S: Strategy<Value = T>,
 {
+    require_simd();
     let mut runner = TestRunner::new(config);
     runner
         .run(&gen, |input| {
