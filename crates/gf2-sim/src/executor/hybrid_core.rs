@@ -11,7 +11,6 @@ use std::time::Instant;
 use gf2_kernels_hip::host::HipStream;
 
 use crate::error::StageError;
-use crate::executor::scheduler::{ActivityKind, OverlapTimeline};
 use crate::frame_sim::{DvbT2BicmFrameSim, FramePrep};
 use crate::parallel::{WorkerCounters, WorkerCtx};
 
@@ -36,25 +35,15 @@ pub(crate) struct WorkerDevice<'a> {
     pub(crate) scratch: &'a mut gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch,
 }
 
-/// The fixed identifiers + sinks the core threads through every instrumented
-/// interval for one worker's run.
-pub(crate) struct HybridRunCtx<'a> {
-    /// The rayon worker index (appears in spans + intervals).
+/// The fixed identifiers of one worker's run, which label its spans and faults.
+pub(crate) struct HybridRunCtx {
+    /// The rayon worker index.
     pub(crate) worker_idx: usize,
     /// The HIP stream id the worker owns (`worker_idx % n_streams`).
     pub(crate) stream_id: usize,
     /// The SNR-point index in the sweep, a label of spans and faults.
     pub(crate) snr_idx: usize,
     pub(crate) seed: u64,
-    /// The overlap-attestation timeline sink. `Some` on the uncheckpointed
-    /// scheduler (its overlap attestation reads the intervals); `None` on the
-    /// checkpointed drain path, which never reads intervals — the
-    /// `pipeline_stage` spans (always emitted) are its observable parity.
-    /// A `None` sink avoids unbounded interval accumulation over a long
-    /// checkpointed campaign point.
-    pub(crate) timeline: Option<&'a std::sync::Mutex<OverlapTimeline>>,
-    /// The run-start instant the interval microsecond stamps are relative to.
-    pub(crate) run_start: Instant,
 }
 
 /// The LDPC batch policy shared by both hybrid executors. A checkpoint
@@ -72,7 +61,7 @@ impl HybridDecode<'_> {
         &self,
         device: &mut WorkerDevice<'_>,
         stream: &HipStream,
-        ctx: &HybridRunCtx<'_>,
+        ctx: &HybridRunCtx,
         first_global_frame: u64,
         preps: &[FramePrep],
     ) -> GpuBatchResult {
@@ -156,8 +145,7 @@ impl HybridDecode<'_> {
 /// error count for the just-decoded batch and records the per-frame counters;
 /// (5) stops after a batch on a checkpoint interrupt.
 /// Every CPU-prep, GPU-decode, and decode-tail interval is wrapped in a
-/// `pipeline_stage` `tracing` span and appended to the
-/// [`OverlapTimeline`](crate::executor::OverlapTimeline).
+/// `pipeline_stage` `tracing` span.
 ///
 /// Per-frame randomness is keyed on the GLOBAL frame index via
 /// [`WorkerCtx::reseek_to_frame`] (the logical-worker-0 convention), so the
@@ -184,7 +172,7 @@ pub(crate) fn run_hybrid_double_buffer<O>(
     sim: &DvbT2BicmFrameSim,
     device: &mut WorkerDevice<'_>,
     stream: &HipStream,
-    run_ctx: &HybridRunCtx<'_>,
+    run_ctx: &HybridRunCtx,
     my_frames: &[usize],
     decode: &HybridDecode<'_>,
     observe_frame: &O,
@@ -201,13 +189,13 @@ where
     let mut frames_done: u64 = 0;
 
     // CPU-prep one batch of frames into FramePrep, inside the stage's tracing
-    // span + timeline interval. The per-frame RNG seek is keyed on the GLOBAL
+    // span. The per-frame RNG seek is keyed on the GLOBAL
     // frame index, so a throwaway `ctx` seeked per frame is byte-identical
     // regardless of which thread runs the prep. Captures only `&sim` /
     // `&observe_frame` (both `Sync`), never the `&mut` decode state — so the
     // helper thread's prep never aliases the worker thread's decode.
     let prep_batch = |batch_idx: usize, frames: &[usize]| -> Vec<FramePrep> {
-        traced_interval(run_ctx, batch_idx, "CpuPrep", ActivityKind::CpuPrep, || {
+        traced_stage(run_ctx, batch_idx, "CpuPrep", || {
             let mut ctx = WorkerCtx::new(run_ctx.seed, sim.es_n0_db().into());
             frames
                 .iter()
@@ -243,10 +231,9 @@ where
                 }
             });
 
-            let gpu_res =
-                traced_interval(run_ctx, bi, "GpuLdpcBp", ActivityKind::GpuDecode, || {
-                    decode.decode_batch(device, stream, run_ctx, first_global_frame, &cur_preps)
-                });
+            let gpu_res = traced_stage(run_ctx, bi, "GpuLdpcBp", || {
+                decode.decode_batch(device, stream, run_ctx, first_global_frame, &cur_preps)
+            });
 
             let next_preps = cpu_handle.join().expect("CPU prep helper thread");
             (gpu_res, next_preps)
@@ -255,7 +242,7 @@ where
         let (codewords, iters) = gpu_res?;
         prepared = next_preps;
 
-        traced_interval(run_ctx, bi, "CpuDecodeTail", ActivityKind::CpuPrep, || {
+        traced_stage(run_ctx, bi, "CpuDecodeTail", || {
             for (i, prep) in cur_preps.iter().enumerate() {
                 let outcome =
                     sim.decode_codeword_to_outcome(&prep.message, &codewords[i], iters[i] as u64);
@@ -293,28 +280,16 @@ pub(super) fn worker_prefix_len(end: usize, worker: usize, workers: usize) -> us
     end.saturating_sub(worker).div_ceil(workers)
 }
 
-fn elapsed_us(run_start: Instant) -> u128 {
-    run_start.elapsed().as_micros()
-}
-
-/// Runs `f` as one instrumented stage interval: a `tracing`
-/// span named `pipeline_stage` carrying
-/// `(worker_idx, snr_idx, batch_id, stream_id, stage_name, wall_us)` — entered
-/// for the duration of `f`, with the measured `wall_us` recorded on the span
-/// just before close — plus the matching
-/// [`ActivityInterval`](crate::executor::ActivityInterval) appended to the
-/// [`OverlapTimeline`](crate::executor::OverlapTimeline) when the run context
-/// carries a sink (the span and the interval mark the same boundaries; the
-/// checkpointed path passes `None` and gets spans only).
+/// Runs `f` in a `tracing` span named `pipeline_stage` carrying
+/// `(worker_idx, snr_idx, batch_id, stream_id, stage_name, wall_us)`, with the
+/// measured `wall_us` recorded just before the span closes.
 ///
-/// The `GpuLdpcBp` interval brackets the
-/// batch decode, including host-side staging of the fallback LLRs — the GPU-active time in
-/// the overlap attestation is therefore a slight over-count of device time.
-fn traced_interval<T>(
-    run_ctx: &HybridRunCtx<'_>,
+/// The `GpuLdpcBp` span brackets the batch decode, including host-side staging
+/// of the fallback LLRs.
+fn traced_stage<T>(
+    run_ctx: &HybridRunCtx,
     batch_id: usize,
     stage_name: &'static str,
-    kind: ActivityKind,
     f: impl FnOnce() -> T,
 ) -> T {
     let worker_idx = run_ctx.worker_idx;
@@ -330,23 +305,9 @@ fn traced_interval<T>(
         wall_us = tracing::field::Empty
     );
     let entered = span.enter();
-    let start_us = elapsed_us(run_ctx.run_start);
+    let start = Instant::now();
     let out = f();
-    let end_us = elapsed_us(run_ctx.run_start);
-    span.record("wall_us", (end_us - start_us) as u64);
+    span.record("wall_us", start.elapsed().as_micros() as u64);
     drop(entered);
-    if let Some(timeline) = run_ctx.timeline {
-        timeline
-            .lock()
-            .expect("overlap timeline mutex")
-            .intervals
-            .push(crate::executor::ActivityInterval {
-                worker_idx,
-                stream_id,
-                kind,
-                start_us,
-                end_us,
-            });
-    }
     out
 }

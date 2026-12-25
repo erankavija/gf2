@@ -20,8 +20,6 @@
 use crate::EsN0Db;
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::Mutex;
-use std::time::Instant;
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::DecoderConfig;
@@ -35,99 +33,6 @@ use crate::frame_sim::DvbT2BicmFrameSim;
 use crate::parallel::{run_snr_point_range, try_run_snr_point_range, WorkerCounters};
 use crate::pipeline::Pipeline;
 use crate::snr_checkpoint::CheckpointedRun;
-
-/// The kind of activity an [`OverlapTimeline`] interval records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActivityKind {
-    /// CPU batch preparation (encode → interleave → map → AWGN → demap) and the
-    /// CPU BCH decode-tail / error count.
-    CpuPrep,
-    /// GPU LDPC belief-propagation decode of a batch on the worker's stream.
-    GpuDecode,
-}
-
-/// One recorded activity interval: a `(worker, stream, kind, start, end)` span,
-/// in microseconds since the run's start.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ActivityInterval {
-    /// The rayon worker index that produced the activity.
-    pub worker_idx: usize,
-    /// The HIP stream id the worker owns (`worker_idx % n_streams`).
-    pub stream_id: usize,
-    /// Whether this is CPU prep or GPU decode.
-    pub kind: ActivityKind,
-    /// Interval start, microseconds since run start.
-    pub start_us: u128,
-    /// Interval end, microseconds since run start.
-    pub end_us: u128,
-}
-
-/// A timeline of CPU/GPU activity intervals, used to attest CPU↔GPU overlap.
-///
-/// The hybrid scheduler records one [`ActivityInterval`] per CPU-prep and per
-/// GPU-decode span (the same boundaries the `tracing` spans mark).
-#[derive(Debug, Clone, Default)]
-pub struct OverlapTimeline {
-    /// All recorded intervals, in completion order.
-    pub intervals: Vec<ActivityInterval>,
-}
-
-impl OverlapTimeline {
-    /// The fraction of GPU-decode wall-time that overlaps **some** CPU-prep
-    /// wall-time, in `[0, 1]`.
-    ///
-    /// Computed by sweeping the union of all interval endpoints: a sub-interval
-    /// counts toward the overlap numerator when at least one `GpuDecode` and at
-    /// least one `CpuPrep` interval are simultaneously active over it, and
-    /// toward the denominator whenever any `GpuDecode` is active. Returns `0.0`
-    /// when no GPU activity was recorded (the CPU-only path).
-    ///
-    /// # Complexity
-    ///
-    /// `O(n²)` for `n` recorded intervals.
-    #[must_use]
-    pub fn gpu_overlap_fraction(&self) -> f64 {
-        if self.intervals.is_empty() {
-            return 0.0;
-        }
-        let mut points: Vec<u128> = Vec::with_capacity(self.intervals.len() * 2);
-        for iv in &self.intervals {
-            points.push(iv.start_us);
-            points.push(iv.end_us);
-        }
-        points.sort_unstable();
-        points.dedup();
-
-        let mut gpu_active_total: u128 = 0;
-        let mut gpu_and_cpu_total: u128 = 0;
-        for w in points.windows(2) {
-            let (lo, hi) = (w[0], w[1]);
-            if hi <= lo {
-                continue;
-            }
-            let mid = lo + (hi - lo) / 2; // sample point inside the sub-interval
-            let gpu = self.intervals.iter().any(|iv| {
-                iv.kind == ActivityKind::GpuDecode && iv.start_us <= mid && mid < iv.end_us
-            });
-            if !gpu {
-                continue;
-            }
-            let cpu = self.intervals.iter().any(|iv| {
-                iv.kind == ActivityKind::CpuPrep && iv.start_us <= mid && mid < iv.end_us
-            });
-            let span = hi - lo;
-            gpu_active_total += span;
-            if cpu {
-                gpu_and_cpu_total += span;
-            }
-        }
-        if gpu_active_total == 0 {
-            0.0
-        } else {
-            gpu_and_cpu_total as f64 / gpu_active_total as f64
-        }
-    }
-}
 
 /// Preset parameters used by the scheduler to run each SNR point of a sweep.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -304,20 +209,6 @@ impl Scheduler {
     /// `O(sum over points of max_frames)` frame kernels across `parallelism`
     /// workers.
     pub fn run(&self, pipeline: &Pipeline) -> Result<SimulationResults, StageError> {
-        let (results, _timeline) = self.run_instrumented(pipeline)?;
-        Ok(results)
-    }
-
-    /// Like [`run`](Self::run) but also returns the [`OverlapTimeline`] of the
-    /// CPU-prep and GPU-decode activity recorded during the sweep.
-    ///
-    /// # Errors
-    ///
-    /// See [`run`](Self::run).
-    pub fn run_instrumented(
-        &self,
-        pipeline: &Pipeline,
-    ) -> Result<(SimulationResults, OverlapTimeline), StageError> {
         let plan = pipeline.run_plan().ok_or_else(|| {
             StageError::Fatal(crate::error::FatalError::BuildError(
                 crate::error::BuildError::Disconnected { stages: Vec::new() },
@@ -331,9 +222,6 @@ impl Scheduler {
             .unwrap_or_else(crate::executor::failure::default_dump_dir);
         let inject_oom_modulus = cfg.inject_gpu_oom_modulus;
 
-        let timeline = Mutex::new(OverlapTimeline::default());
-        let run_start = Instant::now();
-
         let mut per_point = Vec::with_capacity(cfg.es_n0_points_db.len());
         for (snr_idx, &es_n0_db) in cfg.es_n0_points_db.iter().enumerate() {
             let counters = self.run_one_point(
@@ -341,8 +229,6 @@ impl Scheduler {
                 plan,
                 snr_idx,
                 es_n0_db,
-                &timeline,
-                run_start,
                 strict_gpu,
                 &dump_dir,
                 inject_oom_modulus,
@@ -350,8 +236,7 @@ impl Scheduler {
             per_point.push(SnrPointResult::from_counters(es_n0_db, counters));
         }
 
-        let timeline = timeline.into_inner().expect("overlap timeline mutex");
-        Ok((SimulationResults { per_point }, timeline))
+        Ok(SimulationResults { per_point })
     }
 
     /// Runs one SNR point, returning its aggregate [`WorkerCounters`].
@@ -366,8 +251,6 @@ impl Scheduler {
         plan: RunPlan,
         snr_idx: usize,
         es_n0_db: EsN0Db,
-        timeline: &Mutex<OverlapTimeline>,
-        run_start: Instant,
         strict_gpu: bool,
         dump_dir: &std::path::Path,
         inject_oom_modulus: Option<u64>,
@@ -411,8 +294,6 @@ impl Scheduler {
                         gpu_stage,
                         snr_idx,
                         frames,
-                        timeline,
-                        run_start,
                         strict_gpu,
                         dump_dir,
                         inject_oom_modulus,
@@ -431,9 +312,7 @@ impl Scheduler {
 
         // CpuOnly routing outcome: the within-SNR frame-parallel dispatch,
         // running inside this scheduler's rayon pool so the worker
-        // count is honoured. Byte-identical to the `run_snr_point` contract
-        // (pinned by `tests/pipeline_run_cpu.rs`).
-        let _ = (timeline, run_start); // unused on the CPU path
+        // count is honoured.
         self.rayon_pool.install(|| {
             run_uncheckpointed_point(config, |frames| {
                 Ok(run_snr_point_range(
@@ -560,8 +439,6 @@ mod hybrid {
             gpu_stage: &crate::gpu::ldpc_bp::GpuLdpcBp,
             snr_idx: usize,
             frames: Range<usize>,
-            timeline: &Mutex<OverlapTimeline>,
-            run_start: Instant,
             strict_gpu: bool,
             dump_dir: &std::path::Path,
             inject_oom_modulus: Option<u64>,
@@ -595,8 +472,6 @@ mod hybrid {
                                 snr_idx,
                                 frames.clone(),
                                 seed,
-                                timeline,
-                                run_start,
                                 strict_gpu,
                                 dump_dir,
                                 inject_oom_modulus,
@@ -630,8 +505,6 @@ mod hybrid {
             snr_idx: usize,
             frames: Range<usize>,
             seed: u64,
-            timeline: &Mutex<OverlapTimeline>,
-            run_start: Instant,
             strict_gpu: bool,
             dump_dir: &std::path::Path,
             inject_oom_modulus: Option<u64>,
@@ -657,8 +530,6 @@ mod hybrid {
                 stream_id,
                 snr_idx,
                 seed,
-                timeline: Some(timeline),
-                run_start,
             };
             let decode = HybridDecode {
                 gpu_stage,
@@ -690,90 +561,6 @@ mod hybrid {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_overlap_fraction_full_overlap() {
-        let tl = OverlapTimeline {
-            intervals: vec![
-                ActivityInterval {
-                    worker_idx: 0,
-                    stream_id: 0,
-                    kind: ActivityKind::GpuDecode,
-                    start_us: 0,
-                    end_us: 100,
-                },
-                ActivityInterval {
-                    worker_idx: 1,
-                    stream_id: 1,
-                    kind: ActivityKind::CpuPrep,
-                    start_us: 0,
-                    end_us: 100,
-                },
-            ],
-        };
-        assert!((tl.gpu_overlap_fraction() - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn test_overlap_fraction_half_overlap() {
-        let tl = OverlapTimeline {
-            intervals: vec![
-                ActivityInterval {
-                    worker_idx: 0,
-                    stream_id: 0,
-                    kind: ActivityKind::GpuDecode,
-                    start_us: 0,
-                    end_us: 100,
-                },
-                ActivityInterval {
-                    worker_idx: 1,
-                    stream_id: 1,
-                    kind: ActivityKind::CpuPrep,
-                    start_us: 0,
-                    end_us: 50,
-                },
-            ],
-        };
-        let f = tl.gpu_overlap_fraction();
-        assert!((f - 0.5).abs() < 1e-9, "expected 0.5, got {f}");
-    }
-
-    #[test]
-    fn test_overlap_fraction_no_gpu_is_zero() {
-        let tl = OverlapTimeline {
-            intervals: vec![ActivityInterval {
-                worker_idx: 0,
-                stream_id: 0,
-                kind: ActivityKind::CpuPrep,
-                start_us: 0,
-                end_us: 100,
-            }],
-        };
-        assert_eq!(tl.gpu_overlap_fraction(), 0.0);
-    }
-
-    #[test]
-    fn test_overlap_fraction_no_overlap_is_zero() {
-        let tl = OverlapTimeline {
-            intervals: vec![
-                ActivityInterval {
-                    worker_idx: 0,
-                    stream_id: 0,
-                    kind: ActivityKind::GpuDecode,
-                    start_us: 0,
-                    end_us: 50,
-                },
-                ActivityInterval {
-                    worker_idx: 0,
-                    stream_id: 0,
-                    kind: ActivityKind::CpuPrep,
-                    start_us: 50,
-                    end_us: 100,
-                },
-            ],
-        };
-        assert_eq!(tl.gpu_overlap_fraction(), 0.0);
-    }
 
     #[test]
     fn test_scheduler_cpu_only_runs_without_gpu() {

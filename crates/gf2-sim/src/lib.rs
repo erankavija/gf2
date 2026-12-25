@@ -34,11 +34,12 @@
 //!
 //! # Determinism
 //!
-//! `tests/determinism.rs` asserts that, at a fixed seed, the columns `fer`,
-//! `frames`, `errors` and `mean_iters` are byte-identical across CPU worker
-//! counts and that a run resumed from a checkpoint equals an uninterrupted
-//! one. `tests/gpu_byte_identity.rs` asserts byte-identical
-//! `fer`, `frames` and `errors` between the CPU and CPU+GPU paths.
+//! At a fixed seed the columns `fer`, `frames`, `errors` and `mean_iters` are
+//! byte-identical across CPU worker counts (`tests/pipeline_run_cpu.rs`), and
+//! a run resumed from a checkpoint equals an uninterrupted one
+//! (`tests/checkpoint_compat.rs`, `tests/hybrid_resume.rs`). The CPU and
+//! CPU+GPU paths have byte-identical `fer`, `frames` and `errors`
+//! (`tests/hybrid_scheduler.rs`, `tests/stage_driven_byte_identity.rs`).
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -74,8 +75,8 @@ pub use connector::{Connector, Edge, StageId};
 pub use error::{BuildError, FatalError, RecoverableError, StageError};
 #[doc(inline)]
 pub use executor::{
-    ActivityInterval, ActivityKind, CheckpointedSweep, DagOutputs, OverlapTimeline, RunPlan,
-    Scheduler, SimulationResults, SnrPointResult, StreamInFlight, TopologyExecutor,
+    CheckpointedSweep, DagOutputs, RunPlan, Scheduler, SimulationResults, SnrPointResult,
+    StreamInFlight, TopologyExecutor,
 };
 #[doc(inline)]
 pub use frame_sim::DvbT2BicmFrameSim;

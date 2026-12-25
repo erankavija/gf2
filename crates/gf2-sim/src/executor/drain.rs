@@ -453,7 +453,6 @@ impl Scheduler {
 #[cfg(feature = "hip")]
 mod hybrid_checkpoint {
     use std::ops::Range;
-    use std::time::Instant;
 
     use super::*;
     use crate::executor::hybrid_core::{
@@ -599,8 +598,6 @@ mod hybrid_checkpoint {
                 interrupt: Some(&config.interrupt),
             };
 
-            let run_start = Instant::now();
-
             run_checkpointed_chunks(
                 config,
                 chunk,
@@ -625,7 +622,6 @@ mod hybrid_checkpoint {
                                     done[worker_idx] as usize,
                                     frames.end,
                                     seed,
-                                    run_start,
                                     frame_observer,
                                 )
                                 .map_err(SweepError::Stage)
@@ -670,7 +666,6 @@ mod hybrid_checkpoint {
             done_in_worker: usize,
             round_end: usize,
             seed: u64,
-            run_start: Instant,
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<(WorkerCounters, u64), StageError> {
             let num_workers = self.parallelism().get();
@@ -710,8 +705,6 @@ mod hybrid_checkpoint {
                 stream_id,
                 snr_idx,
                 seed,
-                timeline: None,
-                run_start,
             };
             // The campaign observer is `(snr_idx, global_frame)`; the core's
             // per-frame hook is keyed on the global frame only, so bind snr_idx.
