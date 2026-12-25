@@ -192,6 +192,32 @@ unsafe fn fold_step<const SHIFT: i32>(mag: Avx2Lane, sgn: Avx2Lane) -> (Avx2Lane
     }
 }
 
+/// Multiplies the rows of each 64-bit lane that `used` selects into bit 0 of
+/// that lane and ignores the others. A zero product clears the magnitude and
+/// leaves the sign unspecified, as are the other result bits.
+///
+/// # Safety
+///
+/// The host supports AVX2. Every argument is a value, so no pointer, length or
+/// aliasing condition applies.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn fold_rows(mag: Avx2Lane, sgn: Avx2Lane, used: u64) -> (Avx2Lane, Avx2Lane) {
+    // SAFETY: the caller establishes AVX2, and both arrays hold four words.
+    unsafe {
+        let used_lane = Avx2Lane::loadu(&[used; 4], 0);
+        let unused_lane = Avx2Lane::loadu(&[!used; 4], 0);
+        let mut mag = Avx2Lane::or(mag, unused_lane);
+        let mut sgn = Avx2Lane::and(sgn, used_lane);
+        (mag, sgn) = fold_step::<32>(mag, sgn);
+        (mag, sgn) = fold_step::<16>(mag, sgn);
+        (mag, sgn) = fold_step::<8>(mag, sgn);
+        (mag, sgn) = fold_step::<4>(mag, sgn);
+        (mag, sgn) = fold_step::<2>(mag, sgn);
+        fold_step::<1>(mag, sgn)
+    }
+}
+
 /// Evaluate four packed single-word F_3 permanents in one AVX2 Gray walk.
 ///
 /// `columns_mag[j][lane]` and `columns_sgn[j][lane]` encode column `j` of
@@ -261,19 +287,7 @@ pub unsafe fn run_permanent4(columns_mag: &[[u64; 4]], columns_sgn: &[[u64; 4]])
                     Bipedal3x4::sub(col_sum_mag, col_sum_sgn, column_mag, column_sgn);
             }
 
-            let used = (1u64 << n) - 1;
-            let used_words = [used; 4];
-            let unused_words = [!used; 4];
-            let used_lane = Avx2Lane::loadu(&used_words, 0);
-            let unused_lane = Avx2Lane::loadu(&unused_words, 0);
-            let mut term_mag = Avx2Lane::or(col_sum_mag, unused_lane);
-            let mut term_sgn = Avx2Lane::and(col_sum_sgn, used_lane);
-            (term_mag, term_sgn) = fold_step::<32>(term_mag, term_sgn);
-            (term_mag, term_sgn) = fold_step::<16>(term_mag, term_sgn);
-            (term_mag, term_sgn) = fold_step::<8>(term_mag, term_sgn);
-            (term_mag, term_sgn) = fold_step::<4>(term_mag, term_sgn);
-            (term_mag, term_sgn) = fold_step::<2>(term_mag, term_sgn);
-            (term_mag, term_sgn) = fold_step::<1>(term_mag, term_sgn);
+            let (term_mag, term_sgn) = fold_rows(col_sum_mag, col_sum_sgn, (1u64 << n) - 1);
 
             if subset_size % 2 == 1 {
                 (total_mag, total_sgn) = Bipedal3x4::sub(total_mag, total_sgn, term_mag, term_sgn);
@@ -297,5 +311,57 @@ pub unsafe fn run_permanent4(columns_mag: &[[u64; 4]], columns_sgn: &[[u64; 4]])
                 1 + (result_sgn[lane] & 1)
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Product of rows `0..n` of one word, one row at a time.
+    fn scalar_fold(mag: u64, sgn: u64, n: usize) -> u64 {
+        (0..n).fold(1, |product, row| {
+            product * ((mag >> row & 1) + (sgn >> row & 1)) % 3
+        })
+    }
+
+    #[test]
+    fn row_fold_matches_the_scalar_product_at_every_length() {
+        crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
+        let mut state = 0x3f0d;
+        for n in 1..=63 {
+            // Each matrix lane holds a zero at every row in turn, or none.
+            for zero in 0..=n {
+                for lane in 0..4 {
+                    let mut mag = [u64::MAX; 4];
+                    // Rows from `n` up hold noise the fold must ignore.
+                    let noise = crate::contract::splitmix64(&mut state) << n;
+                    mag[lane] ^= noise;
+                    if zero < n {
+                        mag[lane] ^= 1 << zero;
+                    }
+                    let sgn = mag.map(|mag| mag & crate::contract::splitmix64(&mut state));
+                    let (mut out_mag, mut out_sgn) = ([0u64; 4], [0u64; 4]);
+                    // SAFETY: AVX2 was detected above, and every array holds
+                    // four words.
+                    unsafe {
+                        let (m, s) = fold_rows(
+                            Avx2Lane::loadu(&mag, 0),
+                            Avx2Lane::loadu(&sgn, 0),
+                            (1 << n) - 1,
+                        );
+                        Avx2Lane::storeu(&mut out_mag, 0, m);
+                        Avx2Lane::storeu(&mut out_sgn, 0, s);
+                    }
+                    for i in 0..4 {
+                        assert_eq!(
+                            (out_mag[i] & 1) * (1 + (out_sgn[i] & 1)),
+                            scalar_fold(mag[i], sgn[i], n),
+                            "length {n}, zero at row {zero} of lane {lane}, result lane {i}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
