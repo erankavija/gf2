@@ -233,10 +233,10 @@ impl LdpcCode {
     /// `@/citation/Etsi2015` tables, retaining the block description of
     /// [`Self::quasi_cyclic`] with Z = 360.
     pub fn dvb_t2_short(rate: crate::bch::CodeRate) -> Self {
-        use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params};
+        use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params, FrameSize};
 
-        let params = params::DvbParams::for_code(params::FrameSize::Short, rate);
-        let table = dvb_t2_matrices::code_table(params::FrameSize::Short, rate);
+        let params = params::DvbParams::for_code(FrameSize::Short, rate);
+        let table = dvb_t2_matrices::code_table(FrameSize::Short, rate);
 
         let edges = builder::build_dvb_edges(table, &params);
         let mut code = Self::from_edges(params.m, params.n, &edges);
@@ -244,7 +244,7 @@ impl LdpcCode {
             table, &params,
         )));
         code.flooding_profile = Some(FloodingProfile::DvbT2 {
-            frame_size: params::FrameSize::Short,
+            frame_size: FrameSize::Short,
             rate,
         });
         code
@@ -254,10 +254,10 @@ impl LdpcCode {
     /// `@/citation/Etsi2015` tables, retaining the block description of
     /// [`Self::quasi_cyclic`] with Z = 360.
     pub fn dvb_t2_normal(rate: crate::bch::CodeRate) -> Self {
-        use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params};
+        use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params, FrameSize};
 
-        let params = params::DvbParams::for_code(params::FrameSize::Normal, rate);
-        let table = dvb_t2_matrices::code_table(params::FrameSize::Normal, rate);
+        let params = params::DvbParams::for_code(FrameSize::Normal, rate);
+        let table = dvb_t2_matrices::code_table(FrameSize::Normal, rate);
 
         let edges = builder::build_dvb_edges(table, &params);
         let mut code = Self::from_edges(params.m, params.n, &edges);
@@ -265,7 +265,7 @@ impl LdpcCode {
             table, &params,
         )));
         code.flooding_profile = Some(FloodingProfile::DvbT2 {
-            frame_size: params::FrameSize::Normal,
+            frame_size: FrameSize::Normal,
             rate,
         });
         code

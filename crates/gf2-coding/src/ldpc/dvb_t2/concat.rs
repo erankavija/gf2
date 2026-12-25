@@ -19,8 +19,6 @@ use std::sync::Mutex;
 use super::FrameSize;
 use crate::bch::CodeRate;
 
-use crate::bch::dvb_t2::FrameSize as BchFrameSize;
-
 /// Default flooding-LDPC iteration cap of [`DvbT2Concat`].
 pub const DEFAULT_MAX_LDPC_ITERATIONS: usize = 50;
 
@@ -163,13 +161,7 @@ impl DvbT2Concat {
     /// construction.
     #[must_use]
     pub fn new(frame_size: FrameSize, code_rate: CodeRate) -> Self {
-        // Map LDPC FrameSize → BCH FrameSize (same logical enum, separate types).
-        let bch_frame_size = match frame_size {
-            FrameSize::Short => BchFrameSize::Short,
-            FrameSize::Normal => BchFrameSize::Normal,
-        };
-
-        let bch_code = dvb_t2_bch_code(bch_frame_size, code_rate)
+        let bch_code = dvb_t2_bch_code(frame_size, code_rate)
             .expect("every DVB-T2 table row names a constructible BCH code");
         let k_bch = BlockCode::k(&bch_code);
         let k_ldpc = BlockCode::n(&bch_code); // BCH codeword length = LDPC k

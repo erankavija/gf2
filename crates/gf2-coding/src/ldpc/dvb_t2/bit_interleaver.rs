@@ -2,7 +2,7 @@
 //! (`@/citation/Etsi2015` §6.1.3, Tables 9 and 10).
 
 use crate::bch::CodeRate;
-use crate::ldpc::dvb_t2::params::{DvbParams, FrameSize};
+use crate::ldpc::dvb_t2::{DvbParams, FrameSize};
 use gf2_core::BitVec;
 
 use crate::llr::Llr;
