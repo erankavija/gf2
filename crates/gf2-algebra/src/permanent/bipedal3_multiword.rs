@@ -117,24 +117,21 @@ pub fn permanent_bipedal3_multiword(mat: &Bipedal3Matrix) -> Fp<3> {
         let added = gray_bit_at(&gray_counter, flip);
 
         let col = mat.column(flip);
-        let col_mag = col.raw_mag();
-        let col_sgn = col.raw_sgn();
+        let (col_mag, col_sgn) = col.as_raw();
 
         if added {
             subset_size += 1;
             for i in 0..w {
                 let result = Bipedal3::from_raw(col_sum_mag[i], col_sum_sgn[i])
                     .add(Bipedal3::from_raw(col_mag[i], col_sgn[i]));
-                col_sum_mag[i] = result.mag();
-                col_sum_sgn[i] = result.sgn();
+                (col_sum_mag[i], col_sum_sgn[i]) = result.to_raw();
             }
         } else {
             subset_size -= 1;
             for i in 0..w {
                 let result = Bipedal3::from_raw(col_sum_mag[i], col_sum_sgn[i])
                     .sub(Bipedal3::from_raw(col_mag[i], col_sgn[i]));
-                col_sum_mag[i] = result.mag();
-                col_sum_sgn[i] = result.sgn();
+                (col_sum_mag[i], col_sum_sgn[i]) = result.to_raw();
             }
         }
 

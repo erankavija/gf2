@@ -3,9 +3,12 @@
 //! `packed5::Packed5` (F_5) and `packed7::Packed7` (F_7) encodings, and the
 //! [`scalar::ScalarPackedFp3`] reference oracle.
 
+use core::fmt;
+
 use gf2_core::field::FiniteField;
 
 pub mod bipedal3;
+mod matrix;
 pub mod scalar;
 
 #[cfg(feature = "f5")]
@@ -18,6 +21,7 @@ pub mod packed7;
 mod tests;
 
 pub use bipedal3::{Bipedal3, Bipedal3Matrix, Bipedal3Vec};
+pub use matrix::PackedMatrix;
 pub use scalar::{ScalarPackedFp3, ScalarPackedFp3Vec};
 
 #[cfg(feature = "f5")]
@@ -25,6 +29,17 @@ pub use packed5::{Packed5, Packed5Matrix, Packed5Vec};
 
 #[cfg(feature = "f7")]
 pub use packed7::{Packed7, Packed7Matrix, Packed7Vec};
+
+/// Formats a packed value as `name { lanes: [..] }` over its decoded lanes.
+fn fmt_lanes(
+    f: &mut fmt::Formatter<'_>,
+    name: &str,
+    lanes: impl Iterator<Item = u64>,
+) -> fmt::Result {
+    f.debug_struct(name)
+        .field("lanes", &lanes.collect::<Vec<_>>())
+        .finish()
+}
 
 /// Fixed-LANES lane-parallel arithmetic over an underlying scalar field `F`.
 ///
@@ -37,7 +52,7 @@ pub use packed7::{Packed7, Packed7Matrix, Packed7Vec};
 /// `lane` and `with_lane` are `O(1)`. Every other method is `O(1)` for
 /// fixed-width encodings (e.g. bipedal3) and `O(LANES)` for scalar-array
 /// encodings (e.g. [`ScalarPackedFp3`]).
-pub trait PackedField<F: FiniteField>: Copy + Eq + core::fmt::Debug {
+pub trait PackedField<F: FiniteField>: Copy + Eq + fmt::Debug {
     /// Number of independent `F`-lanes packed into one `Self`.
     ///
     /// Must be positive.
@@ -89,7 +104,7 @@ pub trait PackedField<F: FiniteField>: Copy + Eq + core::fmt::Debug {
 ///
 /// Each logical position `0..len()` holds one `F`. `Eq` is canonical-decode
 /// equality.
-pub trait PackedFieldVec<F: FiniteField>: Clone + Eq + core::fmt::Debug {
+pub trait PackedFieldVec<F: FiniteField>: Clone + Eq + fmt::Debug {
     /// Fixed-LANES packed companion type.
     type Element: PackedField<F>;
 

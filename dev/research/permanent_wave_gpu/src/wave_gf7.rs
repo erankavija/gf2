@@ -8,7 +8,7 @@
 //! the exact order-20 and order-24 comparisons.
 
 #[cfg(feature = "fixture-oracle")]
-use gf2_algebra::packed::Packed7;
+use gf2_algebra::packed::{Packed7, PackedField};
 #[cfg(feature = "fixture-oracle")]
 use gf2_core::gfp::Fp;
 

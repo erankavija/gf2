@@ -20,7 +20,7 @@ use core::fmt;
 
 use gf2_core::gfp::Fp;
 
-use super::{PackedField, PackedFieldVec};
+use super::{fmt_lanes, PackedField, PackedFieldVec, PackedMatrix};
 
 /// 64 `F_3` lanes in a `(mag, sgn)` `u64` pair; lane `i` occupies bit `i` of
 /// each word, encoded as in the [module docs](self).
@@ -52,24 +52,12 @@ impl PartialEq for Bipedal3 {
 impl Eq for Bipedal3 {}
 
 impl fmt::Debug for Bipedal3 {
-    /// Formats as a 64-element array of decoded lane values in `{0, 1, 2}`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Bipedal3")
-            .field(
-                "lanes",
-                &core::array::from_fn::<u64, 64, _>(|i| {
-                    let m = (self.mag >> i) & 1;
-                    let g = (self.sgn >> i) & 1;
-                    if m == 0 {
-                        0u64
-                    } else if g == 0 {
-                        1u64
-                    } else {
-                        2u64
-                    }
-                }),
-            )
-            .finish()
+        fmt_lanes(
+            f,
+            "Bipedal3",
+            (0..Self::LANES).map(|i| self.lane(i).value()),
+        )
     }
 }
 
@@ -81,26 +69,10 @@ impl Bipedal3 {
         Self { mag, sgn }
     }
 
-    /// Raw magnitude word; bit `i` is the `mag` bit of lane `i`.
+    /// The raw `(mag, sgn)` words, as [`Self::from_raw`] takes them.
     #[inline]
-    pub fn mag(self) -> u64 {
-        self.mag
-    }
-
-    /// Raw sign word; bit `i` is the `sgn` bit of lane `i`.
-    #[inline]
-    pub fn sgn(self) -> u64 {
-        self.sgn
-    }
-
-    /// Broadcast a single `(mag_bit, sgn_bit)` pair to all 64 lanes; only
-    /// bit 0 of each argument is used.
-    #[inline]
-    pub fn splat_raw(mag_bit: u64, sgn_bit: u64) -> Self {
-        Self {
-            mag: 0u64.wrapping_sub(mag_bit & 1), // 0 → 0, 1 → u64::MAX
-            sgn: 0u64.wrapping_sub(sgn_bit & 1),
-        }
+    pub fn to_raw(self) -> (u64, u64) {
+        (self.mag, self.sgn)
     }
 
     /// Product of the first `n` lanes via the bipedal-multiplication-tree
@@ -186,9 +158,10 @@ impl PackedField<Fp<3>> for Bipedal3 {
     #[inline]
     fn splat(x: Fp<3>) -> Self {
         let v = x.value(); // 0, 1, or 2
-        let mag_bit = if v != 0 { 1u64 } else { 0u64 };
-        let sgn_bit = if v == 2 { 1u64 } else { 0u64 };
-        Self::splat_raw(mag_bit, sgn_bit)
+        Self {
+            mag: if v != 0 { u64::MAX } else { 0 },
+            sgn: if v == 2 { u64::MAX } else { 0 },
+        }
     }
 
     /// `@/citation/Scheinerman2024` Theorem 2.1: 6 word-level operations.
@@ -400,8 +373,7 @@ mod tests {
         let one = Bipedal3::splat(Fp::<3>::new(1));
         let result = two.add(one);
 
-        assert_eq!(result.mag(), 0);
-        assert_eq!(result.sgn(), u64::MAX);
+        assert_eq!(result.to_raw(), (0, u64::MAX));
         assert_eq!(result.lane(0), Fp::<3>::new(0));
     }
 
@@ -410,8 +382,7 @@ mod tests {
         let one = Bipedal3::splat(Fp::<3>::new(1));
         let result = one.sub(one);
 
-        assert_eq!(result.mag(), 0);
-        assert_eq!(result.sgn(), u64::MAX);
+        assert_eq!(result.to_raw(), (0, u64::MAX));
         assert_eq!(result.lane(0), Fp::<3>::new(0));
     }
 
@@ -421,8 +392,7 @@ mod tests {
         let two = Bipedal3::splat(Fp::<3>::new(2));
         let result = zero.mul(two);
 
-        assert_eq!(result.mag(), 0);
-        assert_eq!(result.sgn(), u64::MAX);
+        assert_eq!(result.to_raw(), (0, u64::MAX));
         assert_eq!(result.lane(0), Fp::<3>::new(0));
     }
 
@@ -851,18 +821,11 @@ impl Bipedal3Vec {
         self.mask_tail();
     }
 
-    /// Raw `mag` plane: bit `i & 63` of word `i >> 6` is the `mag` bit of
+    /// The raw `(mag, sgn)` planes: bit `i & 63` of word `i >> 6` belongs to
     /// element `i`; bits beyond `self.len()` are zero.
     #[inline]
-    pub fn raw_mag(&self) -> &[u64] {
-        &self.mag
-    }
-
-    /// Raw `sgn` plane: bit `i & 63` of word `i >> 6` is the `sgn` bit of
-    /// element `i`; bits beyond `self.len()` are zero.
-    #[inline]
-    pub fn raw_sgn(&self) -> &[u64] {
-        &self.sgn
+    pub fn as_raw(&self) -> (&[u64], &[u64]) {
+        (&self.mag, &self.sgn)
     }
 }
 
@@ -890,26 +853,12 @@ impl PartialEq for Bipedal3Vec {
 impl Eq for Bipedal3Vec {}
 
 impl fmt::Debug for Bipedal3Vec {
-    /// Formats as the list of decoded lane values in `{0, 1, 2}`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let lanes: Vec<u64> = (0..self.len_lanes)
-            .map(|i| {
-                let w = i >> 6;
-                let b = i & 63;
-                let m = (self.mag[w] >> b) & 1;
-                let g = (self.sgn[w] >> b) & 1;
-                if m == 0 {
-                    0u64
-                } else if g == 0 {
-                    1u64
-                } else {
-                    2u64
-                }
-            })
-            .collect();
-        f.debug_struct("Bipedal3Vec")
-            .field("lanes", &lanes)
-            .finish()
+        fmt_lanes(
+            f,
+            "Bipedal3Vec",
+            (0..self.len_lanes).map(|i| self.get(i).value()),
+        )
     }
 }
 
@@ -1050,6 +999,9 @@ impl PackedFieldVec<Fp<3>> for Bipedal3Vec {
         self.mag.iter().all(|&w| w == 0)
     }
 }
+
+/// `F_3` matrix with [`Bipedal3Vec`] columns.
+pub type Bipedal3Matrix = PackedMatrix<3, Bipedal3Vec>;
 
 #[cfg(test)]
 mod vec_tests {
@@ -1649,395 +1601,6 @@ mod vec_tests {
             let chunked_decoded = compose_chunks(&chunked_pairs, len);
 
             prop_assert_eq!(direct, chunked_decoded, "neg chunked vs vec mismatch (len={})", len);
-        }
-    }
-}
-
-/// Rectangular `rows × cols` matrix of packed `F_3` values, stored
-/// column-major as one [`Bipedal3Vec`] of length `rows` per column, so the
-/// column-iterating permanent kernels borrow a column without copying.
-#[derive(Clone)]
-pub struct Bipedal3Matrix {
-    /// One `Bipedal3Vec` per column, each of length `rows`.
-    columns: Vec<Bipedal3Vec>,
-    rows: usize,
-    cols: usize,
-}
-
-impl PartialEq for Bipedal3Matrix {
-    /// Shape-equal and per-column canonical-decode equal.
-    fn eq(&self, other: &Self) -> bool {
-        self.rows == other.rows && self.cols == other.cols && self.columns == other.columns
-    }
-}
-
-impl Eq for Bipedal3Matrix {}
-
-impl core::fmt::Debug for Bipedal3Matrix {
-    /// Formats as `Bipedal3Matrix { rows, cols, data }` with `data` listed
-    /// row by row.
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let data: Vec<Vec<u64>> = (0..self.rows)
-            .map(|i| {
-                (0..self.cols)
-                    .map(|j| self.columns[j].get(i).value())
-                    .collect()
-            })
-            .collect();
-        f.debug_struct("Bipedal3Matrix")
-            .field("rows", &self.rows)
-            .field("cols", &self.cols)
-            .field("data", &data)
-            .finish()
-    }
-}
-
-impl Bipedal3Matrix {
-    /// Construct a matrix from a row-major `Fp<3>` slice.
-    ///
-    /// The entry at row `i`, column `j` is `data[i * cols + j]`. `rows == 0`
-    /// or `cols == 0` is allowed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `data.len() != rows * cols`.
-    pub fn from_row_major(data: &[Fp<3>], rows: usize, cols: usize) -> Self {
-        assert_eq!(
-            data.len(),
-            rows * cols,
-            "Bipedal3Matrix::from_row_major: data.len() ({}) != rows ({}) * cols ({})",
-            data.len(),
-            rows,
-            cols
-        );
-        let columns: Vec<Bipedal3Vec> = (0..cols)
-            .map(|j| {
-                let col_data: Vec<Fp<3>> = (0..rows).map(|i| data[i * cols + j]).collect();
-                Bipedal3Vec::from_field_slice(&col_data)
-            })
-            .collect();
-        Self {
-            columns,
-            rows,
-            cols,
-        }
-    }
-
-    /// Inverse of [`from_row_major`][Self::from_row_major]: returns a row-major
-    /// decoded `Vec<Fp<3>>` of length `rows * cols`.
-    pub fn to_row_major(&self) -> Vec<Fp<3>> {
-        let mut out = Vec::with_capacity(self.rows * self.cols);
-        for i in 0..self.rows {
-            for column in &self.columns[..self.cols] {
-                out.push(column.get(i));
-            }
-        }
-        out
-    }
-
-    /// Number of rows.
-    #[inline]
-    pub fn rows(&self) -> usize {
-        self.rows
-    }
-
-    /// Number of columns.
-    #[inline]
-    pub fn cols(&self) -> usize {
-        self.cols
-    }
-
-    /// Borrow the `j`-th column as a `&Bipedal3Vec` of length `rows`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `j >= self.cols()`.
-    #[inline]
-    pub fn column(&self, j: usize) -> &Bipedal3Vec {
-        assert!(
-            j < self.cols,
-            "Bipedal3Matrix::column: index {} out of range (cols = {})",
-            j,
-            self.cols
-        );
-        &self.columns[j]
-    }
-
-    /// Reconstruct the `i`-th row as an owned `Bipedal3Vec` of length `cols`.
-    ///
-    /// Lane `j` of the result equals `self.column(j).get(i)`; `O(cols)`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= self.rows()`.
-    pub fn row(&self, i: usize) -> Bipedal3Vec {
-        assert!(
-            i < self.rows,
-            "Bipedal3Matrix::row: index {} out of range (rows = {})",
-            i,
-            self.rows
-        );
-        let row_data: Vec<Fp<3>> = (0..self.cols).map(|j| self.columns[j].get(i)).collect();
-        Bipedal3Vec::from_field_slice(&row_data)
-    }
-
-    /// Read the entry at row `i`, column `j`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= self.rows()` or `j >= self.cols()`.
-    pub fn get(&self, i: usize, j: usize) -> Fp<3> {
-        assert!(
-            i < self.rows,
-            "Bipedal3Matrix::get: row index {} out of range (rows = {})",
-            i,
-            self.rows
-        );
-        assert!(
-            j < self.cols,
-            "Bipedal3Matrix::get: col index {} out of range (cols = {})",
-            j,
-            self.cols
-        );
-        self.columns[j].get(i)
-    }
-
-    /// Transpose: returns a `cols × rows` matrix where `transposed.get(j, i) == self.get(i, j)`.
-    pub fn transpose(&self) -> Self {
-        let rm = self.to_row_major();
-        let mut tm = Vec::with_capacity(self.cols * self.rows);
-        for j in 0..self.cols {
-            for i in 0..self.rows {
-                tm.push(rm[i * self.cols + j]);
-            }
-        }
-        Self::from_row_major(&tm, self.cols, self.rows)
-    }
-}
-
-#[cfg(test)]
-mod matrix_tests {
-    use super::*;
-    use proptest::prelude::*;
-
-    fn det_data(rows: usize, cols: usize) -> Vec<Fp<3>> {
-        (0..rows)
-            .flat_map(|i| (0..cols).map(move |j| Fp::<3>::new(((i * 7 + j * 11 + 5) as u64) % 3)))
-            .collect()
-    }
-
-    macro_rules! test_roundtrip {
-        ($name:ident, $rows:expr, $cols:expr) => {
-            #[test]
-            fn $name() {
-                let data = det_data($rows, $cols);
-                let m = Bipedal3Matrix::from_row_major(&data, $rows, $cols);
-                assert_eq!(m.rows(), $rows);
-                assert_eq!(m.cols(), $cols);
-                let out = m.to_row_major();
-                assert_eq!(out, data, "roundtrip mismatch for {}x{}", $rows, $cols);
-            }
-        };
-    }
-
-    #[test]
-    fn test_from_row_major_to_row_major_roundtrip_0x0() {
-        let m = Bipedal3Matrix::from_row_major(&[], 0, 0);
-        assert_eq!(m.rows(), 0);
-        assert_eq!(m.cols(), 0);
-        assert!(m.to_row_major().is_empty());
-    }
-
-    #[test]
-    fn test_from_row_major_to_row_major_roundtrip_0x5() {
-        let m = Bipedal3Matrix::from_row_major(&[], 0, 5);
-        assert_eq!(m.rows(), 0);
-        assert_eq!(m.cols(), 5);
-        assert!(m.to_row_major().is_empty());
-    }
-
-    #[test]
-    fn test_from_row_major_to_row_major_roundtrip_5x0() {
-        let m = Bipedal3Matrix::from_row_major(&[], 5, 0);
-        assert_eq!(m.rows(), 5);
-        assert_eq!(m.cols(), 0);
-        assert!(m.to_row_major().is_empty());
-    }
-
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_1x1, 1, 1);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_1x64, 1, 64);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_64x1, 64, 1);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_63x63, 63, 63);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_63x64, 63, 64);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_64x63, 64, 63);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_64x64, 64, 64);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_64x65, 64, 65);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_65x64, 65, 64);
-    test_roundtrip!(test_from_row_major_to_row_major_roundtrip_65x65, 65, 65);
-
-    macro_rules! test_get {
-        ($name:ident, $rows:expr, $cols:expr) => {
-            #[test]
-            fn $name() {
-                let data = det_data($rows, $cols);
-                let m = Bipedal3Matrix::from_row_major(&data, $rows, $cols);
-                for i in 0..$rows {
-                    for j in 0..$cols {
-                        assert_eq!(
-                            m.get(i, j),
-                            data[i * $cols + j],
-                            "get({},{}) mismatch for {}x{}",
-                            i,
-                            j,
-                            $rows,
-                            $cols
-                        );
-                    }
-                }
-            }
-        };
-    }
-
-    test_get!(test_get_1x1, 1, 1);
-    test_get!(test_get_1x64, 1, 64);
-    test_get!(test_get_64x1, 64, 1);
-    test_get!(test_get_63x63, 63, 63);
-    test_get!(test_get_63x64, 63, 64);
-    test_get!(test_get_64x63, 64, 63);
-    test_get!(test_get_64x64, 64, 64);
-    test_get!(test_get_65x65, 65, 65);
-
-    #[test]
-    fn test_column_returns_correct_vec() {
-        let data = det_data(5, 3);
-        let m = Bipedal3Matrix::from_row_major(&data, 5, 3);
-        for j in 0..3 {
-            for i in 0..5 {
-                assert_eq!(
-                    m.column(j).get(i),
-                    m.get(i, j),
-                    "column({}).get({}) != get({}, {})",
-                    j,
-                    i,
-                    i,
-                    j
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_row_returns_correct_vec() {
-        let data = det_data(5, 3);
-        let m = Bipedal3Matrix::from_row_major(&data, 5, 3);
-        for i in 0..5 {
-            let row_vec = m.row(i);
-            for j in 0..3 {
-                assert_eq!(
-                    row_vec.get(j),
-                    m.get(i, j),
-                    "row({}).get({}) != get({}, {})",
-                    i,
-                    j,
-                    i,
-                    j
-                );
-            }
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_get_panics_out_of_range_row() {
-        let m = Bipedal3Matrix::from_row_major(&det_data(3, 4), 3, 4);
-        let _ = m.get(3, 0);
-    }
-
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_get_panics_out_of_range_col() {
-        let m = Bipedal3Matrix::from_row_major(&det_data(3, 4), 3, 4);
-        let _ = m.get(0, 4);
-    }
-
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_column_panics_out_of_range() {
-        let m = Bipedal3Matrix::from_row_major(&det_data(3, 4), 3, 4);
-        let _ = m.column(4);
-    }
-
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_row_panics_out_of_range() {
-        let m = Bipedal3Matrix::from_row_major(&det_data(3, 4), 3, 4);
-        let _ = m.row(3);
-    }
-
-    #[test]
-    #[should_panic(expected = "rows")]
-    fn test_from_row_major_panics_on_length_mismatch() {
-        let data: Vec<Fp<3>> = (0..5u64).map(|v| Fp::<3>::new(v % 3)).collect();
-        let _ = Bipedal3Matrix::from_row_major(&data, 2, 3);
-    }
-
-    macro_rules! test_transpose_roundtrip {
-        ($name:ident, $rows:expr, $cols:expr) => {
-            #[test]
-            fn $name() {
-                let data = det_data($rows, $cols);
-                let m = Bipedal3Matrix::from_row_major(&data, $rows, $cols);
-                let tt = m.transpose().transpose();
-                assert_eq!(
-                    m, tt,
-                    "transpose().transpose() != self for {}x{}",
-                    $rows, $cols
-                );
-            }
-        };
-    }
-
-    test_transpose_roundtrip!(test_transpose_roundtrip_1x1, 1, 1);
-    test_transpose_roundtrip!(test_transpose_roundtrip_5x7, 5, 7);
-    test_transpose_roundtrip!(test_transpose_roundtrip_63x65, 63, 65);
-    test_transpose_roundtrip!(test_transpose_roundtrip_64x64, 64, 64);
-    test_transpose_roundtrip!(test_transpose_roundtrip_64x100, 64, 100);
-    test_transpose_roundtrip!(test_transpose_roundtrip_130x17, 130, 17);
-
-    #[test]
-    fn test_transpose_value_check_5x3() {
-        let data = det_data(5, 3);
-        let m = Bipedal3Matrix::from_row_major(&data, 5, 3);
-        let t = m.transpose();
-        assert_eq!(t.rows(), 3);
-        assert_eq!(t.cols(), 5);
-        for i in 0..5 {
-            for j in 0..3 {
-                assert_eq!(
-                    t.get(j, i),
-                    m.get(i, j),
-                    "transpose value mismatch at (i={}, j={}): t.get({},{})={:?}, m.get({},{})={:?}",
-                    i, j, j, i, t.get(j, i), i, j, m.get(i, j)
-                );
-            }
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig { cases: 100, .. ProptestConfig::default() })]
-
-        #[test]
-        fn test_proptest_transpose_roundtrip_random_shapes(
-            rows in 0usize..130,
-            cols in 0usize..130,
-            seed in 0u64..u64::MAX,
-        ) {
-            let n = rows * cols;
-            let mut rng = gf2_core::rng::Lcg::new(seed);
-            let data: Vec<Fp<3>> = (0..n).map(|_| Fp::<3>::new(rng.next_u64() % 3)).collect();
-            let m = Bipedal3Matrix::from_row_major(&data, rows, cols);
-            let tt = m.transpose().transpose();
-            prop_assert_eq!(m, tt, "transpose roundtrip failed for {}x{}", rows, cols);
         }
     }
 }

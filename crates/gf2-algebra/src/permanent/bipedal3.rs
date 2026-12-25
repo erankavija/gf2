@@ -193,8 +193,7 @@ fn permanent_bipedal3_batch_with_kernel(
     let mut columns_sgn = vec![[0u64; 4]; n];
     for (lane, matrix_columns) in packed.iter().enumerate() {
         for (column, value) in matrix_columns.iter().copied().enumerate() {
-            columns_mag[column][lane] = value.mag();
-            columns_sgn[column][lane] = value.sgn();
+            (columns_mag[column][lane], columns_sgn[column][lane]) = value.to_raw();
         }
     }
     let lane_results = kernel(&columns_mag, &columns_sgn);
@@ -381,11 +380,8 @@ pub fn permanent_bipedal3_singleword_simd(
 
     for (flip, parity) in gray_code_iter(n) {
         let col = columns[flip];
-        buf_col_mag[0] = col.mag();
-        buf_col_sgn[0] = col.sgn();
-
-        buf_sum_mag[0] = col_sum.mag();
-        buf_sum_sgn[0] = col_sum.sgn();
+        (buf_col_mag[0], buf_col_sgn[0]) = col.to_raw();
+        (buf_sum_mag[0], buf_sum_sgn[0]) = col_sum.to_raw();
 
         if parity == 1 {
             subset_size += 1;
@@ -463,7 +459,7 @@ mod tests {
         // A permanent is invariant under transpose, so it cannot check layout.
         let mat = Bipedal3Matrix::from_row_major(&[0, 1, 2, 0].map(Fp::new), 2, 2);
         let columns = pack_singleword_columns(2, |j| mat.column(j));
-        let words: Vec<_> = columns.iter().map(|col| (col.mag(), col.sgn())).collect();
+        let words: Vec<_> = columns.iter().map(|col| col.to_raw()).collect();
         assert_eq!(words, [(0b10, 0b10), (0b01, 0)]);
     }
 

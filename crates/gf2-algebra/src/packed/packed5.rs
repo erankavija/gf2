@@ -7,7 +7,7 @@ use core::fmt;
 
 use gf2_core::gfp::Fp;
 
-use super::{PackedField, PackedFieldVec};
+use super::{fmt_lanes, PackedField, PackedFieldVec, PackedMatrix};
 
 /// Decode a `(b0, b1, b2)` word-triple into one-hot selectors: a lane's bit
 /// of `e[i]` is set iff that lane's value equals `i`. Redundant codepoints
@@ -100,26 +100,9 @@ impl PartialEq for Packed5 {
 
 impl Eq for Packed5 {}
 
-impl core::hash::Hash for Packed5 {
-    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        // Hash the decoded lane values to be consistent with Eq.
-        for i in 0..64usize {
-            self.lane(i).value().hash(state);
-        }
-    }
-}
-
-impl Default for Packed5 {
-    fn default() -> Self {
-        Self::zero()
-    }
-}
-
 impl fmt::Debug for Packed5 {
-    /// Formats as a 64-element array of decoded lane values in `0..=4`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let lanes = core::array::from_fn::<u64, 64, _>(|i| self.lane(i).value());
-        f.debug_struct("Packed5").field("lanes", &lanes).finish()
+        fmt_lanes(f, "Packed5", (0..Self::LANES).map(|i| self.lane(i).value()))
     }
 }
 
@@ -129,7 +112,7 @@ impl Packed5 {
     /// Public constructors and arithmetic keep every lane in `0..=4`.
     #[must_use]
     #[inline]
-    pub const fn to_raw_planes(self) -> (u64, u64, u64) {
+    pub const fn to_raw(self) -> (u64, u64, u64) {
         (self.b0, self.b1, self.b2)
     }
 
@@ -376,10 +359,12 @@ impl PartialEq for Packed5Vec {
 impl Eq for Packed5Vec {}
 
 impl fmt::Debug for Packed5Vec {
-    /// Formats the value as a `Vec` of decoded lane values (each `0..=4`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let lanes: Vec<u64> = (0..self.len_lanes).map(|i| self.get(i).value()).collect();
-        f.debug_struct("Packed5Vec").field("lanes", &lanes).finish()
+        fmt_lanes(
+            f,
+            "Packed5Vec",
+            (0..self.len_lanes).map(|i| self.get(i).value()),
+        )
     }
 }
 
@@ -546,164 +531,8 @@ impl Packed5 {
     }
 }
 
-/// Rectangular `rows × cols` matrix of `F_5` values, stored column-major as
-/// one [`Packed5Vec`] of length `rows` per column, the access pattern of
-/// [`crate::permanent::permanent_bipedal5`].
-pub struct Packed5Matrix {
-    /// One `Packed5Vec` per column, each of length `rows`.
-    columns: Vec<Packed5Vec>,
-    rows: usize,
-    cols: usize,
-}
-
-impl PartialEq for Packed5Matrix {
-    /// Shape-equal and per-column canonical-decode equal.
-    fn eq(&self, other: &Self) -> bool {
-        self.rows == other.rows && self.cols == other.cols && self.columns == other.columns
-    }
-}
-
-impl Eq for Packed5Matrix {}
-
-impl fmt::Debug for Packed5Matrix {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rows: Vec<Vec<u64>> = (0..self.rows)
-            .map(|i| {
-                (0..self.cols)
-                    .map(|j| self.columns[j].get(i).value())
-                    .collect()
-            })
-            .collect();
-        f.debug_struct("Packed5Matrix")
-            .field("rows", &self.rows)
-            .field("cols", &self.cols)
-            .field("data", &rows)
-            .finish()
-    }
-}
-
-impl Packed5Matrix {
-    /// Construct a matrix from a row-major `Fp<5>` slice.
-    ///
-    /// The entry at row `i`, column `j` is `data[i * cols + j]`. `rows == 0`
-    /// or `cols == 0` is allowed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `data.len() != rows * cols`.
-    pub fn from_row_major(data: &[Fp<5>], rows: usize, cols: usize) -> Self {
-        assert_eq!(
-            data.len(),
-            rows * cols,
-            "Packed5Matrix::from_row_major: data.len() ({}) != rows ({}) * cols ({})",
-            data.len(),
-            rows,
-            cols
-        );
-        let columns: Vec<Packed5Vec> = (0..cols)
-            .map(|j| {
-                let col_data: Vec<Fp<5>> = (0..rows).map(|i| data[i * cols + j]).collect();
-                Packed5Vec::from_field_slice(&col_data)
-            })
-            .collect();
-        Self {
-            columns,
-            rows,
-            cols,
-        }
-    }
-
-    /// Decode the matrix to a row-major vector of length `rows * cols`.
-    ///
-    /// Takes `O(rows * cols)` time.
-    pub fn to_row_major(&self) -> Vec<Fp<5>> {
-        if self.cols == 0 {
-            return Vec::new();
-        }
-        let mut data = Vec::with_capacity(self.rows * self.cols);
-        for i in 0..self.rows {
-            for column in &self.columns {
-                data.push(column.get(i));
-            }
-        }
-        data
-    }
-
-    /// Number of rows.
-    #[inline]
-    pub fn rows(&self) -> usize {
-        self.rows
-    }
-
-    /// Number of columns.
-    #[inline]
-    pub fn cols(&self) -> usize {
-        self.cols
-    }
-
-    /// Borrow the `j`-th column as a `&Packed5Vec` of length `rows`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `j >= self.cols()`.
-    #[inline]
-    pub fn column(&self, j: usize) -> &Packed5Vec {
-        assert!(
-            j < self.cols,
-            "Packed5Matrix::column: index {} out of range (cols = {})",
-            j,
-            self.cols
-        );
-        &self.columns[j]
-    }
-
-    /// Reconstruct row `i` as an owned [`Packed5Vec`] of length `cols`.
-    ///
-    /// Takes `O(cols)` time.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= self.rows()`.
-    pub fn row(&self, i: usize) -> Packed5Vec {
-        assert!(
-            i < self.rows,
-            "Packed5Matrix::row: index {i} out of range (rows = {})",
-            self.rows
-        );
-        let data: Vec<_> = self.columns.iter().map(|column| column.get(i)).collect();
-        Packed5Vec::from_field_slice(&data)
-    }
-
-    /// Decode entry at row `i`, column `j` to a canonical `F_5` value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= self.rows()` or `j >= self.cols()`.
-    pub fn get(&self, i: usize, j: usize) -> Fp<5> {
-        assert!(
-            i < self.rows,
-            "Packed5Matrix::get: row index {} out of range (rows = {})",
-            i,
-            self.rows
-        );
-        self.column(j).get(i)
-    }
-
-    /// Return a `cols × rows` matrix with `transposed.get(j, i) == self.get(i, j)`.
-    ///
-    /// Takes `O(rows * (cols + 1))` time, including one output column per input row.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the transposed column storage exceeds the maximum vector capacity.
-    pub fn transpose(&self) -> Self {
-        Self {
-            columns: (0..self.rows).map(|i| self.row(i)).collect(),
-            rows: self.cols,
-            cols: self.rows,
-        }
-    }
-}
+/// `F_5` matrix with [`Packed5Vec`] columns.
+pub type Packed5Matrix = PackedMatrix<5, Packed5Vec>;
 
 #[cfg(test)]
 mod tests {
@@ -743,7 +572,7 @@ mod tests {
             .with_lane(1, Fp::<5>::new(2))
             .with_lane(2, Fp::<5>::new(3))
             .with_lane(3, Fp::<5>::new(4));
-        assert_eq!(value.to_raw_planes(), (0b0101, 0b0110, 0b1000));
+        assert_eq!(value.to_raw(), (0b0101, 0b0110, 0b1000));
     }
 
     #[test]
