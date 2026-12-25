@@ -159,7 +159,7 @@ fn qc_gldpc_code_has_canonical_dimensions_and_rate() {
     assert_binary_shape(&code, 1024, 646);
     assert_eq!(code.rate(), 646.0 / 1024.0);
     assert_binary_matrices(&code);
-    let small = QcGldpcCode::lentmaier(7, 4, 1);
+    let small = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
     conformance::generator_rows_encode_basis(&small, &gf2_core::gfp::Fp::new(1));
 }
 

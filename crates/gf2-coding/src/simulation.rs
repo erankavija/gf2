@@ -1919,7 +1919,7 @@ impl SimulationRunner {
     /// use gf2_coding::linear::LinearBlockCode;
     ///
     /// let code = LinearBlockCode::hamming(3);
-    /// let decoder = GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1));
+    /// let decoder = GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1)).unwrap();
     /// let channel = BpskAwgnChannel;
     /// let mut config = SimulationConfig::quick_test();
     /// config.eb_n0_points_db = vec![gf2_coding::EbN0Db(6.0)];

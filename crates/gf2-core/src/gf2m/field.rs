@@ -3499,6 +3499,7 @@ mod tests {
             .into_iter()
             .find_map(|strategy| {
                 PrimitiveGenerator::new(m)
+                    .unwrap()
                     .with_strategy(strategy)
                     .find_first()
             })

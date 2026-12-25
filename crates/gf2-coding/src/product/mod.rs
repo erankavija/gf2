@@ -82,19 +82,35 @@ impl From<gf2_kernels_hip::HipError> for TurboDecoderError {
     }
 }
 
+#[cfg(feature = "hip")]
+impl From<gf2_kernels_hip::GpuBcjrError> for TurboDecoderError {
+    fn from(error: gf2_kernels_hip::GpuBcjrError) -> Self {
+        match error {
+            gf2_kernels_hip::GpuBcjrError::TooManyStates { checks } => {
+                Self::Component(CodeError::TooManyParityChecks {
+                    checks,
+                    limit: gf2_kernels_hip::MAX_GPU_STATES.ilog2() as usize,
+                })
+            }
+            gf2_kernels_hip::GpuBcjrError::Device(error) => Self::Device(error),
+        }
+    }
+}
+
 /// The GPU BCJR engine over `device` with `cpu` as its fallback, or `cpu` when `device` is
 /// a failure [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable)
 /// accepts, the safe fallback of `@/inv/accelerator-safe-fallback`. Any other
 /// failure is returned.
 #[cfg(feature = "hip")]
 fn gpu_bcjr_engine(
-    device: Result<gf2_kernels_hip::GpuBcjrBatch, gf2_kernels_hip::HipError>,
+    device: Result<gf2_kernels_hip::GpuBcjrBatch, gf2_kernels_hip::GpuBcjrError>,
     cpu: BcjrDecoder,
-) -> Result<SisoEngine, gf2_kernels_hip::HipError> {
+) -> Result<SisoEngine, TurboDecoderError> {
+    use gf2_kernels_hip::GpuBcjrError;
     match device {
         Ok(gpu) => Ok(SisoEngine::GpuBcjr { gpu, cpu }),
-        Err(error) if error.is_recoverable() => Ok(SisoEngine::Bcjr(cpu)),
-        Err(error) => Err(error),
+        Err(GpuBcjrError::Device(error)) if error.is_recoverable() => Ok(SisoEngine::Bcjr(cpu)),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -775,14 +791,11 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
         #[cfg(feature = "hip")]
         if config.use_gpu_bcjr {
             let n = component.n();
-            let limit = gf2_kernels_hip::MAX_GPU_STATES.ilog2() as usize;
-            if h.rows() > limit {
-                return Err(TurboDecoderError::Component(
-                    CodeError::TooManyParityChecks {
-                        checks: h.rows(),
-                        limit,
-                    },
-                ));
+            // Ahead of the CPU decoder and the column masks, whose limits are
+            // larger.
+            if h.rows() > gf2_kernels_hip::MAX_GPU_STATES.ilog2() as usize {
+                let checks = h.rows();
+                return Err(gf2_kernels_hip::GpuBcjrError::TooManyStates { checks }.into());
             }
             let cpu = BcjrDecoder::new(&h)?;
             let device = gf2_kernels_hip::GpuBcjrBatch::new(
@@ -1461,7 +1474,7 @@ mod tests {
         check(&ProductCode::new(CrcCode::crc_25_15()));
         check(&ProductCode::new(crate::drm::DrmCode::drm_32_21()));
         for n in [1, 2, 63, 64] {
-            check(&ProductCode::new(CrcCode::new(n, n - 1, 0b11)));
+            check(&ProductCode::new(CrcCode::new(n, n - 1, 0b11).unwrap()));
         }
 
         /// The identity code when `n == k`, otherwise the single parity
@@ -2313,7 +2326,7 @@ mod additional_component_tests {
             let expected = cpu.decode(&llrs);
 
             for failure in recoverable_failures() {
-                let siso = gpu_bcjr_engine(Err(failure), cpu_bcjr(&component))
+                let siso = gpu_bcjr_engine(Err(failure.into()), cpu_bcjr(&component))
                     .expect("a recoverable failure selects the CPU path");
                 let decoder =
                     TurboDecoder::with_engine(component.clone(), gpu_config.clone(), siso);
@@ -2332,9 +2345,9 @@ mod additional_component_tests {
             let component = ExtendedBchComponent::ebch_16_11();
             for failure in fatal_failures() {
                 let code = failure.code();
-                let result = gpu_bcjr_engine(Err(failure), cpu_bcjr(&component));
+                let result = gpu_bcjr_engine(Err(failure.into()), cpu_bcjr(&component));
                 assert!(
-                    matches!(&result, Err(error) if error.code() == code),
+                    matches!(&result, Err(TurboDecoderError::Device(error)) if error.code() == code),
                     "HIP error {code} stays explicit"
                 );
             }

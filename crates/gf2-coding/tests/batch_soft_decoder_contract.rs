@@ -107,7 +107,7 @@ const SIGMAS: [f64; 12] = [
 const CAP: usize = 20;
 
 fn gldpc_code() -> QcGldpcCode {
-    QcGldpcCode::lentmaier(7, 4, 1)
+    QcGldpcCode::lentmaier(7, 4, 1).unwrap()
 }
 
 fn nr_code() -> Nr5gRateMatchedCode {
@@ -117,7 +117,7 @@ fn nr_code() -> Nr5gRateMatchedCode {
 #[test]
 fn osd_default_path_satisfies_the_batch_contract() {
     let code = LinearBlockCode::hamming(4);
-    let decoder = || GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1));
+    let decoder = || GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1)).unwrap();
     assert_default_path(decoder(), decoder(), &frame_set(&code));
 }
 
@@ -281,7 +281,7 @@ fn every_soft_decoder_panics_on_a_wrong_llr_length() {
         ),
         (
             "OSD",
-            Box::new(GeneratorMatrixOsdDecoder::new(hamming, OsdConfig::new(1))),
+            Box::new(GeneratorMatrixOsdDecoder::new(hamming, OsdConfig::new(1)).unwrap()),
         ),
         ("turbo SOGRAND", Box::new(sogrand)),
         ("turbo BCJR", Box::new(bcjr)),
@@ -552,7 +552,7 @@ fn osd_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
     let positions: Vec<_> = (0..code.n()).collect();
     assert_decode_soft_decodes(
         &code,
-        || GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1)),
+        || GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1)).unwrap(),
         |frame| code.project_message(&hard_decisions(frame, &positions)),
     );
 }

@@ -113,6 +113,21 @@ pub enum CodeError {
         /// Requested size before conversion to an in-memory dimension.
         size: u128,
     },
+    /// The codeword is longer than the code type represents.
+    CodewordTooLong {
+        /// Requested codeword length.
+        length: usize,
+        /// Longest codeword the type represents.
+        limit: usize,
+    },
+    /// The convolutional code has more shift-register stages than the encoder
+    /// and decoder represent.
+    ConstraintLengthTooLong {
+        /// Requested constraint length.
+        constraint_length: usize,
+        /// Largest constraint length they represent.
+        limit: usize,
+    },
     /// The parity-check matrix has more rows than the decoder represents.
     TooManyParityChecks {
         /// Rows of the parity-check matrix.
@@ -177,6 +192,17 @@ impl fmt::Display for CodeError {
             Self::UnsupportedSize { size } => write!(
                 formatter,
                 "requested size {size} cannot be represented in memory"
+            ),
+            Self::CodewordTooLong { length, limit } => write!(
+                formatter,
+                "codeword length {length} exceeds the supported {limit}"
+            ),
+            Self::ConstraintLengthTooLong {
+                constraint_length,
+                limit,
+            } => write!(
+                formatter,
+                "constraint length {constraint_length} exceeds the supported {limit}"
             ),
             Self::TooManyParityChecks { checks, limit } => write!(
                 formatter,
@@ -259,6 +285,14 @@ mod tests {
                 found: RepresentationId::of::<u16>(),
             },
             CodeError::UnsupportedSize { size: u128::MAX },
+            CodeError::CodewordTooLong {
+                length: 65,
+                limit: 64,
+            },
+            CodeError::ConstraintLengthTooLong {
+                constraint_length: 32,
+                limit: 31,
+            },
             CodeError::TooManyParityChecks {
                 checks: 33,
                 limit: 32,

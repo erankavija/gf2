@@ -383,7 +383,7 @@ fn debug_of_codes_channels_and_grand_is_bounded() {
     assert_bounded(&SyndromeTableDecoder::new(code).unwrap(), Some(2047));
     assert_bounded(&BcjrDecoder::new(&h).unwrap(), Some(2047));
     assert_bounded(
-        &ConvolutionalDecoder::new(15, vec![0o54473, 0o77561]),
+        &ConvolutionalDecoder::new(15, vec![0o54473, 0o77561]).unwrap(),
         Some(16384),
     );
     assert_bounded(&BitInterleaver::new(4000, 7), Some(4000));
@@ -391,7 +391,7 @@ fn debug_of_codes_channels_and_grand_is_bounded() {
         &ReliabilityPermutation::from_magnitudes(&vec![1.0f32; 4000]),
         Some(4000),
     );
-    assert_bounded(&BchComponentCode::new(1023, 1013, 1), Some(1023));
+    assert_bounded(&BchComponentCode::new(1023, 1013, 1).unwrap(), Some(1023));
     assert_bounded(&QcGldpcCode::lentmaier_1024(), Some(1024));
     assert_bounded(
         &GldpcDecoder::new(QcGldpcCode::lentmaier_1024()),
@@ -534,7 +534,7 @@ fn debug_of_osd_types_is_bounded() {
         generator.set(c % 8, c, true);
     }
     let wide = LinearBlockCode::new_systematic(generator, None);
-    let osd = GeneratorMatrixOsdDecoder::new(wide, OsdConfig::new(1));
+    let osd = GeneratorMatrixOsdDecoder::new(wide, OsdConfig::new(1)).unwrap();
     assert_bounded(&osd, Some(2048));
     let mut llrs = vec![Llr::new(1.0); 2048];
     llrs[5] = Llr::new(-0.1);

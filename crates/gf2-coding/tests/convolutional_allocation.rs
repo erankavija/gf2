@@ -14,8 +14,8 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn prepared_streaming_calls_reach_no_allocator() {
     for len in [64usize, 65] {
         let generators = vec![0o171, 0o133];
-        let mut encoder = ConvolutionalEncoder::new(7, generators.clone());
-        let mut decoder = ConvolutionalDecoder::new(7, generators);
+        let mut encoder = ConvolutionalEncoder::new(7, generators.clone()).unwrap();
+        let mut decoder = ConvolutionalDecoder::new(7, generators).unwrap();
         let message = BitVec::random_seeded(len, len as u64);
         let mut codeword = BitVec::zeros(encoder.encoded_len(len));
         let half = codeword.len() / 4 * 2;
