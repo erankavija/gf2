@@ -9,6 +9,9 @@ keywords = ["finite-field", "permanent", "packed", "gf2", "algebra"]
 categories = ["algorithms", "mathematics"]
 rust-version = "1.95"
 
+[lints]
+workspace = true
+
 [dependencies]
 # Always linked: provides the FiniteField / Fp<P> / BitVec primitives the
 # packed types and permanent algorithms operate over. See D1a §3 for the

@@ -46,6 +46,14 @@ pub(crate) struct GrayQamMapCore {
     bits_per_symbol: usize,
 }
 
+impl std::fmt::Debug for GrayQamMapCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrayQamMapCore")
+            .field("bits_per_symbol", &self.bits_per_symbol)
+            .finish_non_exhaustive()
+    }
+}
+
 impl GrayQamMapCore {
     /// Builds the map core for a Gray square-QAM constellation of
     /// `2^bits_per_symbol` points.
@@ -84,6 +92,16 @@ pub(crate) struct GrayQamDemapCore {
     method: DemapMethod,
     bits_per_symbol: usize,
     noise_var: f32,
+}
+
+impl std::fmt::Debug for GrayQamDemapCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrayQamDemapCore")
+            .field("method", &self.method)
+            .field("bits_per_symbol", &self.bits_per_symbol)
+            .field("noise_var", &self.noise_var)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GrayQamDemapCore {
@@ -180,6 +198,12 @@ pub struct DvbT2Encode {
     codec: Arc<DvbT2Concat>,
 }
 
+impl std::fmt::Debug for DvbT2Encode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2Encode").finish_non_exhaustive()
+    }
+}
+
 impl DvbT2Encode {
     /// Builds an encode stage over a shared [`DvbT2Concat`] codec.
     pub fn new(codec: Arc<DvbT2Concat>) -> Self {
@@ -224,6 +248,12 @@ pub struct BitInterleave {
     interleaver: Arc<DvbT2BitInterleaver>,
 }
 
+impl std::fmt::Debug for BitInterleave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitInterleave").finish_non_exhaustive()
+    }
+}
+
 impl BitInterleave {
     /// Builds a bit-interleave stage over a shared interleaver.
     pub fn new(interleaver: Arc<DvbT2BitInterleaver>) -> Self {
@@ -261,6 +291,12 @@ pub struct BitDeinterleave {
     interleaver: Arc<DvbT2BitInterleaver>,
 }
 
+impl std::fmt::Debug for BitDeinterleave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitDeinterleave").finish_non_exhaustive()
+    }
+}
+
 impl BitDeinterleave {
     /// Builds a bit-deinterleave stage over a shared interleaver.
     pub fn new(interleaver: Arc<DvbT2BitInterleaver>) -> Self {
@@ -294,6 +330,12 @@ impl Stage<LlrBatch, LlrBatch> for BitDeinterleave {
 /// [`DvbT2CellMapper::num_cells`] cells as parallel I/Q `f32` lanes.
 pub struct DvbT2CellMap {
     mapper: Arc<DvbT2CellMapper>,
+}
+
+impl std::fmt::Debug for DvbT2CellMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2CellMap").finish_non_exhaustive()
+    }
 }
 
 impl DvbT2CellMap {
@@ -340,6 +382,15 @@ pub struct DvbT2CellDemap {
     mapper: Arc<DvbT2CellMapper>,
     method: DemapMethod,
     noise_var: f32,
+}
+
+impl std::fmt::Debug for DvbT2CellDemap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2CellDemap")
+            .field("method", &self.method)
+            .field("noise_var", &self.noise_var)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DvbT2CellDemap {
@@ -445,6 +496,14 @@ pub struct DvbT2Decode {
     batch: BatchDecode<ConcatDecoderFactory>,
 }
 
+impl std::fmt::Debug for DvbT2Decode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2Decode")
+            .field("selectors", &self.selectors)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DvbT2Decode {
     /// Builds a decode stage over a shared [`DvbT2Concat`] codec. The decode
     /// selectors are those of the process-wide coding tuning section, read
@@ -527,6 +586,12 @@ pub struct DvbT2BchTail {
     codec: Arc<DvbT2Concat>,
 }
 
+impl std::fmt::Debug for DvbT2BchTail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2BchTail").finish_non_exhaustive()
+    }
+}
+
 impl DvbT2BchTail {
     /// Builds a BCH outer-decode tail stage over a shared [`DvbT2Concat`] codec.
     pub fn new(codec: Arc<DvbT2Concat>) -> Self {
@@ -576,6 +641,15 @@ pub struct DvbT2BicmStages {
     pub interleaver: Arc<DvbT2BitInterleaver>,
     /// Shared DVB-T2 cell mapper of the map and demap stages.
     pub cell_mapper: Arc<DvbT2CellMapper>,
+}
+
+impl std::fmt::Debug for DvbT2BicmStages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2BicmStages")
+            .field("forward", &self.forward.len())
+            .field("inverse", &self.inverse.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Builds the ordered DVB-T2 BICM forward + inverse stage chains for a MODCOD.

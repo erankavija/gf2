@@ -1,3 +1,5 @@
+//! Dispatch of binary extension field operations.
+
 use gf2_core::bench_seed::{
     field_matrix_from_seed, field_matrix_with_rank_from_seed, gf2m_wide_1_matrix_from_seed,
 };

@@ -1,6 +1,9 @@
 //! Benchmarks `Fp<MERSENNE_31>` GEMM at `n = 256` under the single Criterion
 //! group `mersenne_gemm_256_regression`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::gfp::Fp;

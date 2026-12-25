@@ -1,3 +1,5 @@
+//! Structural choices of the GEMM dispatch.
+
 #[path = "common/seed.rs"]
 mod seed;
 

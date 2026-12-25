@@ -123,6 +123,15 @@ pub struct DeviceBuffer<T> {
     _marker: PhantomData<T>,
 }
 
+impl<T> std::fmt::Debug for DeviceBuffer<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceBuffer")
+            .field("len", &self.len)
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T> DeviceBuffer<T> {
     /// Allocates a device buffer for `len` elements of `T` on `device_id`.
     ///
@@ -428,6 +437,14 @@ pub struct PinnedHostBuffer<T> {
     len: usize,
 }
 
+impl<T> std::fmt::Debug for PinnedHostBuffer<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinnedHostBuffer")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: Copy + Default> PinnedHostBuffer<T> {
     /// Allocates `len` pinned (page-locked) host elements, each initialized to
     /// `T::default()`.
@@ -666,8 +683,7 @@ mod tests {
     fn test_device_buffer_oom_is_structured() {
         let huge = 256usize * 1024 * 1024 * 1024; // 256 GiB of u8
         let err = DeviceBuffer::<u8>::new_with_fallback(huge, 0)
-            .err()
-            .expect("256 GiB allocation must fail");
+            .expect_err("256 GiB allocation must fail");
         match err {
             HipError::OutOfMemory {
                 bytes_requested,

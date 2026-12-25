@@ -77,6 +77,7 @@ impl<const M: usize, const TAIL: u64> Gf2mWideConfig<1> for WordConfig<M, TAIL> 
 /// `Cfg`'s; each call reads the choice from its operand type, so concurrent
 /// calls over `Cfg` keep the dispatched lanes.
 #[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
 pub struct ScalarDispatch<Cfg>(std::marker::PhantomData<Cfg>);
 
 #[cfg(any(test, feature = "test-support"))]

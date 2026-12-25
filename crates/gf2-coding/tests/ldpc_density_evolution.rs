@@ -1,3 +1,5 @@
+//! LDPC density evolution.
+
 use gf2_coding::ldpc::density_evolution::{
     ChannelMix, CheckType, DeConfig, DeError, DeStoppingRule, EdgeType, Ensemble, VariableType,
 };

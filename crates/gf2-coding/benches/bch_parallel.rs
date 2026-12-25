@@ -2,6 +2,9 @@
 //! (`dvb_t2_bch_code`: n = 7200, k = 7032, t = 12). Every codeword is
 //! error-free.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::bch::dvb_t2::{
     dvb_t2_bch_code, DvbT2BchCode, DvbT2BchDecoder as OuterDecoder, FrameSize,

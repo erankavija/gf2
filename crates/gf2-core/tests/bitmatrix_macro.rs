@@ -1,3 +1,5 @@
+//! The `bitmatrix!` macro.
+
 #[test]
 fn build_with_bitmatrix_macro() {
     let m = gf2_core::bitmatrix![

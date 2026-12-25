@@ -1,3 +1,5 @@
+//! Properties of sparse matrix operations.
+
 use gf2_core::matrix::BitMatrix;
 use gf2_core::sparse::{SpBitMatrix, SpBitMatrixDual};
 use gf2_core::BitVec;

@@ -1,3 +1,5 @@
+//! Density evolution of the 5G NR flooding profiles.
+
 use gf2_coding::ldpc::density_evolution::{
     ChannelMix, CheckType, DeConfig, DeError, EdgeType, Ensemble, VariableType,
 };

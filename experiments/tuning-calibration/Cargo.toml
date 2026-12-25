@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "Offline calibration protocols for gf2 tuning campaigns"
 
+[lints]
+
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core" }
 gf2-coding = { path = "../../crates/gf2-coding", default-features = false }

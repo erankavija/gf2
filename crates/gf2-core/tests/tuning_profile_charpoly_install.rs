@@ -1,3 +1,5 @@
+//! An installed profile routes the characteristic polynomial.
+
 #[path = "support/core_tuning.rs"]
 mod support;
 

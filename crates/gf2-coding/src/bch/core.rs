@@ -14,11 +14,17 @@ use gf2_core::BitVec;
 /// Code rates for DVB-T2 standard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CodeRate {
+    /// Rate 1/2.
     Rate1_2,
+    /// Rate 3/5.
     Rate3_5,
+    /// Rate 2/3.
     Rate2_3,
+    /// Rate 3/4.
     Rate3_4,
+    /// Rate 4/5.
     Rate4_5,
+    /// Rate 5/6.
     Rate5_6,
 }
 

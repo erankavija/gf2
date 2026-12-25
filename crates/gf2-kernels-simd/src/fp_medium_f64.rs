@@ -80,6 +80,8 @@ pub struct FpMediumF64Fns {
     pub matvec_transposed_fn: fn(&[i32], &[f64], &[f64], u32, &mut [u32], &mut [u32]),
 }
 
+table_debug!(FpMediumF64Fns);
+
 /// Detect and return the best available medium-prime f64-FMA SIMD
 /// function bundle.
 ///

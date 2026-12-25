@@ -11,8 +11,6 @@
 //! whose own packed hook declines (`Fp<65537>`, a 62-bit prime) and nested
 //! towers.
 
-#![deny(unsafe_code)]
-
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gf2_core::field::charpoly::minpoly_route;

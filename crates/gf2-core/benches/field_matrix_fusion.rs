@@ -1,6 +1,9 @@
 //! Benchmarks the fused `(&a * &b + &c).into()` expression against the eager
 //! two-step product then sum on `Fp<2^31-1>`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::test_random_matrix::random_fp;

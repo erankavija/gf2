@@ -5,6 +5,9 @@
 //! `GF2_BENCH=1`. Every path of a row is checked to write the same matrix
 //! before any cell of that row is timed.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 mod bch_workloads;
 
 use std::any::type_name;

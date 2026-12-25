@@ -225,6 +225,7 @@ dependencies = [
  "rand",
  "rand_distr",
  "serde",
+ "serde_json",
  "toml",
  "tracing",
  "tracing-subscriber",

@@ -1,8 +1,6 @@
 //! DVB-T2 BICM-AWGN channel chain, FEC-encoder adapter and baseline-CSV
 //! helpers shared by the simulation harnesses.
 
-#![deny(unsafe_code)]
-
 use crate::ldpc::dvb_t2::bit_interleaver::{
     DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation, UnsupportedModcodError,
 };

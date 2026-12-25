@@ -1,6 +1,9 @@
 //! Benchmarks `gemm` on square and skinny-output rectangular shapes over prime
 //! and binary fields, with inputs derived from the shared bench seed.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 #[path = "common/d37.rs"]
 mod d37;
 

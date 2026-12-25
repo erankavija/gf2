@@ -15,6 +15,7 @@ pub fn splitmix64(state: &mut u64) -> u64 {
 }
 
 /// LCG state.
+#[derive(Debug)]
 pub struct Lcg {
     state: u64,
 }

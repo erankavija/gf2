@@ -1,3 +1,5 @@
+//! Polynomial factorization over finite fields.
+
 use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::{
     convert_element, factor, factor_with_seed, prove_irreducible, FieldError, FieldIdentity,

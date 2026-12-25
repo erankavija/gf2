@@ -1,3 +1,4 @@
+//! Extent-dependent tuning at run time.
 #![cfg(all(feature = "tuning-profile", feature = "test-support"))]
 
 #[path = "support/core_tuning.rs"]

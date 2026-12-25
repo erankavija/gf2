@@ -8,9 +8,6 @@
 //! - **Bit numbering**: Bit `i` maps to `word = i >> 6`, `mask = 1u64 << (i & 63)`.
 //! - **Tail masking**: Bits of the last word at or above `len_bits` are zero.
 
-#![deny(unsafe_code)]
-#![warn(missing_docs)]
-
 // Shared integration fixtures must use this test build's field types.
 #[cfg(test)]
 extern crate self as gf2_core;

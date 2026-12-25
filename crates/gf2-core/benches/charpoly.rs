@@ -2,6 +2,9 @@
 //! [`FieldMatrix::frobenius_form`] over prime fields and GF(2^8), and the
 //! cubic and Keller–Gehrig characteristic-polynomial paths side by side.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::test_random_matrix::{random_fp, random_gf2m_wide_1};

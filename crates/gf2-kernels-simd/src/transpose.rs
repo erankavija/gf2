@@ -81,6 +81,8 @@ pub struct TransposeFns {
     pub name: &'static str,
 }
 
+table_debug!(TransposeFns { lane, name });
+
 /// Returns the kernel of one named lane, or `None` when this host or target
 /// cannot run it.
 ///

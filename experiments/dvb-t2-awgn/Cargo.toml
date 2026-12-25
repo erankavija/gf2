@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "DVB-T2 BICM AWGN calibration and error-rate campaign"
 
+[lints]
+
 [features]
 hip = ["gf2-sim/hip"]
 

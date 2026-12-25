@@ -2,6 +2,9 @@
 //! family its measured call runs to the dispatch record `bch_workloads`
 //! documents.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 mod bch_workloads;
 
 use bch_workloads::record;

@@ -1,3 +1,5 @@
+//! Backend selection follows the tunable threshold.
+
 #[path = "support/core_tuning.rs"]
 mod support;
 

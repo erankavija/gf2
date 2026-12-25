@@ -1,3 +1,5 @@
+//! Profiling harness for LDPC encoding.
+
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_core::BitVec;

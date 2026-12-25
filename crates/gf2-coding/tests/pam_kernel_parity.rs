@@ -1,3 +1,5 @@
+//! SIMD PAM distance kernels match their scalar reference.
+
 use gf2_core::rng::Lcg;
 use gf2_kernels_simd::modem::*;
 

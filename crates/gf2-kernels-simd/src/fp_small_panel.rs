@@ -71,6 +71,8 @@ pub struct SmallPrimePanelFns {
     pub packed_tile_fn: PackedTileFn,
 }
 
+table_debug!(SmallPrimePanelFns);
+
 impl SmallPrimePanelFns {
     /// Narrows one left row through `word` into the residue pairs of a
     /// [`PackedTileFn`] row, with a zero high term in an odd final pair.

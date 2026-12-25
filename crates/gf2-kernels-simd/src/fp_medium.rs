@@ -116,6 +116,8 @@ pub struct MediumPrimeFns {
     pub gemm_panel_fn: MediumPrimeGemmPanelFn,
 }
 
+table_debug!(MediumPrimeFns);
+
 /// Detect and return the best available medium-prime SIMD bundle.
 ///
 /// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks

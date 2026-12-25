@@ -55,6 +55,8 @@ pub struct MediumPrimePlePanelFns {
     pub ple_panel_base_fn: MediumPrimePlePanelBaseFn,
 }
 
+table_debug!(MediumPrimePlePanelFns);
+
 /// Detect and return the best available medium-prime panelized PLE
 /// base-case kernel.
 ///

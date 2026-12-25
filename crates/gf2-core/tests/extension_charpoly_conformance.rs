@@ -11,8 +11,6 @@
 //! and for a direct sum with a repeated block. The fields include a base whose
 //! own packed hook declines (a 62-bit prime) and nested towers.
 
-#![deny(unsafe_code)]
-
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gf2_core::field::matrix::FieldMatrix;

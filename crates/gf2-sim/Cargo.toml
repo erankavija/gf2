@@ -9,6 +9,9 @@ keywords = ["coding-theory", "simulation", "pipeline", "gf2"]
 categories = ["algorithms", "simulation", "mathematics"]
 rust-version = "1.95"
 
+[lints]
+workspace = true
+
 # Dependency block per pipeline design doc (@/issue/ec530af9) §5 "Crate-boundary diagram".
 [dependencies]
 gf2-core = { path = "../gf2-core", features = ["parallel"] }

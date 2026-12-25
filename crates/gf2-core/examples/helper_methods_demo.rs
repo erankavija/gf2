@@ -1,3 +1,5 @@
+//! Helper methods of GF(2^m) polynomials, bit matrices and bit vectors.
+
 use gf2_core::gf2m::{Gf2mField, Gf2mPoly};
 use gf2_core::{BitMatrix, BitVec};
 

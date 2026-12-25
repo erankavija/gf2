@@ -1,3 +1,5 @@
+//! Packed PLE decomposition over GF(2).
+
 use gf2_core::alg::rref::TableSchedule;
 use gf2_core::{BitMatrix, BitVec};
 

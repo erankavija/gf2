@@ -71,6 +71,16 @@ pub struct Scheduler {
     seed: u64,
 }
 
+impl std::fmt::Debug for Scheduler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scheduler")
+            .field("parallelism", &self.parallelism)
+            .field("seed", &self.seed)
+            .field("gpu_enabled", &self.gpu_enabled)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Scheduler {
     /// Builds a scheduler for `parallelism` workers.
     ///

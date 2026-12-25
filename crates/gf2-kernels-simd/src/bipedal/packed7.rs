@@ -165,6 +165,8 @@ pub struct F7AvxFns {
     pub neg_fn: F7UnaryKernelFn,
 }
 
+table_debug!(F7AvxFns);
+
 /// Detect AVX2 at runtime and return a [`F7AvxFns`] bundle if available.
 ///
 /// Returns `None` on non-x86_64 targets or when the runtime CPU lacks AVX2.

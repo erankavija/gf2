@@ -11,6 +11,7 @@ use gf2_core::gfp::{Fp, SimdVecOps};
 /// `x^256 + x^10 + x^5 + x^2 + 1`, the polynomial of `Gf2m256Config` in
 /// `benches/gf2m_wide_mul.rs`.
 #[cfg(feature = "simd")]
+#[derive(Debug)]
 pub struct AuditCfg;
 
 #[cfg(feature = "simd")]
@@ -25,6 +26,7 @@ impl Gf2mWideConfig<4> for AuditCfg {
 #[cfg(feature = "simd")]
 #[inline(never)]
 #[no_mangle]
+#[allow(unsafe_code)] // `no_mangle` keeps the symbol findable in the assembly.
 pub fn lto_opacity_callsite_fp65537(a: &[Fp<65537>], b: &[Fp<65537>]) -> bool {
     <Fp<65537> as SimdVecOps>::try_simd_mul_vec(a, b).is_some()
 }
@@ -34,6 +36,7 @@ pub fn lto_opacity_callsite_fp65537(a: &[Fp<65537>], b: &[Fp<65537>]) -> bool {
 #[cfg(feature = "simd")]
 #[inline(never)]
 #[no_mangle]
+#[allow(unsafe_code)] // `no_mangle` keeps the symbol findable in the assembly.
 pub fn lto_opacity_callsite_gf2m_wide256(
     a: &Gf2mWide<4, AuditCfg>,
     b: &Gf2mWide<4, AuditCfg>,

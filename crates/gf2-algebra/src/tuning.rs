@@ -143,6 +143,7 @@ const ALGEBRA_HARNESS_SCHEMA: &str = "algebra-tuning-calibration-v1";
 
 /// Format-2 owner codec for [`AlgebraTuning`].
 #[cfg(feature = "tuning-profile")]
+#[derive(Debug)]
 pub struct AlgebraTuningCodec;
 
 #[cfg(feature = "tuning-profile")]

@@ -1,3 +1,5 @@
+//! Flooding degree profiles of the standard LDPC codes.
+
 use gf2_coding::ldpc::dvb_t2::{concat::DEFAULT_MAX_LDPC_ITERATIONS, FrameSize};
 use gf2_coding::ldpc::flooding_profile::{
     flooding_default_caps, flooding_profile_universe, ColumnFractions, FloodingProfile,

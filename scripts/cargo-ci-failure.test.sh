@@ -167,7 +167,7 @@ light=$(sed -n 's/^LIGHT_STEPS="\(.*\)"$/\1/p' "$ROOT/scripts/cargo-ci.sh")
 order=$(grep -oE '^(  )?(run_step|skip_step) [a-z0-9-]+' "$ROOT/scripts/cargo-ci.sh" | awk '{print $2}' | awk '!seen[$0]++')
 pos() { grep -nx -- "$1" <<<"$order" | cut -d: -f1; }
 prev=0
-for name in fmt check lean-cfg-check doc doc-coding clippy hip-crate-default-features-clippy test-build test doctest tuning-core-artifact bench-build compile-fail-msrv; do
+for name in fmt check lean-cfg-check doc doc-coding clippy hip-crate-default-features-clippy hip-crate-all-features-clippy test-build test doctest tuning-core-artifact bench-build compile-fail-msrv; do
   at=$(pos "$name")
   [ -n "$at" ] || fail "step $name is not declared"
   [ "$at" -gt "$prev" ] || fail "step $name is out of cost order"
@@ -318,7 +318,10 @@ else
     fail 'compile through the real sccache server failed after caller TMPDIR removal'
   ls "$REAL"/out/libregression* >/dev/null 2>&1 ||
     fail 'real compile produced no library'
-  "${real_env[@]}" sccache --show-stats 2>&1 | grep -Eq 'Compile requests +[1-9]' ||
+  # Captured first: `grep -q` closes a pipe early, and pipefail then reports
+  # the write error of sccache.
+  stats=$("${real_env[@]}" sccache --show-stats 2>&1) || fail 'real server gave no statistics'
+  grep -Eq 'Compile requests +[1-9]' <<<"$stats" ||
     fail 'real server did not see the compile request'
   stop_real
 fi

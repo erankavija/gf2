@@ -51,6 +51,19 @@ pub struct DvbT2BicmFrameSim {
     noise_var: f32,
 }
 
+impl std::fmt::Debug for DvbT2BicmFrameSim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2BicmFrameSim")
+            .field("rate", &self.rate)
+            .field("modulation", &self.modulation)
+            .field("decoder", &self.decoder)
+            .field("demap", &self.demap)
+            .field("es_n0_db", &self.es_n0_db)
+            .field("k", &self.k)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Clone for DvbT2BicmFrameSim {
     fn clone(&self) -> Self {
         Self {

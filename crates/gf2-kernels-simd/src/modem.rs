@@ -70,6 +70,8 @@ pub struct GrayPamDistanceFnsF64 {
     pub pam_sq_distances_fn: PamSqDistancesF64Fn,
 }
 
+table_debug!(GrayPamDistanceFnsF64);
+
 /// Scalar reference implementation of the `f64` Gray-PAM distance kernel.
 ///
 /// The non-SIMD fallback and the parity oracle for the AVX2 backend, under

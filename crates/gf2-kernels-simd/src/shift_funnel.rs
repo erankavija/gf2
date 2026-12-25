@@ -36,6 +36,8 @@ pub struct ShiftFunnelFns {
     pub shift_right_funnel_fn: ShiftFunnelFn,
 }
 
+table_debug!(ShiftFunnelFns);
+
 /// Detect and return the residual-funnel kernels, or `None` where this host or
 /// target cannot run them.
 ///
