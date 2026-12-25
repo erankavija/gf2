@@ -45,7 +45,7 @@ pub const NR_CELLS: [NrCell; 4] = [
 impl NrCell {
     /// The gf2 code of the cell.
     pub fn code(&self) -> Nr5gRateMatchedCode {
-        QuasiCyclicLdpc::nr_5g_rate_matched(self.base_graph, self.n, self.k)
+        QuasiCyclicLdpc::nr_5g_rate_matched(self.base_graph, self.n, self.k).unwrap()
     }
 
     /// Seed of the cell's messages.

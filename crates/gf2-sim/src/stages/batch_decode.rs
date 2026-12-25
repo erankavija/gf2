@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn iterative_nr_decoder_matches_the_nr_decode_stage() {
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121));
+        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap());
         let algorithm = DecoderAlgorithm::NormalizedMinSum(0.75);
         let cap = 3;
         // Frame `f` has every `(f + 2)`-th LLR weakly negative on an all-zero

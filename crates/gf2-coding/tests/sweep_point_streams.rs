@@ -33,7 +33,7 @@ fn product(config: &SimulationConfig) -> SimulationResults {
 }
 
 fn ldpc_decoder() -> (Nr5gRateMatchedCode, Nr5gRateMatchedDecoder) {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 32, 8);
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 32, 8).unwrap();
     (code.clone(), Nr5gRateMatchedDecoder::new(code))
 }
 

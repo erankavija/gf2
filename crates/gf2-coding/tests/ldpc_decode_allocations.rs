@@ -249,7 +249,7 @@ fn steady_state_rate_matched_batch_decoding_allocates_nothing() {
     const FRAMES: usize = 9;
     let routes = ldpc_batch_routes();
     for (base_graph, n, k) in [(1, 600, 200), (2, 256, 49)] {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
         let params = code.params();
         assert!(
             params.num_punctured_systematic > 0

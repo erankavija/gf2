@@ -23,7 +23,7 @@ fn encode_to_bytes(rm_code: &(impl BinaryBlockCode + BlockEncoder), msg: &BitVec
 }
 
 fn verify_roundtrip(bg: u8, n: usize, k: usize, stride: usize, expected_cw: &[u8]) {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k);
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).unwrap();
     let msg = deterministic_message(k, stride);
 
     let our_cw = encode_to_bytes(&rm_code, &msg);

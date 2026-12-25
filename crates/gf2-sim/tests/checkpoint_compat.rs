@@ -231,6 +231,7 @@ const BATCH_HEARTBEAT: u64 = 43;
 
 fn batch_code() -> LdpcCode {
     QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+        .unwrap()
         .mother_code()
         .clone()
 }

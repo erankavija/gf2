@@ -433,7 +433,8 @@ fn run_curve(
                 .ok_or("ldpc curve requires `algorithm`")?;
             let algorithm = resolve_algorithm(alg_name, curve.scale)?;
 
-            let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k);
+            let rm_code =
+                QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).map_err(|e| e.to_string())?;
 
             if parallel {
                 let rm_f = rm_code.clone();
@@ -1278,6 +1279,21 @@ max_frames = 1
         let csv = std::fs::read_to_string(output_dir.join("crc_25_15_smoke.csv")).unwrap();
         assert_eq!(csv.lines().count(), 1 + results.points.len());
         assert!(csv.starts_with("eb_n0_db"));
+    }
+
+    #[test]
+    fn an_ldpc_curve_no_lifting_size_serves_is_an_error() {
+        let mut campaign: CampaignConfig = toml::from_str(SAMPLE_TOML).unwrap();
+        let curve = &mut campaign.curve[0];
+        (curve.base_graph, curve.n, curve.k) = (Some(1), Some(26_000), Some(8_448));
+        let result = run_curve(
+            &campaign.curve[0],
+            &campaign.campaign.output_dir,
+            false,
+            1,
+            &Default::default(),
+        );
+        assert!(result.err().unwrap().contains("25344"));
     }
 
     #[test]

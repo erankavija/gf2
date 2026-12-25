@@ -6,7 +6,7 @@ use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner
 use gf2_coding::EbN0Db;
 
 fn main() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
     println!("Code: n={}, k={}", rm_code.n(), rm_code.k());
 
     let mut decoder_nms = Nr5gRateMatchedDecoder::new(rm_code.clone());

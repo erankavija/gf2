@@ -2699,7 +2699,7 @@ mod algorithm_tests {
         use crate::traits::block::BlockEncoder;
         use crate::traits::IterativeSoftDecoder;
 
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
         let target_k = rm_code.params().target_k;
         let target_n = rm_code.params().target_n;
 

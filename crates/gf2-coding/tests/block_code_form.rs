@@ -165,7 +165,7 @@ fn qc_gldpc_code_has_canonical_dimensions_and_rate() {
 
 #[test]
 fn nr_5g_rate_matched_code_has_canonical_dimensions_and_rate() {
-    let code: Nr5gRateMatchedCode = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+    let code: Nr5gRateMatchedCode = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
 
     assert_binary_shape(&code, 256, 121);
     assert_eq!(code.rate(), 121.0 / 256.0);

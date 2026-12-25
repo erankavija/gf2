@@ -44,7 +44,7 @@ use std::num::NonZeroUsize;
 /// use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 /// use gf2_core::BitVec;
 ///
-/// let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49);
+/// let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap();
 /// let messages: Vec<BitVec> = (0..11)
 ///     .map(|seed| BitVec::random_seeded(code.k(), seed))
 ///     .collect();
@@ -314,7 +314,7 @@ mod tests {
         [(1, 600, 200, 0.9), (2, 256, 49, 1.0)]
             .into_iter()
             .map(|(base_graph, n, k, sigma)| {
-                let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k);
+                let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
                 let params = code.params();
                 assert!(params.num_punctured_systematic > 0, "bg{base_graph}");
                 assert!(params.num_punctured_parity > 0, "bg{base_graph}");
@@ -466,14 +466,14 @@ mod tests {
 
     #[test]
     fn the_default_constructor_reads_the_active_coding_section() {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap();
         let decoder = Nr5gRateMatchedBatchDecoder::new(code).with_max_iterations(CAP);
         assert_eq!(decoder.selectors(), tuning::active().section.decode());
     }
 
     fn decode_with_shapes(frame_len: usize, words: usize, outcomes: usize) {
         let mut decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
-            QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49),
+            QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap(),
             DecoderConfig::new(DecoderAlgorithm::MinSum, true),
             DecodeSelectors::CONSERVATIVE,
         )

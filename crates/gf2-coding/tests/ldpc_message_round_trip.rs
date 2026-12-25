@@ -177,7 +177,7 @@ fn nr_5g_mother_codes_decode_the_encoded_message() {
 #[test]
 fn nr_5g_rate_matched_codes_decode_the_encoded_message() {
     for (base_graph, n, k) in [(1, 264, 88), (1, 600, 300), (2, 200, 40), (2, 520, 100)] {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
         let mut decoder = Nr5gRateMatchedDecoder::new(code.clone());
         assert_decodes_the_encoded_message(
             &format!("nr rate-matched bg{base_graph} ({n}, {k})"),

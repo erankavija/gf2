@@ -37,6 +37,7 @@ fn reference_errors(code: &LdpcCode, seed: u64, es_n0_db: EsN0Db) -> u64 {
 #[test]
 fn sweep_errors_match_single_frame_path_across_workers() {
     let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+        .unwrap()
         .mother_code()
         .clone();
     let mut seen_errors = false;
@@ -70,6 +71,7 @@ fn sweep_errors_match_single_frame_path_across_workers() {
 #[test]
 fn early_stop_does_not_depend_on_the_worker_count() {
     let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+        .unwrap()
         .mother_code()
         .clone();
     let counts = [1, 2, 3].map(|workers| {

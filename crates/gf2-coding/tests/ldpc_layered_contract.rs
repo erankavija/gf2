@@ -514,7 +514,7 @@ fn termination_case(case: &Case) {
 #[test]
 fn rate_matched_nr_frames_decode_to_their_messages() {
     for (base_graph, n, k, sigma) in [(1, 600, 200, 0.6), (2, 256, 49, 0.6)] {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
         let params = code.params();
         assert!(params.num_punctured_systematic > 0 && params.num_punctured_parity > 0);
         assert!(params.num_shortened > 0);

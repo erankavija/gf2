@@ -293,7 +293,7 @@ fn debug_of_ldpc_types_is_bounded() {
         Some(n),
     );
 
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 2048, 1024);
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 2048, 1024).unwrap();
     assert_bounded(&rm, Some(2048));
     assert_bounded(&Nr5gRateMatchedDecoder::new(rm.clone()), Some(2048));
     assert_bounded(

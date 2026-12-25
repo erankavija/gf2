@@ -250,7 +250,7 @@ fn main() {
 
     let sigma = (1.0 / (2.0 * 10f64.powf(esn0_db / 10.0))).sqrt() as f32;
 
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(BG, TARGET_N, TARGET_K);
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(BG, TARGET_N, TARGET_K).unwrap();
     let mother = rm.mother_code();
     let h = mother.tanner_matrix().clone();
     let layered = LayeredDecoder::new(&h, NMS_ALPHA);

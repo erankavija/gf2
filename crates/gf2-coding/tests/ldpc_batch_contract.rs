@@ -480,7 +480,7 @@ fn nr_mother(base_graph: u8, lifting_size: usize, sigma: f64) -> Case {
 /// Frames of a rate-matched 5G NR code as its rate-matching layer hands them
 /// to the mother-code decoder.
 fn nr_rate_matched(base_graph: u8, n: usize, k: usize, sigma: f64) -> Case {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k);
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
     let params = code.params();
     assert!(params.num_punctured_systematic > 0 && params.num_shortened > 0);
 

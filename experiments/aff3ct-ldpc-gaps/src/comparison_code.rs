@@ -44,7 +44,7 @@ impl ComparisonCode {
             Self::NrBg1R12 => {
                 // nr_5g_rate_matched(1, 16896, 8448) selects Z = 384 for BG1;
                 // the comparison uses its full (un-rate-matched) mother code.
-                let rm = QuasiCyclicLdpc::nr_5g_rate_matched(1, 16896, 8448);
+                let rm = QuasiCyclicLdpc::nr_5g_rate_matched(1, 16896, 8448).unwrap();
                 rm.mother_code().clone()
             }
         }

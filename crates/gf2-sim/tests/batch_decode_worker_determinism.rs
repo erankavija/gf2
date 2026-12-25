@@ -241,7 +241,7 @@ fn nr_decode_is_worker_and_route_invariant() {
     const SIGMAS: [f64; 6] = [0.3, 0.7, 1.4, 0.65, 1.0, 0.75];
     let (z, max_iterations) = (16, 25);
     let k = max_payload_for_lifting(1, z);
-    let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(1, 2 * k, k));
+    let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(1, 2 * k, k).unwrap());
 
     let mut source = AwgnLlrSource::new(0x9e0c_d346);
     let sent: Vec<BitVec> = (0..LLR_FRAMES)

@@ -111,7 +111,7 @@ fn gldpc_code() -> QcGldpcCode {
 }
 
 fn nr_code() -> Nr5gRateMatchedCode {
-    QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49)
+    QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap()
 }
 
 #[test]

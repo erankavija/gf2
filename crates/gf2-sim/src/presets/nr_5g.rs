@@ -442,11 +442,13 @@ impl Builder<Ready> {
         }
 
         channel.validate()?;
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(
-            base_graph.number(),
-            target_n,
-            target_k,
-        ));
+        let code = Arc::new(
+            QuasiCyclicLdpc::nr_5g_rate_matched(base_graph.number(), target_n, target_k).map_err(
+                |error| BuildError::InvalidNr5gParams {
+                    reason: error.to_string(),
+                },
+            )?,
+        );
         let realized_z = code.params().lifting_factor;
         if realized_z != z {
             return Err(BuildError::InvalidNr5gParams {

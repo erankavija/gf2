@@ -438,7 +438,7 @@ fn check_batch_roundtrip(rm: &Nr5gRateMatchedCode, label: &str) {
 }
 
 fn check_rate_tuple(bg: u8, target_n: usize, target_k: usize, expect_z: usize, expect_ils: usize) {
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(bg, target_n, target_k);
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(bg, target_n, target_k).unwrap();
     let params = rm.params().clone();
     assert_eq!(params.base_graph, bg);
     assert_eq!(

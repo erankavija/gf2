@@ -300,9 +300,10 @@ pub fn nr_graph_with_channel_and_decode(
     use gf2_sim::stages::nr_5g::{
         Nr5gBitInterleave, Nr5gEncode, Nr5gLlrDeinterleave, NrGrayQamDemap, NrGrayQamMap,
     };
-    let code = Arc::new(gf2_coding::ldpc::QuasiCyclicLdpc::nr_5g_rate_matched(
-        base_graph, target_n, target_k,
-    ));
+    let code = Arc::new(
+        gf2_coding::ldpc::QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, target_n, target_k)
+            .unwrap(),
+    );
     linear_pipeline(
         vec![
             erase(Nr5gEncode::new(code.clone())),
