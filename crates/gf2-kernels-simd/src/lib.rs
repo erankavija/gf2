@@ -16,10 +16,12 @@
 //!   result, and no kernel probes the host again.
 //! - The name of a function-pointer field ends in `_fn`.
 //!
-//! The pointers are safe to call because only `detect` publishes them. A
-//! bundle with methods that run vector code themselves is `non_exhaustive`,
-//! so holding one proves the detection. The [`bipedal`] modules also expose
-//! `unsafe fn` entry points with documented preconditions.
+//! [`transpose::lane`] selects one named transpose kernel under the same
+//! feature check. The pointers are safe to call because only `detect` and
+//! `lane` publish them. A bundle whose methods reach vector code without a
+//! check of their own is `non_exhaustive`, so holding one proves the
+//! detection. The [`bipedal`] modules also expose `unsafe fn` entry points
+//! with documented preconditions.
 
 #[cfg(target_arch = "x86_64")]
 mod x86;

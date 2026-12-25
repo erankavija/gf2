@@ -36,8 +36,8 @@ layered and quasi-cyclic LDPC decoders in the decoder they construct, the
 others in a process-wide static that probes the CPU once per process. In
 `gf2-core` the statics sit behind `maybe_*` accessors (`maybe_simd`,
 `maybe_gf2m_batch`, `maybe_fp_small` and their siblings); `gf2-coding` holds
-its own for the LLR, modem and BCH-encode bundles, and `gf2-algebra` for the
-bipedal bundle.
+its own for the LLR, modem, BCH-encode and LDPC-lane bundles, and
+`gf2-algebra` for the bipedal bundle.
 
 Bundles are detected independently. A host can bind the logical bundle and
 lack the extensions of the $\mathrm{GF}(2^m)$ batch bundle, in which case bit

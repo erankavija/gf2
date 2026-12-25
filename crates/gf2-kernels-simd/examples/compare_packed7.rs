@@ -115,5 +115,5 @@ fn main() {
         _ => panic!("expected --check or --measure"),
     }
     #[cfg(not(target_arch = "x86_64"))]
-    panic!("the packed F_7 AVX2 comparison requires x86 with AVX2");
+    panic!("the packed F_7 AVX2 comparison requires x86_64 with AVX2");
 }
