@@ -13,6 +13,10 @@ pub struct OsdConfig {
     pub order: usize,
     /// Optional maximum number of generated candidates.
     pub candidate_cap: Option<usize>,
+    /// Discards every weight segment that generates more patterns than this
+    /// threshold.  The result approximates the exhaustive order-`order`
+    /// search.  Candidates are not reconstructed in a discarded segment.
+    pub discard_threshold: Option<usize>,
 }
 
 impl OsdConfig {
@@ -21,12 +25,19 @@ impl OsdConfig {
         Self {
             order,
             candidate_cap: None,
+            discard_threshold: None,
         }
     }
 
     /// Sets the optional maximum number of generated candidates.
     pub const fn with_candidate_cap(mut self, candidate_cap: Option<usize>) -> Self {
         self.candidate_cap = candidate_cap;
+        self
+    }
+
+    /// Sets the optional segment discard threshold.
+    pub const fn with_discard_threshold(mut self, discard_threshold: Option<usize>) -> Self {
+        self.discard_threshold = discard_threshold;
         self
     }
 
@@ -221,15 +232,6 @@ impl PatternSegmentation {
     pub fn is_empty(&self) -> bool {
         self.segments.iter().all(PatternSegment::is_empty)
     }
-
-    fn segment_index_for_generated(&self, generation: usize) -> usize {
-        self.segments
-            .iter()
-            .position(|segment| {
-                segment.generated_start <= generation && generation < segment.generated_end
-            })
-            .expect("every generated pattern belongs to one nonempty segment")
-    }
 }
 
 /// Computes `binomial(dimension, weight)` from the preceding coefficient.
@@ -338,9 +340,9 @@ impl PatternSegmentReport {
     }
 }
 
-/// Counters and termination metadata for a segmented pattern run.
+/// Counters and termination metadata for one pattern run.
 #[derive(Clone, Eq, PartialEq)]
-pub struct PatternSegmentEnumerationReport {
+pub struct PatternEnumerationReport {
     theoretical_candidates: usize,
     generated: usize,
     tested: usize,
@@ -349,9 +351,9 @@ pub struct PatternSegmentEnumerationReport {
     segment_reports: Vec<PatternSegmentReport>,
 }
 
-impl std::fmt::Debug for PatternSegmentEnumerationReport {
+impl std::fmt::Debug for PatternEnumerationReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PatternSegmentEnumerationReport")
+        f.debug_struct("PatternEnumerationReport")
             .field("theoretical_candidates", &self.theoretical_candidates)
             .field("generated", &self.generated)
             .field("tested", &self.tested)
@@ -361,7 +363,7 @@ impl std::fmt::Debug for PatternSegmentEnumerationReport {
     }
 }
 
-impl PatternSegmentEnumerationReport {
+impl PatternEnumerationReport {
     /// Returns the checked uncapped candidate bound.
     pub const fn theoretical_candidates(&self) -> usize {
         self.theoretical_candidates
@@ -382,7 +384,7 @@ impl PatternSegmentEnumerationReport {
         self.segments
     }
 
-    /// Returns the reason the segmented source stopped.
+    /// Returns the reason the run stopped.
     pub const fn termination(&self) -> OsdTermination {
         self.termination
     }
@@ -390,37 +392,6 @@ impl PatternSegmentEnumerationReport {
     /// Returns one report for every policy descriptor, including empty tails.
     pub fn segment_reports(&self) -> &[PatternSegmentReport] {
         &self.segment_reports
-    }
-}
-
-/// Counters and termination metadata for one pattern run.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PatternEnumerationReport {
-    theoretical_candidates: usize,
-    generated: usize,
-    tested: usize,
-    termination: OsdTermination,
-}
-
-impl PatternEnumerationReport {
-    /// Returns the checked uncapped candidate bound.
-    pub const fn theoretical_candidates(&self) -> usize {
-        self.theoretical_candidates
-    }
-
-    /// Returns the number of patterns handed to the visitor.
-    pub const fn generated(&self) -> usize {
-        self.generated
-    }
-
-    /// Returns the number of generated patterns whose visitor was invoked.
-    pub const fn tested(&self) -> usize {
-        self.tested
-    }
-
-    /// Returns the reason the run stopped.
-    pub const fn termination(&self) -> OsdTermination {
-        self.termination
     }
 }
 
@@ -526,64 +497,20 @@ impl PatternEnumerator {
         }
     }
 
-    /// Visits generated patterns until the source is exhausted, capped, or
-    /// cancelled by the visitor.
+    /// Visits generated patterns, each with the descriptor of its weight
+    /// segment, until the source is exhausted, capped, or cancelled.
     ///
     /// The visitor is called exactly once for every pattern generated during
-    /// this invocation.  A [`PatternControl::Cancel`] response stops
-    /// immediately after that candidate and reports
-    /// [`OsdTermination::Cancelled`], which takes precedence over
-    /// [`OsdTermination::CandidateCap`] reached by the same candidate.
-    pub fn run<F>(&mut self, mut visitor: F) -> PatternEnumerationReport
-    where
-        F: FnMut(&[usize]) -> PatternControl,
-    {
-        self.run_with_cancellation(Some(&mut visitor), None)
-    }
-
-    /// Like [`Self::run`], but observes a caller-owned cancellation flag
-    /// before each candidate.
-    pub fn enumerate_with_cancellation<F>(
-        &mut self,
-        cancellation: &AtomicBool,
-        mut visitor: F,
-    ) -> PatternEnumerationReport
-    where
-        F: FnMut(&[usize]) -> PatternControl,
-    {
-        self.run_with_cancellation(Some(&mut visitor), Some(cancellation))
-    }
-
-    /// Visits the pattern stream with weight-segment accounting.
-    ///
-    /// The callback receives the descriptor of the pattern's weight segment
-    /// and the pattern, in the callback order of [`Self::run`].  Empty capped
-    /// tail descriptors receive zero counters in the returned report.
-    pub fn run_segmented<F>(&mut self, mut visitor: F) -> PatternSegmentEnumerationReport
-    where
-        F: FnMut(&PatternSegment, &[usize]) -> PatternControl,
-    {
-        self.run_segmented_with_flag(None, &mut visitor)
-    }
-
-    /// Like [`Self::run_segmented`], but observes a caller-owned cancellation
-    /// flag before every generated pattern.
-    pub fn run_segmented_with_cancellation<F>(
-        &mut self,
-        cancellation: &AtomicBool,
-        mut visitor: F,
-    ) -> PatternSegmentEnumerationReport
-    where
-        F: FnMut(&PatternSegment, &[usize]) -> PatternControl,
-    {
-        self.run_segmented_with_flag(Some(cancellation), &mut visitor)
-    }
-
-    fn run_segmented_with_flag<F>(
+    /// this invocation.  The run stops with [`OsdTermination::Cancelled`]
+    /// after a candidate whose visitor returns [`PatternControl::Cancel`], and
+    /// before the next candidate once the caller-owned `cancellation` flag is
+    /// set.  Cancellation takes precedence over [`OsdTermination::CandidateCap`]
+    /// reached by the same candidate.
+    pub fn run<F>(
         &mut self,
         cancellation: Option<&AtomicBool>,
-        visitor: &mut F,
-    ) -> PatternSegmentEnumerationReport
+        mut visitor: F,
+    ) -> PatternEnumerationReport
     where
         F: FnMut(&PatternSegment, &[usize]) -> PatternControl,
     {
@@ -613,18 +540,17 @@ impl PatternEnumerator {
             let Some(pattern) = self.next() else {
                 break;
             };
-            let generation = self.generated - 1;
-            let segment_index = self.segmentation.segment_index_for_generated(generation);
-            segment_reports[segment_index].generated += 1;
+            // One segment per weight, from zero.
+            let report = &mut segment_reports[pattern.len()];
+            report.generated += 1;
             self.tested += 1;
-            segment_reports[segment_index].tested += 1;
-            if visitor(&segment_reports[segment_index].segment, &pattern) == PatternControl::Cancel
-            {
+            report.tested += 1;
+            if visitor(&report.segment, &pattern) == PatternControl::Cancel {
                 self.finish(OsdTermination::Cancelled);
             }
         }
 
-        PatternSegmentEnumerationReport {
+        PatternEnumerationReport {
             theoretical_candidates: self.theoretical_candidates,
             generated: self.generated,
             tested: self.tested,
@@ -639,40 +565,6 @@ impl PatternEnumerator {
         }
     }
 
-    fn run_with_cancellation<F>(
-        &mut self,
-        mut visitor: Option<&mut F>,
-        cancellation: Option<&AtomicBool>,
-    ) -> PatternEnumerationReport
-    where
-        F: FnMut(&[usize]) -> PatternControl,
-    {
-        loop {
-            if self.cancellation_requested
-                || cancellation.is_some_and(|flag| flag.load(Ordering::Relaxed))
-            {
-                self.finish(OsdTermination::Cancelled);
-                break;
-            }
-            if self.termination.is_some() {
-                break;
-            }
-
-            let Some(pattern) = self.next() else {
-                break;
-            };
-
-            self.tested += 1;
-            if let Some(visitor) = visitor.as_mut() {
-                if visitor(&pattern) == PatternControl::Cancel {
-                    self.finish(OsdTermination::Cancelled);
-                }
-            }
-        }
-
-        self.report()
-    }
-
     fn finish(&mut self, termination: OsdTermination) {
         if self.termination.is_none()
             || (termination == OsdTermination::Cancelled
@@ -680,17 +572,6 @@ impl PatternEnumerator {
         {
             self.termination = Some(termination);
             self.next_pattern = None;
-        }
-    }
-
-    fn report(&self) -> PatternEnumerationReport {
-        PatternEnumerationReport {
-            theoretical_candidates: self.theoretical_candidates,
-            generated: self.generated,
-            tested: self.tested,
-            termination: self
-                .termination
-                .expect("pattern runs always finish before reporting"),
         }
     }
 }
@@ -753,19 +634,6 @@ fn next_pattern(current: &[usize], dimension: usize, max_weight: usize) -> Optio
     (weight < max_weight).then(|| (0..weight + 1).collect())
 }
 
-/// Runs an OSD pattern source without exposing its iterator state.
-pub fn enumerate_patterns<F>(
-    dimension: usize,
-    config: OsdConfig,
-    visitor: F,
-) -> Result<PatternEnumerationReport, PatternEnumerationError>
-where
-    F: FnMut(&[usize]) -> PatternControl,
-{
-    let mut enumerator = PatternEnumerator::new(dimension, config)?;
-    Ok(enumerator.run(visitor))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -773,9 +641,17 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        checked_candidate_bound, enumerate_patterns, OsdConfig, OsdTermination, PatternControl,
-        PatternEnumerationError, PatternEnumerator, PatternSegmentation,
+        checked_candidate_bound, OsdConfig, OsdTermination, PatternControl,
+        PatternEnumerationError, PatternEnumerationReport, PatternEnumerator, PatternSegmentation,
     };
+
+    fn enumerate_patterns(
+        dimension: usize,
+        config: OsdConfig,
+        mut visitor: impl FnMut(&[usize]) -> PatternControl,
+    ) -> Result<PatternEnumerationReport, PatternEnumerationError> {
+        Ok(PatternEnumerator::new(dimension, config)?.run(None, |_, pattern| visitor(pattern)))
+    }
 
     #[test]
     fn segmentation_boundaries_follow_weight_transitions_and_keep_empty_tail() {
@@ -800,7 +676,7 @@ mod tests {
     fn segmented_report_counts_only_nonempty_segments() {
         let mut enumerator =
             PatternEnumerator::new(4, OsdConfig::new(2).with_candidate_cap(Some(5))).unwrap();
-        let report = enumerator.run_segmented(|_, _| PatternControl::Continue);
+        let report = enumerator.run(None, |_, _| PatternControl::Continue);
 
         assert_eq!(report.segments(), 2);
         assert_eq!(report.generated(), 5);
@@ -823,7 +699,7 @@ mod tests {
 
         let mut enumerator =
             PatternEnumerator::new(3, OsdConfig::new(2).with_candidate_cap(Some(0))).unwrap();
-        let report = enumerator.run_segmented(|_, _| {
+        let report = enumerator.run(None, |_, _| {
             panic!("an empty capped segmentation must not invoke the visitor")
         });
         assert_eq!(report.segments(), 0);
@@ -837,7 +713,7 @@ mod tests {
         let mut enumerator =
             PatternEnumerator::new(4, OsdConfig::new(2).with_candidate_cap(Some(5))).unwrap();
         let mut patterns = Vec::new();
-        let report = enumerator.run_segmented(|_, pattern| {
+        let report = enumerator.run(None, |_, pattern| {
             patterns.push(pattern.to_vec());
             PatternControl::Continue
         });
@@ -870,7 +746,7 @@ mod tests {
     fn cancellation_mid_segment_preserves_the_observed_prefix() {
         let mut enumerator = PatternEnumerator::new(5, OsdConfig::new(2)).unwrap();
         let mut calls = 0;
-        let report = enumerator.run_segmented(|segment, pattern| {
+        let report = enumerator.run(None, |segment, pattern| {
             calls += 1;
             assert_eq!(segment.weight(), pattern.len());
             if calls == 3 {
@@ -902,7 +778,7 @@ mod tests {
     #[test]
     fn order_zero_contains_only_the_empty_pattern() {
         let mut enumerator = PatternEnumerator::new(5, OsdConfig::new(0)).unwrap();
-        let report = enumerator.run(|pattern| {
+        let report = enumerator.run(None, |_, pattern| {
             assert!(pattern.is_empty());
             PatternControl::Continue
         });
@@ -1033,7 +909,7 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let report = {
             let mut enumerator = PatternEnumerator::new(10, config).unwrap();
-            enumerator.enumerate_with_cancellation(&cancelled, |_| {
+            enumerator.run(Some(&cancelled), |_, _| {
                 cancelled.store(true, Ordering::Relaxed);
                 PatternControl::Continue
             })
@@ -1060,7 +936,7 @@ mod tests {
     fn atomic_cancellation_can_stop_before_the_first_callback() {
         let cancelled = AtomicBool::new(true);
         let mut enumerator = PatternEnumerator::new(10, OsdConfig::new(4)).unwrap();
-        let report = enumerator.enumerate_with_cancellation(&cancelled, |_| {
+        let report = enumerator.run(Some(&cancelled), |_, _| {
             panic!("the cancelled source must not invoke the visitor")
         });
 

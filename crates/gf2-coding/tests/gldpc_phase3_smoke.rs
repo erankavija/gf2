@@ -4,13 +4,14 @@ use gf2_coding::gldpc::{GldpcDecoder, QcGldpcCode};
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner};
+use gf2_coding::traits::block::BlockCode;
 use gf2_coding::EbN0Db;
 
 #[test]
 fn test_gldpc_1024_construction() {
     let code = QcGldpcCode::lentmaier_1024();
-    assert_eq!(code.code_n(), 1024);
-    assert_eq!(code.code_k(), 646);
+    assert_eq!(code.n(), 1024);
+    assert_eq!(code.k(), 646);
 }
 
 #[test]
@@ -50,7 +51,7 @@ fn test_gldpc_and_ldpc_matching_parameters() {
     let gldpc = QcGldpcCode::lentmaier_1024();
     let ldpc = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 646);
 
-    assert_eq!(gldpc.code_n(), 1024);
+    assert_eq!(gldpc.n(), 1024);
     assert_eq!(ldpc.n(), 1024);
-    assert_eq!(gldpc.code_k(), ldpc.k());
+    assert_eq!(gldpc.k(), ldpc.k());
 }

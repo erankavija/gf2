@@ -2880,53 +2880,6 @@ mod algorithm_tests {
 }
 
 #[cfg(test)]
-mod profiling_helpers {
-    use super::*;
-
-    #[test]
-    #[ignore = "slow: builds the DVB-T2 normal rate 3/5 parity-check matrix and prints its degree histogram"]
-    fn measure_check_node_degrees() {
-        let code = LdpcCode::dvb_t2_normal(crate::CodeRate::Rate3_5);
-        let h = code.tanner_matrix();
-
-        let mut degrees = Vec::new();
-        for check in 0..code.m() {
-            let degree = h.row_iter(check).count();
-            degrees.push(degree);
-        }
-
-        degrees.sort();
-
-        println!("\nDVB-T2 NORMAL Rate 3/5 check node degrees:");
-        println!("  Total checks: {}", code.m());
-        println!("  Min:    {}", degrees.iter().min().unwrap());
-        println!("  Max:    {}", degrees.iter().max().unwrap());
-        println!("  Median: {}", degrees[degrees.len() / 2]);
-        println!(
-            "  Mean:   {:.2}",
-            degrees.iter().sum::<usize>() as f64 / degrees.len() as f64
-        );
-
-        let mut histogram = std::collections::HashMap::new();
-        for &deg in &degrees {
-            *histogram.entry(deg).or_insert(0) += 1;
-        }
-
-        println!("\nHistogram:");
-        let mut bins: Vec<_> = histogram.iter().collect();
-        bins.sort_by_key(|(k, _)| *k);
-        for (deg, count) in bins {
-            println!(
-                "  Degree {:2}: {:5} checks ({:.1}%)",
-                deg,
-                count,
-                100.0 * *count as f64 / code.m() as f64
-            );
-        }
-    }
-}
-
-#[cfg(test)]
 mod decoder_proptests {
     use super::*;
     use crate::traits::IterativeSoftDecoder;

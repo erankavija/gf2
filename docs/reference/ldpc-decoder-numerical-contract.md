@@ -342,7 +342,7 @@ early termination, under the recommended settings. It holds the frame scale
 to its definition and decodes seeded high-rate DVB-T2 frames that the fixed
 scale loses. The unit tests of the kernel hold both backends to the update
 definition at saturation boundaries.
-[`ldpc_layered_fer`](../../crates/gf2-coding/tests/ldpc_layered_fer.rs)
+[`layered_fer`](../../experiments/aff3ct-ldpc-gaps/src/bin/layered_fer.rs)
 compares the Eb/N0 at frame error rate $10^{-3}$, counted on the first $k$
 positions, with the canonical decoder on 5G NR BG1 $Z = 384$ and DVB-T2
 normal rate 1/2 over BPSK AWGN, under `LayeredConfig::nr_5g` and

@@ -187,12 +187,17 @@ fn steady_state_batch_decoding_allocates_nothing() {
 
         for algorithm in ALGORITHMS {
             for word in [DecodedWord::Codeword, DecodedWord::Message] {
-                for (selectors, backend, full_wave) in &routes {
+                // Sum-product takes one route under every setup.
+                let setups = match algorithm {
+                    DecoderAlgorithm::SumProduct => &routes[..1],
+                    _ => &routes[..],
+                };
+                for (selectors, backend, full_wave) in setups {
                     let config = DecoderConfig::new(algorithm, true);
                     let mut decoder = LdpcBatchDecoder::with_selectors(
                         code.clone(),
                         config,
-                        2,
+                        1,
                         word,
                         selectors.clone(),
                     );

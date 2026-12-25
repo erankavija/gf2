@@ -13,6 +13,7 @@ use gf2_coding::ldpc::{
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
+use gf2_coding::test_support::bpsk_awgn_llrs;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{
@@ -57,13 +58,7 @@ fn frames_of(count: usize) -> Vec<Vec<Llr>> {
                 ))
                 .unwrap();
             let channel = AwgnChannel::from_variance(sigma * sigma);
-            let scale = 2.0 / channel.variance();
-            (0..codeword.len())
-                .map(|i| {
-                    let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-                    Llr::new((scale * (symbol + channel.transmit(0.0, &mut rng))) as f32)
-                })
-                .collect()
+            bpsk_awgn_llrs(&codeword, &channel, &mut rng)
         })
         .collect()
 }

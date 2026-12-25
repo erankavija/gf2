@@ -6,7 +6,7 @@ use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::BlockEncoder;
-use gf2_coding::traits::IterativeSoftDecoder;
+use gf2_coding::traits::{IterativeSoftDecoder, SoftDecoder};
 use gf2_coding::CodeRate;
 use std::path::Path;
 
@@ -89,15 +89,7 @@ fn test_roundtrip(encoder: &LdpcEncoder, decoder: &mut LdpcDecoder, num_errors: 
     let result = decoder.decode_iterative(&llrs, 50);
 
     if result.converged {
-        let decoded_cw = result.decoded_bits;
-
-        // Extract message bits (first k bits for systematic code)
-        let mut decoded_msg =
-            gf2_core::BitVec::zeros(gf2_coding::traits::block::BlockCode::k(encoder));
-        for i in 0..gf2_coding::traits::block::BlockCode::k(encoder) {
-            decoded_msg.set(i, decoded_cw.get(i));
-        }
-
+        let decoded_msg = decoder.soft_decoded_message(result.decoded_bits);
         let success = decoded_msg == message;
 
         if success {

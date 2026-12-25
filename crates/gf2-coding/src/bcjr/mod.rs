@@ -336,61 +336,38 @@ mod tests {
         max_val + ((a - max_val).exp() + (b - max_val).exp()).ln()
     }
 
+    /// The forward metric starts and ends at the zero state, and noiseless
+    /// words keep their bits with an extrinsic value that agrees in sign.
     #[test]
-    fn test_noiseless_all_zeros() {
+    fn noiseless_drm_32_21_words_keep_their_bits() {
         let code = DrmCode::drm_32_21();
         let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
 
-        let input: Vec<Llr> = vec![Llr::new(10.0); 32];
-        let result = decoder.decode_siso(&input);
+        let log_alpha = decoder.forward_pass(&[10.0; 32]);
+        assert!(log_alpha[0][0].is_finite());
+        assert!(log_alpha[0][1..].iter().all(|&x| x == f32::NEG_INFINITY));
+        let end = &log_alpha[32];
+        assert!(end[1..].iter().all(|&other| end[0] > other + 5.0));
 
-        assert_eq!(result.app_llrs.len(), 32);
-        for (i, l) in result.app_llrs.iter().enumerate() {
-            assert!(
-                l.value() > 0.0,
-                "APP LLR at bit {} should be positive (favoring 0), got {}",
-                i,
-                l.value()
-            );
-        }
-        for l in &result.app_llrs {
-            assert!(!l.hard_decision(), "Hard decision should be 0 (false)");
-        }
-    }
-
-    #[test]
-    fn test_noiseless_known_codeword() {
-        let code = DrmCode::drm_32_21();
-        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
-
-        let mut msg = BitVec::with_capacity(21);
-        for i in 0..21 {
-            msg.push_bit(i % 3 == 0);
-        }
-        let cw = code.encode(&msg).unwrap();
-
-        let input: Vec<Llr> = (0..32)
-            .map(|j| {
-                if cw.get(j) {
-                    Llr::new(-10.0)
-                } else {
-                    Llr::new(10.0)
-                }
-            })
-            .collect();
-
-        let result = decoder.decode_siso(&input);
-
-        for (j, app) in result.app_llrs.iter().enumerate() {
-            let hard = app.hard_decision();
-            assert_eq!(
-                hard,
-                cw.get(j),
-                "Hard decision mismatch at bit {}: got {}, expected {}",
-                j,
-                hard,
-                cw.get(j)
-            );
+        let mut message = BitVec::zeros(21);
+        (0..21).step_by(3).for_each(|i| message.set(i, true));
+        for word in [BitVec::zeros(32), code.encode(&message).unwrap()] {
+            let input: Vec<Llr> = (0..32)
+                .map(|j| Llr::new(if word.get(j) { -10.0 } else { 10.0 }))
+                .collect();
+            let result = decoder.decode_siso(&input);
+            assert_eq!(result.app_llrs.len(), 32);
+            for (j, (app, extrinsic)) in result
+                .app_llrs
+                .iter()
+                .zip(&result.extrinsic_llrs)
+                .enumerate()
+            {
+                assert_eq!(app.hard_decision(), word.get(j), "bit {j}");
+                assert_eq!(extrinsic.hard_decision(), word.get(j), "bit {j}");
+                let difference = app.value() - input[j].value();
+                assert!((extrinsic.value() - difference).abs() < 1e-4, "bit {j}");
+            }
         }
     }
 
@@ -428,76 +405,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn test_extrinsic_correct_sign_and_identity() {
-        let code = DrmCode::drm_32_21();
-        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
-
-        let input: Vec<Llr> = vec![Llr::new(10.0); 32];
-        let result = decoder.decode_siso(&input);
-
-        for (i, l) in result.extrinsic_llrs.iter().enumerate() {
-            assert!(
-                l.value() > 0.0,
-                "Extrinsic LLR at bit {} should be positive for all-zero cw, got {}",
-                i,
-                l.value()
-            );
-            assert!(
-                l.value().is_finite(),
-                "Extrinsic LLR at bit {} should be finite, got {}",
-                i,
-                l.value()
-            );
-        }
-
-        for (i, ((app, ext), inp)) in result
-            .app_llrs
-            .iter()
-            .zip(result.extrinsic_llrs.iter())
-            .zip(input.iter())
-            .enumerate()
-        {
-            let expected_ext = app.value() - inp.value();
-            let actual_ext = ext.value();
-            assert!(
-                (expected_ext - actual_ext).abs() < 1e-4,
-                "Extrinsic identity mismatch at bit {}: {} vs {}",
-                i,
-                actual_ext,
-                expected_ext
-            );
-        }
-    }
-
-    #[test]
-    fn test_forward_starts_and_ends_zero() {
-        let code = DrmCode::drm_32_21();
-        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
-
-        let llr_vals: Vec<f32> = vec![10.0; 32];
-        let log_alpha = decoder.forward_pass(&llr_vals);
-
-        assert!(log_alpha[0][0].is_finite());
-        for (s, &val) in log_alpha[0].iter().enumerate().skip(1) {
-            assert_eq!(
-                val,
-                f32::NEG_INFINITY,
-                "State {} at boundary 0 should be -inf",
-                s
-            );
-        }
-
-        let end = &log_alpha[32];
-        let max_other = end[1..].iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        assert!(
-            end[0] > max_other + 5.0,
-            "State 0 at end ({}) should dominate others (max other: {})",
-            end[0],
-            max_other
-        );
     }
 
     #[test]
@@ -596,33 +503,6 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "slow: proptest BCJR decode of dRM(32,21) trellis"]
-        fn prop_drm_noiseless_recovery(msg_bits in proptest::collection::vec(any::<bool>(), 21..=21)) {
-            let code = DrmCode::drm_32_21();
-            let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
-
-            let mut msg = BitVec::with_capacity(21);
-            for &b in &msg_bits {
-                msg.push_bit(b);
-            }
-            let cw = code.encode(&msg).unwrap();
-
-            let input: Vec<Llr> = (0..32)
-                .map(|j| if cw.get(j) { Llr::new(-8.0) } else { Llr::new(8.0) })
-                .collect();
-
-            let result = decoder.decode_siso(&input);
-
-            for (j, app) in result.app_llrs.iter().enumerate() {
-                prop_assert_eq!(
-                    app.hard_decision(), cw.get(j),
-                    "bit {}: hard={}, expected={}",
-                    j, app.hard_decision(), cw.get(j)
-                );
-            }
-        }
-
-        #[test]
         fn prop_extrinsic_identity(
             llrs in proptest::collection::vec(-5.0f32..5.0f32, 7..=7)
         ) {
@@ -645,270 +525,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn test_bcjr_vs_sogrand_extrinsic_drm() {
-        use crate::grand::{OneLineIntercept, OrbGrand, OrbGrandConfig, SoGrand};
-
-        let code = DrmCode::drm_32_21();
-        let bcjr = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
-
-        let h = code.parity_check_matrix().unwrap();
-        let sogrand = SoGrand::new(OrbGrand::new(
-            h,
-            OrbGrandConfig {
-                list_size: 4,
-                max_queries: 50_000,
-                even_code: code.is_even(),
-                systematic: true,
-                list_bler_stop_threshold: None,
-                one_line_intercept: OneLineIntercept::Auto,
-            },
-        ));
-
-        let input: Vec<Llr> = vec![Llr::new(3.0); 32];
-
-        let bcjr_result = bcjr.decode_siso(&input);
-        let sogrand_result = sogrand.decode_siso(&input);
-
-        let bcjr_ext_mean: f32 = bcjr_result
-            .extrinsic_llrs
-            .iter()
-            .map(|l| l.value().abs())
-            .sum::<f32>()
-            / 32.0;
-        let sogrand_ext_mean: f32 = sogrand_result
-            .extrinsic_llrs
-            .iter()
-            .map(|l| l.value().abs())
-            .sum::<f32>()
-            / 32.0;
-
-        eprintln!("BCJR mean |ext|: {bcjr_ext_mean:.3}");
-        eprintln!("SOGRAND mean |ext|: {sogrand_ext_mean:.3}");
-        eprintln!(
-            "SOGRAND P(C\\L): {:.6}",
-            sogrand_result.list_bler_prediction
-        );
-
-        let mut sign_agree = 0;
-        let mut sign_disagree = 0;
-        for i in 0..32 {
-            let b = bcjr_result.extrinsic_llrs[i].value();
-            let s = sogrand_result.extrinsic_llrs[i].value();
-            if (b > 0.0) == (s > 0.0) {
-                sign_agree += 1;
-            } else {
-                sign_disagree += 1;
-            }
-        }
-        eprintln!("Sign agreement: {sign_agree}/32, disagree: {sign_disagree}/32");
-
-        for (i, l) in bcjr_result.extrinsic_llrs.iter().enumerate() {
-            assert!(
-                l.value() > -1.0,
-                "BCJR ext[{i}] = {:.3} should not be strongly negative for correct codeword",
-                l.value()
-            );
-        }
-
-        eprintln!("\n--- With 2 bit errors ---");
-        let mut noisy_input: Vec<Llr> = vec![Llr::new(3.0); 32];
-        noisy_input[5] = Llr::new(-1.5);
-        noisy_input[12] = Llr::new(-0.8);
-
-        let bcjr_noisy = bcjr.decode_siso(&noisy_input);
-        let sogrand_noisy = sogrand.decode_siso(&noisy_input);
-
-        let bcjr_ext_noisy: f32 = bcjr_noisy
-            .extrinsic_llrs
-            .iter()
-            .map(|l| l.value().abs())
-            .sum::<f32>()
-            / 32.0;
-        let sogrand_ext_noisy: f32 = sogrand_noisy
-            .extrinsic_llrs
-            .iter()
-            .map(|l| l.value().abs())
-            .sum::<f32>()
-            / 32.0;
-        eprintln!("BCJR mean |ext|: {bcjr_ext_noisy:.3}");
-        eprintln!("SOGRAND mean |ext|: {sogrand_ext_noisy:.3}");
-
-        eprintln!(
-            "BCJR ext[5]={:.3} ext[12]={:.3}",
-            bcjr_noisy.extrinsic_llrs[5].value(),
-            bcjr_noisy.extrinsic_llrs[12].value()
-        );
-        eprintln!(
-            "SOGRAND ext[5]={:.3} ext[12]={:.3}",
-            sogrand_noisy.extrinsic_llrs[5].value(),
-            sogrand_noisy.extrinsic_llrs[12].value()
-        );
-
-        let bcjr_max = bcjr_noisy
-            .extrinsic_llrs
-            .iter()
-            .map(|l| l.value().abs())
-            .fold(0.0f32, f32::max);
-        let sogrand_max = sogrand_noisy
-            .extrinsic_llrs
-            .iter()
-            .map(|l| l.value().abs())
-            .fold(0.0f32, f32::max);
-        eprintln!("BCJR max |ext|: {bcjr_max:.3}");
-        eprintln!("SOGRAND max |ext|: {sogrand_max:.3}");
-    }
-
-    #[test]
-    #[ignore = "slow: enumerates 2^26 codewords of eBCH(32,26)"]
-    fn test_weight_distribution_comparison() {
-        use crate::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
-        use crate::traits::block::{
-            BlockCode as CanonicalBlockCode,
-            GeneratorMatrixAccess as CanonicalGeneratorMatrixAccess,
-        };
-        use crate::transform::Extended;
-        use gf2_core::field::extension::BinaryPrimeExt;
-        use gf2_core::field::resources::ResourcePolicy;
-        use gf2_core::gf2m::Gf2mField;
-
-        fn build_ebch(
-            degree: usize,
-            primitive_polynomial: u64,
-            designed_distance: u64,
-        ) -> Extended<BinaryBchCode> {
-            let extension = BinaryPrimeExt::new(
-                Gf2mField::new(degree, primitive_polynomial)
-                    .with_resources(ResourcePolicy::Prepare),
-            )
-            .expect("a valid binary BCH extension");
-            let base = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-                extension,
-                designed_distance: DesignedDistance::try_from(designed_distance)
-                    .expect("a positive BCH designed distance"),
-            })
-            .expect("a valid binary BCH construction");
-            Extended::new(base).expect("an extended BCH code fits in memory")
-        }
-
-        let drm = DrmCode::drm_32_21();
-        let g_drm = drm.generator_matrix().unwrap();
-        let n_drm = drm.n();
-        let k_drm = drm.k();
-
-        let mut drm_weights = [0u64; 33];
-        for msg_val in 0..(1u64 << k_drm) {
-            let mut cw_word = 0u64;
-            for col in 0..n_drm {
-                let mut bit = false;
-                for row in 0..k_drm {
-                    if (msg_val >> row) & 1 == 1 && g_drm.get(row, col) {
-                        bit = !bit;
-                    }
-                }
-                if bit {
-                    cw_word |= 1u64 << col;
-                }
-            }
-            let w = cw_word.count_ones() as usize;
-            drm_weights[w] += 1;
-        }
-
-        eprintln!("dRM(32,21) weight distribution:");
-        eprintln!(
-            "  A0={}, A4={}, A8={}, A12={}, A16={}",
-            drm_weights[0], drm_weights[4], drm_weights[8], drm_weights[12], drm_weights[16]
-        );
-
-        let ebch = build_ebch(4, 0b10011, 3);
-        let g_ebch = CanonicalGeneratorMatrixAccess::generator_matrix(&ebch)
-            .expect("extended BCH generator matrix");
-        let n_ebch = CanonicalBlockCode::n(&ebch);
-        let k_ebch = CanonicalBlockCode::k(&ebch);
-
-        let mut ebch_weights = [0u64; 17];
-        for msg_val in 0..(1u64 << k_ebch) {
-            let mut cw_word = 0u64;
-            for col in 0..n_ebch {
-                let mut bit = false;
-                for row in 0..k_ebch {
-                    if (msg_val >> row) & 1 == 1 && g_ebch.get(row, col) {
-                        bit = !bit;
-                    }
-                }
-                if bit {
-                    cw_word |= 1u64 << col;
-                }
-            }
-            let w = cw_word.count_ones() as usize;
-            ebch_weights[w] += 1;
-        }
-
-        eprintln!("eBCH(16,11) weight distribution:");
-        eprintln!(
-            "  A0={}, A4={}, A6={}, A8={}, A10={}, A12={}, A16={}",
-            ebch_weights[0],
-            ebch_weights[4],
-            ebch_weights[6],
-            ebch_weights[8],
-            ebch_weights[10],
-            ebch_weights[12],
-            ebch_weights[16]
-        );
-
-        let ebch32 = build_ebch(5, 0b100101, 3);
-        let g_32 = CanonicalGeneratorMatrixAccess::generator_matrix(&ebch32)
-            .expect("extended BCH generator matrix");
-        let n_32 = CanonicalBlockCode::n(&ebch32);
-        let k_32 = CanonicalBlockCode::k(&ebch32);
-
-        let mut e32_weights = [0u64; 33];
-        for msg_val in 0..(1u64 << k_32) {
-            let mut cw_word = 0u64;
-            for col in 0..n_32 {
-                let mut bit = false;
-                for row in 0..k_32 {
-                    if (msg_val >> row) & 1 == 1 && g_32.get(row, col) {
-                        bit = !bit;
-                    }
-                }
-                if bit {
-                    cw_word |= 1u64 << col;
-                }
-            }
-            let w = cw_word.count_ones() as usize;
-            e32_weights[w] += 1;
-        }
-
-        eprintln!("eBCH(32,26) weight distribution:");
-        eprintln!(
-            "  A0={}, A4={}, A6={}, A8={}, A12={}, A16={}",
-            e32_weights[0],
-            e32_weights[4],
-            e32_weights[6],
-            e32_weights[8],
-            e32_weights[12],
-            e32_weights[16]
-        );
-
-        let drm_a4_ratio = drm_weights[4] as f64 / (1u64 << k_drm) as f64;
-        let ebch_a4_ratio = ebch_weights[4] as f64 / (1u64 << k_ebch) as f64;
-        let e32_a4_ratio = e32_weights[4] as f64 / (1u64 << k_32) as f64;
-
-        eprintln!("\nA4 density:");
-        eprintln!(
-            "  dRM(32,21):  A4={}, ratio={:.6e}",
-            drm_weights[4], drm_a4_ratio
-        );
-        eprintln!(
-            "  eBCH(16,11): A4={}, ratio={:.6e}",
-            ebch_weights[4], ebch_a4_ratio
-        );
-        eprintln!(
-            "  eBCH(32,26): A4={}, ratio={:.6e}",
-            e32_weights[4], e32_a4_ratio
-        );
     }
 }

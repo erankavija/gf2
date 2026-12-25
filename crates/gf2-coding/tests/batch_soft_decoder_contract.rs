@@ -13,7 +13,7 @@ use gf2_coding::ldpc::{
 use gf2_coding::linear::LinearBlockCode;
 use gf2_coding::llr::Llr;
 use gf2_coding::osd::{GeneratorMatrixOsdDecoder, OsdConfig};
-use gf2_coding::test_support::{generic_ebch_16_11, ldpc_batch_code};
+use gf2_coding::test_support::{bpsk_awgn_llrs, generic_ebch_16_11, ldpc_batch_code};
 use gf2_coding::traits::block::ParityCheckMatrixAccess;
 use gf2_coding::traits::block::{BinaryBlockCode, BlockCode, BlockEncoder};
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
@@ -39,18 +39,10 @@ fn random_codewords(encoder: &(impl BinaryBlockCode + BlockEncoder), count: usiz
         .collect()
 }
 
-/// The LLRs of BPSK-modulated `codeword` observed through `noise`.
-fn llrs(codeword: &BitVec, scale: f64, mut noise: impl FnMut() -> f64) -> Vec<Llr> {
-    (0..codeword.len())
-        .map(|i| {
-            let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-            Llr::new((scale * (symbol + noise())) as f32)
-        })
-        .collect()
-}
-
 fn noiseless_frame(codeword: &BitVec) -> Vec<Llr> {
-    llrs(codeword, 1.0, || 0.0)
+    (0..codeword.len())
+        .map(|i| Llr::new(if codeword.get(i) { -1.0 } else { 1.0 }))
+        .collect()
 }
 
 /// Each codeword observed through AWGN of the standard deviation at its
@@ -62,9 +54,7 @@ fn noisy_frames(codewords: &[BitVec], sigmas: &[f64]) -> Vec<Vec<Llr>> {
         .zip(sigmas)
         .map(|(codeword, &sigma)| {
             let channel = AwgnChannel::from_variance(sigma * sigma);
-            llrs(codeword, 2.0 / channel.variance(), || {
-                channel.transmit(0.0, &mut rng)
-            })
+            bpsk_awgn_llrs(codeword, &channel, &mut rng)
         })
         .collect()
 }

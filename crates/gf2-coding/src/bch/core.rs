@@ -3,7 +3,7 @@
 use crate::bch::encode::{SystematicLayout, SystematicPlan};
 use crate::bch::error::BchError;
 use crate::bch::spec::BinaryBchCode;
-use crate::error::CodeError;
+use crate::traits::block::validate_length;
 use crate::CodeFingerprint;
 use gf2_core::field::extension::FieldExtension;
 use gf2_core::field::{FieldPoly, FiniteField, FiniteFieldExt};
@@ -380,7 +380,8 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     ///
     /// # Errors
     ///
-    /// [`BchError::Decode`] wrapping [`CodeError::BufferLengthMismatch`]
+    /// [`BchError::Decode`] wrapping
+    /// [`CodeError::BufferLengthMismatch`](crate::error::CodeError::BufferLengthMismatch)
     /// when `received` is not `n` coordinates long.
     ///
     /// # Complexity
@@ -599,23 +600,13 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
                 actual_stamp: workspace.fingerprint,
             });
         }
-        let mismatch = |expected: usize, actual: usize| {
-            BchError::Decode(CodeError::BufferLengthMismatch { expected, actual })
-        };
-        if length != self.code.n() {
-            return Err(mismatch(self.code.n(), length));
-        }
-        if workspace.syndromes.len() != self.syndrome_points.len() {
-            return Err(mismatch(
-                self.syndrome_points.len(),
-                workspace.syndromes.len(),
-            ));
-        }
-        if workspace.locator.len() != self.run_length + 1 {
-            return Err(mismatch(self.run_length + 1, workspace.locator.len()));
-        }
-        if workspace.chien.len() != self.radius + 1 {
-            return Err(mismatch(self.radius + 1, workspace.chien.len()));
+        for (expected, actual) in [
+            (self.code.n(), length),
+            (self.syndrome_points.len(), workspace.syndromes.len()),
+            (self.run_length + 1, workspace.locator.len()),
+            (self.radius + 1, workspace.chien.len()),
+        ] {
+            validate_length(expected, actual).map_err(BchError::Decode)?;
         }
         Ok(())
     }
@@ -919,8 +910,9 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     /// # Errors
     ///
     /// - [`BchError::Decode`] carrying
-    ///   [`CodeError::BufferLengthMismatch`] for the first frame that is not
-    ///   `n` coordinates long, before any device work.
+    ///   [`CodeError::BufferLengthMismatch`](crate::error::CodeError::BufferLengthMismatch)
+    ///   for the first frame that is not `n` coordinates long, before any
+    ///   device work.
     /// - [`BchError::Device`] for a device failure
     ///   [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable)
     ///   rejects: a missing device, an unreadable kernel blob, or a raw driver
@@ -975,8 +967,9 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     /// # Errors
     ///
     /// - [`BchError::Decode`] carrying
-    ///   [`CodeError::BufferLengthMismatch`] for the first frame that is not
-    ///   `n` coordinates long, before any device work.
+    ///   [`CodeError::BufferLengthMismatch`](crate::error::CodeError::BufferLengthMismatch)
+    ///   for the first frame that is not `n` coordinates long, before any
+    ///   device work.
     /// - [`BchError::Device`] for a device failure in either syndrome pass
     ///   that [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable)
     ///   rejects: a missing device, an unreadable kernel blob, or a raw driver
@@ -1060,14 +1053,10 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     /// long, the per-word check of [`correct_in_place`](Self::correct_in_place)
     /// applied to the whole batch before any of it is evaluated or modified.
     fn check_batch_lengths(&self, received: &[BitVec]) -> Result<(), BchError> {
-        let expected = self.code.n();
-        match received.iter().find(|frame| frame.len() != expected) {
-            Some(frame) => Err(BchError::Decode(CodeError::BufferLengthMismatch {
-                expected,
-                actual: frame.len(),
-            })),
-            None => Ok(()),
-        }
+        received
+            .iter()
+            .try_for_each(|frame| validate_length(self.code.n(), frame.len()))
+            .map_err(BchError::Decode)
     }
 
     /// Reports whether the device syndrome evaluator supports this decoder's
@@ -1274,6 +1263,7 @@ fn mark_frobenius_orbit(marked: &mut [bool], exponent: u64, modulus: u128) {
 mod canonical_decoder_tests {
     use super::*;
     use crate::bch::spec::{BchSpec, DesignedDistance, RootExponent};
+    use crate::error::CodeError;
     use gf2_core::field::extension::BinaryPrimeExt;
     use gf2_core::field::resources::ResourcePolicy;
     use gf2_core::gf2m::Gf2mField;
@@ -1912,6 +1902,7 @@ mod canonical_decoder_tests {
     #[cfg(feature = "hip")]
     mod gpu {
         use super::*;
+        use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
 
         use gf2_kernels_hip::HipError;
 
@@ -2258,7 +2249,7 @@ mod canonical_decoder_tests {
         fn a_tabled_presentation_is_device_supported() {
             for code in [
                 narrow_sense(4, 0b10011, 5),
-                narrow_sense(16, 0b10000000000101101, 3),
+                narrow_sense(16, PrimitivePolynomialDatabase::standard(16).unwrap(), 3),
             ] {
                 let decoder = BinaryBchDecoder::new(&code);
                 assert!(

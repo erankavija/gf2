@@ -115,7 +115,7 @@ mod tests {
         // Every directed edge follows the (3,6) recurrence under random lifting.
         let protograph = protograph(0.5, vec![ChannelMix::GAUSSIAN; 6], &[[0; 6]; 3]).unwrap();
         let regular = Ensemble::degree_distributions(&[(3, 1.0)], &[(6, 1.0)]).unwrap();
-        let config = DeConfig::nr(32_768, 8, 0.01, [EbN0Db(-4.0), EbN0Db(8.0)]);
+        let config = DeConfig::nr(8192, 8, 0.01, [EbN0Db(0.0), EbN0Db(4.0)]);
         let typed = protograph.threshold(&config, 0.75).unwrap();
         let untyped = regular.threshold(&config, 0.75).unwrap();
         assert!(

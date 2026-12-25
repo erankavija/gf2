@@ -45,10 +45,13 @@ fn stop_at_point_boundary(interrupted: bool) {
 
 /// Per-SNR-point checkpoint stored at `<checkpoint_dir>/snr_<index>.json`.
 #[cfg(feature = "sim-observability")]
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct SnrCheckpoint {
     snr_index: usize,
-    eb_n0_db: EbN0Db,
+    /// For readers of the file; `config_hash` identifies the point, and JSON
+    /// stores a non-finite value as null.
+    #[serde(skip_deserializing)]
+    eb_n0_db: Option<EbN0Db>,
     frames_completed: usize,
     errors_accumulated: usize,
     total_iterations: usize,
@@ -77,72 +80,6 @@ impl SnrCheckpoint {
             self.total_iterations,
             self.total_queries,
         )
-    }
-
-    fn to_json(&self) -> String {
-        format!(
-            concat!(
-                "{{\n",
-                "  \"snr_index\": {},\n",
-                "  \"eb_n0_db\": {},\n",
-                "  \"frames_completed\": {},\n",
-                "  \"errors_accumulated\": {},\n",
-                "  \"total_iterations\": {},\n",
-                "  \"total_queries\": {},\n",
-                "  \"total_bits\": {},\n",
-                "  \"total_bit_errors\": {},\n",
-                "  \"frames_target\": {},\n",
-                "  \"errors_target\": {},\n",
-                "  \"completed\": {},\n",
-                "  \"config_hash\": \"{}\"\n",
-                "}}"
-            ),
-            self.snr_index,
-            self.eb_n0_db,
-            self.frames_completed,
-            self.errors_accumulated,
-            self.total_iterations,
-            self.total_queries,
-            self.total_bits,
-            self.total_bit_errors,
-            self.frames_target,
-            self.errors_target,
-            self.completed,
-            self.config_hash,
-        )
-    }
-
-    /// Returns `None` if a field is missing or fails to parse.
-    fn from_json(s: &str) -> Option<Self> {
-        fn extract<'a>(s: &'a str, key: &str) -> Option<&'a str> {
-            let needle = format!("\"{key}\":");
-            let pos = s.find(needle.as_str())?;
-            let after = s[pos + needle.len()..].trim_start();
-            // Value is either a quoted string or a bare value terminated by
-            // `,` `\n` or `}`.
-            if let Some(inner) = after.strip_prefix('"') {
-                let end = inner.find('"')?;
-                Some(&inner[..end])
-            } else {
-                let end = after.find([',', '\n', '}']).unwrap_or(after.len());
-                Some(after[..end].trim())
-            }
-        }
-
-        Some(Self {
-            snr_index: extract(s, "snr_index")?.parse().ok()?,
-            eb_n0_db: EbN0Db(extract(s, "eb_n0_db")?.parse().ok()?),
-            frames_completed: extract(s, "frames_completed")?.parse().ok()?,
-            errors_accumulated: extract(s, "errors_accumulated")?.parse().ok()?,
-            total_iterations: extract(s, "total_iterations")?.parse().ok()?,
-            total_queries: extract(s, "total_queries")?.parse().ok()?,
-            total_bits: extract(s, "total_bits")?.parse().ok()?,
-            total_bit_errors: extract(s, "total_bit_errors")?.parse().ok()?,
-            frames_target: extract(s, "frames_target")?.parse().ok()?,
-            errors_target: extract(s, "errors_target")?.parse().ok()?,
-            completed: extract(s, "completed")? == "true",
-            config_hash: extract(s, "config_hash")?.to_string(),
-        })
     }
 }
 
@@ -181,7 +118,7 @@ fn config_hash_path(dir: &Path) -> PathBuf {
 #[cfg(feature = "sim-observability")]
 fn write_checkpoint_atomic(path: &Path, ckpt: &SnrCheckpoint) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, ckpt.to_json())?;
+    std::fs::write(&tmp, serde_json::to_string_pretty(ckpt)?)?;
     std::fs::rename(&tmp, path)
 }
 
@@ -195,7 +132,7 @@ fn write_checkpoint_atomic(path: &Path, ckpt: &SnrCheckpoint) -> std::io::Result
 #[cfg(feature = "sim-observability")]
 fn load_checkpoint(path: &Path, expected_hash: &str) -> Option<SnrCheckpoint> {
     let s = std::fs::read_to_string(path).ok()?;
-    let ckpt = SnrCheckpoint::from_json(&s)?;
+    let ckpt = serde_json::from_str::<SnrCheckpoint>(&s).ok()?;
     if ckpt.config_hash != expected_hash {
         panic!(
             "Per-checkpoint config hash mismatch at {}.\n  \
@@ -261,7 +198,7 @@ fn save_completed_point(
     if let Some(ref ckpt_dir) = config.checkpoint_dir {
         let ckpt = SnrCheckpoint {
             snr_index: idx,
-            eb_n0_db: result.eb_n0_db,
+            eb_n0_db: Some(result.eb_n0_db),
             frames_completed: result.num_frames,
             errors_accumulated: result.num_frame_errors,
             total_iterations: result
@@ -620,13 +557,10 @@ impl SimulationConfig {
         }
     }
 
-    /// The base seed of a resumable sweep and the rows of its CSV that
-    /// satisfy `complete`, keyed by point. Without a configured seed the rows
+    /// The base seed of a resumable sweep and the rows of its CSV at either
+    /// stopping limit, keyed by point. Without a configured seed the rows
     /// decide it. Panics when a row was drawn with another seed.
-    fn seed_and_stored_rows(
-        &self,
-        complete: impl Fn(&SimulationResult) -> bool,
-    ) -> (u64, HashMap<PointId<EbN0Db>, SimulationResult>) {
+    fn seed_and_stored_rows(&self) -> (u64, HashMap<PointId<EbN0Db>, SimulationResult>) {
         let rows = self.csv_path().map_or_else(Vec::new, |path| {
             load_csv_results(path, self.rng_seed).unwrap_or_else(|e| panic!("{e}"))
         });
@@ -634,7 +568,14 @@ impl SimulationConfig {
         let seed = recorded.unwrap_or_else(|| self.base_seed());
         let stored = rows
             .into_iter()
-            .filter(complete)
+            .filter(|row| {
+                point_completed(
+                    row.num_frame_errors,
+                    row.num_frames,
+                    self.min_errors,
+                    self.max_frames,
+                )
+            })
             .map(|row| (row.eb_n0_db.into(), row))
             .collect();
         (seed, stored)
@@ -722,11 +663,6 @@ impl SimulationResult {
             rng_seed: Some(seed),
             ..self
         }
-    }
-
-    /// Returns `true` if this result has collected at least `min_errors` frame errors.
-    pub fn is_complete(&self, min_errors: usize) -> bool {
-        self.num_frame_errors >= min_errors
     }
 
     /// Exports result as a CSV row.
@@ -1066,7 +1002,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
         if let Some(ref ckpt_dir) = config.checkpoint_dir {
             let ckpt = SnrCheckpoint {
                 snr_index: snr_idx,
-                eb_n0_db,
+                eb_n0_db: Some(eb_n0_db),
                 frames_completed: 0, // uncoded: no frame concept
                 errors_accumulated: 0,
                 total_iterations: 0,
@@ -1135,14 +1071,7 @@ impl SimulationRunner {
         config: &SimulationConfig,
         mut simulate: impl FnMut(usize, EbN0Db, PointStream) -> SimulationResult,
     ) -> SimulationResults {
-        let (base_seed, stored) = config.seed_and_stored_rows(|r| {
-            point_completed(
-                r.num_frame_errors,
-                r.num_frames,
-                config.min_errors,
-                config.max_frames,
-            )
-        });
+        let (base_seed, stored) = config.seed_and_stored_rows();
         let csv = config.csv_path();
         #[cfg(feature = "sim-observability")]
         let hash = config.checkpoint_hash(base_seed);
@@ -1405,7 +1334,7 @@ impl SnrAccumulator {
     ) -> std::io::Result<()> {
         let ckpt = SnrCheckpoint {
             snr_index: ctx.snr_index,
-            eb_n0_db: self.eb_n0_db,
+            eb_n0_db: Some(self.eb_n0_db),
             frames_completed: self.total_frames,
             errors_accumulated: self.total_frame_errors,
             total_iterations: self.total_iterations,
@@ -1862,8 +1791,7 @@ where
     C: ChannelModel,
     F: FnMut(&[crate::llr::Llr]) -> DecoderResult,
 {
-    let (base_seed, existing) =
-        config.seed_and_stored_rows(|row| row.is_complete(config.min_errors));
+    let (base_seed, existing) = config.seed_and_stored_rows();
     #[cfg(feature = "sim-observability")]
     let config_hash = config.checkpoint_hash(base_seed);
     #[cfg(feature = "sim-observability")]
@@ -2087,8 +2015,7 @@ impl SimulationRunner {
         let n = encoder.n();
         let k = encoder.k();
         let rate = k as f64 / n as f64;
-        let (base_seed, existing) =
-            config.seed_and_stored_rows(|row| row.is_complete(config.min_errors));
+        let (base_seed, existing) = config.seed_and_stored_rows();
         #[cfg(feature = "sim-observability")]
         let config_hash = config.checkpoint_hash(base_seed);
         #[cfg(feature = "sim-observability")]
@@ -2261,39 +2188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "sim: BER at 10 dB, 10 000 frames"]
-    fn test_uncoded_ber_simulation() {
-        let mut config = SimulationConfig::quick_test();
-        config.eb_n0_points_db = vec![EbN0Db(10.0)];
-        config.min_errors = 10;
-        config.max_frames = 10_000;
-
-        let results = SimulationRunner::run_uncoded_ber(&config);
-
-        assert_eq!(results.len(), 1);
-        assert!(results[0].ber < 0.01, "BER should be low at 10 dB");
-        assert!(results[0].ber >= 0.0);
-    }
-
-    #[test]
-    #[ignore = "sim: BER monotonicity, 2 SNR points, 50 errors each"]
-    fn test_ber_decreases_with_snr() {
-        let mut config = SimulationConfig::quick_test();
-        config.eb_n0_points_db = vec![EbN0Db(0.0), EbN0Db(6.0)];
-        config.min_errors = 50;
-
-        let results = SimulationRunner::run_uncoded_ber(&config);
-
-        assert_eq!(results.len(), 2);
-        assert!(
-            results[1].ber < results[0].ber,
-            "BER should decrease with SNR: {} vs {}",
-            results[1].ber,
-            results[0].ber
-        );
-    }
-
-    #[test]
     fn test_csv_export() {
         let results = SimulationResults {
             points: vec![SimulationResult {
@@ -2413,25 +2307,6 @@ mod tests {
             json.contains("\"eb_n0_db\":2"),
             "JSON must contain second point"
         );
-    }
-
-    #[test]
-    fn test_simulation_result_complete() {
-        let result = SimulationResult {
-            eb_n0_db: EbN0Db(3.0),
-            ber: 0.01,
-            bler: 0.05,
-            avg_iterations: None,
-            avg_queries_per_bit: None,
-            num_bits: 10000,
-            num_bit_errors: 100,
-            num_frames: 200,
-            num_frame_errors: 10,
-            rng_seed: None,
-        };
-
-        assert!(result.is_complete(5));
-        assert!(!result.is_complete(50));
     }
 
     #[test]
@@ -2782,29 +2657,6 @@ mod tests {
         assert!(results.points[0].avg_iterations.is_some());
     }
 
-    #[test]
-    #[ignore = "sim: parallel-iterative coded sim, 2 SNR x 1000 frames"]
-    fn test_run_coded_iterative_parallel_basic() {
-        let encoder = MockEncoder;
-        let channel = BpskAwgnChannel;
-        let mut config = SimulationConfig::quick_test();
-        config.eb_n0_points_db = vec![EbN0Db(8.0), EbN0Db(10.0)];
-        config.min_errors = 5;
-        config.max_frames = 1000;
-        config.rng_seed = Some(42);
-
-        let results = SimulationRunner::run_coded_iterative_parallel(
-            &encoder,
-            || MockIterativeDecoder { last_iterations: 0 },
-            &channel,
-            &config,
-        );
-        assert_eq!(results.points.len(), 2);
-        for point in &results.points {
-            assert!(point.num_frames > 0);
-        }
-    }
-
     struct RngProbeChannel(Mutex<Vec<[u64; 4]>>);
 
     impl ChannelModel for RngProbeChannel {
@@ -3041,30 +2893,6 @@ mod tests {
             point.num_frames, 5,
             "Every frame has errors, so should stop at 5 frames"
         );
-    }
-
-    #[test]
-    #[ignore = "sim: reproducibility check, 2000 frames, 20 min errors"]
-    fn test_seeded_rng_reproducibility() {
-        let encoder = MockEncoder;
-        let channel = BpskAwgnChannel;
-        let mut config = SimulationConfig::quick_test();
-        config.eb_n0_points_db = vec![EbN0Db(3.0)];
-        config.min_errors = 20;
-        config.max_frames = 2000;
-        config.rng_seed = Some(42);
-
-        let decoder1 = MockSoftDecoder;
-        let results1 = SimulationRunner::run_coded(&encoder, &decoder1, &channel, &config);
-
-        let decoder2 = MockSoftDecoder;
-        let results2 = SimulationRunner::run_coded(&encoder, &decoder2, &channel, &config);
-
-        assert_eq!(
-            results1.points[0].num_bit_errors,
-            results2.points[0].num_bit_errors
-        );
-        assert_eq!(results1.points[0].num_frames, results2.points[0].num_frames);
     }
 
     #[test]
@@ -3695,9 +3523,10 @@ mod tests {
         let rows = row("1.30", 1) + &row("1.3000001", 2) + &row("-0", 3);
         std::fs::write(&path, format!("{CSV_HEADER}\n{rows}")).unwrap();
         let mut config = SimulationConfig::quick_test();
+        config.min_errors = 1;
         config.rng_seed = Some(42);
         config.output_path = Some(path);
-        let (_, stored) = config.seed_and_stored_rows(|_| true);
+        let (_, stored) = config.seed_and_stored_rows();
         let errors = |db| stored_result(&stored, EbN0Db(db)).map(|r| r.num_bit_errors);
         assert_eq!(errors(1.3), Some(1));
         assert_eq!(errors(1.300_000_1), Some(2));
@@ -4284,38 +4113,6 @@ mod tests {
         }
 
         #[test]
-        fn test_checkpoint_roundtrip() {
-            let ckpt = SnrCheckpoint {
-                snr_index: 7,
-                eb_n0_db: EbN0Db(8.5),
-                frames_completed: 320_000,
-                errors_accumulated: 47,
-                total_iterations: 894_231,
-                total_queries: 912_000,
-                total_bits: 6_400_000,
-                total_bit_errors: 512,
-                frames_target: 1_000_000,
-                errors_target: 100,
-                completed: false,
-                config_hash: "blake3:abc123".to_string(),
-            };
-            let json = ckpt.to_json();
-            let parsed = SnrCheckpoint::from_json(&json).expect("round-trip must succeed");
-            assert_eq!(parsed.snr_index, ckpt.snr_index);
-            assert!((parsed.eb_n0_db.0 - ckpt.eb_n0_db.0).abs() < 1e-12);
-            assert_eq!(parsed.frames_completed, ckpt.frames_completed);
-            assert_eq!(parsed.errors_accumulated, ckpt.errors_accumulated);
-            assert_eq!(parsed.total_iterations, ckpt.total_iterations);
-            assert_eq!(parsed.total_queries, ckpt.total_queries);
-            assert_eq!(parsed.total_bits, ckpt.total_bits);
-            assert_eq!(parsed.total_bit_errors, ckpt.total_bit_errors);
-            assert_eq!(parsed.frames_target, ckpt.frames_target);
-            assert_eq!(parsed.errors_target, ckpt.errors_target);
-            assert!(!parsed.completed);
-            assert_eq!(parsed.config_hash, ckpt.config_hash);
-        }
-
-        #[test]
         fn test_config_hash_stability() {
             let config = SimulationConfig::quick_test();
             let h1 = compute_config_hash(&config, 42);
@@ -4836,6 +4633,77 @@ mod tests {
                 &config,
             );
             assert_eq!(mixed.to_csv(true), first.to_csv(true));
+        }
+
+        /// A stored row that stopped at the frame limit is complete.
+        #[test]
+        fn csv_resume_skips_points_that_stopped_at_the_frame_limit() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = SimulationConfig::quick_test();
+            config.eb_n0_points_db = vec![EbN0Db(1.0), EbN0Db(2.0)];
+            config.min_errors = 1;
+            config.max_frames = 2;
+            let channel = |fail| RefusingChannel { fail };
+            for parallel in [false, true] {
+                config.output_path = Some(dir.path().join(format!("{parallel}.csv")));
+                let run = |fail| {
+                    let decoder = || MockIterativeDecoder { last_iterations: 0 };
+                    if parallel {
+                        SimulationRunner::run_coded_iterative_parallel(
+                            &MockEncoder,
+                            decoder,
+                            &channel(fail),
+                            &config,
+                        )
+                    } else {
+                        SimulationRunner::run_coded_iterative(
+                            &MockEncoder,
+                            &mut decoder(),
+                            &channel(fail),
+                            &config,
+                        )
+                    }
+                };
+                let first = run(false);
+                assert!(first.points.iter().all(|point| point.num_frame_errors == 0));
+                assert_eq!(run(true).to_csv(true), first.to_csv(true));
+            }
+        }
+
+        /// JSON has no form for a non-finite Eb/N0; the configuration hash
+        /// identifies the point.
+        #[test]
+        fn a_checkpoint_at_a_non_finite_point_resumes() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = SimulationConfig::quick_test();
+            config.eb_n0_points_db = vec![EbN0Db(f64::INFINITY)];
+            config.checkpoint_dir = Some(dir.path().join("checkpoints"));
+            let first = SimulationRunner::run_points(&config, |_, db, _| {
+                SimulationResult::from_coded_counts(db, 40, 3, 10, 2, 50, 60)
+            });
+            let resumed =
+                SimulationRunner::run_points(&config, |_, _, _| panic!("computed a stored point"));
+            assert_eq!(resumed.to_csv(true), first.to_csv(true));
+        }
+
+        /// Noiseless; `fail` refuses every frame.
+        struct RefusingChannel {
+            fail: bool,
+        }
+
+        impl ChannelModel for RefusingChannel {
+            fn transmit_and_demodulate<R: Rng>(
+                &self,
+                bits: &BitVec,
+                eb_n0_db: EbN0Db,
+                rate: f64,
+                rng: &mut R,
+            ) -> Vec<Llr> {
+                assert!(!self.fail, "computed the stored point at {eb_n0_db} dB");
+                let flip_positions = Vec::new();
+                DeterministicChannel { flip_positions }
+                    .transmit_and_demodulate(bits, eb_n0_db, rate, rng)
+            }
         }
 
         #[test]

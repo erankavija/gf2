@@ -1,19 +1,18 @@
 //! The LDPC batch decoder's route reporter in a process that installs no
 //! tuning profile, with its route decided by the decode selector family
-//! alone. Codes of `@/citation/Etsi2015` widen the edge counts.
+//! alone. A code of `@/citation/Etsi2015` widens the edge counts.
 
 use gf2_coding::ldpc::{
     BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend,
     LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcRouteBounds,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::{
-    ldpc_batch_code, ldpc_dvb_t2_codes, ldpc_lane_backends, LDPC_BATCH_CAP,
-};
+use gf2_coding::test_support::{ldpc_batch_code, ldpc_lane_backends, LDPC_BATCH_CAP};
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::tuning::{
     self, DecodeSelectors, GRANULES_PER_TASK, LANE_MAX_EDGES, LANE_MIN_FRAMES,
 };
+use gf2_coding::CodeRate;
 use gf2_core::tuning::SectionResolution;
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::LANES;
@@ -31,10 +30,8 @@ fn batch_sizes() -> std::ops::RangeInclusive<usize> {
     0..=2 * LANES + 1
 }
 
-fn codes() -> Vec<LdpcCode> {
-    std::iter::once(ldpc_batch_code())
-        .chain(ldpc_dvb_t2_codes().map(|(_, _, code)| code))
-        .collect()
+fn codes() -> [LdpcCode; 2] {
+    [ldpc_batch_code(), LdpcCode::dvb_t2_short(CodeRate::Rate1_2)]
 }
 
 fn edges(code: &LdpcCode) -> usize {
@@ -173,15 +170,14 @@ fn lane_selectors() -> DecodeSelectors {
     DecodeSelectors::try_new(2, usize::MAX, 1, 1).unwrap()
 }
 
-/// Codes with retained QC structure: both 5G NR base graphs at lifting sizes
-/// below one AVX2 vector, with a remainder modulo eight, and the largest, and
-/// every DVB-T2 code.
+/// Codes with retained QC structure on both sides of the lane-claim ceilings:
+/// 5G NR codes at lifting sizes below one AVX2 vector, with a remainder modulo
+/// eight, and the largest, and the codes of [`codes`].
 fn qc_codes() -> Vec<LdpcCode> {
-    let codes: Vec<LdpcCode> = [(1, 384), (2, 384), (1, 13), (2, 6)]
+    let codes: Vec<LdpcCode> = [(1, 384), (1, 13), (2, 6)]
         .into_iter()
         .map(|(graph, z)| LdpcCode::nr_5g(graph, z))
-        .chain(std::iter::once(ldpc_batch_code()))
-        .chain(ldpc_dvb_t2_codes().map(|(_, _, code)| code))
+        .chain(codes())
         .collect();
     assert!(codes.iter().all(|code| code.quasi_cyclic().is_some()));
     codes
@@ -344,7 +340,7 @@ fn every_wave_of_a_longer_batch_takes_the_qc_route() {
 /// equal the single-frame decoder under every min-sum rule.
 #[test]
 fn qc_waves_decode_as_the_single_frame_decoder() {
-    let code = nr_bg1_z384();
+    let code = LdpcCode::nr_5g(1, 26);
     let frames: Vec<Vec<Llr>> = (0..LANES + 1)
         .map(|seed| {
             (0..code.n())

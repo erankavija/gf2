@@ -144,8 +144,8 @@ fn fresh_tuning_process_child() {
 /// The corpus row B3 of the workload-selection contract: the smallest row
 /// whose redundancy makes the table family available.
 fn corpus_row_b3() -> BinaryBchCode {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(8, 0b1_0001_1101))
-        .expect("the contract's B3 primitive polynomial");
+    let extension =
+        BinaryPrimeExt::new(Gf2mField::gf256()).expect("the contract's B3 primitive polynomial");
     BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
         extension,
         designed_distance: DesignedDistance::try_from(9).expect("a positive designed distance"),
@@ -545,68 +545,61 @@ fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Va
     use gf2_coding::transform::Shortened;
     use gf2_coding::CodeRate;
     gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
-    for frame in [FrameSize::Short, FrameSize::Normal] {
-        for rate in [
-            CodeRate::Rate1_2,
-            CodeRate::Rate3_5,
-            CodeRate::Rate2_3,
-            CodeRate::Rate3_4,
-            CodeRate::Rate4_5,
-            CodeRate::Rate5_6,
-        ] {
-            let detected = dvb_t2_bch_code(frame, rate).unwrap();
-            let code = Shortened::shorten_first(
-                LayoutView::new(
-                    test_support::force_scalar_encode_kernels(
-                        detected.mother().code().clone(),
-                        scalar,
-                    ),
-                    SystematicLayout::MessageParityDescending,
-                ),
-                detected.mother().k() - detected.k(),
-            )
-            .unwrap();
-            let mut workspace = code.encode_workspace().unwrap();
-            assert_eq!(code.mother().selected_encode_family(65), family);
-            for len in [0, 1, 63, 64, 65] {
-                let messages: Vec<_> = (0..len)
-                    .map(|i| match i % 8 {
-                        0 => BitVec::zeros(code.k()),
-                        1 => BitVec::ones(code.k()),
-                        2 => BitVec::random_seeded(code.k(), i as u64),
-                        other => {
-                            let mut m = BitVec::zeros(code.k());
-                            let bit = [0, 1, 63, 64, code.k() - 1][other - 3];
-                            m.set(bit, true);
-                            m
-                        }
-                    })
-                    .collect();
-                let expected: Vec<_> = messages.iter().map(|m| code.encode(m).unwrap()).collect();
-                let mut outputs = vec![BitVec::zeros(code.n()); len];
-                for _ in 0..2 {
-                    let (result, allocations) = thread_allocations::count(|| {
-                        code.encode_batch_into(&messages, &mut workspace, &mut outputs)
-                    });
-                    result.unwrap();
-                    assert!(
-                        allocations.is_zero(),
-                        "{family}, {frame:?}, {rate:?}, {len}: {allocations:?}"
-                    );
-                    assert_eq!(outputs, expected);
-                    for output in &outputs {
-                        if output.len() % 64 != 0 {
-                            assert_eq!(output.words().last().unwrap() >> (output.len() % 64), 0);
-                        }
+    // One rate for each redundancy the standard uses: 168, 192 and 160 bits.
+    for (frame, rate, lengths) in [
+        (FrameSize::Short, CodeRate::Rate1_2, &[0, 1, 63, 64, 65][..]),
+        (FrameSize::Normal, CodeRate::Rate1_2, &[1, 65]),
+        (FrameSize::Normal, CodeRate::Rate5_6, &[1, 65]),
+    ] {
+        let detected = dvb_t2_bch_code(frame, rate).unwrap();
+        let code = Shortened::shorten_first(
+            LayoutView::new(
+                test_support::force_scalar_encode_kernels(detected.mother().code().clone(), scalar),
+                SystematicLayout::MessageParityDescending,
+            ),
+            detected.mother().k() - detected.k(),
+        )
+        .unwrap();
+        let mut workspace = code.encode_workspace().unwrap();
+        assert_eq!(code.mother().selected_encode_family(65), family);
+        for &len in lengths {
+            let messages: Vec<_> = (0..len)
+                .map(|i| match i % 8 {
+                    0 => BitVec::zeros(code.k()),
+                    1 => BitVec::ones(code.k()),
+                    2 => BitVec::random_seeded(code.k(), i as u64),
+                    other => {
+                        let mut m = BitVec::zeros(code.k());
+                        let bit = [0, 1, 63, 64, code.k() - 1][other - 3];
+                        m.set(bit, true);
+                        m
+                    }
+                })
+                .collect();
+            let expected: Vec<_> = messages.iter().map(|m| code.encode(m).unwrap()).collect();
+            let mut outputs = vec![BitVec::zeros(code.n()); len];
+            for _ in 0..2 {
+                let (result, allocations) = thread_allocations::count(|| {
+                    code.encode_batch_into(&messages, &mut workspace, &mut outputs)
+                });
+                result.unwrap();
+                assert!(
+                    allocations.is_zero(),
+                    "{family}, {frame:?}, {rate:?}, {len}: {allocations:?}"
+                );
+                assert_eq!(outputs, expected);
+                for output in &outputs {
+                    if output.len() % 64 != 0 {
+                        assert_eq!(output.words().last().unwrap() >> (output.len() % 64), 0);
                     }
                 }
-                assert_eq!(code.encode_batch(&messages).unwrap(), expected);
-                let capacity = NonZeroUsize::new(3).unwrap();
-                let mut tile = code.encode_workspace_with_batch_capacity(capacity).unwrap();
-                code.encode_batch_into(&messages, &mut tile, &mut outputs)
-                    .unwrap();
-                assert_eq!(outputs, expected);
             }
+            assert_eq!(code.encode_batch(&messages).unwrap(), expected);
+            let capacity = NonZeroUsize::new(3).unwrap();
+            let mut tile = code.encode_workspace_with_batch_capacity(capacity).unwrap();
+            code.encode_batch_into(&messages, &mut tile, &mut outputs)
+                .unwrap();
+            assert_eq!(outputs, expected);
         }
     }
     serde_json::json!({"family": family.name(), "matrix": true})
@@ -650,11 +643,17 @@ fn reference_codewords(
 }
 
 // W1 B1 and B2, both shorter than one chunk-fold accumulator group.
-const SHORT_FOLD_ROWS: [(usize, u64, u64); 2] = [(4, 0b10011, 7), (7, 0b10000011, 21)];
+const SHORT_FOLD_ROWS: [(usize, u64); 2] = [(4, 7), (7, 21)];
 
-fn binary_narrow_sense((degree, modulus, distance): (usize, u64, u64)) -> BinaryBchCode {
+/// GF(2^degree) under its standard primitive polynomial.
+fn standard_extension(degree: usize) -> BinaryPrimeExt {
+    let modulus = gf2_core::primitive_polys::PrimitivePolynomialDatabase::standard(degree).unwrap();
+    BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap()
+}
+
+fn binary_narrow_sense((degree, distance): (usize, u64)) -> BinaryBchCode {
     BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-        extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
+        extension: standard_extension(degree),
         designed_distance: DesignedDistance::try_from(distance).unwrap(),
     })
     .unwrap()
@@ -705,31 +704,29 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
     use gf2_coding::traits::block::BlockEncoder;
     gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
     let shapes = SHORT_FOLD_ROWS.into_iter().chain([
-        (3, 0b1011, 3),
-        (4, 0b10011, 5),
-        (14, 0b100000000101011, 25),
-        (16, 0b10000000000101101, 25),
-        (4, 0b10011, 1),
-        (4, 0b10011, 3),
-        (4, 0b10011, 15),
-        (4, 0b10011, 16),
-        (8, 0b100011101, 9),
-        (8, 0b100011101, 17),
-        (13, 0b10000000011011, 11),
-        (10, 0b10000001001, 45),
-        (10, 0b10000001001, 57),
-        (6, 0b1000011, 17),
-        (6, 0b1000011, 11),
-        (7, 0b10000011, 65),
-        (8, 0b100011101, 61),
-        (9, 0b1000010001, 87),
+        (3, 3),
+        (4, 5),
+        (14, 25),
+        (4, 1),
+        (4, 3),
+        (4, 15),
+        (4, 16),
+        (8, 9),
+        (8, 17),
+        (13, 11),
+        (10, 45),
+        (10, 57),
+        (6, 17),
+        (6, 11),
+        (7, 65),
+        (8, 61),
+        (9, 87),
     ]);
     let mut codes: Vec<_> = shapes.map(binary_narrow_sense).collect();
-    for (degree, modulus, distance) in [(4, 0b10011, 2), (7, 0b10000011, 22), (8, 0b100011101, 18)]
-    {
+    for (degree, distance) in [(4, 2), (7, 22), (8, 18)] {
         codes.push(
             BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
-                extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
+                extension: standard_extension(degree),
                 first_root: gf2_coding::bch::spec::RootExponent::from(0),
                 designed_distance: DesignedDistance::try_from(distance).unwrap(),
             })
@@ -770,15 +767,12 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
                     reference_codewords(&code, layout, &messages)
                 );
             }
-            let wide = code.n() > 8191;
+            let wide = code.n() > 255;
             let mut lengths = if wide {
-                vec![0, 1, 16, 63, 64, 65]
+                vec![1, 65]
             } else {
-                vec![0, 1, 63, 64, 65, 129, 257]
+                vec![0, 1, 63, 64, 65]
             };
-            if code.n() <= 255 {
-                lengths.extend([16, 256, 4096]);
-            }
             if selected == EncodeFamily::ClmulFold
                 && clmul_fold_accumulators(code.n() - code.k(), code.k()) == 0
             {

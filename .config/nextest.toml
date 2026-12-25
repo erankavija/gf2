@@ -111,7 +111,6 @@ filter = '''
     ))
     or (package(gf2-coding) and (
         binary(gpu_cpu_crosscheck) or binary(gpu_gray_qam_demapper) or binary(gpu_ldpc_min_sum)
-        or binary(throughput_bench)
     ))
     or (package(gf2-sim) and kind(lib) and test(/(^|::)gpu::/))
     or (package(gf2-sim) and binary(dag_topology) and test(/^gpu::/))
@@ -123,6 +122,10 @@ filter = '''
 test-group = 'gpu-serial'
 
 [profile.slow]
+# Tests of a `host_data` module fail on a host without the data their ignore
+# reason names. Run them with `--run-ignored only -E 'test(host_data::)'` in
+# another profile.
+default-filter = 'not test(/(^|::)host_data::/)'
 # The slow tier gives long-running integration and cross-check tests a bounded
 # whole-machine window. Tests that exceed it, including wall-clock benchmark
 # sweeps, are gated behind GF2_BENCH=1 and skip here.
@@ -140,7 +143,6 @@ filter = '''
     or (package(gf2-algebra) and (
         test(test_simd_vs_scalar_n32) or test(test_parallel_cross_check_n28)
     ))
-    or (package(gf2-coding) and binary(dvb_t2_density_evolution))
 '''
 test-group = 'slow-serial'
 

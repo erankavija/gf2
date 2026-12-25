@@ -3,10 +3,8 @@
 use crate::{EbN0Db, EsN0Db};
 use rand::Rng;
 use rand_distr::{Distribution, Normal};
-use std::ops::{Add, Mul};
 
-/// Complex number for the fading channel math (`y = h·x + n`); symbol
-/// mapping and demapping live in [`crate::modem`].
+/// A complex channel gain.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Complex {
     /// Real part.
@@ -21,52 +19,9 @@ impl Complex {
         Complex { re, im }
     }
 
-    /// Returns the complex conjugate.
-    pub fn conj(self) -> Self {
-        Complex {
-            re: self.re,
-            im: -self.im,
-        }
-    }
-
     /// Returns the squared absolute value |z|^2.
     pub fn norm_sq(self) -> f64 {
         self.re * self.re + self.im * self.im
-    }
-
-    /// Returns the absolute value |z|.
-    pub fn norm(self) -> f64 {
-        self.norm_sq().sqrt()
-    }
-
-    /// Scales the complex number by a real scalar.
-    pub fn scale(self, s: f64) -> Self {
-        Complex {
-            re: self.re * s,
-            im: self.im * s,
-        }
-    }
-}
-
-impl Mul for Complex {
-    type Output = Complex;
-
-    fn mul(self, other: Complex) -> Complex {
-        Complex {
-            re: self.re * other.re - self.im * other.im,
-            im: self.re * other.im + self.im * other.re,
-        }
-    }
-}
-
-impl Add for Complex {
-    type Output = Complex;
-
-    fn add(self, other: Complex) -> Complex {
-        Complex {
-            re: self.re + other.re,
-            im: self.im + other.im,
-        }
     }
 }
 
@@ -174,44 +129,6 @@ impl RicianChannel {
             }
         }
         gains
-    }
-
-    /// Applies `y_k = h_k · x_k + n_k` with `n_k ~ CN(0, σ²)`,
-    /// `σ² = sigma_squared` (real and imaginary parts each `N(0, σ²/2)`).
-    ///
-    /// # Panics
-    ///
-    /// Panics if `symbols` and `channel_gains` have different lengths,
-    /// or if `sigma_squared` is not positive and finite.
-    pub fn transmit<R: Rng>(
-        &self,
-        symbols: &[Complex],
-        channel_gains: &[Complex],
-        sigma_squared: f64,
-        rng: &mut R,
-    ) -> Vec<Complex> {
-        assert_eq!(
-            symbols.len(),
-            channel_gains.len(),
-            "symbols and channel_gains must have equal length"
-        );
-        assert!(
-            sigma_squared > 0.0 && sigma_squared.is_finite(),
-            "sigma_squared must be positive and finite, got {sigma_squared}"
-        );
-        let noise_std = (sigma_squared / 2.0).sqrt();
-        let noise_dist = Normal::new(0.0, noise_std).expect("Failed to create noise distribution");
-
-        symbols
-            .iter()
-            .zip(channel_gains.iter())
-            .map(|(&x, &h)| {
-                let hx = h * x;
-                let n_re = noise_dist.sample(rng);
-                let n_im = noise_dist.sample(rng);
-                Complex::new(hx.re + n_re, hx.im + n_im)
-            })
-            .collect()
     }
 }
 
@@ -344,8 +261,7 @@ fn generate_permutation(length: usize, seed: u64) -> Vec<usize> {
     let mut perm: Vec<usize> = (0..length).collect();
     let mut rng = gf2_core::rng::Lcg::new(seed.wrapping_add(1));
     for i in (1..length).rev() {
-        let j = (rng.next_u64() >> 33) as usize % (i + 1);
-        perm.swap(i, j);
+        perm.swap(i, rng.next_bounded_usize(i + 1));
     }
     perm
 }
@@ -501,28 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn test_rician_channel_transmit_length() {
-        let channel = RicianChannel::new(generic_rician_config());
-        let mut rng = rand::thread_rng();
-        let symbols: Vec<Complex> = (0..8).map(|_| Complex::new(1.0, 0.0)).collect();
-        let gains = vec![Complex::new(1.0, 0.0); 8];
-        let received = channel.transmit(&symbols, &gains, 0.1, &mut rng);
-        assert_eq!(received.len(), 8);
-    }
-
-    #[test]
-    fn test_rician_channel_transmit_is_finite() {
-        let channel = RicianChannel::new(generic_rician_config());
-        let mut rng = rand::thread_rng();
-        let symbols: Vec<Complex> = (0..16).map(|_| Complex::new(1.0, -1.0)).collect();
-        let gains = vec![Complex::new(0.8, 0.3); 16];
-        let received = channel.transmit(&symbols, &gains, 0.5, &mut rng);
-        for r in &received {
-            assert!(r.re.is_finite() && r.im.is_finite());
-        }
-    }
-
-    #[test]
     fn test_rician_channel_all_configs() {
         let mut rng = rand::thread_rng();
         for cfg in [
@@ -548,6 +442,14 @@ mod tests {
     fn test_interleaver_len() {
         let il = BitInterleaver::new(128, 42);
         assert_eq!(il.len(), 128);
+    }
+
+    #[test]
+    fn a_seed_fixes_the_permutation() {
+        assert_eq!(
+            BitInterleaver::new(16, 42).perm,
+            [15, 0, 11, 8, 3, 2, 5, 13, 12, 4, 10, 1, 7, 6, 9, 14]
+        );
     }
 
     #[test]

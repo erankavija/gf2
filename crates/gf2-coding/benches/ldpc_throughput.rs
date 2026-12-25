@@ -5,29 +5,16 @@ use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
+use gf2_coding::test_support::dvb_t2_generator_cache_dir;
 use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
 use gf2_coding::{CodeRate, DecoderConfig};
 use gf2_core::BitVec;
-use std::path::PathBuf;
-
-fn load_cache() -> Option<EncodingCache> {
-    let cache_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ldpc/dvb_t2");
-    if cache_dir.exists() {
-        EncodingCache::from_directory(&cache_dir).ok()
-    } else {
-        None
-    }
-}
 
 fn bench_ldpc_encode_single(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let cache = load_cache();
-    let encoder = match cache.as_ref() {
-        Some(c) => LdpcEncoder::with_cache(code.clone(), c),
-        None => LdpcEncoder::new(code.clone()),
-    };
+    let encoder = LdpcEncoder::new(code.clone());
 
     let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
 
@@ -45,11 +32,7 @@ fn bench_ldpc_encode_single(c: &mut Criterion) {
 
 fn bench_ldpc_encode_batch(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let cache = load_cache();
-    let encoder = match cache.as_ref() {
-        Some(c) => LdpcEncoder::with_cache(code.clone(), c),
-        None => LdpcEncoder::new(code.clone()),
-    };
+    let encoder = LdpcEncoder::new(code.clone());
 
     let message = BitVec::zeros(code.k());
     let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
@@ -137,15 +120,10 @@ fn bench_ldpc_decode_batch(c: &mut Criterion) {
 }
 
 fn bench_cache_load(c: &mut Criterion) {
-    let cache_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ldpc/dvb_t2");
-
-    if !cache_dir.exists() {
-        eprintln!(
-            "Cache not found at {:?}, skipping cache benchmark",
-            cache_dir
-        );
+    let Some(cache_dir) = dvb_t2_generator_cache_dir() else {
+        eprintln!("DVB-T2 generator cache absent, skipping cache benchmark");
         return;
-    }
+    };
 
     let mut group = c.benchmark_group("cache_operations");
 
@@ -158,22 +136,10 @@ fn bench_cache_load(c: &mut Criterion) {
 
 fn bench_encoder_creation(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let cache = load_cache();
 
-    let mut group = c.benchmark_group("encoder_creation");
-
-    if let Some(ref cache) = cache {
-        group.bench_function("with_cache", |b| {
-            b.iter(|| {
-                black_box(LdpcEncoder::with_cache(
-                    black_box(code.clone()),
-                    black_box(cache),
-                ))
-            });
-        });
-    }
-
-    group.finish();
+    c.bench_function("encoder_creation", |b| {
+        b.iter(|| black_box(LdpcEncoder::new(black_box(code.clone()))));
+    });
 }
 
 criterion_group!(

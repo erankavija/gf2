@@ -1,6 +1,7 @@
 //! Binary linear block codes with syndrome-table decoding.
 
 use crate::error::{CodeCapability, CodeError};
+use crate::traits::block::{validate_length, validate_matrix_shape};
 use crate::traits::{block, HardDecisionDecoder};
 use gf2_core::gfp::Fp;
 use gf2_core::BitMatrix;
@@ -227,18 +228,8 @@ impl block::BlockEncoder for LinearBlockCode {
         message: &Self::Symbols,
         codeword: &mut Self::Symbols,
     ) -> Result<(), CodeError> {
-        if message.len() != self.k {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.k,
-                actual: message.len(),
-            });
-        }
-        if codeword.len() != self.n {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.n,
-                actual: codeword.len(),
-            });
-        }
+        validate_length(self.k, message.len())?;
+        validate_length(self.n, codeword.len())?;
 
         self.g.matvec_transpose_into(message, codeword);
         Ok(())
@@ -254,14 +245,7 @@ impl block::GeneratorMatrixAccess for LinearBlockCode {
     ///
     /// O(k · n / 64) word copies.
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        if out.rows() != self.k || out.cols() != self.n {
-            return Err(CodeError::ShapeMismatch {
-                expected_rows: self.k,
-                expected_cols: self.n,
-                actual_rows: out.rows(),
-                actual_cols: out.cols(),
-            });
-        }
+        validate_matrix_shape(out, self.k, self.n)?;
         for row in 0..self.k {
             out.row_words_mut(row)
                 .copy_from_slice(self.g.row_words(row));
@@ -340,14 +324,7 @@ impl block::ParityCheckMatrixAccess for LinearBlockCode {
         let h = self.h.as_ref().ok_or(CodeError::CapabilityUnavailable {
             capability: CodeCapability::ParityCheckMatrix,
         })?;
-        if out.rows() != self.parity_check_rows() || out.cols() != self.n {
-            return Err(CodeError::ShapeMismatch {
-                expected_rows: self.parity_check_rows(),
-                expected_cols: self.n,
-                actual_rows: out.rows(),
-                actual_cols: out.cols(),
-            });
-        }
+        validate_matrix_shape(out, self.parity_check_rows(), self.n)?;
         for row in 0..h.rows() {
             out.row_words_mut(row).copy_from_slice(h.row_words(row));
         }

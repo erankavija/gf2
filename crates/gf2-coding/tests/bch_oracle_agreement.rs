@@ -12,11 +12,10 @@
 //! coordinates. Codewords therefore need the layout's coordinate map before
 //! they can be compared with an encoder result in user coordinates.
 
-mod test_vectors;
+mod common;
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gf2_coding::bch::dvb_t2::generators::{product_of_generators, NORMAL_GENERATORS};
 use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbBchParams, FrameSize};
@@ -35,8 +34,6 @@ use gf2_core::field::{ConstField, FieldPoly};
 use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use test_vectors::{test_vectors_available, test_vectors_path, TestVectorSet};
 
 /// Length at or below which rows are compared symbol by symbol together; a
 /// longer row is compared in its own case.
@@ -990,29 +987,6 @@ fn the_shortened_dvb_t2_parity_matches_the_mother_code() {
     }
 }
 
-/// The `@/citation/DvbVerification2010` stream set this suite consumes, whose
-/// configuration name fixes the frame size and code rate.
-const ETSI_STREAM_SET: &str = "VV001-CR35";
-
-const ETSI_STREAM_FRAMES: usize = 4;
-
-const ETSI_STREAM_BLOCKS_PER_FRAME: usize = 202;
-
-/// Prefix of every line this case prints as an observed fact of its run;
-/// `oracle/run.sh` copies these lines into the run receipt verbatim.
-const ETSI_FACT: &str = "dvb-vectors:";
-
-fn sha256_of(path: &Path) -> String {
-    let mut file = File::open(path).expect("a stream file the loader read");
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).expect("the stream file digests");
-    format!("{:x}", hasher.finalize())
-}
-
-fn under<'a>(path: &'a Path, base: &Path) -> &'a Path {
-    path.strip_prefix(base).unwrap_or(path)
-}
-
 /// Describes the first coordinate at which an encoded block differs from its
 /// verified counterpart, or `None` when the two agree.
 fn first_difference(
@@ -1036,105 +1010,31 @@ fn first_difference(
 }
 
 #[test]
-fn the_etsi_dvb_t2_streams_encode_to_their_verified_codewords() {
-    let base = test_vectors_path();
-    if !test_vectors_available() {
-        println!("{ETSI_FACT} streams absent, comparison not run");
-        println!("{ETSI_FACT} resolved_directory={}", base.display());
-        eprintln!("set DVB_TEST_VECTORS_PATH to the directory holding VV001-CR35_CSP");
+fn the_mother_code_encodes_vv001_tp04_to_the_parity_of_tp05() {
+    let Some([tp04, tp05]) = common::stream_blocks(
+        "the_mother_code_encodes_vv001_tp04_to_the_parity_of_tp05",
+        "VV001-CR35",
+        ["04", "05"],
+        4,
+    ) else {
         return;
-    }
-
-    let set = TestVectorSet::load(&base, ETSI_STREAM_SET).expect("the VV001-CR35 stream set loads");
-    let params = DvbBchParams::for_code(FrameSize::Normal, set.config.code_rate);
+    };
+    let params = DvbBchParams::for_code(FrameSize::Normal, CodeRate::Rate3_5);
     let mother = dvb_mother_code_for(params);
     let shortening = mother.k() - params.k;
-
-    let tp04 = set.tp04.as_ref().expect("VV001-CR35 carries test point 04");
-    let tp05 = set.tp05.as_ref().expect("VV001-CR35 carries test point 05");
-    assert_eq!(
-        tp04.num_frames(),
-        ETSI_STREAM_FRAMES,
-        "the TP04 stream carries every frame"
-    );
-    assert_eq!(
-        tp05.num_frames(),
-        ETSI_STREAM_FRAMES,
-        "the TP05 stream carries every frame"
-    );
-
-    let mut compared = 0usize;
-    let mut agreeing = 0usize;
-    let mut mismatches: Vec<String> = Vec::new();
-    for frame in 0..ETSI_STREAM_FRAMES {
-        let payloads = tp04.frame(frame);
-        let codewords = tp05.frame(frame);
-        assert_eq!(
-            payloads.len(),
-            ETSI_STREAM_BLOCKS_PER_FRAME,
-            "frame {frame}"
-        );
-        assert_eq!(
-            codewords.len(),
-            ETSI_STREAM_BLOCKS_PER_FRAME,
-            "frame {frame}"
-        );
-
-        for (block, payload) in payloads.iter().enumerate() {
-            let expected = &codewords[block].data;
-            assert_eq!(
-                payload.data.len(),
-                params.k,
-                "frame {frame} block {block} carries K_bch payload bits"
-            );
-            assert_eq!(
-                expected.len(),
-                params.n,
-                "frame {frame} block {block} carries N_bch codeword bits"
-            );
-
-            // The standard's shortening places the payload at the low message
-            // coordinates of the descending transmission layout, so the mother
-            // code sees zero symbols above it.
-            let mut padded = BitVec::zeros(mother.k());
-            for position in 0..params.k {
-                padded.set(shortening + position, payload.data.get(position));
-            }
-            let full = mother
-                .encode_systematic(&padded, SystematicLayout::MessageParityDescending)
-                .expect("a validated message encodes");
-
-            compared += 1;
-            match first_difference(expected, &payload.data, &full, params, mother.k()) {
-                Some(where_) => {
-                    mismatches.push(format!("frame {frame} block {block} differs at {where_}"))
-                }
-                None => agreeing += 1,
-            }
+    for (block, (payload, expected)) in tp04.iter().zip(&tp05).enumerate() {
+        assert_eq!((payload.len(), expected.len()), (params.k, params.n));
+        // The standard's shortening places the payload at the low message
+        // coordinates of the descending transmission layout, so the mother
+        // code sees zero symbols above it.
+        let mut padded = BitVec::zeros(mother.k());
+        for position in 0..params.k {
+            padded.set(shortening + position, payload.get(position));
         }
+        let full = mother
+            .encode_systematic(&padded, SystematicLayout::MessageParityDescending)
+            .expect("a validated message encodes");
+        let difference = first_difference(expected, payload, &full, params, mother.k());
+        assert_eq!(difference, None, "block {block}");
     }
-
-    // The facts the run receipt quotes, printed before the verdict so a
-    // failing run still says what it read and how far the agreement went.
-    println!("{ETSI_FACT} resolved_directory={}", base.display());
-    println!("{ETSI_FACT} stream_set={ETSI_STREAM_SET}");
-    for (label, stream) in [("tp04", tp04), ("tp05", tp05)] {
-        println!(
-            "{ETSI_FACT} {label}={} sha256={}",
-            under(&stream.path, &base).display(),
-            sha256_of(&stream.path)
-        );
-    }
-    println!(
-        "{ETSI_FACT} frames={ETSI_STREAM_FRAMES} blocks_per_frame={ETSI_STREAM_BLOCKS_PER_FRAME}"
-    );
-    println!("{ETSI_FACT} blocks_compared={compared} blocks_agreeing={agreeing}");
-
-    assert!(
-        mismatches.is_empty(),
-        "{} of {compared} VV001-CR35 blocks differ from their verified codewords; first: {}",
-        mismatches.len(),
-        mismatches[0]
-    );
-    assert_eq!(compared, ETSI_STREAM_FRAMES * ETSI_STREAM_BLOCKS_PER_FRAME);
 }

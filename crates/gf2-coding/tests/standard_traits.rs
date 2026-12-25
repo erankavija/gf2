@@ -159,14 +159,13 @@ fn debug_of_schedules_and_constellations_omits_contents() {
     assert!(format!("{spec:?}").len() < 400);
 }
 
-fn bch_spec(
-    m: usize,
-    polynomial: u64,
-) -> gf2_coding::BchSpec<gf2_core::field::extension::BinaryPrimeExt> {
+fn bch_spec(m: usize) -> gf2_coding::BchSpec<gf2_core::field::extension::BinaryPrimeExt> {
     use gf2_coding::DesignedDistance;
     use gf2_core::field::extension::BinaryPrimeExt;
     use gf2_core::field::resources::ResourcePolicy;
     use gf2_core::gf2m::Gf2mField;
+    use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
+    let polynomial = PrimitivePolynomialDatabase::standard(m).expect("a standard polynomial");
     let extension =
         BinaryPrimeExt::new(Gf2mField::new(m, polynomial).with_resources(ResourcePolicy::Prepare))
             .expect("a valid binary BCH extension");
@@ -181,15 +180,12 @@ fn debug_of_transforms_and_bch_omits_contents_and_names_sizes() {
     use gf2_coding::transform::{Punctured, Shortened};
     use gf2_coding::{BinaryBchCode, LinearBlockCode};
 
-    let mother = LinearBlockCode::hamming(10);
-    let shortened = Shortened::shorten_first(mother.clone(), 500).unwrap();
-    let punctured = Punctured::new(mother, 0..300).unwrap();
-    let small = format!("{:?}", bch_spec(8, 0x11D));
-    let large = format!("{:?}", bch_spec(10, 0x409));
-    let code = format!(
-        "{:?}",
-        BinaryBchCode::construct(bch_spec(10, 0x409)).unwrap()
-    );
+    let mother = LinearBlockCode::hamming(7);
+    let shortened = Shortened::shorten_first(mother.clone(), 60).unwrap();
+    let punctured = Punctured::new(mother, 0..40).unwrap();
+    let small = format!("{:?}", bch_spec(8));
+    let large = format!("{:?}", bch_spec(10));
+    let code = format!("{:?}", BinaryBchCode::construct(bch_spec(10)).unwrap());
     for text in [
         format!("{shortened:?}"),
         format!("{punctured:?}"),
@@ -232,7 +228,7 @@ fn debug_of_bch_types_is_bounded() {
     use gf2_coding::traits::block::{BatchEncoder, BlockCode};
     use gf2_coding::{BinaryBchCode, CodeRate};
 
-    let code = BinaryBchCode::construct(bch_spec(10, 0x409)).unwrap();
+    let code = BinaryBchCode::construct(bch_spec(10)).unwrap();
     let n = code.n();
     let decoder = BinaryBchDecoder::new(&code);
     assert_bounded(&decoder, Some(n));
@@ -525,7 +521,7 @@ impl gf2_coding::osd::OsdSemantics for RowSpaceSemantics {
 #[test]
 fn debug_of_osd_types_is_bounded() {
     use gf2_coding::osd::{
-        BpOsdDecoder, ColumnPreference, GeneratorMatrixOsdDecoder, MostReliableBasis,
+        reprocess, BpOsdDecoder, ColumnPreference, GeneratorMatrixOsdDecoder, MostReliableBasis,
         OsdComplexityPolicy, OsdConfig, PatternControl, PatternEnumerator, PatternSegmentation,
         SyndromeOsdCorrector,
     };
@@ -547,11 +543,9 @@ fn debug_of_osd_types_is_bounded() {
     for field in ["rows: 11", "cols: 2047"] {
         assert!(text.contains(field), "omits {field}: {text}");
     }
-    let segmented = basis
-        .reprocess_segmented(&RowSpaceSemantics, OsdConfig::new(1))
-        .unwrap();
-    assert_bounded(&segmented, Some(2047));
-    assert_bounded(segmented.work(), Some(11));
+    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1), None).unwrap();
+    assert_bounded(&outcome, Some(2047));
+    assert_bounded(outcome.work(), Some(11));
 
     let mut generator = BitMatrix::zeros(8, 2048);
     for c in 0..2048 {
@@ -574,7 +568,7 @@ fn debug_of_osd_types_is_bounded() {
     assert_bounded(
         &PatternEnumerator::new(12, OsdConfig::new(12))
             .unwrap()
-            .run_segmented(|_, _| PatternControl::Continue),
+            .run(None, |_, _| PatternControl::Continue),
         Some(13),
     );
     assert_bounded(

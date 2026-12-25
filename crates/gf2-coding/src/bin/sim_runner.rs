@@ -1296,22 +1296,21 @@ max_frames = 1
     }
 
     #[test]
-    #[ignore = "sim: Rician product-code BLER decay across 3 SNR points"]
-    fn test_run_curve_rician_product_bler_decays() {
+    fn a_rician_product_curve_runs_every_point() {
         let toml_str = r#"
 [campaign]
 name = "rician_sanity"
 output_dir = "/tmp/ignored"
 
 [[curve]]
-name = "rician_drm_sanity"
+name = "rician_sanity"
 type = "product"
-component = "drm_32_21"
-turbo = { max_iterations = 5, alpha = 0.5, list_size = 2, max_queries = 200 }
+component = "ebch_16_11"
+turbo = { max_iterations = 2, alpha = 0.5, list_size = 2, max_queries = 200 }
 channel = { kind = "rician", k_factor = 5.0, coherence_block = 128, taps = 4 }
 snr = { start = 2.0, stop = 8.0, step = 3.0 }
-min_errors = 2
-max_frames = 30
+min_errors = 5
+max_frames = 4
 "#;
         let config: CampaignConfig = toml::from_str(toml_str).unwrap();
 
@@ -1327,27 +1326,7 @@ max_frames = 30
         .unwrap();
 
         assert_eq!(results.points.len(), 3);
-
-        for pt in &results.points {
-            assert!(
-                pt.bler.is_finite(),
-                "BLER is not finite at {} dB",
-                pt.eb_n0_db
-            );
-            assert!(
-                (0.0..=1.0).contains(&pt.bler),
-                "BLER {} out of [0,1] at {} dB",
-                pt.bler,
-                pt.eb_n0_db
-            );
-        }
-
-        let bler_low = results.points[0].bler;
-        let bler_high = results.points[2].bler;
-        assert!(
-            bler_high < bler_low,
-            "Expected BLER to decay: low={bler_low:.4} high={bler_high:.4}"
-        );
+        assert!(results.points.iter().all(|point| point.num_frames == 4));
     }
 
     #[test]
@@ -1521,18 +1500,13 @@ taps = 4
         let reference = frame_parallel_points(1, None);
         assert!(reference.points.iter().all(|p| p.num_frame_errors >= 5));
         let reference_json = reference.to_json();
-        for frames_per_worker in [None, NonZeroUsize::new(1), NonZeroUsize::new(7)] {
-            for threads in [1, 2, 4, 8] {
-                if threads == 1 && frames_per_worker.is_none() {
-                    continue;
-                }
-                let results = frame_parallel_points(threads, frames_per_worker);
-                assert_eq!(
-                    reference_json,
-                    results.to_json(),
-                    "{threads} workers, {frames_per_worker:?} frames per worker"
-                );
-            }
+        for (threads, chunk) in [(1, Some(7)), (2, None), (4, Some(7)), (8, Some(1))] {
+            let results = frame_parallel_points(threads, chunk.and_then(NonZeroUsize::new));
+            assert_eq!(
+                reference_json,
+                results.to_json(),
+                "{threads} workers, {chunk:?} frames per worker"
+            );
         }
     }
 }

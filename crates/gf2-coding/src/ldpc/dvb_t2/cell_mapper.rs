@@ -3,7 +3,7 @@
 
 use crate::bch::CodeRate;
 use crate::ldpc::dvb_t2::bit_interleaver::{DvbT2Modcod, DvbT2Modulation};
-use crate::ldpc::dvb_t2::params::FrameSize;
+use crate::ldpc::dvb_t2::params::{DvbParams, FrameSize};
 use crate::llr::Llr;
 use crate::modem::ModemSpec;
 use crate::modem::{
@@ -107,13 +107,9 @@ impl DvbT2CellDemux {
     /// modulation has one.
     #[must_use]
     pub fn new(modcod: DvbT2Modcod) -> Self {
-        let frame_bits = match modcod.frame_size {
-            FrameSize::Normal => 64800,
-            FrameSize::Short => 16200,
-        };
         Self {
             row: demux_row(modcod),
-            frame_bits,
+            frame_bits: DvbParams::for_code(modcod.frame_size, modcod.code_rate).n,
             bits_per_cell: modcod.modulation.bits_per_cell(),
         }
     }

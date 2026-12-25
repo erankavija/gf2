@@ -9,6 +9,8 @@ use gf2_coding::ldpc::{LdpcCode, QuasiCyclicLdpc};
 use gf2_coding::CodeRate;
 use std::collections::BTreeSet;
 
+const NR_GRAPHS: [NrBaseGraph; 2] = [NrBaseGraph::Bg1, NrBaseGraph::Bg2];
+
 fn r(n: u32, d: u32) -> Rational {
     Rational::new(n, d)
 }
@@ -32,7 +34,7 @@ fn constructors_attach_profiles_without_inferring_raw_matrices() {
     );
     let qc = QuasiCyclicLdpc::new(vec![vec![0, 0]], 2);
     assert_eq!(LdpcCode::from_quasi_cyclic(&qc).flooding_profile(), None);
-    for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
+    for bg in NR_GRAPHS {
         let code = LdpcCode::nr_5g(bg.number(), 2);
         let p = nr(profile(&code));
         assert_eq!(p.base_graph(), bg);
@@ -88,7 +90,7 @@ fn fractions_match_prepared_llrs_at_bit_granularity() {
 
 #[test]
 fn boundary_extremes_partition_every_column() {
-    for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
+    for bg in NR_GRAPHS {
         let kb = bg.systematic_columns() as u32;
         let nb = bg.columns() as u32;
         for filler_start in [r(0, 1), r(1, 2), r(1, 1), r(kb * 2 - 1, 2), r(kb, 1)] {
@@ -252,15 +254,29 @@ fn max_payload_rejects_truncated_lifting_size() {
     gf2_coding::ldpc::nr_5g::max_payload_for_lifting(1, usize::from(u16::MAX) + 3);
 }
 
+/// The constructors attach the profile their witness derives: every DVB-T2
+/// code, the mother codes, and payloads on both sides of each bound that
+/// changes the lifting-size selection.
 #[test]
-fn every_flooding_universe_witness_builds_and_reproduces_key() {
-    for entry in flooding_profile_universe() {
-        assert_eq!(
-            profile(&build(entry.witness)).table_key(),
-            entry.key,
-            "{:?}",
-            entry.witness
-        );
+fn constructors_attach_the_profile_of_their_witness() {
+    let largest = usize::from(all_lifting_sizes().into_iter().max().unwrap());
+    let dvb = flooding_profile_universe()
+        .iter()
+        .map(|entry| entry.witness)
+        .filter(|witness| matches!(witness, FloodingWitness::DvbT2 { .. }));
+    let mothers = NR_GRAPHS.map(|base_graph| FloodingWitness::Nr5gMother {
+        base_graph,
+        lifting_factor: 2,
+    });
+    let rate_matched = NR_GRAPHS.into_iter().flat_map(|base_graph| {
+        let k_max = base_graph.systematic_columns() * largest;
+        [4, 192, 193, 560, 561, 640, 641, k_max]
+            .into_iter()
+            .flat_map(|k| [(k + 1, k), (2 * k, k)])
+            .map(move |(n, k)| FloodingWitness::Nr5gRateMatched { base_graph, n, k })
+    });
+    for witness in dvb.chain(mothers).chain(rate_matched) {
+        assert_eq!(profile(&build(witness)), witness.profile(), "{witness:?}");
     }
 }
 
@@ -293,10 +309,13 @@ fn universe_witnesses_are_accepted_and_reproduce_keys() {
             assert_eq!(FloodingProfile::Nr5g(expected).table_key(), entry.key);
         }
     }
-    for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
+    for bg in NR_GRAPHS {
         for z in all_lifting_sizes() {
-            let code = LdpcCode::nr_5g(bg.number(), z as usize);
-            assert!(keys.contains(&profile(&code).table_key()));
+            let mother = FloodingWitness::Nr5gMother {
+                base_graph: bg,
+                lifting_factor: z.into(),
+            };
+            assert!(keys.contains(&mother.profile().table_key()));
         }
     }
 }
@@ -304,7 +323,7 @@ fn universe_witnesses_are_accepted_and_reproduce_keys() {
 #[test]
 fn universe_covers_constructor_selection_boundaries() {
     let keys: BTreeSet<_> = flooding_profile_universe().iter().map(|e| e.key).collect();
-    for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
+    for bg in NR_GRAPHS {
         let kb = bg.systematic_columns();
         let nb = bg.columns();
         for z in all_lifting_sizes().into_iter().map(usize::from) {
@@ -313,9 +332,13 @@ fn universe_covers_constructor_selection_boundaries() {
                     continue;
                 }
                 for n in [k + 1, k + (nb - kb - 2) * z] {
-                    let code = QuasiCyclicLdpc::nr_5g_rate_matched(bg.number(), n, k);
+                    let witness = FloodingWitness::Nr5gRateMatched {
+                        base_graph: bg,
+                        n,
+                        k,
+                    };
                     assert!(
-                        keys.contains(&profile(code.mother_code()).table_key()),
+                        keys.contains(&witness.profile().table_key()),
                         "BG{} n={n} k={k}",
                         bg.number()
                     );
@@ -363,7 +386,7 @@ proptest::proptest! {
 fn universe_covers_all_small_accepted_rate_matching_inputs() {
     let keys: BTreeSet<_> = flooding_profile_universe().iter().map(|e| e.key).collect();
     let lifting: Vec<_> = all_lifting_sizes().into_iter().map(usize::from).collect();
-    for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
+    for bg in NR_GRAPHS {
         let kb = bg.systematic_columns();
         let nb = bg.columns();
         for k in 1..=kb * 16 {
