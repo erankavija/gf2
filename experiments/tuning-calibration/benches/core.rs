@@ -93,8 +93,8 @@ impl ProducedCoreProfile {
             .map_err(|error| format!("core registry is invalid: {error}"))?
             .from_json(document)
             .map_err(|error| format!("core owner envelope is invalid: {error}"))?;
-        let ids: Vec<&str> = prepared.section_ids().collect();
-        if ids != ["gf2-core/selectors"] {
+        let ids: Vec<_> = prepared.section_ids().collect();
+        if ids != [CoreTuning::ID] {
             return Err(format!("core owner envelope has section IDs {ids:?}"));
         }
         let projection = prepared
@@ -2200,8 +2200,8 @@ fn forced_profile_digests(profile: &PreparedEnvelope) -> Result<ForcedProfileDig
     let reopened = registry
         .from_json(&document)
         .map_err(|error| format!("the forced profile does not strictly reopen: {error}"))?;
-    let ids: Vec<&str> = reopened.section_ids().collect();
-    if ids != [CoreTuning::ID.as_str()] {
+    let ids: Vec<_> = reopened.section_ids().collect();
+    if ids != [CoreTuning::ID] {
         return Err(format!("the forced profile has section IDs {ids:?}"));
     }
     let envelope_content_sha256 = reopened

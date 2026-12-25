@@ -428,7 +428,7 @@ fn strict_loading_obeys_the_global_validation_phase_order() {
             id,
             found: 2,
             supported: AlphaCodec::SCHEMA_VERSION,
-        }) if id == Alpha::ID.as_str()
+        }) if id == Alpha::ID
     ));
 }
 
@@ -459,7 +459,7 @@ fn section_versions_are_checked_after_a_valid_content_digest() {
                 id,
                 found,
                 supported: AlphaCodec::SCHEMA_VERSION,
-            }) if id == Alpha::ID.as_str() && found == version
+            }) if id == Alpha::ID && found == version
         ));
     }
 }
@@ -500,10 +500,7 @@ fn calibrated_core_format_two_accepts_current_harness_and_rejects_others() {
         .unwrap();
     let json = registry.to_json(&prepared, &assembly()).unwrap();
     let reopened = registry.from_json(&json).unwrap();
-    assert_eq!(
-        reopened.section_ids().collect::<Vec<_>>(),
-        [CoreTuning::ID.as_str()]
-    );
+    assert_eq!(reopened.section_ids().collect::<Vec<_>>(), [CoreTuning::ID]);
     assert_eq!(
         reopened
             .section::<CoreTuning>()
@@ -527,7 +524,7 @@ fn calibrated_core_format_two_accepts_current_harness_and_rejects_others() {
                 id,
                 found,
                 supported: CoreTuningCodec::HARNESS_SCHEMA,
-            }) if id == CoreTuning::ID.as_str() && found == rejected
+            }) if id == CoreTuning::ID && found == rejected
         ));
     }
 }
@@ -545,6 +542,32 @@ fn synthetic_codecs_retain_the_actual_unsupported_harness_token() {
 }
 
 #[test]
+fn two_section_envelope_has_pinned_bytes_in_section_id_order() {
+    let registry = ProfileRegistryBuilder::new()
+        .register::<Beta, BetaCodec>()
+        .unwrap()
+        .register::<Alpha, AlphaCodec>()
+        .unwrap()
+        .build()
+        .unwrap();
+    let prepared = PreparedEnvelope::compiled(profile_id(), compiled_provenance())
+        .insert(Beta { value: 2 })
+        .unwrap()
+        .insert(Alpha { value: 1 })
+        .unwrap()
+        .build()
+        .unwrap();
+    let json = registry.to_json(&prepared, &assembly()).unwrap();
+
+    assert_eq!(
+        json,
+        "{\"profile_format_version\":2,\"profile_id\":\"format-two-test\",\"assembly\":{\"kind\":\"assembled\",\"assembled_at\":\"2026-08-25T19:00:00Z\",\"source_revision\":\"0123456789abcdef0123456789abcdef01234567\",\"source_dirty\":false,\"tool\":\"crates/gf2-core/tests/tuning_envelope_v2.rs\",\"tool_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"content_sha256\":\"8db6b4fafcdac38271018223b55f42a796cba235660e5c6953583e6c6ed3d506\"},\"sections\":{\"test/alpha\":{\"schema_version\":1,\"measurement\":{\"kind\":\"inherited\"},\"selectors\":{\"value\":1}},\"test/beta\":{\"schema_version\":1,\"measurement\":{\"kind\":\"inherited\"},\"selectors\":{\"value\":2}}}}\n"
+    );
+    let reopened = registry.from_json(&json).unwrap();
+    assert_eq!(registry.to_json(&reopened, &assembly()).unwrap(), json);
+}
+
+#[test]
 fn duplicate_registry_and_prepared_identities_are_rejected() {
     assert!(ProfileRegistryBuilder::new().build().is_err());
     assert!(matches!(
@@ -559,7 +582,7 @@ fn duplicate_registry_and_prepared_identities_are_rejected() {
             .register::<Alpha, AlphaCodec>()
             .unwrap()
             .register::<AlphaAlias, AlphaAliasCodec>(),
-        Err(RegistryError::DuplicateSectionId(id)) if id == Alpha::ID.as_str()
+        Err(RegistryError::DuplicateSectionId(id)) if id == Alpha::ID
     ));
     assert!(matches!(
         PreparedEnvelope::compiled(profile_id(), compiled_provenance())
@@ -573,7 +596,7 @@ fn duplicate_registry_and_prepared_identities_are_rejected() {
             .insert(Alpha { value: 1 })
             .unwrap()
             .insert(AlphaAlias(2)),
-        Err(ProfileError::DuplicateSectionId { id }) if id == Alpha::ID.as_str()
+        Err(ProfileError::DuplicateSectionId { id }) if id == Alpha::ID
     ));
 }
 
@@ -591,7 +614,7 @@ fn prepared_projection_checks_the_stable_id_and_rust_type_without_resolving() {
             id,
             expected_type: _,
             stored_type: _,
-        }) if id == Alpha::ID.as_str()
+        }) if id == Alpha::ID
     ));
     assert_eq!(
         prepared.section::<Alpha>().unwrap().unwrap().section.value,
@@ -618,7 +641,7 @@ fn registry_encoding_reports_an_id_type_mismatch_without_panicking() {
             id,
             expected_type: _,
             stored_type: _,
-        }) if id == Alpha::ID.as_str()
+        }) if id == Alpha::ID
     ));
 }
 
@@ -1299,7 +1322,7 @@ fn core_range_errors_retain_the_exact_owner_family_field_and_value() {
                 field: "transpose_macro_tile_blocks",
                 value: 0,
             },
-        }) if id == CoreTuning::ID.as_str()
+        }) if id == CoreTuning::ID
     ));
 }
 

@@ -4,7 +4,7 @@
 use gf2_algebra::tuning::{AlgebraTuning, AlgebraTuningCodec};
 use gf2_core::tuning::{
     CompiledProfileProvenance, CoreTuning, CoreTuningCodec, PreparedEnvelope, ProfileRegistry,
-    ProfileRegistryBuilder, TuningSection,
+    ProfileRegistryBuilder, SectionId, TuningSection,
 };
 
 const CORE_OWNER: &str = include_str!("../../gf2-core/data/tuning-profiles/conservative.json");
@@ -38,9 +38,9 @@ fn complete_registry() -> ProfileRegistry {
         .unwrap()
 }
 
-fn section_wrapper(text: &str, id: &str) -> serde_json::Value {
+fn section_wrapper(text: &str, id: SectionId) -> serde_json::Value {
     let value: serde_json::Value = serde_json::from_str(text).unwrap();
-    value["sections"][id].clone()
+    value["sections"][id.as_str()].clone()
 }
 
 #[test]
@@ -49,17 +49,14 @@ fn committed_owner_and_complete_envelopes_reopen_strictly() {
     let algebra = algebra_registry().from_json(ALGEBRA_OWNER).unwrap();
     let complete = complete_registry().from_json(COMPLETE).unwrap();
 
-    assert_eq!(
-        core.section_ids().collect::<Vec<_>>(),
-        [CoreTuning::ID.as_str()]
-    );
+    assert_eq!(core.section_ids().collect::<Vec<_>>(), [CoreTuning::ID]);
     assert_eq!(
         algebra.section_ids().collect::<Vec<_>>(),
-        [AlgebraTuning::ID.as_str()]
+        [AlgebraTuning::ID]
     );
     assert_eq!(
         complete.section_ids().collect::<Vec<_>>(),
-        [AlgebraTuning::ID.as_str(), CoreTuning::ID.as_str()]
+        [AlgebraTuning::ID, CoreTuning::ID]
     );
     assert_eq!(
         complete.section::<CoreTuning>().unwrap().unwrap().section,
@@ -85,12 +82,12 @@ fn complete_envelope_is_mechanical_composition_with_identical_wrappers() {
     let complete = complete_registry().from_json(COMPLETE).unwrap();
 
     assert_eq!(
-        section_wrapper(CORE_OWNER, CoreTuning::ID.as_str()),
-        section_wrapper(COMPLETE, CoreTuning::ID.as_str())
+        section_wrapper(CORE_OWNER, CoreTuning::ID),
+        section_wrapper(COMPLETE, CoreTuning::ID)
     );
     assert_eq!(
-        section_wrapper(ALGEBRA_OWNER, AlgebraTuning::ID.as_str()),
-        section_wrapper(COMPLETE, AlgebraTuning::ID.as_str())
+        section_wrapper(ALGEBRA_OWNER, AlgebraTuning::ID),
+        section_wrapper(COMPLETE, AlgebraTuning::ID)
     );
 
     let core = core.section::<CoreTuning>().unwrap().unwrap();

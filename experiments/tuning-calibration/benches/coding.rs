@@ -897,7 +897,7 @@ fn forced_profile(
         return Err("forced coding owner is not canonically stable".to_owned());
     }
     let ids: Vec<_> = reopened.section_ids().collect();
-    if ids != [CodingTuning::ID.as_str()] {
+    if ids != [CodingTuning::ID] {
         return Err(format!("forced coding owner has section IDs {ids:?}"));
     }
     let content_sha256 = reopened
@@ -1587,7 +1587,7 @@ fn emit_owner(request: EmitOwnerRequest) -> Result<(ArtifactIdentity, AnalysisOu
         .section::<CodingTuning>()
         .map_err(|error| error.to_string())?
         .ok_or("emitted coding owner lacks its section")?;
-    if reopened.section_ids().collect::<Vec<_>>() != [CodingTuning::ID.as_str()]
+    if reopened.section_ids().collect::<Vec<_>>() != [CodingTuning::ID]
         || reopened.profile_id().as_str() != request.campaign_id.as_str()
         || projection.section != &section
         || projection.measurement != &measurement

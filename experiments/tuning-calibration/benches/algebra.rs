@@ -581,7 +581,7 @@ fn forced_profile(candidate: usize) -> Result<(PreparedEnvelope, ProfileEvidence
         return Err("forced algebra owner is not canonically stable".to_owned());
     }
     let ids: Vec<_> = reopened.section_ids().collect();
-    if ids != [AlgebraTuning::ID.as_str()] {
+    if ids != [AlgebraTuning::ID] {
         return Err(format!("forced algebra owner has section IDs {ids:?}"));
     }
     let content_sha256 = reopened
@@ -1191,7 +1191,7 @@ fn emit_owner(request: EmitOwnerRequest) -> Result<(ArtifactIdentity, AnalysisOu
         .section::<AlgebraTuning>()
         .map_err(|error| error.to_string())?
         .ok_or("emitted algebra owner lacks its section")?;
-    if reopened.section_ids().collect::<Vec<_>>() != [AlgebraTuning::ID.as_str()]
+    if reopened.section_ids().collect::<Vec<_>>() != [AlgebraTuning::ID]
         || reopened.profile_id().as_str() != request.campaign_id.as_str()
         || projection.section.permanent().gray_chunk_subsets() != analysis.selected
         || projection.measurement != &measurement
@@ -1991,7 +1991,7 @@ mod tests {
         assert_eq!(reopened.profile_id().as_str(), LAUNCHER_CAMPAIGN_ID);
         assert_eq!(
             reopened.section_ids().collect::<Vec<_>>(),
-            [AlgebraTuning::ID.as_str()]
+            [AlgebraTuning::ID]
         );
         assert_eq!(
             reopened
