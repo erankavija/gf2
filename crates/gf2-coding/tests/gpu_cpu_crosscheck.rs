@@ -262,7 +262,8 @@ proptest! {
     #[test]
     fn prop_gpu_cpu_hamming74_equivalence(
         llrs in proptest::collection::vec(-10.0f32..10.0f32, 7..=7)
-    ) {        let h = gf2_core::bitmatrix![
+    ) {
+        let h = gf2_core::bitmatrix![
             1, 1, 0, 1, 1, 0, 0;
             1, 0, 1, 1, 0, 1, 0;
             0, 1, 1, 1, 0, 0, 1
