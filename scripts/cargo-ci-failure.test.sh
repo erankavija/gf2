@@ -318,7 +318,10 @@ else
     fail 'compile through the real sccache server failed after caller TMPDIR removal'
   ls "$REAL"/out/libregression* >/dev/null 2>&1 ||
     fail 'real compile produced no library'
-  "${real_env[@]}" sccache --show-stats 2>&1 | grep -Eq 'Compile requests +[1-9]' ||
+  # Captured first: `grep -q` closes a pipe early, and pipefail then reports
+  # the write error of sccache.
+  stats=$("${real_env[@]}" sccache --show-stats 2>&1) || fail 'real server gave no statistics'
+  grep -Eq 'Compile requests +[1-9]' <<<"$stats" ||
     fail 'real server did not see the compile request'
   stop_real
 fi
