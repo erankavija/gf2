@@ -38,7 +38,7 @@ fn test_fig3_ebch_product_encode_decode() {
         #[cfg(feature = "hip")]
         use_gpu_bcjr: false,
     };
-    let turbo = TurboDecoder::new(component, turbo_config);
+    let turbo = TurboDecoder::new(component, turbo_config).unwrap();
 
     let channel = BpskAwgnChannel;
     let mut rng = StdRng::seed_from_u64(12345);

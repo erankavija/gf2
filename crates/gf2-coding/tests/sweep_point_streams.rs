@@ -25,7 +25,8 @@ fn product(config: &SimulationConfig) -> SimulationResults {
             max_queries: 10,
             ..TurboDecoderConfig::default()
         },
-    );
+    )
+    .unwrap();
     let code = ProductCode::new(ExtendedBchComponent::ebch_16_11());
     let decode = |llrs: &[_]| decoder.decode(llrs).into();
     SimulationRunner::run_with_decoder(&code, decode, &BpskAwgnChannel, config)

@@ -149,7 +149,8 @@ fn debug_of_schedules_and_constellations_omits_contents() {
     let decoder = ChasePyndiahDecoder::new(
         ExtendedBchComponent::ebch_16_11(),
         ChasePyndiahConfig::default(),
-    );
+    )
+    .unwrap();
     assert_bounded(&decoder, Some(16));
 
     let spec = ModemSpec::<f32>::gray_square_qam(256);
@@ -389,8 +390,8 @@ fn debug_of_codes_channels_and_grand_is_bounded() {
 
     let (code, h) = hamming_11();
     assert_bounded(&code, Some(2047));
-    assert_bounded(&SyndromeTableDecoder::new(code), Some(2047));
-    assert_bounded(&BcjrDecoder::new(&h), Some(2047));
+    assert_bounded(&SyndromeTableDecoder::new(code).unwrap(), Some(2047));
+    assert_bounded(&BcjrDecoder::new(&h).unwrap(), Some(2047));
     assert_bounded(
         &ConvolutionalDecoder::new(15, vec![0o54473, 0o77561]),
         Some(16384),
@@ -622,7 +623,7 @@ fn debug_of_erased_product_and_transform_types_is_bounded() {
     let component = ExtendedBchComponent::ebch_64_57();
     assert_bounded(&component, Some(63));
     assert_bounded(
-        &TurboDecoder::new(component, TurboDecoderConfig::default()),
+        &TurboDecoder::new(component, TurboDecoderConfig::default()).unwrap(),
         Some(64),
     );
     let turbo_result = TurboDecoderResult {

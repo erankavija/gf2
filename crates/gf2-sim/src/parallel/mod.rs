@@ -424,7 +424,7 @@ impl StopRule {
 /// use rand::Rng as _;
 ///
 /// let code = LinearBlockCode::hamming(3);
-/// let decoder = SyndromeTableDecoder::new(code.clone());
+/// let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
 /// // Hard decisions on BPSK at this Es/N0 flip a bit with probability 0.05.
 /// let es_n0_db = EsN0Db(1.313);
 /// let crossover = 0.05;

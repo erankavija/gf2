@@ -113,6 +113,13 @@ pub enum CodeError {
         /// Requested size before conversion to an in-memory dimension.
         size: u128,
     },
+    /// The parity-check matrix has more rows than the decoder represents.
+    TooManyParityChecks {
+        /// Rows of the parity-check matrix.
+        checks: usize,
+        /// Largest number of rows the decoder accepts.
+        limit: usize,
+    },
     /// An exact integer computation exceeded the 128-bit range of its counts.
     CountOverflow,
     /// The weight distribution is empty or has zero total, or its transform
@@ -170,6 +177,10 @@ impl fmt::Display for CodeError {
             Self::UnsupportedSize { size } => write!(
                 formatter,
                 "requested size {size} cannot be represented in memory"
+            ),
+            Self::TooManyParityChecks { checks, limit } => write!(
+                formatter,
+                "parity-check matrix has {checks} rows, the decoder accepts {limit}"
             ),
             Self::CountOverflow => {
                 formatter.write_str("exact count exceeds the 128-bit integer range")
@@ -248,6 +259,10 @@ mod tests {
                 found: RepresentationId::of::<u16>(),
             },
             CodeError::UnsupportedSize { size: u128::MAX },
+            CodeError::TooManyParityChecks {
+                checks: 33,
+                limit: 32,
+            },
             CodeError::CountOverflow,
             CodeError::NotAWeightDistribution,
             CodeError::CapabilityUnavailable {

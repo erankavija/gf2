@@ -118,7 +118,7 @@ fn bench_decoder_construction(c: &mut Criterion) {
             &code,
             |b, code| {
                 b.iter(|| {
-                    let decoder = SyndromeTableDecoder::new(black_box(code.clone()));
+                    let decoder = SyndromeTableDecoder::new(black_box(code.clone())).unwrap();
                     black_box(decoder);
                 });
             },
@@ -133,7 +133,7 @@ fn bench_decode_no_error(c: &mut Criterion) {
 
     for r in [3, 4, 5, 6] {
         let code = LinearBlockCode::hamming(r);
-        let decoder = SyndromeTableDecoder::new(code.clone());
+        let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
         let n = code.n();
         let k = code.k();
 
@@ -161,7 +161,7 @@ fn bench_decode_with_error(c: &mut Criterion) {
 
     for r in [3, 4, 5, 6] {
         let code = LinearBlockCode::hamming(r);
-        let decoder = SyndromeTableDecoder::new(code.clone());
+        let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
         let n = code.n();
         let k = code.k();
 
@@ -192,7 +192,7 @@ fn bench_decode_batch(c: &mut Criterion) {
 
     for (r, batch_size) in [(3, 10_000), (4, 10_000), (5, 1_000)] {
         let code = LinearBlockCode::hamming(r);
-        let decoder = SyndromeTableDecoder::new(code.clone());
+        let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
         let n = code.n();
         let k = code.k();
 
@@ -233,7 +233,7 @@ fn bench_encode_decode_roundtrip(c: &mut Criterion) {
 
     for r in [3, 4, 5, 6] {
         let code = LinearBlockCode::hamming(r);
-        let decoder = SyndromeTableDecoder::new(code.clone());
+        let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
         let n = code.n();
         let k = code.k();
 

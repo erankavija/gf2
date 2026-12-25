@@ -354,15 +354,17 @@ impl std::fmt::Debug for SyndromeTableDecoder {
 impl SyndromeTableDecoder {
     /// Builds the table of the zero and all single-bit error patterns.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the code does not have a parity-check matrix
+    /// Returns [`CodeError::CapabilityUnavailable`] for a code constructed
+    /// without a parity-check matrix.
     #[allow(clippy::mutable_key_type)] // BitVec interior mutability doesn't affect Hash/Eq
-    pub fn new(code: LinearBlockCode) -> Self {
-        assert!(
-            code.h.is_some(),
-            "Syndrome decoder requires a parity-check matrix"
-        );
+    pub fn new(code: LinearBlockCode) -> Result<Self, CodeError> {
+        if code.h.is_none() {
+            return Err(CodeError::CapabilityUnavailable {
+                capability: CodeCapability::ParityCheckMatrix,
+            });
+        }
 
         let mut syndrome_table = HashMap::new();
 
@@ -382,10 +384,10 @@ impl SyndromeTableDecoder {
             }
         }
 
-        Self {
+        Ok(Self {
             code,
             syndrome_table,
-        }
+        })
     }
 
     /// The code whose zero and single-error syndromes fill the table.
@@ -513,7 +515,7 @@ mod tests {
     #[test]
     fn test_syndrome_decoder_no_error() {
         let code = LinearBlockCode::hamming(3);
-        let decoder = SyndromeTableDecoder::new(code);
+        let decoder = SyndromeTableDecoder::new(code).unwrap();
 
         let mut msg = BitVec::new();
         for bit in [true, false, true, false] {
@@ -529,7 +531,7 @@ mod tests {
     #[test]
     fn test_syndrome_decoder_single_error() {
         let code = LinearBlockCode::hamming(3);
-        let decoder = SyndromeTableDecoder::new(code);
+        let decoder = SyndromeTableDecoder::new(code).unwrap();
 
         let mut msg = BitVec::new();
         for bit in [true, false, true, false] {
@@ -590,7 +592,7 @@ mod tests {
     #[test]
     fn test_hamming_general_decoder_15_11() {
         let code = LinearBlockCode::hamming(4);
-        let decoder = SyndromeTableDecoder::new(code);
+        let decoder = SyndromeTableDecoder::new(code).unwrap();
 
         let mut msg = BitVec::new();
         for i in 0..11 {
@@ -745,7 +747,7 @@ mod tests {
     #[should_panic(expected = "Received vector length must be n")]
     fn test_decode_wrong_codeword_length() {
         let code = LinearBlockCode::hamming(3);
-        let decoder = SyndromeTableDecoder::new(code);
+        let decoder = SyndromeTableDecoder::new(code).unwrap();
 
         let mut received = BitVec::new();
         received.resize(5, false);
@@ -784,7 +786,7 @@ mod proptests {
         #[test]
         fn prop_encode_decode_roundtrip_hamming_7_4(msg_bits in prop::collection::vec(any::<bool>(), 4)) {
             let code = LinearBlockCode::hamming(3);
-            let decoder = SyndromeTableDecoder::new(code);
+            let decoder = SyndromeTableDecoder::new(code).unwrap();
 
             let mut msg = BitVec::new();
             for bit in msg_bits {
@@ -818,7 +820,7 @@ mod proptests {
             error_pos in 0usize..7
         ) {
             let code = LinearBlockCode::hamming(3);
-            let decoder = SyndromeTableDecoder::new(code);
+            let decoder = SyndromeTableDecoder::new(code).unwrap();
 
             let mut msg = BitVec::new();
             for bit in msg_bits {
@@ -877,7 +879,7 @@ mod proptests {
         #[test]
         fn prop_encode_decode_roundtrip_hamming_15_11(msg_bits in prop::collection::vec(any::<bool>(), 11)) {
             let code = LinearBlockCode::hamming(4);
-            let decoder = SyndromeTableDecoder::new(code);
+            let decoder = SyndromeTableDecoder::new(code).unwrap();
 
             let mut msg = BitVec::new();
             for bit in msg_bits {
@@ -896,7 +898,7 @@ mod proptests {
             error_pos in 0usize..15
         ) {
             let code = LinearBlockCode::hamming(4);
-            let decoder = SyndromeTableDecoder::new(code);
+            let decoder = SyndromeTableDecoder::new(code).unwrap();
 
             let mut msg = BitVec::new();
             for bit in msg_bits {
@@ -913,7 +915,7 @@ mod proptests {
         #[test]
         fn prop_encode_decode_roundtrip_hamming_31_26(msg_bits in prop::collection::vec(any::<bool>(), 26)) {
             let code = LinearBlockCode::hamming(5);
-            let decoder = SyndromeTableDecoder::new(code);
+            let decoder = SyndromeTableDecoder::new(code).unwrap();
 
             let mut msg = BitVec::new();
             for bit in msg_bits {
@@ -933,7 +935,7 @@ mod proptests {
             error_pos2 in 0usize..7
         ) {
             let code = LinearBlockCode::hamming(3);
-            let decoder = SyndromeTableDecoder::new(code);
+            let decoder = SyndromeTableDecoder::new(code).unwrap();
 
             let mut msg = BitVec::new();
             for bit in msg_bits {
@@ -1161,10 +1163,9 @@ mod canonical_traits_tests {
         let mut output = BitMatrix::zeros(code.n() - code.k(), code.n());
         assert_eq!(
             block::ParityCheckMatrixAccess::parity_check_matrix_into(&code, &mut output),
-            Err(CodeError::CapabilityUnavailable {
-                capability: CodeCapability::ParityCheckMatrix,
-            })
+            Err(expected.clone())
         );
+        assert_eq!(SyndromeTableDecoder::new(code).err(), Some(expected));
     }
 
     #[test]

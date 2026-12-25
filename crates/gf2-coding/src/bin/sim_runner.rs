@@ -639,7 +639,7 @@ where
 
     if let Some(cp_toml) = &turbo_cfg.chase_pyndiah {
         let cp_config = build_chase_pyndiah_config(cp_toml);
-        let cp_decoder = ChasePyndiahDecoder::new(decoder_component, cp_config);
+        let cp_decoder = ChasePyndiahDecoder::new(decoder_component, cp_config).unwrap();
         SimulationRunner::run_with_decoder(
             &product,
             |llrs| cp_decoder.decode(llrs).into(),
@@ -648,7 +648,7 @@ where
         )
     } else {
         let turbo_config = build_turbo_decoder_config(turbo_cfg);
-        let turbo = TurboDecoder::new(decoder_component, turbo_config);
+        let turbo = TurboDecoder::new(decoder_component, turbo_config).unwrap();
         SimulationRunner::run_with_decoder(
             &product,
             |llrs| turbo.decode(llrs).into(),
@@ -721,10 +721,11 @@ where
         let workers = 1usize;
         let make_decoder = || -> ProductDecodeFn {
             if let Some(ref cp) = cp_cfg {
-                let dec = ChasePyndiahDecoder::new(decoder_comp.clone(), cp.clone());
+                let dec = ChasePyndiahDecoder::new(decoder_comp.clone(), cp.clone()).unwrap();
                 Box::new(move |llrs| dec.decode(llrs).into())
             } else {
-                let dec = TurboDecoder::new(decoder_comp.clone(), turbo_cfg_inner.clone().unwrap());
+                let dec = TurboDecoder::new(decoder_comp.clone(), turbo_cfg_inner.clone().unwrap())
+                    .unwrap();
                 Box::new(move |llrs| dec.decode(llrs).into())
             }
         };
