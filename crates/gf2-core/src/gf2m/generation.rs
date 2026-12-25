@@ -2,6 +2,7 @@
 
 use crate::field::extension::FieldError;
 use crate::primitive_polys::is_primitive_u128;
+use std::num::NonZeroUsize;
 
 /// Strategy for generating primitive polynomials.
 #[derive(Debug, Clone, Copy)]
@@ -16,9 +17,15 @@ pub enum GenerationStrategy {
     /// feature, sequential without it. The results equal those of
     /// [`Self::Exhaustive`] for every `threads`.
     ParallelExhaustive {
-        /// Worker count of the pool; 0 takes rayon's default.
-        threads: usize,
+        /// Worker count of the pool; `None` takes rayon's default.
+        threads: Option<NonZeroUsize>,
     },
+}
+
+/// Thread count in rayon's encoding, where 0 takes its default.
+#[cfg(feature = "parallel")]
+fn pool_threads(threads: Option<NonZeroUsize>) -> usize {
+    threads.map_or(0, NonZeroUsize::get)
 }
 
 /// Generator for primitive polynomials of a given degree.
@@ -110,14 +117,17 @@ impl PrimitiveGenerator {
         #[cfg(feature = "parallel")]
         if let GenerationStrategy::ParallelExhaustive { threads } = self.strategy {
             use rayon::prelude::*;
-            return crate::compute::field::run_in_dedicated_parallel_pool(threads, || {
-                crate::field::matrix::exclude_pool_waits(|| {
-                    (0..high_bit)
-                        .into_par_iter()
-                        .map(|lower_bits| high_bit | lower_bits)
-                        .find_first(keep)
-                })
-            });
+            return crate::compute::field::run_in_dedicated_parallel_pool(
+                pool_threads(threads),
+                || {
+                    crate::field::matrix::exclude_pool_waits(|| {
+                        (0..high_bit)
+                            .into_par_iter()
+                            .map(|lower_bits| high_bit | lower_bits)
+                            .find_first(keep)
+                    })
+                },
+            );
         }
 
         (0..high_bit)
@@ -133,15 +143,18 @@ impl PrimitiveGenerator {
         #[cfg(feature = "parallel")]
         if let GenerationStrategy::ParallelExhaustive { threads } = self.strategy {
             use rayon::prelude::*;
-            return crate::compute::field::run_in_dedicated_parallel_pool(threads, || {
-                crate::field::matrix::exclude_pool_waits(|| {
-                    (0..high_bit)
-                        .into_par_iter()
-                        .map(|lower_bits| high_bit | lower_bits)
-                        .filter(keep)
-                        .collect()
-                })
-            });
+            return crate::compute::field::run_in_dedicated_parallel_pool(
+                pool_threads(threads),
+                || {
+                    crate::field::matrix::exclude_pool_waits(|| {
+                        (0..high_bit)
+                            .into_par_iter()
+                            .map(|lower_bits| high_bit | lower_bits)
+                            .filter(keep)
+                            .collect()
+                    })
+                },
+            );
         }
 
         (0..high_bit)
@@ -350,19 +363,19 @@ mod tests {
             let sequential = PrimitiveGenerator::new(m)
                 .unwrap()
                 .with_strategy(GenerationStrategy::Exhaustive);
-            for threads in [0usize, 1, 2, 3, 7] {
+            for threads in [0usize, 1, 2, 3, 7].map(NonZeroUsize::new) {
                 let parallel = PrimitiveGenerator::new(m)
                     .unwrap()
                     .with_strategy(GenerationStrategy::ParallelExhaustive { threads });
                 assert_eq!(
                     parallel.find_all(),
                     sequential.find_all(),
-                    "m={m} threads={threads}"
+                    "m={m} threads={threads:?}"
                 );
                 assert_eq!(
                     parallel.find_first(),
                     sequential.find_first(),
-                    "m={m} threads={threads}"
+                    "m={m} threads={threads:?}"
                 );
             }
         }
@@ -375,9 +388,10 @@ mod tests {
         use std::sync::Mutex;
 
         for threads in [1usize, 2, 3] {
+            let pool = NonZeroUsize::new(threads);
             let gen = PrimitiveGenerator::new(8)
                 .unwrap()
-                .with_strategy(GenerationStrategy::ParallelExhaustive { threads });
+                .with_strategy(GenerationStrategy::ParallelExhaustive { threads: pool });
             let widths = Mutex::new(BTreeSet::new());
             let reject_recording_width = |_candidate: u64| {
                 widths.lock().unwrap().insert(rayon::current_num_threads());
