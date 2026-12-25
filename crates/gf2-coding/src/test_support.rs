@@ -288,6 +288,17 @@ pub fn ldpc_dvb_t2_codes() -> impl Iterator<Item = (FrameSize, CodeRate, LdpcCod
         )
 }
 
+/// The channel LLRs `2y/σ²` of BPSK-modulated `bits` sent through `channel`.
+pub fn bpsk_awgn_llrs(bits: &BitVec, channel: &AwgnChannel, rng: &mut impl Rng) -> Vec<Llr> {
+    let scale = 2.0 / channel.variance();
+    (0..bits.len())
+        .map(|i| {
+            let symbol = if bits.get(i) { -1.0 } else { 1.0 };
+            Llr::new((scale * channel.transmit(symbol, rng)) as f32)
+        })
+        .collect()
+}
+
 /// The frame set of the LDPC batch suite: [`LDPC_BATCH_FRAMES`] seeded
 /// random codewords of [`ldpc_batch_code`], each through AWGN of a deviation
 /// cycling from clean to undecodable, so that a wave holds frames of each
@@ -303,13 +314,7 @@ pub fn ldpc_batch_frames() -> Vec<Vec<Llr>> {
             let codeword = encoder.encode(&BitVec::random(k, &mut rng)).unwrap();
             let sigma = SIGMAS[f % SIGMAS.len()];
             let channel = AwgnChannel::from_variance(sigma * sigma);
-            let scale = 2.0 / channel.variance();
-            (0..codeword.len())
-                .map(|i| {
-                    let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-                    Llr::new((scale * channel.transmit(symbol, &mut rng)) as f32)
-                })
-                .collect()
+            bpsk_awgn_llrs(&codeword, &channel, &mut rng)
         })
         .collect()
 }
@@ -509,18 +514,6 @@ pub fn parse_tp_complex_block_prefix(path: &Path, max_blocks: usize) -> Vec<Vec<
     })
 }
 
-/// Builds the canonical path to a VV001-CR35 test-point file under
-/// `<config_dir>/TestPoint<NN>/VV001-CR35_TP<NN>_CSP.txt`.
-///
-/// `tp` may include an alphabetic suffix (e.g., `"07a"`); the
-/// directory uses only the numeric prefix.
-pub fn tp_path(config_dir: &Path, tp: &str) -> PathBuf {
-    let tp_base = tp.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    config_dir
-        .join(format!("TestPoint{}", tp_base))
-        .join(format!("VV001-CR35_TP{}_CSP.txt", tp))
-}
-
 /// Builds `<config_dir>/TestPoint<NN>/<stem>_TP<tp>_CSP.txt` for a
 /// `VV<num>-<name>_CSP` directory: `<stem>` is the directory basename without
 /// a trailing `_CSP`, and `<NN>` is `tp` without its alphabetic suffix.
@@ -543,6 +536,33 @@ pub fn tp_path_for(config_dir: &Path, tp: &str) -> PathBuf {
     config_dir
         .join(format!("TestPoint{tp_base}"))
         .join(format!("{file_stem}_TP{tp}_CSP.txt"))
+}
+
+/// The paths of the test points `tps` of a DVB-T2 reference stream
+/// (`@/citation/DvbVerification2010`), or `None` when one is absent under
+/// `$DVB_TEST_VECTORS_PATH`, after a `SKIP <test>: <reason>` notice.
+pub fn dvb_stream_paths<const N: usize>(
+    test: &str,
+    stream: &str,
+    tps: [&str; N],
+) -> Option<[PathBuf; N]> {
+    let dir = dvb_vectors_path().join(format!("{stream}_CSP"));
+    let paths = tps.map(|tp| tp_path_for(&dir, tp));
+    if let Some(absent) = paths.iter().find(|path| !path.is_file()) {
+        eprintln!(
+            "SKIP {test}: {} absent; set DVB_TEST_VECTORS_PATH",
+            absent.display()
+        );
+        return None;
+    }
+    Some(paths)
+}
+
+/// The uncommitted DVB-T2 generator cache directory written by
+/// `EncodingCache::precompute_and_save_dvb_t2`, or `None` when it is absent.
+pub fn dvb_t2_generator_cache_dir() -> Option<PathBuf> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ldpc/dvb_t2");
+    path.is_dir().then_some(path)
 }
 
 /// The message seed the evidence protocol predeclares for the conformance

@@ -16,7 +16,7 @@ use gf2_coding::ldpc::{
     LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::{ldpc_lane_backends, ldpc_zero_syndrome};
+use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_lane_backends, ldpc_zero_syndrome};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, DecoderResult};
@@ -347,19 +347,6 @@ fn assert_route_equals_single_frame(
     }
 }
 
-/// The LLR frame of BPSK-modulated `codeword` through AWGN of deviation
-/// `sigma`.
-fn noisy_frame(codeword: &BitVec, sigma: f64, rng: &mut StdRng) -> Vec<Llr> {
-    let channel = AwgnChannel::from_variance(sigma * sigma);
-    let scale = 2.0 / channel.variance();
-    (0..codeword.len())
-        .map(|i| {
-            let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-            Llr::new((scale * channel.transmit(symbol, rng)) as f32)
-        })
-        .collect()
-}
-
 /// [`FRAMES`] noisy frames, frame `f` of `codeword(f)` at the deviation
 /// `sigma` scaled by its entry of [`SIGMA_LADDER`].
 fn noisy_frames(sigma: f64, mut codeword: impl FnMut(&mut StdRng) -> BitVec) -> Vec<Vec<Llr>> {
@@ -368,7 +355,11 @@ fn noisy_frames(sigma: f64, mut codeword: impl FnMut(&mut StdRng) -> BitVec) -> 
         .map(|f| {
             let codeword = codeword(&mut rng);
             let sigma = sigma * SIGMA_LADDER[f % SIGMA_LADDER.len()];
-            noisy_frame(&codeword, sigma, &mut rng)
+            bpsk_awgn_llrs(
+                &codeword,
+                &AwgnChannel::from_variance(sigma * sigma),
+                &mut rng,
+            )
         })
         .collect()
 }

@@ -281,7 +281,7 @@ mod tests {
     use crate::channel::AwgnChannel;
     use crate::ldpc::nr_5g::Nr5gRateMatchedDecoder;
     use crate::ldpc::{LaneBackend, QuasiCyclicLdpc};
-    use crate::test_support::ldpc_batch_routes as routes;
+    use crate::test_support::{bpsk_awgn_llrs, ldpc_batch_routes as routes};
     use crate::traits::block::BlockEncoder;
     use crate::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
     use crate::traits::IterativeSoftDecoder;
@@ -332,13 +332,7 @@ mod tests {
                 let sent = case.code.encode(&message).unwrap();
                 let sigma = case.sigma * SIGMA_LADDER[f % SIGMA_LADDER.len()];
                 let channel = AwgnChannel::from_variance(sigma * sigma);
-                let scale = 2.0 / channel.variance();
-                let llrs = (0..sent.len())
-                    .map(|i| {
-                        let symbol = if sent.get(i) { -1.0 } else { 1.0 };
-                        Llr::new((scale * channel.transmit(symbol, &mut rng)) as f32)
-                    })
-                    .collect();
+                let llrs = bpsk_awgn_llrs(&sent, &channel, &mut rng);
                 (message, llrs)
             })
             .unzip()

@@ -16,7 +16,7 @@ use gf2_coding::ldpc::dvb_t2::concat::{DvbT2Concat, DvbT2ConcatBatchDecoder};
 use gf2_coding::ldpc::dvb_t2::FrameSize;
 use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig};
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::ldpc_batch_route_of;
+use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_batch_route_of};
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::tuning;
@@ -51,13 +51,7 @@ fn noisy_frames(codec: &DvbT2Concat, count: usize) -> Vec<Vec<Llr>> {
             let fecframe = codec.encode(&BitVec::random(codec.k_bch(), &mut rng));
             let sigma = SIGMAS[f % SIGMAS.len()];
             let channel = AwgnChannel::from_variance(sigma * sigma);
-            let scale = 2.0 / channel.variance();
-            (0..fecframe.len())
-                .map(|i| {
-                    let symbol = if fecframe.get(i) { -1.0 } else { 1.0 };
-                    Llr::new((scale * channel.transmit(symbol, &mut rng)) as f32)
-                })
-                .collect()
+            bpsk_awgn_llrs(&fecframe, &channel, &mut rng)
         })
         .collect()
 }

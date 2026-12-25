@@ -15,7 +15,7 @@ use std::sync::Arc;
 /// Loads the cached RREF matrices for DVB-T2 Normal Rate 3/5, or `None` when
 /// the host-local cache is absent.
 fn load_normal_r35() -> Option<(LdpcCode, Arc<RuEncodingMatrices>)> {
-    let cache_dir = common::dvb_t2_generator_cache_dir()?;
+    let cache_dir = gf2_coding::test_support::dvb_t2_generator_cache_dir()?;
     let cache = gf2_coding::ldpc::encoding::EncodingCache::from_directory(&cache_dir)
         .expect("generator cache directory exists but failed to load");
 

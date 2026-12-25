@@ -41,8 +41,7 @@ serde_json = "1.0"
 tuning-campaign-support = { workspace = true }
 # Per-thread counting allocator of the allocation-witness tests.
 thread-allocations = { workspace = true }
-# Digests the ETSI verification streams the oracle-agreement suite reads, so
-# the run receipt carries the identity of the exact bytes that were compared.
+# Digests the executable the `weight_benchmark` example reports.
 sha2 = "0.10"
 # Self-dev-dependency enabling `test-support` for integration tests that
 # share helpers with crate-internal unit tests (ETSI CSP test-point

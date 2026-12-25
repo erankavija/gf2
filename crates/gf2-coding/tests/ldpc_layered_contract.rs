@@ -6,7 +6,7 @@ use gf2_coding::ldpc::{
     QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::{ldpc_dvb_t2_codes, ldpc_zero_syndrome};
+use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_dvb_t2_codes, ldpc_zero_syndrome};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
@@ -119,10 +119,7 @@ fn frames(n: usize, sigma: f64, seed: u64) -> Vec<Vec<Llr>> {
         .iter()
         .map(|&scale| {
             let channel = AwgnChannel::from_variance((sigma * scale).powi(2));
-            let gain = 2.0 / channel.variance();
-            (0..n)
-                .map(|_| Llr::new((gain * channel.transmit(1.0, &mut rng)) as f32))
-                .collect()
+            bpsk_awgn_llrs(&BitVec::zeros(n), &channel, &mut rng)
         })
         .collect();
     frames.push(vec![Llr::zero(); n]);
@@ -392,10 +389,7 @@ fn the_default_guard_multiple_reproduces_the_multiple_two_scale() {
         // magnitude near `2/σ²`.
         for sigma in [2.0f64, 1.2, 0.9, 0.7, 0.6, 0.5, 0.4, 0.3] {
             let channel = AwgnChannel::from_variance(sigma * sigma);
-            let gain = 2.0 / channel.variance();
-            let llrs: Vec<Llr> = (0..code.n())
-                .map(|_| Llr::new((gain * channel.transmit(1.0, &mut rng)) as f32))
-                .collect();
+            let llrs = bpsk_awgn_llrs(&BitVec::zeros(code.n()), &channel, &mut rng);
             let expected = base
                 .min(limit / (2.0 * reference_mean(&llrs)))
                 .max(base.min(limit / FILLER_LLR));
@@ -413,7 +407,7 @@ fn the_default_guard_multiple_reproduces_the_multiple_two_scale() {
 
 /// A random codeword and its BPSK AWGN natural-log LLRs at `ebn0` dB, drawn
 /// from `seed`.
-fn awgn_frame(encoder: &LdpcEncoder, n: usize, ebn0: f64, seed: u64) -> (BitVec, Vec<Llr>) {
+fn awgn_frame(encoder: &LdpcEncoder, ebn0: f64, seed: u64) -> (BitVec, Vec<Llr>) {
     let mut rng = StdRng::seed_from_u64(seed);
     let codeword = encoder
         .encode(&BitVec::random(
@@ -423,13 +417,7 @@ fn awgn_frame(encoder: &LdpcEncoder, n: usize, ebn0: f64, seed: u64) -> (BitVec,
         .unwrap();
     let rate = encoder.rate();
     let channel = AwgnChannel::from_variance(1.0 / (2.0 * rate * 10f64.powf(ebn0 / 10.0)));
-    let gain = 2.0 / channel.variance();
-    let llrs = (0..n)
-        .map(|i| {
-            let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-            Llr::new((gain * channel.transmit(symbol, &mut rng)) as f32)
-        })
-        .collect();
+    let llrs = bpsk_awgn_llrs(&codeword, &channel, &mut rng);
     (codeword, llrs)
 }
 
@@ -442,7 +430,7 @@ fn the_cap_guard_decodes_high_rate_dvb_t2_frames_the_fixed_scale_loses() {
     let case = dvb_t2_short(CodeRate::Rate5_6, 0.0);
     let encoder = LdpcEncoder::new(case.code.clone());
     for seed in [1569, 1842] {
-        let (codeword, llrs) = awgn_frame(&encoder, case.code.n(), 3.5, seed);
+        let (codeword, llrs) = awgn_frame(&encoder, 3.5, seed);
         for (config, decodes) in [
             (LayeredConfig::dvb_t2(), true),
             (LayeredConfig::dvb_t2().with_fixed_scale(), false),
@@ -540,12 +528,7 @@ fn rate_matched_nr_frames_decode_to_their_messages() {
         for _ in 0..8 {
             let message = BitVec::random(code.k(), &mut rng);
             let sent = code.encode(&message).unwrap();
-            let received: Vec<Llr> = (0..sent.len())
-                .map(|i| {
-                    let symbol = if sent.get(i) { -1.0 } else { 1.0 };
-                    Llr::new((2.0 / channel.variance() * channel.transmit(symbol, &mut rng)) as f32)
-                })
-                .collect();
+            let received = bpsk_awgn_llrs(&sent, &channel, &mut rng);
             let prepared = code.prepare_llrs(&received);
             let observed: Vec<Observation> = backends(&case, standard())
                 .iter_mut()
@@ -624,9 +607,7 @@ fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, 
     let noiseless: Vec<Llr> = (0..code.n())
         .map(|i| Llr::new((gain * symbol(i)) as f32))
         .collect();
-    let noisy: Vec<Llr> = (0..code.n())
-        .map(|i| Llr::new((gain * channel.transmit(symbol(i), &mut rng)) as f32))
-        .collect();
+    let noisy = bpsk_awgn_llrs(&codeword, &channel, &mut rng);
     let flipped = (0..code.n())
         .filter(|&i| (noisy[i].value() < 0.0) != codeword.get(i))
         .count();
