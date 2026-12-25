@@ -20,7 +20,7 @@ use super::barrett::BarrettReducer;
 use super::barrett::BarrettReducerWide;
 use super::uint_ext::UintExt;
 use super::wide::mul_with_wide_reducer;
-use crate::field::extension::FieldId;
+use crate::field::extension::{FieldError, FieldId};
 use crate::field::resources::{one_handle, BinaryLogs, Resolution, ResourcePolicy};
 
 /// Builds inverse discrete-log and generator-power maps for a dense encoding
@@ -394,6 +394,22 @@ impl<V: UintExt> Gf2mField_<V> {
         self.params.m
     }
 
+    /// Returns the number of elements in the field, `2^m`.
+    ///
+    /// # Errors
+    ///
+    /// [`FieldError::UnsupportedSize`] at degree 128, whose order exceeds
+    /// `u128::MAX`.
+    pub fn order(&self) -> Result<u128, FieldError> {
+        let degree = self.extension_degree();
+        1u128
+            .checked_shl(degree as u32)
+            .ok_or(FieldError::UnsupportedSize {
+                degree,
+                characteristic: 2,
+            })
+    }
+
     /// Returns the number of nonzero elements, `2^m - 1`.
     pub fn unit_group_order(&self) -> V {
         V::low_mask(self.extension_degree() as u32)
@@ -562,11 +578,6 @@ impl<V: UintExt> Gf2mField_<V> {
 }
 
 impl Gf2mField_ {
-    /// Returns the number of elements in the field, `2^m`.
-    pub fn order(&self) -> u128 {
-        1u128 << self.params.m
-    }
-
     /// Verifies that the defining polynomial is primitive: irreducible, with
     /// `x` of multiplicative order 2^m - 1.
     ///
@@ -3021,7 +3032,7 @@ mod tests {
     fn test_field_creation() {
         let field = Gf2mField::new(4, 0b10011);
         assert_eq!(field.extension_degree(), 4);
-        assert_eq!(field.order(), 16);
+        assert_eq!(field.order(), Ok(16));
         assert_eq!(field.modulus_tail(), 0b0011);
     }
 
@@ -3029,7 +3040,7 @@ mod tests {
     fn test_gf256_preset() {
         let field = Gf2mField::gf256();
         assert_eq!(field.extension_degree(), 8);
-        assert_eq!(field.order(), 256);
+        assert_eq!(field.order(), Ok(256));
         assert_eq!(
             Some(field.modulus_tail()),
             crate::primitive_polys::PrimitivePolynomialDatabase::standard(8)
@@ -3041,7 +3052,7 @@ mod tests {
     fn test_gf65536_preset() {
         let field = Gf2mField::gf65536();
         assert_eq!(field.extension_degree(), 16);
-        assert_eq!(field.order(), 65536);
+        assert_eq!(field.order(), Ok(65536));
         assert_eq!(
             Some(field.modulus_tail()),
             crate::primitive_polys::PrimitivePolynomialDatabase::standard(16)
@@ -4924,6 +4935,26 @@ fn test_matches_gf2_coding_workaround() {
 mod generic_width_tests {
     use super::*;
     use crate::field::FiniteField;
+
+    #[test]
+    fn order_is_exact_below_degree_128_and_unsupported_at_it() {
+        assert_eq!(Gf2mField_::<u8>::new(7, 0x83).order(), Ok(128));
+        assert_eq!(
+            Gf2mField_::<u64>::new(63, (1 << 63) | 3).order(),
+            Ok(1 << 63)
+        );
+        for (degree, tail) in [(63, 3), (64, 0x1b), (127, 3)] {
+            let field = Gf2mField_::<u128>::from_modulus_tail(degree, tail);
+            assert_eq!(field.order(), Ok(1 << degree), "degree {degree}");
+        }
+        assert_eq!(
+            Gf2mField_::<u128>::from_modulus_tail(128, 0x87).order(),
+            Err(FieldError::UnsupportedSize {
+                degree: 128,
+                characteristic: 2,
+            })
+        );
+    }
 
     #[test]
     fn test_gf16_u8() {

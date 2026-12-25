@@ -113,13 +113,13 @@ fn divisors<C: Gf2mWideConfig<1>, R: ResourceMarker>() {
     );
     take_table_observations();
     assert_eq!(zero.inv(), None);
-    assert_eq!(zero.inv(), None);
     assert_eq!(take_table_observations(), TableObservations::default());
     for i in 1..1 << C::M {
         let b = v(i);
         let a = v(i + 1);
         assert_eq!(a.rebind_like(&b), a);
         let inverse = b.inv().unwrap();
+        // A repeated inversion reads the bound table; the counts below include it.
         assert_eq!(b.inv(), Some(inverse));
         let quotient = a * inverse;
         assert_eq!(a / b, quotient);
