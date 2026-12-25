@@ -1912,6 +1912,7 @@ mod canonical_decoder_tests {
     #[cfg(feature = "hip")]
     mod gpu {
         use super::*;
+        use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
 
         use gf2_kernels_hip::HipError;
 
@@ -2258,7 +2259,7 @@ mod canonical_decoder_tests {
         fn a_tabled_presentation_is_device_supported() {
             for code in [
                 narrow_sense(4, 0b10011, 5),
-                narrow_sense(16, 0b10000000000101101, 3),
+                narrow_sense(16, PrimitivePolynomialDatabase::standard(16).unwrap(), 3),
             ] {
                 let decoder = BinaryBchDecoder::new(&code);
                 assert!(

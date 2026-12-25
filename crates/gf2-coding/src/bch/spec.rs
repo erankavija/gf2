@@ -1667,7 +1667,7 @@ mod tests {
         let automatic = BinaryBchCode::primitive_narrow_sense_auto(8, designed_distance)
             .expect("automatic GF(256) selection");
         let explicit = BinaryBchCode::primitive_narrow_sense(
-            binary_extension(8, 0b1_0001_1101),
+            BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
             designed_distance,
         )
         .expect("explicit GF(256) selection");

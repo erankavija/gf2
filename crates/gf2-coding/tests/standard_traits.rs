@@ -159,14 +159,13 @@ fn debug_of_schedules_and_constellations_omits_contents() {
     assert!(format!("{spec:?}").len() < 400);
 }
 
-fn bch_spec(
-    m: usize,
-    polynomial: u64,
-) -> gf2_coding::BchSpec<gf2_core::field::extension::BinaryPrimeExt> {
+fn bch_spec(m: usize) -> gf2_coding::BchSpec<gf2_core::field::extension::BinaryPrimeExt> {
     use gf2_coding::DesignedDistance;
     use gf2_core::field::extension::BinaryPrimeExt;
     use gf2_core::field::resources::ResourcePolicy;
     use gf2_core::gf2m::Gf2mField;
+    use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
+    let polynomial = PrimitivePolynomialDatabase::standard(m).expect("a standard polynomial");
     let extension =
         BinaryPrimeExt::new(Gf2mField::new(m, polynomial).with_resources(ResourcePolicy::Prepare))
             .expect("a valid binary BCH extension");
@@ -184,12 +183,9 @@ fn debug_of_transforms_and_bch_omits_contents_and_names_sizes() {
     let mother = LinearBlockCode::hamming(7);
     let shortened = Shortened::shorten_first(mother.clone(), 60).unwrap();
     let punctured = Punctured::new(mother, 0..40).unwrap();
-    let small = format!("{:?}", bch_spec(8, 0x11D));
-    let large = format!("{:?}", bch_spec(10, 0x409));
-    let code = format!(
-        "{:?}",
-        BinaryBchCode::construct(bch_spec(10, 0x409)).unwrap()
-    );
+    let small = format!("{:?}", bch_spec(8));
+    let large = format!("{:?}", bch_spec(10));
+    let code = format!("{:?}", BinaryBchCode::construct(bch_spec(10)).unwrap());
     for text in [
         format!("{shortened:?}"),
         format!("{punctured:?}"),
@@ -232,7 +228,7 @@ fn debug_of_bch_types_is_bounded() {
     use gf2_coding::traits::block::{BatchEncoder, BlockCode};
     use gf2_coding::{BinaryBchCode, CodeRate};
 
-    let code = BinaryBchCode::construct(bch_spec(10, 0x409)).unwrap();
+    let code = BinaryBchCode::construct(bch_spec(10)).unwrap();
     let n = code.n();
     let decoder = BinaryBchDecoder::new(&code);
     assert_bounded(&decoder, Some(n));

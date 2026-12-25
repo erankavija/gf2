@@ -144,8 +144,8 @@ fn fresh_tuning_process_child() {
 /// The corpus row B3 of the workload-selection contract: the smallest row
 /// whose redundancy makes the table family available.
 fn corpus_row_b3() -> BinaryBchCode {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(8, 0b1_0001_1101))
-        .expect("the contract's B3 primitive polynomial");
+    let extension =
+        BinaryPrimeExt::new(Gf2mField::gf256()).expect("the contract's B3 primitive polynomial");
     BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
         extension,
         designed_distance: DesignedDistance::try_from(9).expect("a positive designed distance"),
@@ -643,11 +643,17 @@ fn reference_codewords(
 }
 
 // W1 B1 and B2, both shorter than one chunk-fold accumulator group.
-const SHORT_FOLD_ROWS: [(usize, u64, u64); 2] = [(4, 0b10011, 7), (7, 0b10000011, 21)];
+const SHORT_FOLD_ROWS: [(usize, u64); 2] = [(4, 7), (7, 21)];
 
-fn binary_narrow_sense((degree, modulus, distance): (usize, u64, u64)) -> BinaryBchCode {
+/// GF(2^degree) under its standard primitive polynomial.
+fn standard_extension(degree: usize) -> BinaryPrimeExt {
+    let modulus = gf2_core::primitive_polys::PrimitivePolynomialDatabase::standard(degree).unwrap();
+    BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap()
+}
+
+fn binary_narrow_sense((degree, distance): (usize, u64)) -> BinaryBchCode {
     BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-        extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
+        extension: standard_extension(degree),
         designed_distance: DesignedDistance::try_from(distance).unwrap(),
     })
     .unwrap()
@@ -698,30 +704,29 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
     use gf2_coding::traits::block::BlockEncoder;
     gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
     let shapes = SHORT_FOLD_ROWS.into_iter().chain([
-        (3, 0b1011, 3),
-        (4, 0b10011, 5),
-        (14, 0b100000000101011, 25),
-        (4, 0b10011, 1),
-        (4, 0b10011, 3),
-        (4, 0b10011, 15),
-        (4, 0b10011, 16),
-        (8, 0b100011101, 9),
-        (8, 0b100011101, 17),
-        (13, 0b10000000011011, 11),
-        (10, 0b10000001001, 45),
-        (10, 0b10000001001, 57),
-        (6, 0b1000011, 17),
-        (6, 0b1000011, 11),
-        (7, 0b10000011, 65),
-        (8, 0b100011101, 61),
-        (9, 0b1000010001, 87),
+        (3, 3),
+        (4, 5),
+        (14, 25),
+        (4, 1),
+        (4, 3),
+        (4, 15),
+        (4, 16),
+        (8, 9),
+        (8, 17),
+        (13, 11),
+        (10, 45),
+        (10, 57),
+        (6, 17),
+        (6, 11),
+        (7, 65),
+        (8, 61),
+        (9, 87),
     ]);
     let mut codes: Vec<_> = shapes.map(binary_narrow_sense).collect();
-    for (degree, modulus, distance) in [(4, 0b10011, 2), (7, 0b10000011, 22), (8, 0b100011101, 18)]
-    {
+    for (degree, distance) in [(4, 2), (7, 22), (8, 18)] {
         codes.push(
             BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
-                extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
+                extension: standard_extension(degree),
                 first_root: gf2_coding::bch::spec::RootExponent::from(0),
                 designed_distance: DesignedDistance::try_from(distance).unwrap(),
             })

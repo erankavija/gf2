@@ -1158,6 +1158,7 @@ mod tests {
     use gf2_core::gf2m::Gf2mField;
     use gf2_core::gfp::Fp;
     use gf2_core::gfpn::{QuotientElement, QuotientField};
+    use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
     use gf2_core::{BitMatrix, BitVec};
 
     fn binary_extension() -> BinaryPrimeExt {
@@ -1213,7 +1214,8 @@ mod tests {
         .expect("the zero-dimensional boundary code")
     }
 
-    fn primitive_binary(degree: usize, modulus: u64, designed_distance: u64) -> BinaryBchCode {
+    fn primitive_binary(degree: usize, designed_distance: u64) -> BinaryBchCode {
+        let modulus = PrimitivePolynomialDatabase::standard(degree).expect("a standard polynomial");
         let extension = BinaryPrimeExt::new(Gf2mField::new(degree, modulus))
             .expect("a primitive polynomial of the requested degree");
         BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
@@ -1224,11 +1226,8 @@ mod tests {
         .expect("a valid primitive narrow-sense code")
     }
 
-    fn primitive_dense(
-        degree: usize,
-        modulus: u64,
-        designed_distance: u64,
-    ) -> DenseBchCode<BinaryPrimeExt> {
+    fn primitive_dense(degree: usize, designed_distance: u64) -> DenseBchCode<BinaryPrimeExt> {
+        let modulus = PrimitivePolynomialDatabase::standard(degree).expect("a standard polynomial");
         let extension = BinaryPrimeExt::new(Gf2mField::new(degree, modulus))
             .expect("a primitive polynomial of the requested degree");
         DenseBchCode::construct(BchSpec::PrimitiveNarrowSense {
@@ -1720,7 +1719,7 @@ mod tests {
     /// column boundaries a packed row meets are $63$ and $65$.
     #[test]
     fn packed_word_boundary_lengths_follow_the_contract() {
-        let length_63 = primitive_binary(6, 0b100_0011, 17);
+        let length_63 = primitive_binary(6, 17);
         assert_eq!((length_63.k(), length_63.n()), (18, 63));
         assert_matrix_contract(&length_63);
 
@@ -1741,17 +1740,17 @@ mod tests {
 
     #[test]
     fn packed_word_boundary_redundancies_follow_the_contract() {
-        let redundancy_63 = primitive_binary(7, 0b1000_0011, 21);
+        let redundancy_63 = primitive_binary(7, 21);
         assert_eq!((redundancy_63.k(), redundancy_63.n()), (64, 127));
         assert_matrix_contract(&redundancy_63);
 
-        let redundancy_64 = primitive_binary(8, 0b1_0001_1101, 17);
+        let redundancy_64 = primitive_binary(8, 17);
         assert_eq!((redundancy_64.k(), redundancy_64.n()), (191, 255));
         assert_matrix_contract(&redundancy_64);
 
         // Adjoining the zero exponent to eight full cyclotomic cosets of
         // GF(2^8) closes a defining set of 65 exponents.
-        let extension = BinaryPrimeExt::new(Gf2mField::new(8, 0b1_0001_1101))
+        let extension = BinaryPrimeExt::new(Gf2mField::gf256())
             .expect("a primitive polynomial of degree eight");
         let redundancy_65 = BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
             extension,
@@ -1765,17 +1764,14 @@ mod tests {
 
     #[test]
     fn workload_rows_follow_the_contract_and_match_the_oracle() {
-        const ROWS: &[(usize, u64, u64, usize, usize)] = &[
-            (4, 0b1_0011, 7, 5, 15),
-            (7, 0b1000_0011, 21, 64, 127),
-            (8, 0b1_0001_1101, 9, 223, 255),
-        ];
-        for &(degree, modulus, distance, dimension, length) in ROWS {
-            let packed = primitive_binary(degree, modulus, distance);
+        const ROWS: &[(usize, u64, usize, usize)] =
+            &[(4, 7, 5, 15), (7, 21, 64, 127), (8, 9, 223, 255)];
+        for &(degree, distance, dimension, length) in ROWS {
+            let packed = primitive_binary(degree, distance);
             assert_eq!((packed.k(), packed.n()), (dimension, length));
             assert_matrix_contract(&packed);
 
-            let dense = primitive_dense(degree, modulus, distance);
+            let dense = primitive_dense(degree, distance);
             assert_eq!((dense.k(), dense.n()), (dimension, length));
             assert_matrix_contract(&dense);
         }
@@ -1820,13 +1816,10 @@ mod tests {
 
     #[test]
     fn the_provided_bodies_and_the_field_generic_override_agree_on_the_workload_rows() {
-        const ROWS: &[(usize, u64, u64, usize, usize)] = &[
-            (4, 0b1_0011, 7, 5, 15),
-            (7, 0b1000_0011, 21, 64, 127),
-            (8, 0b1_0001_1101, 9, 223, 255),
-        ];
-        for &(degree, modulus, distance, dimension, length) in ROWS {
-            let code = primitive_dense(degree, modulus, distance);
+        const ROWS: &[(usize, u64, usize, usize)] =
+            &[(4, 7, 5, 15), (7, 21, 64, 127), (8, 9, 223, 255)];
+        for &(degree, distance, dimension, length) in ROWS {
+            let code = primitive_dense(degree, distance);
             assert_eq!((code.k(), code.n()), (dimension, length));
             let zero = code.symbol_zero();
             let redundancy = code.redundancy();
@@ -1890,7 +1883,7 @@ mod tests {
 
     #[test]
     fn t2s_mother_sampled_rows_are_systematic() {
-        let code = primitive_binary(14, 0b100_0000_0010_1011, 25);
+        let code = primitive_binary(14, 25);
         assert_eq!((code.k(), code.n()), (16215, 16383));
         let generator = code.generator_matrix().expect("generator materialization");
         let parity = code.parity_check_matrix().expect("parity materialization");
