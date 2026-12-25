@@ -2508,9 +2508,7 @@ fn fresh_tuning_process(
         && matches!(case.spec.task, ChildTask::Measure { .. })
         && !bench_enabled()
     {
-        return Err(format!(
-            "timed calibration children require GF2_BENCH=1 in the parent"
-        ));
+        return Err("timed calibration children require GF2_BENCH=1 in the parent".to_owned());
     }
     let input = serde_json::to_string(&case)
         .map_err(|error| format!("cannot encode the fresh tuning case: {error}"))?;
