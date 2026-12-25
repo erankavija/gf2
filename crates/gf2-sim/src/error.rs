@@ -1,5 +1,8 @@
 //! Error type hierarchy for the simulation pipeline.
 
+use std::path::PathBuf;
+
+use crate::checkpoint::ConfigHash;
 use crate::graph::StageId;
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 
@@ -185,14 +188,28 @@ pub enum BuildError {
         /// The format this version reads.
         expected: String,
     },
+    /// A checkpoint file exists and cannot be read.
+    CheckpointUnreadable {
+        /// The checkpoint file.
+        path: PathBuf,
+        /// The read failure.
+        source: std::io::Error,
+    },
+    /// A checkpoint file holds no valid checkpoint.
+    CheckpointInvalid {
+        /// The checkpoint file.
+        path: PathBuf,
+        /// What the file's content violates.
+        source: serde_json::Error,
+    },
     /// A loaded checkpoint's `config_hash` does not match the identity of the
     /// live run ([`pipeline_config_hash`](crate::snr_checkpoint::pipeline_config_hash)
     /// for a [`Pipeline`](crate::Pipeline) sweep); the resume aborts.
     ConfigHashMismatch {
         /// The hash recorded in the loaded checkpoint.
-        loaded: String,
+        loaded: ConfigHash,
         /// The hash of the live configuration.
-        expected: String,
+        expected: ConfigHash,
     },
 }
 
@@ -220,6 +237,8 @@ impl std::fmt::Display for BuildError {
                  checkpoint format may come from other random streams, so the sweep cannot be \
                  continued. Run it from the start in a new checkpoint directory"
             ),
+            Self::CheckpointUnreadable { path, source } => write!(f, "cannot read checkpoint {}: {source}", path.display()),
+            Self::CheckpointInvalid { path, source } => write!(f, "invalid checkpoint {}: {source}", path.display()),
             Self::ConfigHashMismatch { loaded, expected } => write!(f, "checkpoint configuration hash {loaded} does not match {expected}"),
         }
     }
@@ -229,6 +248,8 @@ impl std::error::Error for BuildError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::WorkerPool { source, .. } => Some(source),
+            Self::CheckpointUnreadable { source, .. } => Some(source),
+            Self::CheckpointInvalid { source, .. } => Some(source),
             _ => None,
         }
     }

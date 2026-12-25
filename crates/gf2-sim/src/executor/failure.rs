@@ -2,6 +2,7 @@
 //! [`dispatch_with_fallback`] wraps every GPU stage invocation in the hybrid
 //! scheduler loop and the topology executor's `GpuOnly` arm.
 
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,7 +31,7 @@ pub(crate) struct FailurePolicy<'p> {
     /// FIRST global frame index), driving the production
     /// [`dispatch_with_fallback`] path. Mirrors
     /// [`PipelineConfig::inject_gpu_oom_modulus`](crate::PipelineConfig::inject_gpu_oom_modulus).
-    pub(crate) inject_gpu_oom_modulus: Option<u64>,
+    pub(crate) inject_gpu_oom_modulus: Option<NonZeroU64>,
 }
 
 impl FailurePolicy<'_> {
@@ -46,8 +47,8 @@ impl FailurePolicy<'_> {
 /// Whether the test-only OOM injection modulus fires for the dispatch keyed on
 /// global frame index `g`.
 #[allow(dead_code)] // read only inside `feature = "hip"` dispatch arms.
-pub(crate) fn injects_oom_at(modulus: Option<u64>, g: u64) -> bool {
-    modulus.is_some_and(|m| m >= 1 && g.is_multiple_of(m))
+pub(crate) fn injects_oom_at(modulus: Option<NonZeroU64>, g: u64) -> bool {
+    modulus.is_some_and(|m| g.is_multiple_of(m.get()))
 }
 
 /// Context passed to [`dispatch_with_fallback`] for tracing and diagnostics.
@@ -469,21 +470,15 @@ mod tests {
     }
 
     #[test]
-    fn test_injects_oom_at_zero_modulus_never_fires() {
-        assert!(!injects_oom_at(Some(0), 0));
-        assert!(!injects_oom_at(Some(0), 6));
-    }
-
-    #[test]
     fn test_injects_oom_at_modulus_logic() {
-        assert!(injects_oom_at(Some(1), 0));
-        assert!(injects_oom_at(Some(1), 7));
-        assert!(injects_oom_at(Some(3), 0));
-        assert!(injects_oom_at(Some(3), 3));
-        assert!(injects_oom_at(Some(3), 6));
-        assert!(!injects_oom_at(Some(3), 1));
-        assert!(!injects_oom_at(Some(3), 2));
-        assert!(!injects_oom_at(Some(3), 5));
+        assert!(injects_oom_at(NonZeroU64::new(1), 0));
+        assert!(injects_oom_at(NonZeroU64::new(1), 7));
+        assert!(injects_oom_at(NonZeroU64::new(3), 0));
+        assert!(injects_oom_at(NonZeroU64::new(3), 3));
+        assert!(injects_oom_at(NonZeroU64::new(3), 6));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 1));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 2));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 5));
     }
 
     #[test]
@@ -492,7 +487,7 @@ mod tests {
         let policy = FailurePolicy {
             strict_gpu: false,
             dump_dir: tmp,
-            inject_gpu_oom_modulus: Some(4),
+            inject_gpu_oom_modulus: NonZeroU64::new(4),
         };
         assert!(policy.injects_oom_at(0));
         assert!(policy.injects_oom_at(4));

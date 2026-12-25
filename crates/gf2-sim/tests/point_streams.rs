@@ -110,7 +110,7 @@ fn first_words(points: &[EsN0Db]) -> Vec<Vec<u64>> {
     run_sweep_checkpointed(
         &config,
         &writer,
-        &config_hash(&config),
+        config_hash(&config),
         false,
         |index, _| {
             let words = &words[index];

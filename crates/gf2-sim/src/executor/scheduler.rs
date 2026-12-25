@@ -274,7 +274,7 @@ impl Scheduler {
         es_n0_db: EsN0Db,
         strict_gpu: bool,
         dump_dir: &std::path::Path,
-        inject_oom_modulus: Option<u64>,
+        inject_oom_modulus: Option<std::num::NonZeroU64>,
     ) -> Result<WorkerCounters, StageError> {
         let config = pipeline.config();
         let (rate, modulation, decoder, demap) = match plan {
@@ -462,7 +462,7 @@ mod hybrid {
             frames: Range<usize>,
             strict_gpu: bool,
             dump_dir: &std::path::Path,
-            inject_oom_modulus: Option<u64>,
+            inject_oom_modulus: Option<std::num::NonZeroU64>,
         ) -> Result<WorkerCounters, StageError> {
             let pool = self
                 .hip_pool
@@ -528,7 +528,7 @@ mod hybrid {
             seed: u64,
             strict_gpu: bool,
             dump_dir: &std::path::Path,
-            inject_oom_modulus: Option<u64>,
+            inject_oom_modulus: Option<std::num::NonZeroU64>,
         ) -> Result<WorkerCounters, StageError> {
             let workers = self.parallelism.get();
             let start = worker_prefix_len(frames.start, worker_idx, workers);

@@ -65,6 +65,8 @@ pub mod test_support;
 #[doc(inline)]
 pub use batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
 #[doc(inline)]
+pub use checkpoint::{ConfigHash, HashAlgorithm};
+#[doc(inline)]
 pub use config::PipelineConfig;
 #[doc(inline)]
 pub use error::{BuildError, FatalError, RecoverableError, StageError};

@@ -14,7 +14,8 @@ use experiments_common::{
 use gf2_algebra::permanent::SupportedPrimeField;
 use gf2_core::gfp::Fp;
 use gf2_sim::checkpoint::{
-    CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter,
+    CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter, ConfigHash,
+    HashAlgorithm,
 };
 use gf2_stats::weighted::{ExactRatio, ExponentHistogram, WeightedError, WeightedRuns};
 use serde::{Deserialize, Serialize};
@@ -277,12 +278,12 @@ pub fn execute_frozen_run(
             "run identity does not match the configuration".into(),
         ));
     }
-    let hash = format!(
-        "sha256:{}",
-        Sha256Digest::of(&serde_json::to_vec(&record.identity)?)
+    let hash = ConfigHash::new(
+        HashAlgorithm::Sha256,
+        Sha256Digest::of(&serde_json::to_vec(&record.identity)?).to_bytes(),
     );
     let path = directory.join("checkpoint.json");
-    let checkpoint = CheckpointReader::<Progress, _>::for_payload(&path, &hash).load_payload()?;
+    let checkpoint = CheckpointReader::<Progress>::for_payload(&path, hash).load_payload()?;
     let logged = logged_progress(&directory.join("execution.jsonl"), &record.identity)?;
     let mut progress = match (checkpoint, logged) {
         (Some(checkpoint), Some(logged)) if checkpoint == logged => checkpoint,
@@ -366,7 +367,7 @@ pub fn execute_frozen_run(
 fn save_progress(
     progress: &Progress,
     log: &mut ExecutionLog,
-    writer: &CheckpointWriter<Progress, String>,
+    writer: &CheckpointWriter<Progress>,
 ) -> Result<(), RunError> {
     log.append(&ExecutionEvent::Progress {
         progress: progress.clone(),
@@ -380,7 +381,7 @@ fn advance<const Q: u64>(
     progress: &mut Progress,
     mut budget: usize,
     log: &mut ExecutionLog,
-    writer: &CheckpointWriter<Progress, String>,
+    writer: &CheckpointWriter<Progress>,
 ) -> Result<(), RunError>
 where
     Fp<Q>: SupportedPrimeField,

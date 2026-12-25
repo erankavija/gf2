@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
-use gf2_sim::checkpoint::{UnknownWritePhase, WritePhase};
+use gf2_sim::checkpoint::{ConfigHash, UnknownWritePhase, WritePhase};
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
     kernel_config_hash, run_sweep_checkpointed, CheckpointV4, CheckpointWriter, SweepError,
@@ -253,7 +253,7 @@ fn run(
         Channel::Awgn => run_sweep_checkpointed(
             config,
             writer,
-            &hash,
+            hash,
             resume,
             |_idx, es_n0_db| {
                 let ch = Awgn::new(es_n0_db, 2);
@@ -272,7 +272,7 @@ fn run(
         Channel::Rayleigh => run_sweep_checkpointed(
             config,
             writer,
-            &hash,
+            hash,
             resume,
             |_idx, es_n0_db| {
                 let ch = Rayleigh::new(es_n0_db, 2);
@@ -291,7 +291,7 @@ fn run(
         Channel::Rician => run_sweep_checkpointed(
             config,
             writer,
-            &hash,
+            hash,
             resume,
             |_idx, es_n0_db| {
                 let ch = Rician::new(es_n0_db, 2, RICIAN_K);
@@ -312,7 +312,7 @@ fn run(
 }
 
 /// SNR-0 checkpoint of `frames` frames.
-fn crash_checkpoint(config: &PipelineConfig, hash: &str, frames: u64) -> CheckpointV4 {
+fn crash_checkpoint(config: &PipelineConfig, hash: ConfigHash, frames: u64) -> CheckpointV4 {
     let worker_states = vec![
         WorkerState {
             worker_idx: 0,
@@ -331,7 +331,7 @@ fn crash_checkpoint(config: &PipelineConfig, hash: &str, frames: u64) -> Checkpo
             .first()
             .copied()
             .unwrap_or(EsN0Db(3.0)),
-        config_hash: hash.to_string(),
+        config_hash: hash,
         frames_target: config.max_frames,
         errors_target: config.target_errors,
         max_frames: config.max_frames,
@@ -358,7 +358,7 @@ fn crash_at(
     use std::io::Write as _;
 
     let hash = kernel_config_hash(config, &channel.identity());
-    let ckpt = crash_checkpoint(config, &hash, 2);
+    let ckpt = crash_checkpoint(config, hash, 2);
     writer
         .write_with_phase_hook(&ckpt, |reached| {
             if reached == phase {

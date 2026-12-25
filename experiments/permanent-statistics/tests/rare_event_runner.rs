@@ -247,3 +247,21 @@ fn summary_serializes_exact_ratios_as_decimal_string_pairs() {
         )
     );
 }
+
+#[test]
+fn checkpoint_identity_is_the_run_identity_digest() {
+    let mut configuration = configuration(FieldOrder::F3);
+    configuration.rows = 3;
+    configuration.prefix_rows = 2;
+    let record = record(&configuration);
+    let directory = tempfile::tempdir().unwrap();
+    execute_frozen_run(&configuration, &record, directory.path(), Some(1)).unwrap();
+    let checkpoint: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.path().join("checkpoint.json")).unwrap())
+            .unwrap();
+    let identity = serde_json::to_vec(&record.identity).unwrap();
+    assert_eq!(
+        checkpoint["config_hash"],
+        format!("sha256:{}", experiments_common::Sha256Digest::of(&identity))
+    );
+}
