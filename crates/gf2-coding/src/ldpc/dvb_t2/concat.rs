@@ -441,7 +441,6 @@ fn bch_decode_ldpc_codeword(bch_code: &DvbT2BchCode, full_codeword: &BitVec) -> 
 mod tests {
     use super::*;
 
-    /// Lengths of `@/citation/Etsi2015` Table 6a for Normal 1/2.
     #[test]
     fn a_clone_keeps_the_configuration_and_decodes_alike() {
         let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
@@ -469,6 +468,7 @@ mod tests {
         );
     }
 
+    /// Lengths of `@/citation/Etsi2015` Table 6a for Normal 1/2.
     #[test]
     fn test_normal_rate_1_2_lengths() {
         let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2);
