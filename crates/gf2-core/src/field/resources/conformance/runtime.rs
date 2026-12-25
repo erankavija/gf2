@@ -85,7 +85,7 @@ fn runtime<V: UintExt>() {
                 x.prepare_resources();
                 assert_registry_access(policy != Prohibit && degree == 8 && V::IS_U64);
                 for _ in 0..2 {
-                    assert_eq!(&x * &x.inverse().unwrap(), current.one());
+                    assert_eq!(&x * &x.inv().unwrap(), current.one());
                     let counts = take_table_observations();
                     assert_eq!(
                         counts[BinaryLogs],

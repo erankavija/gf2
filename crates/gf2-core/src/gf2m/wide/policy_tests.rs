@@ -21,12 +21,12 @@ fn inverse_binds_each_modulus_once_per_thread() {
     std::thread::scope(|scope| {
         for _ in 0..2 {
             scope.spawn(|| {
-                assert_eq!(A::zero().inverse(), None);
+                assert_eq!(A::zero().inv(), None);
                 assert_eq!(
                     take_table_observations()[TableKind::ByteRegistry].published,
                     0
                 );
-                assert!(A::from_u64(2).inverse().is_some());
+                assert!(A::from_u64(2).inv().is_some());
                 assert!(B::from_u64(2).inv().is_some());
                 assert_eq!(
                     take_table_observations()[TableKind::ByteRegistry].published,
@@ -36,7 +36,7 @@ fn inverse_binds_each_modulus_once_per_thread() {
                     let a = A::from_u64(i);
                     let b = B::from_u64(i);
                     assert_eq!(a * a.inv().unwrap(), A::one());
-                    assert_eq!(b * b.inverse().unwrap(), B::one());
+                    assert_eq!(b * b.inv().unwrap(), B::one());
                 }
                 assert_eq!(
                     take_table_observations()[TableKind::ByteRegistry].published,

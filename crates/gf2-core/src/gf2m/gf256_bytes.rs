@@ -43,7 +43,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: crate::field::resources::ResourceMarker> Gf2mByt
     ///
     /// let mut buffer = vec![0x57u8, 0x01, 0x00];
     /// for element in Gf256::<Poly11b>::from_byte_slice_mut(&mut buffer) {
-    ///     *element *= Gf256::new(0x83);
+    ///     *element *= &Gf256::new(0x83);
     /// }
     /// assert_eq!(buffer, [0xc1, 0x83, 0x00]);
     /// ```

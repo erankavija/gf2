@@ -6,6 +6,7 @@
 use crate::field::resources::{
     Ordinary, Rebound, Resolution, ResourceMarker, ResourcePolicy, TablePermit,
 };
+use crate::field::FiniteField;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -57,7 +58,7 @@ fn gf256_skinny_output_params(
 ///
 /// By default, one-word fields of degrees 2 through 8 use indexed byte
 /// tables for inversion and matrix operations. The trailing [`ResourceMarker`]
-/// selects a [`ResourcePolicy`]. Use [`FiniteField::prepare_resources`](crate::field::FiniteField::prepare_resources)
+/// selects a [`ResourcePolicy`]. Use [`FiniteField::prepare_resources`]
 /// to move shared setup before first use or [`Prohibited`](crate::field::resources::Prohibited)
 /// to exclude these tables throughout generic operations.
 ///
@@ -423,14 +424,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> AddAssign<&Gf2mW
 }
 
 #[allow(clippy::suspicious_op_assign_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> SubAssign for Gf2mWide<N, Cfg, R> {
-    #[inline]
-    fn sub_assign(&mut self, rhs: Self) {
-        *self += rhs;
-    }
-}
-
-#[allow(clippy::suspicious_op_assign_impl)]
 impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> SubAssign<&Gf2mWide<N, Cfg, R>>
     for Gf2mWide<N, Cfg, R>
 {
@@ -559,67 +552,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg,
     pub(super) const BYTE_PERMIT: Option<TablePermit> = Resolution::of(R::POLICY)
         .admit(N == 1 && Cfg::M >= 2 && Cfg::M <= 8 && !scalar_dispatch::<N, Cfg>());
     pub(super) const BYTE_TABLES: bool = Self::BYTE_PERMIT.is_some();
-
-    /// Returns the multiplicative inverse, or `None` for zero.
-    ///
-    /// Eligible one-word fields use an indexed read after the bounded setup
-    /// in [`ResourcePolicy`]. Other configurations compute `self^(2^M - 2)`
-    /// with `M - 1` squarings and `M - 2` multiplications for `M >= 2`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
-    ///
-    /// struct Gf2m256TestConfig;
-    /// impl Gf2mWideConfig<4> for Gf2m256TestConfig {
-    ///     const M: usize = 256;
-    ///     const MODULUS: [u64; 4] = [0x425, 0, 0, 0];
-    /// }
-    ///
-    /// // Zero has no inverse.
-    /// assert!(Gf2mWide::<4, Gf2m256TestConfig>::zero().inverse().is_none());
-    ///
-    /// // Non-zero element: a * a^(-1) = 1.
-    /// let a = Gf2mWide::<4, Gf2m256TestConfig>::from_u64(42);
-    /// let inv = a.inverse().expect("non-zero element must have inverse");
-    /// assert!((a * inv).is_one());
-    /// ```
-    pub fn inverse(&self) -> Option<Self> {
-        if self.is_zero() {
-            return None;
-        }
-
-        if let Some(permit) = Self::BYTE_PERMIT {
-            let inverses = permit.bound_inverses(Cfg::M, Cfg::MODULUS[0] as u8);
-            return Some(Self::from_u64(u64::from(
-                inverses[usize::from(self.words[0] as u8)],
-            )));
-        }
-
-        // Left-to-right square-and-multiply for e = 2^M - 2, whose bits M-1..=1 are
-        // set and bit 0 is clear. Processing bit M-1 gives `self`; bits M-2..=1
-        // each square and multiply; bit 0 only squares.
-
-        let m = Cfg::M;
-
-        let mut result = *self;
-
-        if m >= 2 {
-            for _ in 0..m - 2 {
-                result = result.mul_ref(&result);
-                result = result.mul_ref(self);
-            }
-        }
-        result = result.mul_ref(&result);
-
-        debug_assert!(
-            result.mul_ref(self).is_one(),
-            "inverse postcondition: inv * self must be 1"
-        );
-
-        Some(result)
-    }
 }
 
 /// The product of `a` and `b` reduced by `reducer`, its three carry-less
@@ -683,13 +615,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Mul<Gf2mWide<N, 
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> MulAssign for Gf2mWide<N, Cfg, R> {
-    #[inline]
-    fn mul_assign(&mut self, rhs: Self) {
-        *self = self.mul_ref(&rhs);
-    }
-}
-
 impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> MulAssign<&Gf2mWide<N, Cfg, R>>
     for Gf2mWide<N, Cfg, R>
 {
@@ -707,7 +632,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Div for &Gf2mWid
     /// Panics if `rhs` is zero.
     #[inline]
     fn div(self, rhs: Self) -> Self::Output {
-        let inv = rhs.inverse().expect("division by zero in Gf2mWide");
+        let inv = rhs.inv().expect("division by zero in Gf2mWide");
         self.mul_ref(&inv)
     }
 }
@@ -720,7 +645,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Div for Gf2mWide
     /// Panics if `rhs` is zero.
     #[inline]
     fn div(self, rhs: Self) -> Self::Output {
-        let inv = rhs.inverse().expect("division by zero in Gf2mWide");
+        let inv = rhs.inv().expect("division by zero in Gf2mWide");
         self.mul_ref(&inv)
     }
 }
@@ -735,7 +660,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Div<&Gf2mWide<N,
     /// Panics if `rhs` is zero.
     #[inline]
     fn div(self, rhs: &Gf2mWide<N, Cfg, R>) -> Self::Output {
-        let inv = rhs.inverse().expect("division by zero in Gf2mWide");
+        let inv = rhs.inv().expect("division by zero in Gf2mWide");
         self.mul_ref(&inv)
     }
 }
@@ -750,7 +675,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Div<Gf2mWide<N, 
     /// Panics if `rhs` is zero.
     #[inline]
     fn div(self, rhs: Gf2mWide<N, Cfg, R>) -> Self::Output {
-        let inv = rhs.inverse().expect("division by zero in Gf2mWide");
+        let inv = rhs.inv().expect("division by zero in Gf2mWide");
         self.mul_ref(&inv)
     }
 }
@@ -768,7 +693,7 @@ impl crate::field::panel_gemm::RetainedWorkspace for WordGemmWorkspace {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::FiniteField
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
     for Gf2mWide<N, Cfg, R>
 {
     type Characteristic = u64;
@@ -879,8 +804,66 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
         Gf2mWide::is_one(self)
     }
 
+    /// Returns the multiplicative inverse, or `None` for zero.
+    ///
+    /// Eligible one-word fields use an indexed read after the bounded setup
+    /// in [`ResourcePolicy`]. Other configurations compute `self^(2^M - 2)`
+    /// with `M - 1` squarings and `M - 2` multiplications for `M >= 2`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gf2_core::field::FiniteField;
+    /// use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+    ///
+    /// struct Gf2m256TestConfig;
+    /// impl Gf2mWideConfig<4> for Gf2m256TestConfig {
+    ///     const M: usize = 256;
+    ///     const MODULUS: [u64; 4] = [0x425, 0, 0, 0];
+    /// }
+    ///
+    /// // Zero has no inverse.
+    /// assert!(Gf2mWide::<4, Gf2m256TestConfig>::zero().inv().is_none());
+    ///
+    /// // Non-zero element: a * a^(-1) = 1.
+    /// let a = Gf2mWide::<4, Gf2m256TestConfig>::from_u64(42);
+    /// let inv = a.inv().expect("non-zero element must have inverse");
+    /// assert!((a * inv).is_one());
+    /// ```
     fn inv(&self) -> Option<Self> {
-        self.inverse()
+        if self.is_zero() {
+            return None;
+        }
+
+        if let Some(permit) = Self::BYTE_PERMIT {
+            let inverses = permit.bound_inverses(Cfg::M, Cfg::MODULUS[0] as u8);
+            return Some(Self::from_u64(u64::from(
+                inverses[usize::from(self.words[0] as u8)],
+            )));
+        }
+
+        // Left-to-right square-and-multiply for e = 2^M - 2, whose bits M-1..=1 are
+        // set and bit 0 is clear. Processing bit M-1 gives `self`; bits M-2..=1
+        // each square and multiply; bit 0 only squares.
+
+        let m = Cfg::M;
+
+        let mut result = *self;
+
+        if m >= 2 {
+            for _ in 0..m - 2 {
+                result = result.mul_ref(&result);
+                result = result.mul_ref(self);
+            }
+        }
+        result = result.mul_ref(&result);
+
+        debug_assert!(
+            result.mul_ref(self).is_one(),
+            "inverse postcondition: inv * self must be 1"
+        );
+
+        Some(result)
     }
 
     fn zero_like(&self) -> Self {
@@ -1968,11 +1951,8 @@ mod tests {
         let a = Gf2mWide::<4, Gf2m256TestConfig>::new([0x11, 0x22, 0x33, 0x44]);
         let b = Gf2mWide::<4, Gf2m256TestConfig>::new([0xaa, 0xbb, 0xcc, 0xdd]);
         let mut acc = a;
-        acc -= b;
+        acc -= &b;
         assert_eq!(acc, &a + &b); // In char 2, a - b == a + b.
-        let mut acc2 = a;
-        acc2 -= &b;
-        assert_eq!(acc2, &a + &b);
     }
 
     #[test]
@@ -2339,23 +2319,20 @@ mod tests {
         let b = Gf2mWide::<4, Gf2m256TestConfig>::from_u64(9);
         let expected = a * b;
         let mut actual = a;
-        actual *= b;
-        assert_eq!(actual, expected, "mul_assign (owned)");
-        let mut actual2 = a;
-        actual2 *= &b;
-        assert_eq!(actual2, expected, "mul_assign (&ref)");
+        actual *= &b;
+        assert_eq!(actual, expected);
     }
 
     #[test]
     fn test_inverse_zero_returns_none_m256() {
         let z = Gf2mWide::<4, Gf2m256TestConfig>::zero();
-        assert!(z.inverse().is_none(), "zero has no inverse");
+        assert!(z.inv().is_none(), "zero has no inverse");
     }
 
     #[test]
     fn test_inverse_one_is_one_m256() {
         let one = Gf2mWide::<4, Gf2m256TestConfig>::one();
-        let inv = one.inverse().unwrap();
+        let inv = one.inv().unwrap();
         assert!(inv.is_one(), "1^(-1) = 1");
     }
 
@@ -2363,7 +2340,7 @@ mod tests {
     fn test_inverse_roundtrip_small_m256() {
         for v in [2u64, 3, 5, 7, 11, 13, 0xdead_beef, 0x1_0000_0000] {
             let a = Gf2mWide::<4, Gf2m256TestConfig>::from_u64(v);
-            let inv = a.inverse().expect("non-zero element must have inverse");
+            let inv = a.inv().expect("non-zero element must have inverse");
             assert!(
                 (a * inv).is_one(),
                 "inverse roundtrip failed for v={:#x}",
@@ -2376,7 +2353,7 @@ mod tests {
     fn test_inverse_roundtrip_m127() {
         for v in [2u64, 3, 100, 0xffff, 0xdead_beef] {
             let a = Gf2mWide::<2, Gf2m127TestConfig>::from_u64(v);
-            let inv = a.inverse().expect("non-zero element must have inverse");
+            let inv = a.inv().expect("non-zero element must have inverse");
             assert!(
                 (a * inv).is_one(),
                 "m=127 inverse roundtrip failed for v={:#x}",

@@ -2,6 +2,7 @@
 
 mod tests {
     use gf2_core::field::resources::ResourcePolicy;
+    use gf2_core::field::FiniteField;
     use gf2_core::gf2m::Gf2mField;
     use proptest::prelude::*;
 
@@ -36,8 +37,8 @@ mod tests {
             let field = Gf2mField::new(4, 0b10011);
             let elem = field.element(a);
 
-            let inv = elem.inverse().unwrap();
-            let inv_inv = inv.inverse().unwrap();
+            let inv = elem.inv().unwrap();
+            let inv_inv = inv.inv().unwrap();
 
             prop_assert_eq!(inv_inv, elem);
         }
@@ -48,7 +49,7 @@ mod tests {
             let elem = field.element(a);
             let one = field.one();
 
-            let inv = elem.inverse().unwrap();
+            let inv = elem.inv().unwrap();
             let product = &elem * &inv;
 
             prop_assert_eq!(product, one);

@@ -1,6 +1,7 @@
 //! Wide binary-field properties and carry-less product checks.
 
 mod tests {
+    use gf2_core::field::FiniteField;
     use gf2_core::gf2m::wide::clmul_wide_slice_portable;
     #[cfg(feature = "test-support")]
     use gf2_core::gf2m::ScalarDispatch;
@@ -329,11 +330,11 @@ mod tests {
             fn prop_inverse_roundtrip_m256(xs in any_4_words()) {
                 let a = Gf2mWide::<4, Gf2m256TestConfig>::new(xs);
                 if !a.is_zero() {
-                    let inv = a.inverse().unwrap();
+                    let inv = a.inv().unwrap();
                     prop_assert!((a * inv).is_one(),
                         "inverse roundtrip failed for a={:?}", a);
                 } else {
-                    prop_assert!(a.inverse().is_none());
+                    prop_assert!(a.inv().is_none());
                 }
             }
         }
