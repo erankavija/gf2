@@ -646,6 +646,7 @@ fn cell_id(cell: Cell) -> String {
             format!("polynomial/{name}/coeffs={coeffs}/points={points}")
         }
         Cell::PolyInterpolate { two_adic, points } => {
+            // Cell ids are receipt keys, not function names.
             let name = if two_adic {
                 "interpolate_auto_two_adic"
             } else {

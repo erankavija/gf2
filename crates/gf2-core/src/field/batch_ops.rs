@@ -191,7 +191,7 @@ pub(super) use tests::{mul_count, reset_counters, OpCount};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::{ConstField, FiniteField};
+    use crate::field::{ConstField, FiniteField, TwoAdicField};
     use crate::gfp::Fp;
     use proptest::prelude::*;
     use std::cell::Cell;
@@ -505,6 +505,14 @@ mod tests {
         }
         fn max_unreduced_additions() -> usize {
             <Fp<65537> as FiniteField>::max_unreduced_additions()
+        }
+    }
+
+    impl TwoAdicField for OpCount {
+        const TWO_ADICITY: u32 = <Fp<65537> as TwoAdicField>::TWO_ADICITY;
+
+        fn two_adic_generator() -> Self {
+            Self(<Fp<65537> as TwoAdicField>::two_adic_generator())
         }
     }
 

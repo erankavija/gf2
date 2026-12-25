@@ -558,6 +558,16 @@ mod installed {
             }
             check_tree::<769>(LIMIT + 1);
             assert!(take_used::<769>());
+            // Only the two-adic tree transforms: the generic tree and the
+            // barycentric form never do.
+            let points: Vec<_> = (0..17).map(|i| (F::new(i), F::new(3 * i + 1))).collect();
+            let reference = interpolate_barycentric(&points).unwrap();
+            take_used::<769>();
+            assert_eq!(interpolate_two_adic(&points).unwrap(), reference);
+            assert!(
+                take_used::<769>(),
+                "interpolate_two_adic took another route"
+            );
             // Empty inputs stay on their total paths.
             assert!(poly::<17>(&[1, 2]).batch_evaluate_two_adic(&[]).is_empty());
             assert_eq!(interpolate_two_adic::<G>(&[]).unwrap(), poly::<17>(&[]));
