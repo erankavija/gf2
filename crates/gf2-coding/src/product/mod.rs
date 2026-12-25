@@ -407,6 +407,24 @@ impl<C: ProductComponent> ProductCode<C> {
         result
     }
 
+    /// Returns the hard decisions of an n x n LLR matrix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `llrs` dimensions are not n x n.
+    pub fn hard_decisions(&self, llrs: &[Vec<f32>]) -> BitMatrix {
+        let n = self.comp_n;
+        assert_eq!(llrs.len(), n);
+        let mut matrix = BitMatrix::zeros(n, n);
+        for (i, row) in llrs.iter().enumerate() {
+            assert_eq!(row.len(), n);
+            for (j, &llr) in row.iter().enumerate() {
+                matrix.set(i, j, Llr::new(llr).hard_decision());
+            }
+        }
+        matrix
+    }
+
     /// Extracts message bits from a valid product codeword matrix.
     ///
     /// For a systematic code, the message bits occupy the top-left k x k submatrix.
@@ -827,10 +845,10 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 }
             }
 
-            if !self.config.no_early_termination && self.check_early_termination(&l_app_row) {
-                let decoded = self.extract_decoded_message(&l_app_row);
+            let hard = self.product_code.hard_decisions(&l_app_row);
+            if !self.config.no_early_termination && self.product_code.is_valid_codeword(&hard) {
                 return Ok(TurboDecoderResult {
-                    decoded_bits: decoded,
+                    decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
@@ -888,10 +906,10 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 }
             }
 
-            if !self.config.no_early_termination && self.check_early_termination(&l_app_col) {
-                let decoded = self.extract_decoded_message(&l_app_col);
+            let hard = self.product_code.hard_decisions(&l_app_col);
+            if !self.config.no_early_termination && self.product_code.is_valid_codeword(&hard) {
                 return Ok(TurboDecoderResult {
-                    decoded_bits: decoded,
+                    decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
@@ -909,43 +927,15 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
         let final_llrs: Vec<Vec<f32>> = (0..n)
             .map(|i| (0..n).map(|j| l_ch[i][j] + l_a[i][j]).collect())
             .collect();
-        let decoded = self.extract_decoded_message(&final_llrs);
+        let hard = self.product_code.hard_decisions(&final_llrs);
 
         Ok(TurboDecoderResult {
-            decoded_bits: decoded,
+            decoded_bits: self.product_code.extract_message(&hard),
             iterations: self.config.max_iterations,
             converged: false,
             total_queries,
             queries_per_bit: total_queries as f64 / (k * k) as f64,
         })
-    }
-
-    /// Checks if the hard decision on the given LLR matrix forms a valid product codeword.
-    fn check_early_termination(&self, llr_matrix: &[Vec<f32>]) -> bool {
-        let n = self.component.n();
-        let mut matrix = BitMatrix::zeros(n, n);
-        for (i, row) in llr_matrix.iter().enumerate().take(n) {
-            for (j, &val) in row.iter().enumerate().take(n) {
-                if val < 0.0 {
-                    matrix.set(i, j, true);
-                }
-            }
-        }
-        self.product_code.is_valid_codeword(&matrix)
-    }
-
-    /// Extracts k^2 decoded message bits from the hard decision on an LLR matrix.
-    ///
-    /// For a systematic code, the message bits are in the top-left k x k submatrix.
-    fn extract_decoded_message(&self, llr_matrix: &[Vec<f32>]) -> BitVec {
-        let k = self.component.k();
-        let mut msg = BitVec::with_capacity(k * k);
-        for row in llr_matrix.iter().take(k) {
-            for &val in row.iter().take(k) {
-                msg.push_bit(val < 0.0);
-            }
-        }
-        msg
     }
 
     /// Returns a reference to the underlying SOGRAND decoder.

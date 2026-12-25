@@ -2,7 +2,7 @@
 //! (`@/citation/Chase1972`, `@/citation/Pyndiah1998`).
 
 use crate::llr::{Llr, ReliabilityPermutation};
-use gf2_core::{BitMatrix, BitVec};
+use gf2_core::BitVec;
 
 use super::{ProductCode, ProductComponent, TurboDecoderResult};
 
@@ -166,10 +166,10 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
             let l_total_row: Vec<Vec<f32>> = (0..n)
                 .map(|i| (0..n).map(|j| l_ch[i][j] + l_a[i][j] + l_e[i][j]).collect())
                 .collect();
-            if self.check_early_termination(&l_total_row) {
-                let decoded = self.extract_decoded_message(&l_total_row);
+            let hard = self.product_code.hard_decisions(&l_total_row);
+            if self.product_code.is_valid_codeword(&hard) {
                 return TurboDecoderResult {
-                    decoded_bits: decoded,
+                    decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
                     total_queries: 0,
@@ -200,10 +200,10 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
             let l_total_col: Vec<Vec<f32>> = (0..n)
                 .map(|i| (0..n).map(|j| l_ch[i][j] + l_a[i][j] + l_e[i][j]).collect())
                 .collect();
-            if self.check_early_termination(&l_total_col) {
-                let decoded = self.extract_decoded_message(&l_total_col);
+            let hard = self.product_code.hard_decisions(&l_total_col);
+            if self.product_code.is_valid_codeword(&hard) {
                 return TurboDecoderResult {
-                    decoded_bits: decoded,
+                    decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
                     total_queries: 0,
@@ -223,10 +223,10 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
         let final_llrs: Vec<Vec<f32>> = (0..n)
             .map(|i| (0..n).map(|j| l_ch[i][j] + l_a[i][j]).collect())
             .collect();
-        let decoded = self.extract_decoded_message(&final_llrs);
+        let hard = self.product_code.hard_decisions(&final_llrs);
 
         TurboDecoderResult {
-            decoded_bits: decoded,
+            decoded_bits: self.product_code.extract_message(&hard),
             iterations: self.config.max_iterations,
             converged: false,
             total_queries: 0,
@@ -355,34 +355,6 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
         syndrome
     }
 
-    /// Checks if the hard decision on the given LLR matrix forms a valid product codeword.
-    fn check_early_termination(&self, llr_matrix: &[Vec<f32>]) -> bool {
-        let n = self.n;
-        let mut matrix = BitMatrix::zeros(n, n);
-        for (i, row) in llr_matrix.iter().enumerate().take(n) {
-            for (j, &val) in row.iter().enumerate().take(n) {
-                if Llr::new(val).hard_decision() {
-                    matrix.set(i, j, true);
-                }
-            }
-        }
-        self.product_code.is_valid_codeword(&matrix)
-    }
-
-    /// Extracts k^2 decoded message bits from the hard decision on an LLR matrix.
-    ///
-    /// For a systematic code, the message bits are in the top-left k x k submatrix.
-    fn extract_decoded_message(&self, llr_matrix: &[Vec<f32>]) -> BitVec {
-        let k = self.k;
-        let mut msg = BitVec::with_capacity(k * k);
-        for row in llr_matrix.iter().take(k) {
-            for &val in row.iter().take(k) {
-                msg.push_bit(Llr::new(val).hard_decision());
-            }
-        }
-        msg
-    }
-
     /// Returns a reference to the decoder configuration.
     pub fn config(&self) -> &ChasePyndiahConfig {
         &self.config
@@ -434,7 +406,8 @@ mod tests {
         matrix[0][0] = -0.0;
         matrix[0][1] = f32::NEG_INFINITY;
 
-        let decoded = decoder.extract_decoded_message(&matrix);
+        let code = &decoder.product_code;
+        let decoded = code.extract_message(&code.hard_decisions(&matrix));
         assert!(!decoded.get(0), "signed zero must map to bit zero");
         assert!(decoded.get(1), "negative infinity must map to bit one");
     }
