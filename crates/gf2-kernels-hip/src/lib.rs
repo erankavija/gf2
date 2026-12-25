@@ -198,6 +198,45 @@ impl From<HipError> for GpuBcjrError {
     }
 }
 
+/// Why a [`GpuGrayQamDemapper`] cannot be built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuGrayQamError {
+    /// The kernel serves 1, 2, 4, 6 or 8 bits per symbol.
+    BitsPerSymbol {
+        /// Requested bits per symbol.
+        m: u8,
+    },
+    /// The device is missing or unsupported, or an allocation or upload failed.
+    Device(HipError),
+}
+
+impl std::fmt::Display for GpuGrayQamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BitsPerSymbol { m } => write!(
+                f,
+                "the GPU demapper serves 1, 2, 4, 6 or 8 bits per symbol, not {m}"
+            ),
+            Self::Device(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for GpuGrayQamError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::BitsPerSymbol { .. } => None,
+            Self::Device(error) => Some(error),
+        }
+    }
+}
+
+impl From<HipError> for GpuGrayQamError {
+    fn from(error: HipError) -> Self {
+        Self::Device(error)
+    }
+}
+
 /// GPU-accelerated batch BCJR decoder.
 ///
 /// Holds persistent device allocations for the trellis columns and workspace
@@ -510,13 +549,13 @@ impl GpuGrayQamDemapper {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError`] if device allocation or the `pam_levels` upload
-    /// fails.
+    /// Returns [`GpuGrayQamError::BitsPerSymbol`] if `m` is not one of 1, 2, 4,
+    /// 6 and 8, and [`GpuGrayQamError::Device`] if device allocation or the
+    /// `pam_levels` upload fails.
     ///
     /// # Panics
     ///
-    /// Panics if `m` is not in `{1, 2, 4, 6, 8}`, if `pam_levels` has the
-    /// wrong length for `m`, if `is_bpsk` disagrees with `m == 1`, or if
+    /// Panics if `pam_levels` has the wrong length for `m`, if `is_bpsk` disagrees with `m == 1`, or if
     /// `max_batch` exceeds `i32::MAX`.
     ///
     /// # Complexity
@@ -528,11 +567,10 @@ impl GpuGrayQamDemapper {
         is_bpsk: bool,
         max_batch: usize,
         device_id: i32,
-    ) -> Result<Self, HipError> {
-        assert!(
-            matches!(m, 1 | 2 | 4 | 6 | 8),
-            "GpuGrayQamDemapper::new: m = {m} must be one of {{1, 2, 4, 6, 8}}"
-        );
+    ) -> Result<Self, GpuGrayQamError> {
+        if !matches!(m, 1 | 2 | 4 | 6 | 8) {
+            return Err(GpuGrayQamError::BitsPerSymbol { m });
+        }
         assert_eq!(
             is_bpsk,
             m == 1,
@@ -995,7 +1033,10 @@ mod tests {
             GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1, missing)
                 .err()
                 .map(device_error),
-            GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1, missing).err(),
+            match GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1, missing) {
+                Err(GpuGrayQamError::Device(error)) => Some(error),
+                _ => None,
+            },
             launch_ldpc_bp::GpuLdpcBp::new(&single_check_layout(), 1, missing).err(),
             launch_chacha20_awgn::GpuChaChaAwgn::new([0; 32], missing, 1).err(),
             GpuBchSyndrome::new(&tables, &[1], 1, 1, missing).err(),
@@ -1011,6 +1052,16 @@ mod tests {
                 "launcher {launcher}"
             );
             assert_eq!(host::current_device(), Ok(current), "launcher {launcher}");
+        }
+    }
+
+    #[test]
+    fn a_demapper_for_an_unserved_symbol_width_is_an_error() {
+        for (m, levels) in [(0, 1), (3, 2), (10, 32)] {
+            assert_eq!(
+                GpuGrayQamDemapper::new(&vec![0.0; levels], m, false, 1, 0).err(),
+                Some(GpuGrayQamError::BitsPerSymbol { m })
+            );
         }
     }
 

@@ -10,7 +10,7 @@ use super::{
     ModemSpec, ModemSpecBuilder, ModemView,
 };
 
-use gf2_kernels_hip::{GpuGrayQamDemapper, HipError};
+use gf2_kernels_hip::{GpuGrayQamDemapper, GpuGrayQamError, HipError};
 
 /// Why a [`GpuGrayQamSoftDemapper`] cannot be built.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,9 +46,14 @@ impl From<GrayQamSpecError> for GpuDemapperError {
     }
 }
 
-impl From<HipError> for GpuDemapperError {
-    fn from(error: HipError) -> Self {
-        Self::Device(error)
+impl From<GpuGrayQamError> for GpuDemapperError {
+    fn from(error: GpuGrayQamError) -> Self {
+        match error {
+            GpuGrayQamError::BitsPerSymbol { m } => {
+                Self::Spec(GrayQamSpecError::BitsPerSymbol { bits_per_symbol: m })
+            }
+            GpuGrayQamError::Device(error) => Self::Device(error),
+        }
     }
 }
 
