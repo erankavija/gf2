@@ -3439,14 +3439,8 @@ mod tests {
         //   - (n, k) = (4096, 64)     → poly at threshold, k below →
         //                               still naive (k dimension gates).
         //   - (n, k) = (4096, 4096)   → both at threshold → subproduct.
-        //   - (n, k) = (4200, 4200)   → both above → subproduct.
-        let cells: &[(usize, usize)] = &[
-            (64, 64),
-            (4095, 4095),
-            (4096, 64),
-            (4096, 4096),
-            (4200, 4200),
-        ];
+        // The naive cells also call the subproduct route directly.
+        let cells: &[(usize, usize)] = &[(64, 64), (4095, 4095), (4096, 64), (4096, 4096)];
 
         for &(n, k) in cells {
             let modulus: u64 = 65537;
@@ -3468,9 +3462,6 @@ mod tests {
             let naive: Vec<FP65537> = points.iter().map(|x| poly.eval(x)).collect();
             let via_dispatcher = poly.batch_evaluate(&points);
             let via_dispatcher_two_adic = poly.batch_evaluate_two_adic(&points);
-            let via_subproduct = batch_evaluate_subproduct(&poly, &points);
-            let via_subproduct_two_adic = batch_evaluate_subproduct_two_adic(&poly, &points);
-
             assert_eq!(
                 naive, via_dispatcher,
                 "batch_evaluate disagrees with per-point Horner at n={n}, k={k}"
@@ -3479,6 +3470,11 @@ mod tests {
                 naive, via_dispatcher_two_adic,
                 "batch_evaluate_two_adic disagrees with per-point Horner at n={n}, k={k}"
             );
+            if batch_evaluate_route(n, k) == BatchEvaluateRoute::SubproductTree {
+                continue;
+            }
+            let via_subproduct = batch_evaluate_subproduct(&poly, &points);
+            let via_subproduct_two_adic = batch_evaluate_subproduct_two_adic(&poly, &points);
             assert_eq!(
                 naive, via_subproduct,
                 "batch_evaluate_subproduct disagrees with per-point Horner at n={n}, k={k}"

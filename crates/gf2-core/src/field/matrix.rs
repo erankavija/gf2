@@ -6102,21 +6102,19 @@ pub(crate) mod tests {
         assert_eq!(out.shape(), (0, 4));
     }
 
-    /// `a · b` through the scalar `Fp<P>` operators, bypassing every SIMD
-    /// path.
+    /// `a · b` in `u64` arithmetic with one reduction per cell, for `P` small
+    /// enough that no sum overflows.
     fn scalar_gemm_reference<const P: u64>(
         a: &FieldMatrix<Fp<P>>,
         b: &FieldMatrix<Fp<P>>,
     ) -> FieldMatrix<Fp<P>> {
         assert_eq!(a.cols, b.rows);
+        let [x, y] = [a, b].map(|m| m.data.iter().map(|v| v.value()).collect::<Vec<u64>>());
         let mut out = FieldMatrix::<Fp<P>>::zeros(a.rows, b.cols);
         for i in 0..a.rows {
             for j in 0..b.cols {
-                let mut acc = Fp::<P>::new(0);
-                for t in 0..a.cols {
-                    acc += a.get(i, t) * b.get(t, j);
-                }
-                out.set(i, j, acc);
+                let sum = (0..a.cols).map(|t| x[i * a.cols + t] * y[t * b.cols + j]);
+                out.set(i, j, Fp::new(sum.sum()));
             }
         }
         out
