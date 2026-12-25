@@ -17,11 +17,11 @@ static DRM_32_21_CACHE: OnceLock<LinearBlockCode> = OnceLock::new();
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExtendedRmError {
-    /// The codeword is longer than the search represents.
-    CodewordTooLong {
-        /// Requested codeword length `2^m`.
-        length: usize,
-        /// Longest codeword the search represents.
+    /// The codeword length `2^m` exceeds the one word the search represents.
+    TooManyVariables {
+        /// Requested number of variables `m`.
+        variables: usize,
+        /// Largest number of variables the search supports.
         limit: usize,
     },
     /// The search found no further row at the minimum distance it keeps.
@@ -38,8 +38,8 @@ pub enum ExtendedRmError {
 impl std::fmt::Display for ExtendedRmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::CodewordTooLong { length, limit } => {
-                write!(f, "codeword length {length} exceeds the supported {limit}")
+            Self::TooManyVariables { variables, limit } => {
+                write!(f, "{variables} variables exceed the supported {limit}")
             }
             Self::DistanceUnreached {
                 requested,
@@ -69,7 +69,7 @@ impl DrmCode {
     ///
     /// # Panics
     ///
-    /// Panics if `k` exceeds 2^m or if `m` is 0.
+    /// Panics if `m` is 0, if `2^m` overflows `usize`, or if `k` exceeds 2^m.
     ///
     /// # Complexity
     ///
@@ -77,7 +77,10 @@ impl DrmCode {
     /// elimination to produce the systematic generator matrix.
     pub fn new(m: usize, k: usize) -> Self {
         assert!(m > 0, "m must be positive");
-        let n = 1usize << m;
+        let n = u32::try_from(m)
+            .ok()
+            .and_then(|m| 1usize.checked_shl(m))
+            .expect("2^m overflows usize");
         assert!(k <= n, "k must not exceed 2^m = {}", n);
 
         let monomials = Self::enumerate_monomials(m, k);
@@ -109,29 +112,31 @@ impl DrmCode {
     ///
     /// # Errors
     ///
-    /// Returns [`ExtendedRmError::CodewordTooLong`] if `m > 5` (a codeword
+    /// Returns [`ExtendedRmError::TooManyVariables`] if `m > 5` (a codeword
     /// must fit one `u32`), and [`ExtendedRmError::DistanceUnreached`] if the
     /// greedy search does not find enough extension rows with the required
     /// d\_min.
     ///
     /// # Panics
     ///
-    /// Panics if `m` or `k` is 0, or if `k > 2^m`.
+    /// Panics if `m` or `k` is 0, or if `k > 2^m` for a supported `m`.
     ///
     /// # Complexity
     ///
     /// O(2^k) per candidate extension row, for the coset weight check.
     pub fn extended_rm(m: usize, k: usize) -> Result<Self, ExtendedRmError> {
-        const LIMIT: usize = u32::BITS as usize;
+        const LIMIT: usize = u32::BITS.ilog2() as usize;
         assert!(m > 0, "m must be positive");
-        let n = 1usize << m;
-        assert!(k > 0 && k <= n, "k must be in 1..={}", n);
-        if n > LIMIT {
-            return Err(ExtendedRmError::CodewordTooLong {
-                length: n,
+        assert!(k > 0, "k must be positive");
+        // `2^m` need not fit a `usize` above the limit.
+        if m > LIMIT {
+            return Err(ExtendedRmError::TooManyVariables {
+                variables: m,
                 limit: LIMIT,
             });
         }
+        let n = 1usize << m;
+        assert!(k <= n, "k must be in 1..={n}");
 
         let inner = Self::build_extended_rm(m, k)?;
         Ok(Self { inner })
@@ -558,14 +563,23 @@ mod tests {
     use super::*;
 
     #[test]
+    #[should_panic(expected = "2^m overflows usize")]
+    fn new_rejects_a_length_above_usize() {
+        DrmCode::new(usize::BITS as usize + 3, 4);
+    }
+
+    #[test]
     fn extended_rm_reports_why_it_builds_no_code() {
-        assert_eq!(
-            DrmCode::extended_rm(6, 22).err(),
-            Some(ExtendedRmError::CodewordTooLong {
-                length: 64,
-                limit: 32
-            })
-        );
+        assert_eq!(DrmCode::extended_rm(5, 4).unwrap().n(), 32);
+        for variables in [6, 64, 67, usize::MAX] {
+            assert_eq!(
+                DrmCode::extended_rm(variables, 4).err(),
+                Some(ExtendedRmError::TooManyVariables {
+                    variables,
+                    limit: 5
+                })
+            );
+        }
         // No binary (8, 5) code has minimum distance 4.
         assert_eq!(
             DrmCode::extended_rm(3, 5).err(),

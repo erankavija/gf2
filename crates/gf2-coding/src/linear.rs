@@ -135,11 +135,15 @@ impl LinearBlockCode {
     ///
     /// # Panics
     ///
-    /// Panics if r < 2
+    /// Panics if `r < 2` or if `2^r` overflows `usize`.
     pub fn hamming(r: usize) -> Self {
         assert!(r >= 2, "Hamming code parameter r must be >= 2");
 
-        let n = (1 << r) - 1;
+        let n = u32::try_from(r)
+            .ok()
+            .and_then(|r| 1usize.checked_shl(r))
+            .expect("2^r overflows usize")
+            - 1;
         let k = n - r;
 
         let mut h = BitMatrix::zeros(r, n);
@@ -431,6 +435,12 @@ impl HardDecisionDecoder for SyndromeTableDecoder {
 mod tests {
     use super::*;
     use crate::traits::block::BlockEncoder;
+
+    #[test]
+    #[should_panic(expected = "2^r overflows usize")]
+    fn hamming_rejects_a_length_above_usize() {
+        LinearBlockCode::hamming(usize::BITS as usize + 2);
+    }
 
     #[test]
     fn test_hamming_7_4_parameters() {
