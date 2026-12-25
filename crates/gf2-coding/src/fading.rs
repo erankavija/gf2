@@ -715,6 +715,28 @@ mod channel_model_tests {
         channel.transmit_and_demodulate(&bits, EbN0Db(6.0), 0.5, &mut rng);
     }
 
+    /// The values depend on the interleaver's draw of its permutation.
+    #[test]
+    fn seeded_transmission_gives_the_pinned_llrs() {
+        use rand::{rngs::StdRng, SeedableRng};
+
+        let channel = QpskRicianChannelModel::new(generic_rician_config());
+        let mut bits = gf2_core::BitVec::zeros(16);
+        for i in [0, 1, 4, 6, 7, 11, 13] {
+            bits.set(i, true);
+        }
+        let llrs =
+            channel.transmit_and_demodulate(&bits, EbN0Db(6.0), 0.5, &mut StdRng::seed_from_u64(7));
+        let expected: [f32; 16] = [
+            -3.8482, -0.9056, 2.3147, -0.0390, -2.0985, 3.0686, -1.9487, -1.2634, 4.9037, 2.7976,
+            0.7222, -0.4947, 0.5681, -6.1089, 1.9292, 0.1276,
+        ];
+        assert_eq!(llrs.len(), expected.len());
+        for (i, (llr, expected)) in llrs.iter().zip(expected).enumerate() {
+            assert!((llr.value() - expected).abs() < 1e-3, "LLR {i}: {llr:?}");
+        }
+    }
+
     #[test]
     fn test_qpsk_rician_through_simulation_runner() {
         let ebch = generic_ebch_16_11();
