@@ -46,10 +46,11 @@ FECFRAME), TP07 (cell words) and TP08a (unrotated cells).
 
 | Test target | Stream | Asserts |
 |---|---|---|
-| [`dvb_t2_bch_verification`](../../crates/gf2-coding/tests/dvb_t2_bch_verification.rs) | VV001-CR35 | `encode(TP04) = TP05` and error-free `decode(TP05) = TP04` on every block of the first frame; TP05 begins with TP04; seeded error correction within `t` |
-| [`dvb_t2_ldpc_verification_suite`](../../crates/gf2-coding/tests/dvb_t2_ldpc_verification_suite.rs) | VV001-CR35 | `encode(TP05) = TP06` and error-free decode on every block of the first frame; TP06 begins with TP05; `H·c = 0`; round trip |
-| [`dvb_t2_concat_batch_decoder`](../../crates/gf2-coding/tests/dvb_t2_concat_batch_decoder.rs) | VV001-CR35 | error-free `decode(TP06) = TP04` on every block of the first frame, through `DvbT2Concat::decode_soft_counted` and through `DvbT2ConcatBatchDecoder` on each route |
+| [`dvb_t2_bch_verification`](../../crates/gf2-coding/tests/dvb_t2_bch_verification.rs) | VV001-CR35 | `encode(TP04) = TP05`, singly and as a batch, and `decode(TP05) = TP04` through every error count from zero to `t` |
+| [`dvb_t2_ldpc_verification`](../../crates/gf2-coding/tests/dvb_t2_ldpc_verification.rs) | VV001-CR35 | `encode(TP05) = TP06`, `H·c = 0` for TP06, and error-free `decode(TP06) = TP05` |
+| [`dvb_t2_concat_batch_decoder`](../../crates/gf2-coding/tests/dvb_t2_concat_batch_decoder.rs) | VV001-CR35 | `encode(TP04) = TP06` through `DvbT2Concat`, and error-free `decode(TP06) = TP04` through `DvbT2Concat::decode_soft_counted` and through `DvbT2ConcatBatchDecoder` on each route |
 | [`dvb_t2_chain_tp07a`](../../crates/gf2-coding/tests/dvb_t2_chain_tp07a.rs) | VV020-FEF, VV009-4KFFT, VV014-64QAM34 | `interleave(TP06) = TP07a` and `deinterleave(TP07a) = TP06` bit-exact (16-QAM 1/2, 64-QAM 2/3, 64-QAM 3/4, normal frame) |
+| [`bch_oracle_agreement`](../../crates/gf2-coding/tests/bch_oracle_agreement.rs) | VV001-CR35 | the parity the BCH mother code gives a zero-padded TP04 BBFRAME equals that of TP05 |
 | [`dvb_t2_cell_mapping_vv001`](../../crates/gf2-coding/tests/dvb_t2_cell_mapping_vv001.rs) | VV001-CR35 | on the first block: `interleave(TP06) = TP07a`, `demux(TP07a) = TP07`, `mux(TP07) = TP07a`, and the mapped cells of TP07a and of TP07 equal TP08a within the test's absolute per-component tolerance `CELL_TOL` (256-QAM 3/5, normal frame) |
 | [`dvb_t2_chain_cells_vv001`](../../crates/gf2-sim/tests/dvb_t2_chain_cells_vv001.rs) (`gf2-sim`) | VV001-CR35 | the forward stages of `dvb_t2_bicm_stages` map the first TP04 BBFRAME to the TP08a cells within the test's absolute per-component tolerance `CELL_TOL` (256-QAM 3/5, normal frame) |
 
@@ -57,20 +58,15 @@ No test of this table checks the QPSK, 16-QAM or 64-QAM rows of the
 demultiplexer or their cell mapping against a stream; unit tests of `cell_mapper` check the mapping of every order
 against Tables 14(b) to 14(i).
 
-The `dvb_t2_bch_verification` tests outside its slow error-correction case, and
-the `dvb_t2_cell_mapping_vv001` and `dvb_t2_chain_cells_vv001` tests, run in the
-fast tier and pass without assertion when the vectors are absent; the other
-vector tests of this table are ignored by default. The BCH generator construction is
-checked against the standard's minimal polynomials `g₁`…`g₁₂` by unit tests in
-`bch::dvb_t2`.
+Each test reads the first blocks of its streams, runs in the fast tier, and
+passes with a skip notice when a stream is absent. The BCH generator
+construction is checked against the standard's minimal polynomials `g₁`…`g₁₂`
+by unit tests in `bch::dvb_t2`.
 
 ```bash
 DVB_TEST_VECTORS_PATH=/path/to/streams \
-  cargo nextest run -p gf2-coding --release --profile slow --run-ignored all \
-  -E 'binary(dvb_t2_bch_verification) | binary(dvb_t2_ldpc_verification_suite) | binary(dvb_t2_concat_batch_decoder) | binary(dvb_t2_chain_tp07a) | binary(dvb_t2_cell_mapping_vv001)'
-DVB_TEST_VECTORS_PATH=/path/to/streams \
-  cargo nextest run -p gf2-sim --cargo-profile ci-test --profile ci \
-  -E 'binary(dvb_t2_chain_cells_vv001)'
+  cargo nextest run -p gf2-coding -p gf2-sim --cargo-profile ci-test --profile ci \
+  -E 'binary(/^dvb_t2_(bch|ldpc)_verification$/) | binary(dvb_t2_concat_batch_decoder) | binary(dvb_t2_chain_tp07a) | binary(bch_oracle_agreement) | binary(/^dvb_t2_(cell_mapping|chain_cells)_vv001$/)'
 ```
 
 ## 5G NR LDPC

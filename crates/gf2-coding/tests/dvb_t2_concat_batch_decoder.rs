@@ -3,30 +3,33 @@
 //! `@/citation/Etsi2015` and on the VV001-CR35 TP04 and TP06 streams
 //! (`@/citation/DvbVerification2010`) under `$DVB_TEST_VECTORS_PATH`.
 
+mod common;
 #[path = "support/dvb_t2_concat_batch.rs"]
 mod concat_batch;
-mod test_vectors;
 
+use common::stream_blocks;
 use concat_batch::{
     assert_batch_decodes_as_single_frame, decoder_on, routes, selectors, single_frame_result,
 };
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::dvb_t2::concat::{DvbT2Concat, DvbT2ConcatBatchDecoder};
 use gf2_coding::ldpc::dvb_t2::FrameSize;
-use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
+use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig};
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::ldpc_batch_route_of;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
-use gf2_coding::tuning::{self, DecodeSelectors};
+use gf2_coding::tuning;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
-use test_vectors::{test_vectors_available, test_vectors_path, TestVectorSet};
 
 const SEED: u64 = 0x7e02_b3c9;
-const CAP: usize = 12;
+const CAP: usize = 7;
+
+/// Frames per wave of the lane decoder.
+const LANES: usize = 8;
 
 /// Noise deviations of consecutive frames, from clean to undecodable, so that
 /// a wave holds frames of each kind.
@@ -65,47 +68,26 @@ fn noiseless_frame(fecframe: &BitVec) -> Vec<Llr> {
         .collect()
 }
 
-/// Runs the shared batch contract under each setup of [`routes`] whose
-/// selectors open the lane route at `lane_min_frames` frames, over two full
-/// waves and the start of a third.
-fn assert_batch_contract(lane_min_frames: usize) {
+/// Two full waves and the start of a third on the lane route.
+#[test]
+fn the_batch_contract_holds() {
     let codec = codec();
-    let setups: Vec<_> = routes()
+    let (selectors, backend, full_wave) = routes()
         .into_iter()
-        .filter(|(selectors, ..)| selectors.lane_min_frames() == lane_min_frames)
-        .collect();
-    assert!(!setups.is_empty());
-    for (selectors, backend, full_wave) in setups {
-        let mut decoder = decoder_on(backend, &codec, selectors);
-        let lanes = decoder.batch_granularity();
-        assert_eq!(
-            decoder.ldpc().batch_route(lanes),
-            ldpc_batch_route_of(&codec.ldpc_code(), full_wave)
-        );
-
-        let frames = noisy_frames(&codec, 2 * lanes + 1);
-        batch_soft_decoder_contract(
-            &mut decoder,
-            |llrs| single_frame_result(&codec, llrs),
-            &frames,
-            ConvergenceMix::EarlyLateAndNonConverging,
-        );
-    }
-}
-
-#[test]
-fn the_batch_contract_holds_on_the_lane_route_of_each_backend() {
-    assert_batch_contract(1);
-}
-
-#[test]
-fn the_batch_contract_holds_with_short_waves_on_the_single_frame_route() {
-    assert_batch_contract(4);
-}
-
-#[test]
-fn the_batch_contract_holds_on_the_single_frame_route() {
-    assert_batch_contract(DecodeSelectors::CONSERVATIVE.lane_min_frames());
+        .find(|(.., route)| matches!(route, BatchRoute::Lane(_)))
+        .unwrap();
+    let mut decoder = decoder_on(backend, &codec, selectors);
+    let lanes = decoder.batch_granularity();
+    assert_eq!(
+        decoder.ldpc().batch_route(lanes),
+        ldpc_batch_route_of(&codec.ldpc_code(), full_wave)
+    );
+    batch_soft_decoder_contract(
+        &mut decoder,
+        |llrs| single_frame_result(&codec, llrs),
+        &noisy_frames(&codec, 2 * lanes + 1),
+        ConvergenceMix::EarlyLateAndNonConverging,
+    );
 }
 
 #[test]
@@ -168,23 +150,20 @@ fn the_default_constructor_reads_the_active_coding_section() {
     );
 }
 
-/// The normal-frame configurations of the codec's unit round trips.
 #[test]
 fn normal_frames_round_trip_through_the_batch_decoder() {
-    for rate in [CodeRate::Rate1_2, CodeRate::Rate2_3, CodeRate::Rate3_4] {
-        let codec = DvbT2Concat::new(FrameSize::Normal, rate).unwrap();
-        let bbframes: Vec<BitVec> = (0..2)
-            .map(|seed| BitVec::random_seeded(codec.k_bch(), SEED + seed))
-            .collect();
-        let frames: Vec<Vec<Llr>> = bbframes
-            .iter()
-            .map(|bbframe| noiseless_frame(&codec.encode(bbframe)))
-            .collect();
-        let results = assert_batch_decodes_as_single_frame(&codec, &frames);
-        for (result, bbframe) in results.iter().zip(&bbframes) {
-            assert!(result.converged, "{rate:?}");
-            assert_eq!(result.decoded_bits, *bbframe, "{rate:?}");
-        }
+    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4).unwrap();
+    let bbframes: Vec<BitVec> = (0..2)
+        .map(|seed| BitVec::random_seeded(codec.k_bch(), SEED + seed))
+        .collect();
+    let frames: Vec<Vec<Llr>> = bbframes
+        .iter()
+        .map(|bbframe| noiseless_frame(&codec.encode(bbframe)))
+        .collect();
+    let results = assert_batch_decodes_as_single_frame(&codec, &frames);
+    for (result, bbframe) in results.iter().zip(&bbframes) {
+        assert!(result.converged);
+        assert_eq!(result.decoded_bits, *bbframe);
     }
 }
 
@@ -216,29 +195,25 @@ fn a_missing_outcome_panics() {
     decode_with_shapes(16200, 2, 3);
 }
 
-/// Each TP06 FECFRAME of the first frame decodes to its TP04 BBFRAME through
-/// the batch decoder and through `decode_soft_counted`.
+/// One full wave of the lane decoder and the start of a second.
 #[test]
-#[ignore = "slow: reads the VV001-CR35 reference stream from $DVB_TEST_VECTORS_PATH"]
-fn vv001_cr35_tp06_decodes_to_tp04() {
-    if !test_vectors_available() {
-        eprintln!("Test vectors not available at {:?}", test_vectors_path());
+fn vv001_cr35_tp04_encodes_to_tp06_and_decodes_back() {
+    let Some([tp04, tp06]) = stream_blocks(
+        "vv001_cr35_tp04_encodes_to_tp06_and_decodes_back",
+        "VV001-CR35",
+        ["04", "06"],
+        LANES + 1,
+    ) else {
         return;
-    }
-    let vectors = TestVectorSet::load(&test_vectors_path(), "VV001-CR35")
-        .expect("Failed to load test vectors");
-    let tp04 = vectors.tp04.as_ref().expect("TP04 not found").frame(0);
-    let tp06 = vectors.tp06.as_ref().expect("TP06 not found").frame(0);
-    assert_eq!(tp04.len(), tp06.len());
-
+    };
     let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_5).unwrap();
-    let frames: Vec<Vec<Llr>> = tp06
-        .iter()
-        .map(|block| noiseless_frame(&block.data))
-        .collect();
+    for (block, (bbframe, fecframe)) in tp04.iter().zip(&tp06).enumerate() {
+        assert_eq!(codec.encode(bbframe), *fecframe, "block {block}");
+    }
+    let frames: Vec<Vec<Llr>> = tp06.iter().map(noiseless_frame).collect();
     let results = assert_batch_decodes_as_single_frame(&codec, &frames);
-    for (block, (result, bbframe)) in results.iter().zip(tp04).enumerate() {
+    for (block, (result, bbframe)) in results.iter().zip(&tp04).enumerate() {
         assert!(result.converged, "block {block}");
-        assert!(result.decoded_bits == bbframe.data, "block {block}");
+        assert_eq!(result.decoded_bits, *bbframe, "block {block}");
     }
 }

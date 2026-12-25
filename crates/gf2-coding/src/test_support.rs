@@ -2019,3 +2019,28 @@ pub fn pooled_decode(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_point_files_split_into_non_empty_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tp.txt");
+        std::fs::write(
+            &path,
+            "# frame 1\n% block 1 of 2\n0110\n1 0\n\n% empty\n% block 2 of 2\n001\n",
+        )
+        .unwrap();
+        let blocks = parse_tp_blocks(&path);
+        let prefix = parse_tp_block_prefix(&path, 1);
+        let bits = |pattern: &str| {
+            let mut bits = BitVec::new();
+            pattern.chars().for_each(|bit| bits.push_bit(bit == '1'));
+            bits
+        };
+        assert_eq!(blocks, [bits("011010"), bits("001")]);
+        assert_eq!(prefix, blocks[..1]);
+    }
+}
