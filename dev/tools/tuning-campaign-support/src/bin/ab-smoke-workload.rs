@@ -6,38 +6,20 @@
 //! checks of fresh results: `calibrate`, `cold-calls`, `cache-state`,
 //! `workers`, `cpus`, `iteration-cap`, `stopping` or an invalid quality field.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Deserialize;
 use std::hint::black_box;
 use std::io;
 use std::time::Duration;
 use tuning_campaign_support::abtest::SplitMix64;
 use tuning_campaign_support::abtest::{frame_ber_interval, wilson_interval_95};
+use tuning_campaign_support::arm::{ArmRequest, ArmResult, PairPosition, ARM_RESULT_SCHEMA};
 use tuning_campaign_support::host::CpuAffinity;
-use tuning_campaign_support::protocol::{DecoderCell, StoppingKind};
-use tuning_campaign_support::receipt::{ArmQuality, DecoderArmSettings, IterationDistribution};
+use tuning_campaign_support::protocol::{CacheState, DecoderCell, StoppingKind};
+use tuning_campaign_support::receipt::{
+    ArmQuality, DecoderArmSettings, IterationDistribution, WindowRecord,
+};
 use tuning_campaign_support::timing::{execution_windows_fixed_or_calibrated, FIXTURE_BANKS};
 use tuning_campaign_support::transport;
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    schema: String,
-    cell_id: String,
-    arm: String,
-    role: String,
-    pair: u32,
-    case: Value,
-    cache_state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cold_calls: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    decoder: Option<DecoderCell>,
-    windows: u32,
-    window_target_ms: u32,
-    cpus: Vec<u32>,
-    workers_declared: u32,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,32 +28,13 @@ struct Case {
     seed: u64,
 }
 
-#[derive(Serialize)]
-struct Window {
-    calls: u64,
-    elapsed_ns: u64,
-}
-
-#[derive(Serialize)]
-struct Result_ {
-    schema: String,
-    windows: Vec<Window>,
-    cache_state_applied: String,
-    workers_observed: u32,
-    cpus_observed: Vec<u32>,
-    selected_path: Option<String>,
-    conversion: Option<Value>,
-    quality: Option<ArmQuality>,
-    calibrated: bool,
-}
-
 fn fold(buffer: &[u64]) -> u64 {
     buffer.iter().fold(0, |acc, word| acc ^ word.rotate_left(1))
 }
 
 fn main() {
     let sentinel = std::env::var(transport::FRESH_CASE_VAR).ok();
-    let request: Request =
+    let request: ArmRequest =
         match transport::read_guarded_case(sentinel.as_deref(), io::stdin().lock()) {
             Ok(request) => request,
             Err(error) => {
@@ -87,13 +50,13 @@ fn main() {
         }
     };
     // The validation position asks for one untimed dispatch and no window.
-    let timed = request.role != "validation";
+    let timed = request.role != PairPosition::Validation;
     // Arms differ through their environment, never through the shared case.
     let passes: u32 = std::env::var("GF2_SMOKE_PASSES")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(1);
-    let banks = if request.cache_state == "streaming" {
+    let banks = if request.cache_state == CacheState::Streaming {
         FIXTURE_BANKS
     } else {
         1
@@ -102,12 +65,12 @@ fn main() {
     let buffers: Vec<Vec<u64>> = (0..banks)
         .map(|_| (0..case.words).map(|_| mixer.next_u64()).collect())
         .collect();
-    if timed && request.cache_state == "cold" && request.cold_calls.is_none() {
+    if timed && request.cache_state == CacheState::Cold && request.cold_calls.is_none() {
         eprintln!("cold cell requires frozen calls; pre-calibration is forbidden");
         std::process::exit(2);
     }
     let mut sink = 0u64;
-    if request.cache_state == "warm" {
+    if request.cache_state == CacheState::Warm {
         sink ^= fold(black_box(&buffers[0]));
     }
     let mut body = |bank: usize| {
@@ -143,16 +106,16 @@ fn main() {
         .ok()
         .filter(|_| timed)
         .unwrap_or_default();
-    let mut result = Result_ {
-        schema: "zen3-benchmark-arm-result-v1".into(),
+    let mut result = ArmResult {
+        schema: ARM_RESULT_SCHEMA.to_owned(),
         windows: samples
             .iter()
-            .map(|sample| Window {
+            .map(|sample| WindowRecord {
                 calls: sample.calls,
                 elapsed_ns: sample.elapsed_ns,
             })
             .collect(),
-        cache_state_applied: request.cache_state.clone(),
+        cache_state_applied: request.cache_state,
         workers_observed: 1,
         cpus_observed: Vec::new(),
         selected_path: Some("xor-fold-scalar".into()),
@@ -161,13 +124,13 @@ fn main() {
             .decoder
             .as_ref()
             .map(|decoder| synthetic_quality(decoder, &fault)),
-        calibrated: timed && request.cold_calls.is_none(),
+        calibrated: Some(timed && request.cold_calls.is_none()),
     };
     match fault.as_str() {
         "" | "aggregate-v1" | "degraded-aggregate-v1" => {}
-        "calibrate" => result.calibrated = true,
+        "calibrate" => result.calibrated = Some(true),
         "cold-calls" => result.windows[0].calls += 1,
-        "cache-state" => result.cache_state_applied = "streaming".into(),
+        "cache-state" => result.cache_state_applied = CacheState::Streaming,
         "workers" => result.workers_observed += 1,
         "cpus" => cpus_observed.push(u32::MAX),
         "iteration-cap" | "stopping" => {
