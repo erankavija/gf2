@@ -321,7 +321,7 @@ mod tests {
     /// Product of rows `0..n` of one word, one row at a time.
     fn scalar_fold(mag: u64, sgn: u64, n: usize) -> u64 {
         (0..n).fold(1, |product, row| {
-            product * ((mag >> row & 1) + (sgn >> row & 1)) % 3
+            product * ((mag >> row & 1) * (1 + (sgn >> row & 1))) % 3
         })
     }
 
@@ -340,7 +340,8 @@ mod tests {
                     if zero < n {
                         mag[lane] ^= 1 << zero;
                     }
-                    let sgn = mag.map(|mag| mag & crate::contract::splitmix64(&mut state));
+                    // A zero row may carry either sign.
+                    let sgn = mag.map(|_| crate::contract::splitmix64(&mut state));
                     let (mut out_mag, mut out_sgn) = ([0u64; 4], [0u64; 4]);
                     // SAFETY: AVX2 was detected above, and every array holds
                     // four words.
