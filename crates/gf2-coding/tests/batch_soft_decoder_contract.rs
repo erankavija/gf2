@@ -15,6 +15,10 @@ use gf2_coding::ldpc::{
 use gf2_coding::linear::LinearBlockCode;
 use gf2_coding::llr::Llr;
 use gf2_coding::osd::{GeneratorMatrixOsdDecoder, OsdConfig};
+use gf2_coding::product::{
+    ChasePyndiahConfig, ChasePyndiahDecoder, ExtendedBchComponent, ProductCode, TurboDecoder,
+    TurboDecoderConfig,
+};
 use gf2_coding::test_support::{bpsk_awgn_llrs, generic_ebch_16_11, ldpc_batch_code};
 use gf2_coding::traits::block::ParityCheckMatrixAccess;
 use gf2_coding::traits::block::{BinaryBlockCode, BlockCode, BlockEncoder};
@@ -155,6 +159,107 @@ fn rate_matched_nr_default_path_satisfies_the_batch_contract() {
     assert_default_path(code.clone(), code.clone(), &frames);
     let decoder = || Nr5gRateMatchedDecoder::new(code.clone());
     assert_default_path(decoder(), decoder(), &frames);
+}
+
+/// Turbo decoders of the square of eBCH(16,11): SOGRAND, whose few queries
+/// leave some frames undecoded, and BCJR.
+fn turbo_decoders() -> [TurboDecoder<ExtendedBchComponent>; 2] {
+    let limits = TurboDecoderConfig {
+        max_iterations: 3,
+        max_queries: 50,
+        ..TurboDecoderConfig::default()
+    };
+    let bcjr = TurboDecoderConfig {
+        use_bcjr: true,
+        ..limits.clone()
+    };
+    [limits, bcjr].map(|config| {
+        TurboDecoder::with_config(ExtendedBchComponent::ebch_16_11(), config).unwrap()
+    })
+}
+
+fn chase_pyndiah_decoder() -> ChasePyndiahDecoder<ExtendedBchComponent> {
+    ChasePyndiahDecoder::new(ExtendedBchComponent::ebch_16_11()).unwrap()
+}
+
+fn product_code() -> ProductCode<ExtendedBchComponent> {
+    ProductCode::new(ExtendedBchComponent::ebch_16_11())
+}
+
+/// Asserts the batch contract of `decoder` on frames of which some converge.
+fn assert_product_default_path<D: SoftDecoder>(decoder: D, reference: D) {
+    let code = product_code();
+    assert_eq!((decoder.k(), decoder.n()), (code.k(), code.n()));
+    assert_eq!(decoder.soft_decoded_len(), code.k());
+    let frames = frame_set(&code);
+    let converged = |llrs: &Vec<Llr>| reference.decode_soft_with_result(llrs).converged;
+    assert!(frames.iter().any(converged) && !frames.iter().all(converged));
+    assert_default_path(decoder, reference, &frames);
+}
+
+#[test]
+fn product_decoder_default_paths_satisfy_the_batch_contract() {
+    for (decoder, reference) in turbo_decoders().into_iter().zip(turbo_decoders()) {
+        assert_product_default_path(decoder, reference);
+    }
+    assert_product_default_path(chase_pyndiah_decoder(), chase_pyndiah_decoder());
+}
+
+#[test]
+fn turbo_decoder_reports_the_queries_its_engine_counts() {
+    let frame = frame_set(&product_code()).swap_remove(0);
+    let [sogrand, bcjr] = turbo_decoders();
+    let queries = |decoder: &TurboDecoder<_>| decoder.decode_soft_with_result(&frame).queries;
+    assert_eq!(
+        queries(&sogrand),
+        Some(sogrand.decode(&frame).total_queries)
+    );
+    assert_eq!(queries(&bcjr), None);
+}
+
+/// Without a codeword test per half-iteration the iterations run out on a
+/// product codeword, and with none the channel decides.
+#[test]
+fn product_decoders_report_a_valid_word_after_their_last_iteration() {
+    let code = product_code();
+    let codeword = random_codewords(&code, 1).swap_remove(0);
+    let clean = noiseless_frame(&codeword);
+    let mut erroneous = clean.clone();
+    erroneous[0] = Llr::new(-erroneous[0].value());
+
+    let every_iteration = TurboDecoderConfig {
+        max_iterations: 2,
+        no_early_termination: true,
+        use_bcjr: true,
+        ..TurboDecoderConfig::default()
+    };
+    let no_iteration = TurboDecoderConfig {
+        max_iterations: 0,
+        ..TurboDecoderConfig::default()
+    };
+    let turbo =
+        |config| TurboDecoder::with_config(ExtendedBchComponent::ebch_16_11(), config).unwrap();
+    let chase = ChasePyndiahDecoder::with_config(
+        ExtendedBchComponent::ebch_16_11(),
+        ChasePyndiahConfig {
+            max_iterations: 0,
+            ..ChasePyndiahConfig::default()
+        },
+    )
+    .unwrap();
+    let check = |decoder: &dyn SoftDecoder, llrs: &[Llr], iterations, valid| {
+        let result = decoder.decode_soft_with_result(llrs);
+        assert_eq!(result.iterations, iterations);
+        assert_eq!(
+            (result.converged, result.syndrome_check_passed),
+            (valid, valid)
+        );
+    };
+    check(&turbo(every_iteration), &clean, 2, true);
+    for decoder in [&turbo(no_iteration) as &dyn SoftDecoder, &chase] {
+        check(decoder, &clean, 0, true);
+        check(decoder, &erroneous, 0, false);
+    }
 }
 
 /// Asserts that the per-frame path of `decoder` reports the word and metadata
@@ -421,6 +526,19 @@ fn orbgrand_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
         || OrbGrand::new(&code.parity_check_matrix().unwrap()),
         |frame| hard_decisions(frame, &positions),
     );
+}
+
+#[test]
+fn product_decoders_correct_a_frame_their_hard_decision_gets_wrong() {
+    let code = product_code();
+    let (n, k) = (code.component().n(), code.component().k());
+    let positions: Vec<_> = (0..k * k).map(|bit| bit / k * n + bit % k).collect();
+    let hard = |frame: &[Llr]| hard_decisions(frame, &positions);
+    for engine in 0..2 {
+        let decoder = || turbo_decoders().into_iter().nth(engine).unwrap();
+        assert_decode_soft_decodes(&code, decoder, hard);
+    }
+    assert_decode_soft_decodes(&code, chase_pyndiah_decoder, hard);
 }
 
 #[test]

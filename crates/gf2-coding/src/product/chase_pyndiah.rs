@@ -2,8 +2,9 @@
 //! (`@/citation/Chase1972`, `@/citation/Pyndiah1998`).
 
 use crate::llr::{Llr, ReliabilityPermutation};
+use crate::traits::{DecoderResult, SoftDecoder};
 use crate::CodeError;
-use gf2_core::BitVec;
+use gf2_core::{BitMatrix, BitVec};
 
 use super::{ProductCode, ProductComponent, TurboDecoderResult};
 
@@ -71,6 +72,39 @@ impl<C: ProductComponent> std::fmt::Debug for ChasePyndiahDecoder<C> {
             .field("k", &self.k)
             .field("config", &self.config)
             .finish_non_exhaustive()
+    }
+}
+
+impl<C: ProductComponent + Clone> SoftDecoder for ChasePyndiahDecoder<C> {
+    /// Message bits of the product code, the square of the component's.
+    fn k(&self) -> usize {
+        self.product_code.k()
+    }
+
+    /// Codeword bits of the product code, the square of the component's.
+    fn n(&self) -> usize {
+        self.product_code.n()
+    }
+
+    /// Returns the message bits of [`Self::decode`].
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Self::decode`] does.
+    fn decode_soft(&self, llrs: &[Llr]) -> BitVec {
+        self.decode(llrs).decoded_bits
+    }
+
+    /// Reports the decode of [`Self::decode`]. `converged` and
+    /// `syndrome_check_passed` state whether the final hard decisions form a
+    /// product codeword, also when the iterations ran out.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Self::decode`] does.
+    fn decode_soft_with_result(&self, llrs: &[Llr]) -> DecoderResult {
+        let (result, hard) = self.run(llrs);
+        self.product_code.soft_result(result, hard)
     }
 }
 
@@ -145,6 +179,12 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
     /// O(I × n² × 2^p) for I iteration pairs, plus the component re-encodes
     /// and one product-codeword check per half-iteration.
     pub fn decode(&self, channel_llrs: &[Llr]) -> TurboDecoderResult {
+        self.run(channel_llrs).0
+    }
+
+    /// Decodes, and returns the final hard decisions with a result that no
+    /// accepted codeword ended.
+    fn run(&self, channel_llrs: &[Llr]) -> (TurboDecoderResult, Option<BitMatrix>) {
         let n = self.n;
         let n_sq = n * n;
         assert_eq!(
@@ -181,13 +221,14 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
                 .collect();
             let hard = self.product_code.hard_decisions(&l_total_row);
             if self.product_code.is_valid_codeword(&hard) {
-                return TurboDecoderResult {
+                let result = TurboDecoderResult {
                     decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
                     total_queries: 0,
                     queries_per_bit: 0.0,
                 };
+                return (result, None);
             }
 
             for i in 0..n {
@@ -215,13 +256,14 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
                 .collect();
             let hard = self.product_code.hard_decisions(&l_total_col);
             if self.product_code.is_valid_codeword(&hard) {
-                return TurboDecoderResult {
+                let result = TurboDecoderResult {
                     decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
                     total_queries: 0,
                     queries_per_bit: 0.0,
                 };
+                return (result, None);
             }
 
             for i in 0..n {
@@ -238,13 +280,14 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
             .collect();
         let hard = self.product_code.hard_decisions(&final_llrs);
 
-        TurboDecoderResult {
+        let result = TurboDecoderResult {
             decoded_bits: self.product_code.extract_message(&hard),
             iterations: self.config.max_iterations,
             converged: false,
             total_queries: 0,
             queries_per_bit: 0.0,
-        }
+        };
+        (result, Some(hard))
     }
 
     /// Performs one Chase-Pyndiah SISO decode on a single row or column and

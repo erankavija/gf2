@@ -15,6 +15,7 @@ use crate::traits::block::{
     validate_length, BinaryParityCheckMatrixAccess, BlockCode as CanonicalBlockCode,
     BlockEncoder as CanonicalBlockEncoder, ParityCheckMatrixAccess,
 };
+use crate::traits::{DecoderResult, SoftDecoder};
 use crate::transform::Extended;
 use crate::CodeError;
 use gf2_core::field::extension::BinaryPrimeExt;
@@ -460,6 +461,13 @@ impl<C: ProductComponent> ProductCode<C> {
         matrix
     }
 
+    /// The [`SoftDecoder`] report of a turbo decode, without queries. `hard`
+    /// holds the final hard decisions of a decode that accepted no codeword.
+    fn soft_result(&self, result: TurboDecoderResult, hard: Option<BitMatrix>) -> DecoderResult {
+        let valid = hard.map_or(result.converged, |hard| self.is_valid_codeword(&hard));
+        DecoderResult::new(result.decoded_bits, result.iterations, valid, valid)
+    }
+
     /// Extracts message bits from a valid product codeword matrix.
     ///
     /// For a systematic code, the message bits occupy the top-left k x k submatrix.
@@ -634,7 +642,8 @@ pub struct TurboDecoderResult {
     /// Number of row-column iteration pairs performed.
     pub iterations: usize,
 
-    /// Whether the decoder converged to a valid product codeword.
+    /// Whether early termination accepted a product codeword. It is `false`
+    /// when the iterations ran out, whatever the final word is.
     pub converged: bool,
 
     /// Total number of ORBGRAND queries across all component decodes.
@@ -657,9 +666,9 @@ impl std::fmt::Debug for TurboDecoderResult {
     }
 }
 
-impl From<TurboDecoderResult> for crate::traits::DecoderResult {
+impl From<TurboDecoderResult> for DecoderResult {
     fn from(t: TurboDecoderResult) -> Self {
-        crate::traits::DecoderResult {
+        DecoderResult {
             decoded_bits: t.decoded_bits,
             iterations: t.iterations,
             converged: t.converged,
@@ -690,6 +699,44 @@ impl<C: ProductComponent> std::fmt::Debug for TurboDecoder<C> {
             .field("component_k", &self.product_code.comp_k)
             .field("config", &self.config)
             .finish_non_exhaustive()
+    }
+}
+
+impl<C: ProductComponent + Clone> SoftDecoder for TurboDecoder<C> {
+    /// Message bits of the product code, the square of the component's.
+    fn k(&self) -> usize {
+        self.product_code.k()
+    }
+
+    /// Codeword bits of the product code, the square of the component's.
+    fn n(&self) -> usize {
+        self.product_code.n()
+    }
+
+    /// Returns the message bits of [`Self::decode`].
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Self::decode`] does.
+    fn decode_soft(&self, llrs: &[Llr]) -> BitVec {
+        self.decode(llrs).decoded_bits
+    }
+
+    /// Reports the decode of [`Self::decode`]. `converged` and
+    /// `syndrome_check_passed` state whether the final hard decisions form a
+    /// product codeword, also when the iterations ran out.
+    /// `queries` counts ORBGRAND queries and is `None` under BCJR.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Self::decode`] does.
+    fn decode_soft_with_result(&self, llrs: &[Llr]) -> DecoderResult {
+        let (result, hard) = self.run(llrs).unwrap_or_else(|error| panic!("{error}"));
+        let queries = matches!(self.siso, SisoEngine::SoGrand(_)).then_some(result.total_queries);
+        DecoderResult {
+            queries,
+            ..self.product_code.soft_result(result, hard)
+        }
     }
 }
 
@@ -791,7 +838,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     /// component code length, and S is the per-component SISO cost.
     pub fn decode(&self, channel_llrs: &[Llr]) -> TurboDecoderResult {
         self.try_decode(channel_llrs)
-            .unwrap_or_else(|error| panic!("turbo decode failed: {error}"))
+            .unwrap_or_else(|error| panic!("{error}"))
     }
 
     /// Decodes as [`decode`](Self::decode) does, returning a fatal failure of
@@ -812,6 +859,15 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
         &self,
         channel_llrs: &[Llr],
     ) -> Result<TurboDecoderResult, TurboDecoderError> {
+        self.run(channel_llrs).map(|(result, _)| result)
+    }
+
+    /// Decodes, and returns the final hard decisions with a result that no
+    /// accepted codeword ended.
+    fn run(
+        &self,
+        channel_llrs: &[Llr],
+    ) -> Result<(TurboDecoderResult, Option<BitMatrix>), TurboDecoderError> {
         let n = self.component.n();
         let k = self.component.k();
         let n_sq = n * n;
@@ -881,13 +937,14 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
             }
 
             if let Some(decoded_bits) = accepted(&l_app_row) {
-                return Ok(TurboDecoderResult {
+                let result = TurboDecoderResult {
                     decoded_bits,
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
                     queries_per_bit: total_queries as f64 / (k * k) as f64,
-                });
+                };
+                return Ok((result, None));
             }
 
             let alpha = if let Some(a_final) = self.config.alpha_final {
@@ -941,13 +998,14 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
             }
 
             if let Some(decoded_bits) = accepted(&l_app_col) {
-                return Ok(TurboDecoderResult {
+                let result = TurboDecoderResult {
                     decoded_bits,
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
                     queries_per_bit: total_queries as f64 / (k * k) as f64,
-                });
+                };
+                return Ok((result, None));
             }
 
             for i in 0..n {
@@ -962,13 +1020,14 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
             .collect();
         let hard = self.product_code.hard_decisions(&final_llrs);
 
-        Ok(TurboDecoderResult {
+        let result = TurboDecoderResult {
             decoded_bits: self.product_code.extract_message(&hard),
             iterations: self.config.max_iterations,
             converged: false,
             total_queries,
             queries_per_bit: total_queries as f64 / (k * k) as f64,
-        })
+        };
+        Ok((result, Some(hard)))
     }
 
     /// Returns a reference to the underlying SOGRAND decoder.
