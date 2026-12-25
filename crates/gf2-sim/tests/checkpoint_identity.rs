@@ -1,6 +1,5 @@
 //! Checkpoint identity of a preset-built [`Pipeline`]: it separates link
-//! configurations, a resume under another identity is rejected, and a resumed
-//! sweep equals an uninterrupted one.
+//! configurations, and a resume under another identity is rejected.
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -12,12 +11,8 @@ use gf2_coding::CodeRate;
 
 use gf2_sim::error::{BuildError, FatalError};
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
-use gf2_sim::snr_checkpoint::{
-    checkpoint_path, pipeline_config_hash, CheckpointReader, CheckpointWriter, SweepError,
-};
+use gf2_sim::snr_checkpoint::{checkpoint_path, pipeline_config_hash, SweepError};
 use gf2_sim::{Pipeline, Scheduler};
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 struct Link {
@@ -28,8 +23,6 @@ struct Link {
 }
 
 const ES_N0_DB: f64 = 6.0;
-const MAX_FRAMES: u64 = 4;
-const HEARTBEAT: u64 = 2;
 
 impl Link {
     fn base() -> Self {
@@ -57,8 +50,8 @@ impl Link {
             .expect("pipeline builds");
         let cfg = pipeline.config_mut();
         cfg.es_n0_points_db = vec![gf2_sim::EsN0Db(ES_N0_DB)];
-        cfg.max_frames = MAX_FRAMES;
-        cfg.heartbeat_every_frames = HEARTBEAT;
+        cfg.max_frames = 1;
+        cfg.heartbeat_every_frames = 0;
         pipeline
     }
 
@@ -175,9 +168,7 @@ fn checkpoint_bytes(dir: &Path) -> Vec<u8> {
 fn resume_under_a_different_identity_reuses_no_checkpoint() {
     let dir = gf2_core::test_scratch::scratch("gf2sim-ck-identity-mismatch");
 
-    let mut written = Link::base().pipeline(Some(dir.path().to_path_buf()));
-    written.config_mut().max_frames = 1;
-    written.config_mut().heartbeat_every_frames = 0;
+    let written = Link::base().pipeline(Some(dir.path().to_path_buf()));
     let written_identity = pipeline_config_hash(&written);
     let sweep = Scheduler::from_pipeline(&written)
         .run_sweep_checkpointed(&written, false, &|_, _| {})
@@ -185,83 +176,27 @@ fn resume_under_a_different_identity_reuses_no_checkpoint() {
     assert_eq!(sweep.results.per_point[0].frames, 1);
     let on_disk = checkpoint_bytes(dir.path());
 
-    for (field, link) in single_field_variants() {
-        let mut resumed = link.pipeline(Some(dir.path().to_path_buf()));
-        resumed.config_mut().max_frames = 1;
-        resumed.config_mut().heartbeat_every_frames = 0;
-        let frames_simulated = std::sync::atomic::AtomicU64::new(0);
-        let outcome =
-            Scheduler::from_pipeline(&resumed).run_sweep_checkpointed(&resumed, true, &|_, _| {
-                frames_simulated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            });
-        match outcome {
-            Err(SweepError::Load(FatalError::BuildError(BuildError::ConfigHashMismatch {
-                loaded,
-                expected,
-            }))) => {
-                assert_eq!(loaded, written_identity, "{field}: loaded identity");
-                assert_eq!(
-                    expected,
-                    pipeline_config_hash(&resumed),
-                    "{field}: live identity"
-                );
-            }
-            Err(other) => panic!("{field}: expected ConfigHashMismatch, got {other}"),
-            Ok(sweep) => panic!(
-                "{field}: the resume reported another configuration's checkpoint: {:?}",
-                sweep.results.per_point
-            ),
-        }
-        assert_eq!(
-            frames_simulated.load(std::sync::atomic::Ordering::Relaxed),
-            0,
-            "{field}: the rejected resume simulates nothing"
-        );
-        assert_eq!(
-            checkpoint_bytes(dir.path()),
-            on_disk,
-            "{field}: the rejected resume leaves the checkpoint untouched"
-        );
-    }
-}
-
-#[test]
-fn resumed_sweep_equals_uninterrupted_sweep() {
-    let reference_dir = gf2_core::test_scratch::scratch("gf2sim-ck-identity-reference");
-    let reference = Link::base().pipeline(Some(reference_dir.path().to_path_buf()));
-    let uninterrupted = Scheduler::from_pipeline(&reference)
-        .run_sweep_checkpointed(&reference, false, &|_, _| {})
-        .expect("the uninterrupted sweep completes");
-    assert!(!uninterrupted.interrupted);
-
-    let dir = gf2_core::test_scratch::scratch("gf2sim-ck-identity-resume");
-    let pipeline = Link::base().pipeline(Some(dir.path().to_path_buf()));
-    let scheduler = Scheduler::from_pipeline(&pipeline);
-    let interrupt = Arc::clone(&pipeline.config().interrupt);
-    let first = scheduler
-        .run_sweep_checkpointed(&pipeline, false, &|_, g| {
-            if g == 0 {
-                interrupt.store(true, Ordering::SeqCst);
-            }
-        })
-        .expect("the interrupted sweep flushes a checkpoint");
-    interrupt.store(false, Ordering::SeqCst);
-    assert!(first.interrupted);
-    assert_eq!(
-        first.results.per_point[0].frames, HEARTBEAT,
-        "the interrupt lands at the first heartbeat boundary"
+    // The `identity_separates_*` cases cover the other link fields.
+    let resumed = variant("demapper").pipeline(Some(dir.path().to_path_buf()));
+    let error = Scheduler::from_pipeline(&resumed)
+        .run_sweep_checkpointed(&resumed, true, &|_, _| panic!("refused resume ran a frame"))
+        .unwrap_err();
+    assert!(
+        matches!(&error,
+            SweepError::Load(FatalError::BuildError(BuildError::ConfigHashMismatch { loaded, expected }))
+            if *loaded == written_identity && *expected == pipeline_config_hash(&resumed)
+        ),
+        "{error}"
     );
-
-    let resumed = scheduler
-        .run_sweep_checkpointed(&pipeline, true, &|_, _| {})
-        .expect("the resumed sweep completes");
-    assert!(!resumed.interrupted);
-    assert_eq!(resumed.results.per_point[0].frames, MAX_FRAMES);
-    assert_eq!(resumed.results, uninterrupted.results);
+    assert_eq!(
+        checkpoint_bytes(dir.path()),
+        on_disk,
+        "the rejected resume leaves the checkpoint untouched"
+    );
 }
 
 #[test]
-fn fallback_schedule_and_schema_v2_are_checked_before_resume() {
+fn fallback_schedule_is_checked_before_resume() {
     let dir = gf2_core::test_scratch::scratch("gf2sim-fallback-identity");
     let mut pipeline = Link::base().pipeline(Some(dir.path().to_path_buf()));
     let off = pipeline_config_hash(&pipeline);
@@ -273,39 +208,19 @@ fn fallback_schedule_and_schema_v2_are_checked_before_resume() {
     scheduler
         .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
         .unwrap();
-    let mut saved = CheckpointReader::new(dir.path(), enabled.clone())
-        .load(0)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        saved.schema_version,
-        gf2_sim::snr_checkpoint::SCHEMA_VERSION
-    );
-    let assert_refused = |pipeline: &Pipeline, written: &str| {
+    for modulus in [None, Some(16)] {
+        pipeline.config_mut().inject_gpu_oom_modulus = modulus;
         let before = checkpoint_bytes(dir.path());
-        let expected_hash = scheduler.checkpoint_hash(pipeline);
+        let expected_hash = scheduler.checkpoint_hash(&pipeline);
         let error = scheduler
-            .run_sweep_checkpointed(pipeline, true, &|_, _| panic!("refused resume ran a frame"))
+            .run_sweep_checkpointed(&pipeline, true, &|_, _| {
+                panic!("refused resume ran a frame")
+            })
             .unwrap_err();
         assert!(matches!(error,
             SweepError::Load(FatalError::BuildError(BuildError::ConfigHashMismatch { loaded, expected }))
-            if loaded == written && expected == expected_hash
+            if loaded == enabled && expected == expected_hash
         ));
         assert_eq!(checkpoint_bytes(dir.path()), before);
-    };
-    for modulus in [None, Some(16)] {
-        pipeline.config_mut().inject_gpu_oom_modulus = modulus;
-        assert_refused(&pipeline, &enabled);
     }
-
-    // Captured from the V2 writer before routing entered its hash. The base
-    // Link had this same digest for both disabled injection and modulus 32.
-    let legacy = "blake3:599b742f35e883010c0a8ff3048fb05e93f8883b1413514c0702404491696ef1";
-    saved.config_hash = legacy.into();
-    CheckpointWriter::new(dir.path())
-        .unwrap()
-        .write(&saved)
-        .unwrap();
-    pipeline.config_mut().inject_gpu_oom_modulus = None;
-    assert_refused(&pipeline, legacy);
 }

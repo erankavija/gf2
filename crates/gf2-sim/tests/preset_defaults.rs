@@ -51,39 +51,32 @@ fn assert_sweep_stops_at_error_target_or_frame_cap(results: &SimulationResults) 
     );
 }
 
-fn assert_default_workers_are_deterministic(
-    default: Pipeline,
-    one: Pipeline,
-) -> Result<(), Box<dyn Error>> {
+fn assert_default_workers_are_deterministic(mut pipeline: Pipeline) -> Result<(), Box<dyn Error>> {
     assert_eq!(
-        default.config().parallelism,
+        pipeline.config().parallelism,
         std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
     );
-    assert_eq!(one.config().parallelism, NonZeroUsize::MIN);
-    let results = default.run()?;
+    let results = pipeline.run()?;
     assert_sweep_stops_at_error_target_or_frame_cap(&results);
-    assert_eq!(results, one.run()?);
+    pipeline.config_mut().parallelism = NonZeroUsize::MIN;
+    assert_eq!(results, pipeline.run()?);
     Ok(())
 }
 
 #[test]
 fn dvb_t2_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn Error>> {
-    let builder = || {
-        Pipeline::dvb_t2()
-            .modcod(dvb_t2::Modcod::normal(
-                CodeRate::Rate1_2,
-                DvbT2Modulation::Qam16,
-            ))
-            .channel(dvb_t2::Channel::awgn(EsN0Db(6.0)))
-            .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
-            .target_errors(1)
-            .max_frames(3)
-            .seed(42)
-    };
-    assert_default_workers_are_deterministic(
-        builder().build()?,
-        builder().parallelism(NonZeroUsize::MIN).build()?,
-    )
+    let pipeline = Pipeline::dvb_t2()
+        .modcod(dvb_t2::Modcod::normal(
+            CodeRate::Rate1_2,
+            DvbT2Modulation::Qam16,
+        ))
+        .channel(dvb_t2::Channel::awgn(EsN0Db(6.0)))
+        .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
+        .target_errors(1)
+        .max_frames(3)
+        .seed(42)
+        .build()?;
+    assert_default_workers_are_deterministic(pipeline)
 }
 
 #[test]
@@ -130,19 +123,15 @@ fn checkpointed_preset_sweep_stops_at_the_same_boundary() -> Result<(), Box<dyn 
 
 #[test]
 fn nr_5g_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn Error>> {
-    let builder = || {
-        Pipeline::nr_5g()
-            .base_graph(nr_5g::BaseGraph::Bg2)
-            .lifting_size(2)
-            .rate(nr_5g::Nr5gRate::R1_2)
-            .channel(nr_5g::Channel::awgn(EsN0Db(6.0)))
-            .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
-            .target_errors(1)
-            .max_frames(3)
-            .seed(42)
-    };
-    assert_default_workers_are_deterministic(
-        builder().build()?,
-        builder().parallelism(NonZeroUsize::MIN).build()?,
-    )
+    let pipeline = Pipeline::nr_5g()
+        .base_graph(nr_5g::BaseGraph::Bg2)
+        .lifting_size(2)
+        .rate(nr_5g::Nr5gRate::R1_2)
+        .channel(nr_5g::Channel::awgn(EsN0Db(6.0)))
+        .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
+        .target_errors(1)
+        .max_frames(3)
+        .seed(42)
+        .build()?;
+    assert_default_workers_are_deterministic(pipeline)
 }
