@@ -299,7 +299,7 @@ fn cpu_ldpc_decode_is_worker_and_route_invariant() {
         vec![9, 13, 0, 6, -1, 4],
     ];
     let code = gf2_coding::ldpc::LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16));
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
 
     let mut source = AwgnLlrSource::new(0x86d9_260e);

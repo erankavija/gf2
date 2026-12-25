@@ -50,7 +50,7 @@ fn encoder_clone_encodes_the_same_codewords() {
         ],
     );
     for code in [hand_made, small_qc()] {
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
         let clone = encoder.clone();
         for message in random_messages(encoder.k(), 32, 7) {
             assert_eq!(
@@ -64,7 +64,7 @@ fn encoder_clone_encodes_the_same_codewords() {
 #[test]
 fn layered_decoder_clone_returns_the_same_decisions_and_iterations() {
     let code = small_qc();
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let mut rng = StdRng::seed_from_u64(11);
     let mut original = LayeredDecoder::new(&code, LayeredConfig::nr_5g()).unwrap();
     // Cloned after a decode, so the copy carries workspace state.
@@ -95,7 +95,7 @@ fn layered_decoder_clone_returns_the_same_decisions_and_iterations() {
 fn debug_of_matrix_holders_omits_contents() {
     let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 96));
     let layered = LayeredDecoder::new(&code, LayeredConfig::nr_5g()).unwrap();
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let decoder = LdpcDecoder::new(code.clone());
     for text in [
         format!("{code:?}"),

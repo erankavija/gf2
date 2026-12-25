@@ -88,7 +88,7 @@ fn linear_block_code_has_canonical_dimensions_and_rate() {
 fn ldpc_encoder_has_canonical_dimensions_and_rate() {
     let code = LdpcCode::from_edges(1, 3, &[(0, 0), (0, 1)]);
     assert_binary_matrices(&code);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let generator =
         gf2_coding::traits::block::GeneratorMatrixAccess::generator_matrix(&code).unwrap();
     for row in 0..code.k() {

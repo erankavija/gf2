@@ -162,7 +162,7 @@ fn loss_bound(flooding: &[(f64, f64)], layered: &[(f64, f64)]) -> Result<f64, St
 }
 
 fn compare(name: &str, code: &LdpcCode, layered: LayeredConfig, grid: &[f64]) {
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let grid: Vec<f64> = std::env::var("GF2_LAYERED_FER_GRID").map_or_else(
         |_| grid.to_vec(),
         |list| {

@@ -12,7 +12,7 @@ use gf2_core::BitVec;
 
 fn bench_ldpc_encode_single(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
 
@@ -30,7 +30,7 @@ fn bench_ldpc_encode_single(c: &mut Criterion) {
 
 fn bench_ldpc_encode_batch(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let message = BitVec::zeros(code.k());
     let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
@@ -121,7 +121,7 @@ fn bench_encoder_creation(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
 
     c.bench_function("encoder_creation", |b| {
-        b.iter(|| black_box(LdpcEncoder::new(black_box(code.clone()))));
+        b.iter(|| black_box(LdpcEncoder::new(black_box(code.clone())).unwrap()));
     });
 }
 

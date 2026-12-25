@@ -365,7 +365,7 @@ fn noisy_frames(sigma: f64, mut codeword: impl FnMut(&mut StdRng) -> BitVec) -> 
 }
 
 fn random_codeword_frames(code: &LdpcCode, sigma: f64) -> FrameSet {
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let frames = noisy_frames(sigma, |rng| {
         let codeword = encoder
             .encode(&BitVec::random(

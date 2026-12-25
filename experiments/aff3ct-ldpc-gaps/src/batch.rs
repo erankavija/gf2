@@ -827,7 +827,7 @@ mod tests {
     /// Recorded-style f32 LLRs of `frames` noisy codewords; the noise grows
     /// with the frame index so a batch mixes converging and failing frames.
     fn recorded(code: &LdpcCode, frames: usize) -> Vec<f32> {
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
         let mut state = 0x2545_f491_4f6c_dd1du64;
         let mut llrs = Vec::with_capacity(frames * code.n());
         for frame in 0..frames {

@@ -22,7 +22,7 @@ fn tp05_encodes_to_tp06_and_tp06_decodes_to_tp05() {
         return;
     };
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let mut decoder = LdpcDecoder::new(code.clone());
     for (block, (message, fecframe)) in tp05.iter().zip(&tp06).enumerate() {
         assert_eq!(encoder.encode(message).unwrap(), *fecframe, "block {block}");

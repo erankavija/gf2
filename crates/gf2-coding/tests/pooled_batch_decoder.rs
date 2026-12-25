@@ -46,7 +46,7 @@ fn frames() -> Vec<Vec<Llr>> {
 
 /// `count` frames, the noise deviations cycling through [`SIGMAS`].
 fn frames_of(count: usize) -> Vec<Vec<Llr>> {
-    let encoder = LdpcEncoder::new(code());
+    let encoder = LdpcEncoder::new(code()).unwrap();
     let mut rng = StdRng::seed_from_u64(SEED);
     (0..count)
         .map(|f| SIGMAS[f % SIGMAS.len()])

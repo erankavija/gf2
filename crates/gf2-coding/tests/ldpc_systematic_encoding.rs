@@ -12,7 +12,7 @@ mod systematic_encoding_basic_tests {
     #[test]
     fn test_ldpc_encoder_construction() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
 
         assert_eq!(gf2_coding::traits::block::BlockCode::k(&encoder), 7200);
         assert_eq!(gf2_coding::traits::block::BlockCode::n(&encoder), 16200);
@@ -21,7 +21,7 @@ mod systematic_encoding_basic_tests {
     #[test]
     fn test_systematic_form() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
         let mut message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
         message.set(0, true);
@@ -48,7 +48,7 @@ mod systematic_encoding_basic_tests {
     #[test]
     fn test_encoded_codeword_is_valid() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
         let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
         let codeword = encoder.encode(&message).unwrap();
@@ -62,7 +62,7 @@ mod systematic_encoding_basic_tests {
     #[test]
     fn test_encode_multiple_messages() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
         let test_messages = vec![
             BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder)),
@@ -99,7 +99,7 @@ mod systematic_encoding_linearity_tests {
     #[test]
     fn test_encoding_linearity() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
 
         let mut m1 = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
         m1.set(5, true);
@@ -134,7 +134,7 @@ mod systematic_encoding_linearity_tests {
     #[test]
     fn test_zero_message_encodes_to_zero() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
 
         let zero_message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
         let codeword = encoder.encode(&zero_message).unwrap();
@@ -165,7 +165,7 @@ mod dvb_t2_encoding_tests {
         for rate in rates {
             let code = LdpcCode::dvb_t2_normal(rate);
             // DVB-T2 codes take the IRA path, which never consults the cache.
-            let encoder = LdpcEncoder::new(code.clone());
+            let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
             let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
             let codeword = encoder.encode(&message).unwrap();
@@ -188,7 +188,7 @@ mod dvb_t2_encoding_tests {
 
         for rate in rates {
             let code = LdpcCode::dvb_t2_short(rate);
-            let encoder = LdpcEncoder::new(code.clone());
+            let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
             let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
             let codeword = encoder.encode(&message).unwrap();
@@ -206,7 +206,7 @@ mod parity_computation_tests {
     #[test]
     fn test_parity_bits_computed() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
 
         let mut message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
         message.set(0, true);
@@ -232,7 +232,7 @@ mod parity_computation_tests {
     #[test]
     fn test_dvb_t2_parity_structure() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
         let mut message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
         message.set(50, true);
@@ -253,7 +253,7 @@ mod edge_case_tests {
     #[test]
     fn test_encode_exact_length() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
 
         let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
         let codeword = encoder.encode(&message).unwrap();
@@ -267,7 +267,7 @@ mod edge_case_tests {
     #[test]
     fn test_all_message_bits_preserved() {
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
 
         let mut message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
         for i in (0..gf2_coding::traits::block::BlockCode::k(&encoder)).step_by(100) {

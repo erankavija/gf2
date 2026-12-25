@@ -16,7 +16,7 @@ use gf2_core::BitVec;
 fn test_ldpc_encoder_batch_matches_single_encoding() {
     let edges = vec![(0, 0), (0, 1), (0, 2)];
     let code = LdpcCode::from_edges(1, 3, &edges);
-    let encoder = LdpcEncoder::new(code);
+    let encoder = LdpcEncoder::new(code).unwrap();
 
     let messages: Vec<BitVec> = (0..100)
         .map(|i| {
@@ -107,7 +107,7 @@ fn test_bch_encode_batch_matches_single_encoding() {
 fn test_ldpc_batch_operations_are_deterministic() {
     let edges = vec![(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (1, 3)];
     let code = LdpcCode::from_edges(2, 4, &edges);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let messages: Vec<BitVec> = (0..20)
         .map(|i| {
@@ -133,7 +133,7 @@ fn test_ldpc_batch_operations_are_deterministic() {
 fn test_backend_batch_operations_empty_input() {
     let edges = vec![(0, 0), (0, 1), (0, 2)];
     let code = LdpcCode::from_edges(1, 3, &edges);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let empty_messages: Vec<BitVec> = vec![];
     let codewords = encoder.encode_batch(&empty_messages).expect("empty batch");
@@ -152,7 +152,7 @@ fn test_backend_batch_operations_empty_input() {
 fn test_backend_batch_single_item() {
     let edges = vec![(0, 0), (0, 1), (0, 2)];
     let code = LdpcCode::from_edges(1, 3, &edges);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let mut msg = BitVec::with_capacity(2);
     msg.push_bit(true);
@@ -170,7 +170,7 @@ fn test_ldpc_batch_parallel_correctness() {
         .flat_map(|i| (0..5).map(move |j| (i, (i * 3 + j) % 20)))
         .collect();
     let code = LdpcCode::from_edges(10, 20, &edges);
-    let encoder = LdpcEncoder::new(code);
+    let encoder = LdpcEncoder::new(code).unwrap();
 
     let messages: Vec<BitVec> = (0..1000)
         .map(|i| {

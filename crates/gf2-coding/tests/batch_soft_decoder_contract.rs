@@ -134,7 +134,7 @@ fn orbgrand_default_path_satisfies_the_batch_contract() {
 
 #[test]
 fn ldpc_default_path_satisfies_the_batch_contract() {
-    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()));
+    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()).unwrap());
     let decoder = || LdpcDecoder::new(ldpc_batch_code());
     assert_default_path(decoder(), decoder(), &frames);
 }
@@ -245,7 +245,7 @@ fn gldpc_default_path_outcome_is_the_iterative_result() {
 #[test]
 fn ldpc_default_path_outcome_is_the_iterative_codeword_result() {
     let code = ldpc_batch_code();
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     for algorithm in [
         DecoderAlgorithm::MinSum,
         DecoderAlgorithm::NormalizedMinSum(0.55),
@@ -275,7 +275,7 @@ fn ldpc_default_path_outcome_is_the_iterative_codeword_result() {
 #[test]
 fn ldpc_shared_reference_decode_preserves_the_last_mutable_decode() {
     let code = ldpc_batch_code();
-    let frames = frame_set(&LdpcEncoder::new(code.clone()));
+    let frames = frame_set(&LdpcEncoder::new(code.clone()).unwrap());
     let mut decoder = LdpcDecoder::new(code);
     decoder.decode_to_codeword(&frames[0], 1);
     let posterior = decoder.posterior_llrs().to_vec();
@@ -340,7 +340,7 @@ fn ldpc_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
     let code = ldpc_batch_code();
     let positions: Vec<_> = (0..code.n()).collect();
     assert_decode_soft_decodes(
-        &LdpcEncoder::new(code.clone()),
+        &LdpcEncoder::new(code.clone()).unwrap(),
         || LdpcDecoder::new(code.clone()),
         |frame| hard_decisions(frame, &positions),
     );
@@ -394,7 +394,7 @@ fn orbgrand_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
 
 #[test]
 fn ldpc_adapter_satisfies_the_batch_contract() {
-    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()));
+    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()).unwrap());
     let decoder = || LdpcDecoder::new(ldpc_batch_code());
     assert_adapter(decoder(), decoder(), CAP, &frames);
 }
@@ -432,7 +432,7 @@ fn hard_decisions(frame: &[Llr], positions: &[usize]) -> BitVec {
 
 #[test]
 fn trait_object_worker_context_defaults_to_the_same_decode() {
-    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()));
+    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()).unwrap());
     let views: Vec<_> = frames.iter().map(Vec::as_slice).collect();
     let mut decoder = IterativeBatchDecoder::new(LdpcDecoder::new(ldpc_batch_code()), CAP);
     let mut expected = vec![BitVec::new(); frames.len()];

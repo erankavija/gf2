@@ -308,7 +308,7 @@ pub fn bpsk_awgn_llrs(bits: &BitVec, channel: &AwgnChannel, rng: &mut impl Rng) 
 pub fn ldpc_batch_frames() -> Vec<Vec<Llr>> {
     const SIGMAS: [f64; 6] = [0.45, 0.9, 1.6, 0.8, 1.4, 0.95];
     use crate::traits::block::BlockEncoder as _;
-    let encoder = LdpcEncoder::new(ldpc_batch_code());
+    let encoder = LdpcEncoder::new(ldpc_batch_code()).unwrap();
     let mut rng = StdRng::seed_from_u64(0x5cb7_4f81);
     (0..LDPC_BATCH_FRAMES)
         .map(|f| {

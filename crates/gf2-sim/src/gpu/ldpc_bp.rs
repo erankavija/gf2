@@ -635,7 +635,7 @@ mod imp {
         /// Frame `f` is a codeword with every `(f % 6 + 3)`-th LLR weakly
         /// wrong, so the frames differ in how hard they are to decode.
         fn noisy_frames(code: &LdpcCode, count: usize) -> Vec<Vec<Llr>> {
-            let encoder = LdpcEncoder::new(code.clone());
+            let encoder = LdpcEncoder::new(code.clone()).unwrap();
             (0..count)
                 .map(|f| {
                     let codeword = encoder

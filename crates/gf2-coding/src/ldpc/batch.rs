@@ -88,7 +88,7 @@ pub enum DecodedWord {
 ///     vec![9, 13, 0, 6, -1, 4],
 /// ];
 /// let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16));
-/// let encoder = LdpcEncoder::new(code.clone());
+/// let encoder = LdpcEncoder::new(code.clone()).unwrap();
 ///
 /// // Eleven frames: one full wave and a final wave of three.
 /// let codewords: Vec<BitVec> = (0..11)
@@ -646,7 +646,7 @@ mod tests {
 
     /// [`FRAMES`] random messages and the noiseless LLRs of their codewords.
     fn noiseless_frames() -> (Vec<BitVec>, Vec<Vec<Llr>>) {
-        let encoder = LdpcEncoder::new(code());
+        let encoder = LdpcEncoder::new(code()).unwrap();
         let mut rng = StdRng::seed_from_u64(SEED);
         (0..FRAMES)
             .map(|_| {

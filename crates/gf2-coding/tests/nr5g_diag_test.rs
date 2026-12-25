@@ -9,7 +9,7 @@ use rand::SeedableRng;
 #[test]
 fn diag_bler_simulation_mother_code() {
     let code = LdpcCode::nr_5g(2, 13);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let n = code.n();
     let k = code.k();

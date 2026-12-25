@@ -429,7 +429,7 @@ fn awgn_frame(encoder: &LdpcEncoder, ebn0: f64, seed: u64) -> (BitVec, Vec<Llr>)
 #[test]
 fn the_cap_guard_decodes_high_rate_dvb_t2_frames_the_fixed_scale_loses() {
     let case = dvb_t2_short(CodeRate::Rate5_6, 0.0);
-    let encoder = LdpcEncoder::new(case.code.clone());
+    let encoder = LdpcEncoder::new(case.code.clone()).unwrap();
     for seed in [1569, 1842] {
         let (codeword, llrs) = awgn_frame(&encoder, 3.5, seed);
         for (config, decodes) in [
@@ -480,7 +480,7 @@ fn termination_follows_the_syndrome_and_the_cap() {
 }
 
 fn termination_case(case: &Case) {
-    let encoder = LdpcEncoder::new(case.code.clone());
+    let encoder = LdpcEncoder::new(case.code.clone()).unwrap();
     let mut rng = StdRng::seed_from_u64(0xa11);
     let codeword = encoder
         .encode(&BitVec::random(
@@ -593,7 +593,7 @@ fn any_valid_partition_decodes() {
 /// frames decode to the codeword. Without early termination the decoder must
 /// also stay on a codeword it has reached.
 fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, seed: u64) {
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let mut rng = StdRng::seed_from_u64(seed);
     let codeword = encoder
         .encode(&BitVec::random(

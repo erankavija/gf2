@@ -30,7 +30,7 @@ fn main() {
 
         for _ in 0..num_frames {
             let msg = BitVec::random(k, &mut rng);
-            let encoder = LdpcEncoder::new(code.clone());
+            let encoder = LdpcEncoder::new(code.clone()).unwrap();
             let cw = encoder.encode(&msg).unwrap();
 
             let llrs =

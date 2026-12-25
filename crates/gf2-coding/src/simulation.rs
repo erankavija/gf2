@@ -2586,7 +2586,7 @@ mod tests {
 
         let code = LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 1), (1, 2)]);
         let decoder = LdpcDecoder::new(code.clone());
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
         let channel = DeterministicChannel {
             flip_positions: vec![],
         };

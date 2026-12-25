@@ -52,7 +52,7 @@ fn assert_decodes_the_encoded_message<E, D>(
 }
 
 fn assert_code_decodes_the_encoded_message(label: &str, code: LdpcCode, messages: usize) {
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let mut decoder = LdpcDecoder::new(code);
     assert_decodes_the_encoded_message(label, &encoder, &mut decoder, messages);
 }
@@ -193,7 +193,7 @@ fn systematic_positions_preserve_each_message_bit_across_word_boundaries() {
     for k in [0, 1, 63, 64, 65] {
         // The only parity-check pivot is in column zero.
         let code = LdpcCode::from_edges(1, k + 1, &[(0, 0)]);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
         let positions = code.systematic_positions();
         assert_eq!(positions, (1..=k).collect::<Vec<_>>());
         assert_eq!(
@@ -225,7 +225,7 @@ fn generator_matrix_rows_are_the_encoded_unit_messages() {
     ];
     for (label, code) in codes {
         let generator = code.generator_matrix().unwrap();
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
         for i in 0..gf2_coding::traits::block::BlockCode::k(&encoder) {
             let mut unit = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
             unit.set(i, true);

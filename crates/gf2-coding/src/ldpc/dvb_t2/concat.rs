@@ -424,9 +424,9 @@ impl BlockEncoder for DvbT2Concat {
     fn encode_into(&self, bbframe: &BitVec, fecframe: &mut BitVec) -> Result<(), CodeError> {
         validate_length(self.n_ldpc, fecframe.len())?;
         let bch_codeword = self.bch_code.encode(bbframe)?;
-        let encoder = self
-            .ldpc_encoder
-            .get_or_init(|| LdpcEncoder::new(self.ldpc_code.clone()));
+        let encoder = self.ldpc_encoder.get_or_init(|| {
+            LdpcEncoder::new(self.ldpc_code.clone()).expect("every DVB-T2 LDPC code has an encoder")
+        });
         encoder.encode_into(&bch_codeword, fecframe)
     }
 }

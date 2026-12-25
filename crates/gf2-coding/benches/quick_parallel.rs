@@ -25,7 +25,7 @@ use gf2_core::BitVec;
 #[cfg(feature = "parallel")]
 fn bench_ldpc_encode_quick(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let message = BitVec::zeros(code.k());
     let batch_size = 10;

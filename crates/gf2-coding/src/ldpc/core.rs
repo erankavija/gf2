@@ -35,7 +35,7 @@ use std::sync::{Arc, OnceLock};
 ///
 /// let code = LdpcCode::nr_5g(2, 8);
 /// let mut decoder = LayeredDecoder::new(&code, LayeredConfig::for_code(&code)).unwrap();
-/// let encoder = LdpcEncoder::new(code.clone());
+/// let encoder = LdpcEncoder::new(code.clone()).unwrap();
 /// let mut message = BitVec::zeros(code.k());
 /// message.set(0, true);
 /// let sent = encoder.encode(&message).unwrap();
@@ -1710,7 +1710,7 @@ impl BatchEncoder for LdpcCode {
 /// use gf2_core::BitVec;
 ///
 /// let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-/// let encoder = LdpcEncoder::try_new(code.clone())?;
+/// let encoder = LdpcEncoder::new(code.clone())?;
 ///
 /// let messages = vec![BitVec::zeros(code.k()); 4];
 /// let mut workspace = encoder.encode_workspace()?;
@@ -1740,18 +1740,9 @@ impl LdpcEncoder {
     /// # Errors
     ///
     /// [`LdpcEncodeError::Preprocess`] when RREF preprocessing rejects H.
-    pub fn try_new(code: LdpcCode) -> Result<Self, LdpcEncodeError> {
+    pub fn new(code: LdpcCode) -> Result<Self, LdpcEncodeError> {
         let impl_ = code.prepared_encoder()?.clone();
         Ok(Self { code, impl_ })
-    }
-
-    /// Creates an encoder as [`Self::try_new`] does, panicking on failure.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the parity-check matrix preprocessing fails (non-IRA path).
-    pub fn new(code: LdpcCode) -> Self {
-        Self::try_new(code).expect("Failed to preprocess LDPC code for encoding")
     }
 }
 
@@ -2075,7 +2066,7 @@ mod decoder_tests {
     fn test_encoder_batch_processing() {
         let edges = vec![(0, 0), (0, 1), (0, 2)];
         let code = LdpcCode::from_edges(1, 3, &edges);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
         let messages: Vec<BitVec> = vec![
             BitVec::from_bytes_le(&[0b00]),
@@ -2131,7 +2122,7 @@ mod decoder_tests {
     fn test_batch_processing_empty_input() {
         let edges = vec![(0, 0), (0, 1), (0, 2)];
         let code = LdpcCode::from_edges(1, 3, &edges);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
         let empty_messages: Vec<BitVec> = vec![];
         let codewords = encoder.encode_batch(&empty_messages).unwrap();
@@ -2952,7 +2943,7 @@ mod encoder_preparation_tests {
             let workers = clone
                 .encode_workspaces(NonZeroUsize::new(3).unwrap())
                 .unwrap();
-            let encoder = LdpcEncoder::new(code.clone());
+            let encoder = LdpcEncoder::new(code.clone()).unwrap();
             let more = encoder
                 .encode_workspaces(NonZeroUsize::new(2).unwrap())
                 .unwrap();
@@ -2970,14 +2961,14 @@ mod encoder_preparation_tests {
     fn an_encoder_seeds_its_code_preparation() {
         let code = rref_code();
         assert!(code.prepared_encoder.get().is_none());
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
         let seeded = code.prepared_encoder.get().unwrap().as_ref().unwrap();
         assert_eq!(
             kind_address(&seeded.kind),
             kind_address(&encoder.impl_.kind)
         );
 
-        let again = LdpcEncoder::new(code);
+        let again = LdpcEncoder::new(code).unwrap();
         assert_eq!(
             kind_address(&again.impl_.kind),
             kind_address(&encoder.impl_.kind)
