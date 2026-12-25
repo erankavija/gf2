@@ -160,4 +160,4 @@ Each module's header states its binding mode and axiom footprint.
 | `../../proofs/Gf2Core/Proofs/ProductSumReduction.lean` | `Fp::reduce_product_sum_wide` in Montgomery and canonical storage, and the portable integer kernel’s per-cell reduction in `gf2_core::gfp::block_gemm` | Direct extraction for `reduce_product_sum_wide` and a ℕ-level model over the extracted `redc` for the integer kernel |
 
 Route selection, data movement over strided views and machine accumulator
-bounds are outside both modules; tests cover them.
+bounds are outside the listed modules; tests cover them.

@@ -71,8 +71,8 @@ counts ([`pipeline_run_cpu.rs`](../../crates/gf2-sim/tests/pipeline_run_cpu.rs))
 and across repeated runs
 ([`campaign_byte_identity.rs`](../../experiments/dvb-t2-awgn/tests/campaign_byte_identity.rs)).
 
-`<campaign-dir>/curve_1_2_16qam.csv` under `dvb_r12_16qam` holds one row per point under
-the header
+`<output-dir>/curve_1_2_16qam.csv`, with `dvb_r12_16qam` as the `--output-dir`,
+holds one row per point under the header
 
 ```text
 es_n0_db,fer,ber,frames,errors,mean_iters,wall_seconds

@@ -543,15 +543,11 @@ impl<F: FiniteField> FieldMatrix<F> {
         self.data.set(row * self.cols + col, val);
     }
 
-    /// Unchecked element access. Skips bounds checks in release; `debug_assert`s
-    /// them in debug builds.
+    /// Returns the element at `(row, col)` without the per-axis range checks of
+    /// [`Self::get`].
     ///
-    /// # Safety
-    ///
-    /// This method is safe but silently returns wrong values (or panics on a
-    /// bogus index into the backing `FieldVec`) if the indices are out of
-    /// bounds. Callers are expected to have verified `row < self.rows()` and
-    /// `col < self.cols()` via an outer loop invariant.
+    /// Out-of-range indices panic in debug builds; in release builds they read
+    /// another position of the backing store or panic on its bounds.
     #[inline]
     pub fn get_unchecked(&self, row: usize, col: usize) -> F
     where

@@ -11,7 +11,7 @@ results. Optimization never relaxes mathematical or standards conformance.
 
 ## Supported toolchain and commands
 
-- `rust-toolchain.toml` names the toolchain of every cargo command: run cargo with no `+toolchain` override. The MSRV is `rust-version` in the crate manifests.
+- `rust-toolchain.toml` names the default toolchain: run cargo with no `+toolchain` override, except where a tracked script or document pins one, as the `compile-fail-msrv` step of `scripts/cargo-ci.sh` does. The MSRV is `rust-version` in the crate manifests.
 - Run the task-level CI contract with `./scripts/cargo-ci.sh`: fmt, the
   repository reference check, clippy over all targets, the workspace test
   build and the fast test tier. It is the `cargo-ci` gate of every task and
@@ -26,10 +26,8 @@ results. Optimization never relaxes mathematical or standards conformance.
 - Workspace commands take their features from `./scripts/cargo-features.sh`,
   as the CI contract does: `--all-features` where ROCm `hipcc` exists, a set
   without the `hip` features elsewhere.
-- Build all ordinary workspace crates with
-  `cargo build --workspace $(./scripts/cargo-features.sh)`.
-- Run the fast test tier with
-  `cargo nextest run --workspace $(./scripts/cargo-features.sh) --cargo-profile ci-test --profile ci`.
+- Build all ordinary workspace crates with `cargo build --workspace $(./scripts/cargo-features.sh)`.
+- Run the fast test tier with `cargo nextest run --workspace $(./scripts/cargo-features.sh) --cargo-profile ci-test --profile ci`.
 - For focused work, keep the `ci-test` profile and select a package or test
   expression, for example
   `cargo nextest run -p gf2-core --cargo-profile ci-test --profile ci`.
@@ -77,6 +75,10 @@ release mode.
 - `proofs/` owns Lean verification of selected arithmetic and algorithm paths.
 - `experiments/<name>/` holds one experiment and `experiments/common` the
   mechanics several share. No `crates/*/Cargo.toml` depends on `experiments/`.
+- High-level matrix operations and types take their Armadillo name where one
+  exists. `identity`, `nullspace`, `rows()`, `cols()`, `nnz()` and the owned
+  `transpose()` are the exceptions. Rust conventions and the invariants decide
+  constructors, conversions, error types and the `_unchecked` suffix.
 
 ## Correctness and test policy
 
@@ -84,10 +86,8 @@ Work test-first: establish failing behavioral evidence, implement the smallest
 coherent change, then add shared property or conformance coverage where the
 contract is mathematical or implemented by several backends.
 
-- Exercise word-boundary cases 0, 1, 63, 64, and 65 when bit-packed behavior is
-  involved. Preserve zero tail padding and canonical little-endian bit indexing.
-- Public APIs need rustdoc stating purpose, panics, safety conditions, and
-  non-obvious complexity.
+- Exercise word-boundary cases 0, 1, 63, 64, and 65 when bit-packed behavior is involved. Preserve zero tail padding and canonical little-endian bit indexing.
+- Public APIs need rustdoc stating purpose, panics, safety conditions, and non-obvious complexity.
 
 The ordinary fast tier reports a test past fifteen seconds as slow and does
 not kill it. The quiet-host epic gate `test-budgets` uses the `budget` profile
