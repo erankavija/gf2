@@ -3,7 +3,7 @@
 use super::{Fp, RightOperand};
 use crate::field::resources::{ResourceMarker, SmallPrimeTables};
 use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams};
-use gf2_kernels_simd::fp_small_panel::{pack_pairs, PackedTileFn, LANES, MR, NR};
+use gf2_kernels_simd::fp_small_panel::{SmallPrimePanelFns, LANES, MR, NR};
 
 pub(super) fn fits(k: usize, n: usize) -> bool {
     use std::alloc::Layout;
@@ -42,7 +42,7 @@ pub(super) fn gemm<const P: u64, M: ResourceMarker>(
     (m, k, n): (usize, usize, usize),
     out: &mut [Fp<P, M>],
     tables: &SmallPrimeTables,
-    kernel: PackedTileFn,
+    fns: &SmallPrimePanelFns,
 ) {
     let depth = k.div_ceil(2);
     let groups = n.div_ceil(LANES);
@@ -88,13 +88,13 @@ pub(super) fn gemm<const P: u64, M: ResourceMarker>(
         let live_rows = MR.min(m - i);
         for (r, dst) in left.chunks_exact_mut(depth).take(live_rows).enumerate() {
             let row = &a[(i + r) * k..][..k];
-            pack_pairs(row, |x| x.raw_storage() as u16, dst);
+            fns.pack_pairs(row, |x| x.raw_storage() as u16, dst);
         }
 
         for (tile, panel) in packed.chunks(panel_len).enumerate() {
             let j = tile * tile_cols;
             let width = tile_cols.min(n - j);
-            let result = kernel(&left, panel, width.div_ceil(LANES), P as u8);
+            let result = (fns.packed_tile_fn)(&left, panel, width.div_ceil(LANES), P as u8);
             for (r, row) in result[..live_rows].iter().enumerate() {
                 let start = (i + r) * n + j;
                 super::unpack_small_prime_storage(&mut out[start..start + width], &row[..width]);

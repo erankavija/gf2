@@ -12,7 +12,7 @@ use gf2_coding::modem::{
     BatchSoftDemapper, DemapInput, DemapMethod, FastGrayQamDemapper, ModemSpec,
 };
 
-use gf2_kernels_simd::modem::{detect_f64, scalar_fns_f64, GrayPamDistanceFnsF64};
+use gf2_kernels_simd::modem::{detect, GrayPamDistanceFnsF64};
 
 /// PAM level table of `order`, read off the Gray-QAM fast-path demapper so
 /// both kernels see the production axis.
@@ -39,8 +39,8 @@ fn bench_cpu_dispatch(c: &mut Criterion) {
     let orders = [4usize, 16, 64, 256];
     let batches = [256usize, 1_024, 4_096, 16_384];
 
-    let scalar_fns: GrayPamDistanceFnsF64 = scalar_fns_f64();
-    let best_fns: GrayPamDistanceFnsF64 = detect_f64();
+    let scalar_fns = GrayPamDistanceFnsF64::portable();
+    let best_fns = detect().unwrap_or(scalar_fns);
 
     for &order in &orders {
         let pam = axis_for_order(order);

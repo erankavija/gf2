@@ -6,9 +6,6 @@
 //! helper: partial product `a[i] · b[j]` contributes its low/high halves to
 //! `out[i + j]` / `out[i + j + 1]`.
 
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 /// XORs unreduced two-limb products, with the mixed terms shifted by one limb.

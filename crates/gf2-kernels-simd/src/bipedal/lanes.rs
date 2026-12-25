@@ -3,8 +3,6 @@
 //! `#[inline(always)]`: rustc otherwise cannot inline an AVX2-emitting trait
 //! method into the `#[target_feature(enable = "avx2")]` kernel entry points.
 
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
@@ -78,10 +76,10 @@ pub trait BipedalLogicalLanes: Copy {
 
 /// AVX2 256-bit lane (4 × `u64`) impl of [`BipedalLogicalLanes`].
 #[derive(Clone, Copy)]
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub struct Avx2Lane(pub __m256i);
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 impl BipedalLogicalLanes for Avx2Lane {
     const U64_PER_LANE: usize = 4;
 

@@ -201,9 +201,9 @@ fn cpu_model(cpuinfo: &str) -> Option<&str> {
 pub fn host_fingerprint() -> String {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let model = cpu_model(&cpuinfo).unwrap_or("unknown").replace(',', ";");
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     let avx2 = gf2_core::kernels::x86::has_avx2();
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(target_arch = "x86_64"))]
     let avx2 = false;
     format!(
         "{model}/{}/AVX2={}",

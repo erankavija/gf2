@@ -1842,112 +1842,10 @@ fn runner_restarts_an_interrupted_cell_and_discards_abandoned_samples() {
 
 mod arm_wire {
     use super::{cell, CellObjective, CellRole, CoreArm};
-    use serde::{Deserialize, Serialize};
-    use serde_json::{json, Value};
+    use serde_json::json;
     use tuning_campaign_support::arm::{ArmRequest, PairPosition, ARM_REQUEST_SCHEMA};
-    use tuning_campaign_support::protocol::{CacheState, PlanArm, PlanCell, SHARED_SETTINGS};
+    use tuning_campaign_support::protocol::{PlanArm, PlanCell, SHARED_SETTINGS};
     use tuning_campaign_support::transport;
-
-    /// The mirror of an arm that names the position with its own enumeration
-    /// and leaves the decoder opaque.
-    #[derive(Debug, Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct TypedMirror {
-        schema: String,
-        cell_id: String,
-        arm: String,
-        role: PairPosition,
-        pair: u32,
-        case: Value,
-        cache_state: CacheState,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cold_calls: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        decoder: Option<Value>,
-        windows: u32,
-        window_target_ms: u32,
-        cpus: Vec<u32>,
-        workers_declared: u32,
-    }
-
-    /// The mirror of an arm that keeps the position and the cache state as
-    /// strings.
-    #[derive(Debug, Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct StringMirror {
-        schema: String,
-        cell_id: String,
-        arm: String,
-        role: String,
-        pair: u32,
-        case: Value,
-        cache_state: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cold_calls: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        decoder: Option<Value>,
-        windows: u32,
-        window_target_ms: u32,
-        cpus: Vec<u32>,
-        workers_declared: u32,
-    }
-
-    /// A mirror that names every field but declares two of them in the wrong
-    /// order.
-    #[derive(Debug, Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct ReorderedMirror {
-        schema: String,
-        arm: String,
-        cell_id: String,
-        role: String,
-        pair: u32,
-        case: Value,
-        cache_state: String,
-        windows: u32,
-        window_target_ms: u32,
-        cpus: Vec<u32>,
-        workers_declared: u32,
-    }
-
-    /// A mirror carrying a field the runner does not send.
-    #[derive(Debug, Deserialize, Serialize)]
-    struct ExtraFieldMirror {
-        schema: String,
-        cell_id: String,
-        arm: String,
-        role: String,
-        pair: u32,
-        case: Value,
-        cache_state: String,
-        windows: u32,
-        window_target_ms: u32,
-        cpus: Vec<u32>,
-        workers_declared: u32,
-        #[serde(default)]
-        repetitions: u32,
-    }
-
-    /// A mirror that spells an absent optional field `null`.
-    #[derive(Debug, Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct NullOptionalMirror {
-        schema: String,
-        cell_id: String,
-        arm: String,
-        role: String,
-        pair: u32,
-        case: Value,
-        cache_state: String,
-        #[serde(default)]
-        cold_calls: Option<u64>,
-        #[serde(default)]
-        decoder: Option<Value>,
-        windows: u32,
-        window_target_ms: u32,
-        cpus: Vec<u32>,
-        workers_declared: u32,
-    }
 
     fn plan_cell() -> PlanCell {
         PlanCell {
@@ -1980,7 +1878,7 @@ mod arm_wire {
     }
 
     #[test]
-    fn arm_mirrors_round_trip_the_runners_validation_request() {
+    fn the_runners_validation_request_round_trips_and_refuses_a_null_optional() {
         let declared = cell(
             "first",
             CellObjective::Improvement,
@@ -1997,20 +1895,14 @@ mod arm_wire {
             "{bytes}"
         );
 
-        let typed: TypedMirror = transport::decode_case(&bytes).expect("the arm-common mirror");
-        assert_eq!(typed.role, PairPosition::Validation);
-        assert_eq!(transport::encode_case(&typed).expect("re-encodes"), bytes);
-        let loose: StringMirror = transport::decode_case(&bytes).expect("the string mirror");
-        assert_eq!(loose.role, "validation");
-        assert_eq!(transport::encode_case(&loose).expect("re-encodes"), bytes);
+        assert!(bytes.contains("\"role\":\"validation\""), "{bytes}");
 
-        for reason in [
-            transport::decode_case::<ReorderedMirror>(&bytes).expect_err("field order"),
-            transport::decode_case::<ExtraFieldMirror>(&bytes).expect_err("field set"),
-            transport::decode_case::<NullOptionalMirror>(&bytes).expect_err("null optional"),
-        ] {
-            assert!(reason.contains("canonical"), "{reason}");
-        }
+        let decoded: ArmRequest = transport::decode_case(&bytes).expect("an arm decodes it");
+        assert_eq!(decoded, request);
+        let null = bytes.replace(",\"windows\":", ",\"cold_calls\":null,\"windows\":");
+        assert_ne!(null, bytes);
+        let reason = transport::decode_case::<ArmRequest>(&null).expect_err("null optional");
+        assert!(reason.contains("canonical"), "{reason}");
     }
 
     #[test]

@@ -34,22 +34,11 @@ pub struct Gf2mBatchFns {
 
 /// Detect and return the best available batch GF(2^m) multiply/square bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks the
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks the
 /// `avx2 + vpclmulqdq` feature pair. Callers receiving `None` must fall back
 /// to per-element dispatch.
 pub fn detect() -> Option<Gf2mBatchFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detect_x86() -> Option<Gf2mBatchFns> {
-    use std::arch::is_x86_feature_detected;
-
+    #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("vpclmulqdq")
         && is_x86_feature_detected!("pclmulqdq")
@@ -61,11 +50,10 @@ fn detect_x86() -> Option<Gf2mBatchFns> {
             name: "avx2+vpclmulqdq-ymm-unroll4",
         });
     }
-
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn gf2m_batch_mul_ymm_unroll4_safe(
     a: &[u64],
     b: &[u64],
@@ -74,12 +62,12 @@ fn gf2m_batch_mul_ymm_unroll4_safe(
     modulus: u64,
     degree: u32,
 ) {
-    // SAFETY: `detect_x86` only returns this pointer when AVX2, VPCLMULQDQ,
+    // SAFETY: `detect` only returns this pointer when AVX2, VPCLMULQDQ,
     // PCLMULQDQ, and SSE4.1 are available.
     unsafe { crate::x86::gf2m_batch::gf2m_batch_mul_ymm_unroll4(a, b, out, mu, modulus, degree) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn gf2m_batch_square_ymm_unroll4_safe(
     a: &[u64],
     out: &mut [u64],
@@ -98,7 +86,7 @@ mod tests {
     #[test]
     fn detect_returns_some_on_avx2_vpclmulqdq_host() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2")

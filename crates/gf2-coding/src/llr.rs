@@ -94,6 +94,10 @@ impl ReliabilityPermutation {
     }
 }
 
+#[cfg(feature = "simd")]
+static SIMD_FNS: std::sync::LazyLock<Option<gf2_kernels_simd::llr::LlrFns>> =
+    std::sync::LazyLock::new(gf2_kernels_simd::llr::detect);
+
 impl Llr {
     /// Creates a new LLR from a raw f32 value.
     pub fn new(value: f32) -> Self {
@@ -222,16 +226,9 @@ impl Llr {
         );
 
         #[cfg(feature = "simd")]
-        {
-            use once_cell::sync::Lazy;
-            static SIMD_FNS: Lazy<Option<gf2_kernels_simd::llr::LlrFns>> =
-                Lazy::new(gf2_kernels_simd::llr::detect);
-
-            if let Some(ref fns) = *SIMD_FNS {
-                let f32_vals: Vec<f32> = llrs.iter().map(|l| l.0).collect();
-                let result = (fns.minsum_fn)(&f32_vals);
-                return Llr(result);
-            }
+        if let Some(fns) = &*SIMD_FNS {
+            let f32_vals: Vec<f32> = llrs.iter().map(|l| l.0).collect();
+            return Llr((fns.minsum_fn)(&f32_vals));
         }
 
         Self::boxplus_minsum_n_scalar(llrs)
@@ -263,8 +260,8 @@ impl Llr {
     pub fn saturate_batch(llrs: &[Llr], max: f32) -> Vec<Llr> {
         #[cfg(feature = "simd")]
         if llrs.len() >= gf2_kernels_simd::llr::AVX2_F32_LANES {
-            if let Some(avx2) = gf2_kernels_simd::llr::Avx2F32Batch::detect() {
-                return avx2.saturate(llrs, max, Self::value, Self::new);
+            if let Some(fns) = &*SIMD_FNS {
+                return fns.saturate(llrs, max, Self::value, Self::new);
             }
         }
         llrs.iter().map(|llr| llr.saturate(max)).collect()
@@ -275,8 +272,8 @@ impl Llr {
     pub fn hard_decision_batch(llrs: &[Llr]) -> Vec<bool> {
         #[cfg(feature = "simd")]
         if llrs.len() >= gf2_kernels_simd::llr::AVX2_F32_LANES {
-            if let Some(avx2) = gf2_kernels_simd::llr::Avx2F32Batch::detect() {
-                return avx2.hard_decision(llrs, Self::value);
+            if let Some(fns) = &*SIMD_FNS {
+                return fns.hard_decision(llrs, Self::value);
             }
         }
         llrs.iter().map(|llr| llr.hard_decision()).collect()

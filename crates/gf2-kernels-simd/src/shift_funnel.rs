@@ -10,10 +10,10 @@
 //! `bit_shift` in `1..64`, and write, in the order that makes the rewrite
 //! correct in place:
 //!
-//! - [`ShiftFunnelFns::shift_left_funnel`] writes `data[word_shift + 1 ..]`,
+//! - [`ShiftFunnelFns::shift_left_funnel_fn`] writes `data[word_shift + 1 ..]`,
 //!   word `i` becoming
 //!   `(data[i - word_shift] << bit_shift) | (data[i - word_shift - 1] >> (64 - bit_shift))`;
-//! - [`ShiftFunnelFns::shift_right_funnel`] writes
+//! - [`ShiftFunnelFns::shift_right_funnel_fn`] writes
 //!   `data[.. data.len() - word_shift - 1]`, word `i` becoming
 //!   `(data[i + word_shift] >> bit_shift) | (data[i + word_shift + 1] << (64 - bit_shift))`.
 //!
@@ -31,9 +31,9 @@ pub type ShiftFunnelFn = fn(&mut [u64], usize, u32);
 #[derive(Copy, Clone)]
 pub struct ShiftFunnelFns {
     /// Left funnel over `data[word_shift + 1 ..]`.
-    pub shift_left_funnel: ShiftFunnelFn,
+    pub shift_left_funnel_fn: ShiftFunnelFn,
     /// Right funnel over `data[.. data.len() - word_shift - 1]`.
-    pub shift_right_funnel: ShiftFunnelFn,
+    pub shift_right_funnel_fn: ShiftFunnelFn,
 }
 
 /// Detect and return the residual-funnel kernels, or `None` where this host or
@@ -52,20 +52,18 @@ pub struct ShiftFunnelFns {
 ///     // A two-word buffer shifted left by one bit, with word 0 left to the
 ///     // caller: word 1 takes the top bit of word 0 in its lowest position.
 ///     let mut data = [1u64 << 63, 0];
-///     (fns.shift_left_funnel)(&mut data, 0, 1);
+///     (fns.shift_left_funnel_fn)(&mut data, 0, 1);
 ///     assert_eq!(data[1], 1);
 /// }
 /// ```
 #[must_use]
 pub fn detect() -> Option<ShiftFunnelFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        if crate::cpu_features::has_bmi2() {
-            return Some(ShiftFunnelFns {
-                shift_left_funnel: shift_left_funnel_bmi2_safe,
-                shift_right_funnel: shift_right_funnel_bmi2_safe,
-            });
-        }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("bmi2") {
+        return Some(ShiftFunnelFns {
+            shift_left_funnel_fn: shift_left_funnel_bmi2_safe,
+            shift_right_funnel_fn: shift_right_funnel_bmi2_safe,
+        });
     }
     None
 }
@@ -74,7 +72,7 @@ pub fn detect() -> Option<ShiftFunnelFns> {
 ///
 /// Panics when `word_shift` is not below `data.len()` or `bit_shift` is outside
 /// `1..64`, which are the kernel's preconditions on its indices.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn shift_left_funnel_bmi2_safe(data: &mut [u64], word_shift: usize, bit_shift: u32) {
     assert_funnel_arguments(data.len(), word_shift, bit_shift);
     // SAFETY: `detect` publishes this pointer only when
@@ -86,7 +84,7 @@ fn shift_left_funnel_bmi2_safe(data: &mut [u64], word_shift: usize, bit_shift: u
 /// # Panics
 ///
 /// As [`shift_left_funnel_bmi2_safe`].
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn shift_right_funnel_bmi2_safe(data: &mut [u64], word_shift: usize, bit_shift: u32) {
     assert_funnel_arguments(data.len(), word_shift, bit_shift);
     // SAFETY: as above; `detect` established the `bmi2` feature.
@@ -95,7 +93,7 @@ fn shift_right_funnel_bmi2_safe(data: &mut [u64], word_shift: usize, bit_shift: 
 
 /// The index preconditions every wrapper turns from a safety condition into a
 /// panic.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[inline]
 fn assert_funnel_arguments(words: usize, word_shift: usize, bit_shift: u32) {
     assert!(
@@ -139,8 +137,8 @@ mod tests {
     fn the_detected_kernels_answer_the_funnel_contract() {
         let fns = crate::contract::require_detected("shift_funnel::detect()", detect());
         let directions: [(&str, ShiftFunnelFn, ShiftFunnelFn); 2] = [
-            ("left", fns.shift_left_funnel, left_reference),
-            ("right", fns.shift_right_funnel, right_reference),
+            ("left", fns.shift_left_funnel_fn, left_reference),
+            ("right", fns.shift_right_funnel_fn, right_reference),
         ];
         for words in [1usize, 2, 3, 4, 5, 8, 9, 16, 17, 33, 64] {
             for word_shift in 0..words {
@@ -170,7 +168,7 @@ mod tests {
             // raise, so the case stays a statement about the contract.
             panic!("residual funnel: word_shift outside the buffer");
         };
-        (fns.shift_left_funnel)(&mut [0u64; 2], 2, 1);
+        (fns.shift_left_funnel_fn)(&mut [0u64; 2], 2, 1);
     }
 
     #[test]
@@ -179,6 +177,6 @@ mod tests {
         let Some(fns) = detect() else {
             panic!("residual funnel: bit_shift outside 1..64");
         };
-        (fns.shift_right_funnel)(&mut [0u64; 2], 0, 64);
+        (fns.shift_right_funnel_fn)(&mut [0u64; 2], 0, 64);
     }
 }

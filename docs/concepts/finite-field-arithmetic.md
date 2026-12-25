@@ -179,7 +179,7 @@ times the generic API over `Gf256<Cfg>` beside the byte-region API.
 A single-word product selects its path in this order:
 
 1. Log/antilog tables, when both inputs carry `Prepare` and $m \le 16$.
-2. With the `simd` feature, `u64` storage and an x86 host reporting
+2. With the `simd` feature, `u64` storage and an x86_64 host reporting
    PCLMULQDQ and SSE4.1: a carry-less product followed by Barrett reduction.
 3. Portable shift-and-reduce multiplication.
 

@@ -184,7 +184,7 @@ pub fn xor_bytes_inplace(dst: &mut [u8], src: &[u8]) {
 /// The returned function runs in linear time and panics if the lengths differ.
 #[inline]
 pub fn xor_bytes_kernel() -> gf2_kernels_simd::gf256_region::XorFn {
-    crate::gf256_region(false).xor
+    crate::gf256_region(false).xor_fn
 }
 
 /// Performs bitwise AND: dst\[i\] &= src\[i\] for all i.

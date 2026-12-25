@@ -133,16 +133,12 @@ pub fn scalar_neg7_batch(a: &[u64], out: &mut [u64]) {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub use crate::cpu_features::has_avx2 as has_avx2_f7;
-
 /// Binary batch kernel for F_7: `a_words op b_words -> out_words`.
 ///
 /// # Panics
 ///
 /// The AVX2 kernels panic unless all three slices share one length that is a
 /// multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub type F7BinaryKernelFn = fn(&[u64], &[u64], &mut [u64]);
 
 /// Unary batch kernel for F_7: `a_words -> out_words`.
@@ -151,14 +147,12 @@ pub type F7BinaryKernelFn = fn(&[u64], &[u64], &mut [u64]);
 ///
 /// The AVX2 kernel panics unless both slices share one length that is a
 /// multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub type F7UnaryKernelFn = fn(&[u64], &mut [u64]);
 
 /// Function-pointer bundle for the F_7 AVX2 batch kernels.
 ///
-/// Returned by [`detect_avx2_f7`] only when the host supports AVX2. All
+/// Returned by [`detect`] only when the host supports AVX2. All
 /// slices passed to a kernel must share one length that is a multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[derive(Copy, Clone)]
 pub struct F7AvxFns {
     /// Apply F_7 add: `a + b -> out` element-wise mod 7.
@@ -173,57 +167,49 @@ pub struct F7AvxFns {
 
 /// Detect AVX2 at runtime and return a [`F7AvxFns`] bundle if available.
 ///
-/// Returns `None` on non-x86 targets or when the runtime CPU lacks AVX2.
+/// Returns `None` on non-x86_64 targets or when the runtime CPU lacks AVX2.
 /// Callers must then fall back to the scalar batch functions.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub fn detect_avx2_f7() -> Option<F7AvxFns> {
-    use std::sync::OnceLock;
-    static FNS: OnceLock<Option<F7AvxFns>> = OnceLock::new();
-    *FNS.get_or_init(detect_avx2_f7_uncached)
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detect_avx2_f7_uncached() -> Option<F7AvxFns> {
-    if has_avx2_f7() {
-        Some(F7AvxFns {
+pub fn detect() -> Option<F7AvxFns> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        return Some(F7AvxFns {
             add_fn: add7_safe,
             sub_fn: sub7_safe,
             mul_fn: mul7_safe,
             neg_fn: neg7_safe,
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn add7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     crate::entry_check::assert_packed_lengths("F_7 add kernel", [a.len(), b.len(), out.len()]);
-    // SAFETY: `detect_avx2_f7` only sets this fn ptr when AVX2 is available.
+    // SAFETY: `detect` only sets this fn ptr when AVX2 is available.
     // The assertion above gives the slice shape.
     unsafe { crate::x86::bipedal_avx2_packed7::run_add7_batch(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn sub7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     crate::entry_check::assert_packed_lengths("F_7 sub kernel", [a.len(), b.len(), out.len()]);
-    // SAFETY: `detect_avx2_f7` only sets this fn ptr when AVX2 is available.
+    // SAFETY: `detect` only sets this fn ptr when AVX2 is available.
     // The assertion above gives the slice shape.
     unsafe { crate::x86::bipedal_avx2_packed7::run_sub7_batch(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn mul7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     crate::entry_check::assert_packed_lengths("F_7 mul kernel", [a.len(), b.len(), out.len()]);
-    // SAFETY: `detect_avx2_f7` only sets this fn ptr when AVX2 is available.
+    // SAFETY: `detect` only sets this fn ptr when AVX2 is available.
     // The assertion above gives the slice shape.
     unsafe { crate::x86::bipedal_avx2_packed7::run_mul7_batch(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn neg7_safe(a: &[u64], out: &mut [u64]) {
     crate::entry_check::assert_packed_lengths("F_7 neg kernel", [a.len(), out.len()]);
-    // SAFETY: `detect_avx2_f7` only sets this fn ptr when AVX2 is available.
+    // SAFETY: `detect` only sets this fn ptr when AVX2 is available.
     // The assertion above gives the slice shape.
     unsafe { crate::x86::bipedal_avx2_packed7::run_neg7_batch(a, out) }
 }
@@ -394,7 +380,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     mod avx2_parity {
         use super::*;
         use crate::x86::bipedal_avx2_packed7 as avx2;
@@ -461,97 +447,97 @@ mod tests {
 
         #[test]
         fn test_avx2_add7_matches_scalar_l0() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_add7(0);
         }
 
         #[test]
         fn test_avx2_sub7_matches_scalar_l0() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_sub7(0);
         }
 
         #[test]
         fn test_avx2_mul7_matches_scalar_l0() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_mul7(0);
         }
 
         #[test]
         fn test_avx2_neg7_matches_scalar_l0() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_neg7(0);
         }
 
         #[test]
         fn test_avx2_add7_matches_scalar_l4() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_add7(4);
         }
 
         #[test]
         fn test_avx2_sub7_matches_scalar_l4() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_sub7(4);
         }
 
         #[test]
         fn test_avx2_mul7_matches_scalar_l4() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_mul7(4);
         }
 
         #[test]
         fn test_avx2_neg7_matches_scalar_l4() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_neg7(4);
         }
 
         #[test]
         fn test_avx2_add7_matches_scalar_l16() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_add7(16);
         }
 
         #[test]
         fn test_avx2_sub7_matches_scalar_l16() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_sub7(16);
         }
 
         #[test]
         fn test_avx2_mul7_matches_scalar_l16() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_mul7(16);
         }
 
         #[test]
         fn test_avx2_neg7_matches_scalar_l16() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_neg7(16);
         }
 
         #[test]
         fn test_avx2_add7_matches_scalar_l64() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_add7(64);
         }
 
         #[test]
         fn test_avx2_sub7_matches_scalar_l64() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_sub7(64);
         }
 
         #[test]
         fn test_avx2_mul7_matches_scalar_l64() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_mul7(64);
         }
 
         #[test]
         fn test_avx2_neg7_matches_scalar_l64() {
-            crate::contract::require(&[("avx2", has_avx2_f7())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             check_avx2_neg7(64);
         }
 
@@ -568,7 +554,7 @@ mod tests {
 
             #[test]
             fn test_avx2_add7_proptest((n_words, seed_a, seed_b) in f7_word_batch_strategy()) {
-                crate::contract::require(&[("avx2", has_avx2_f7())]);
+                crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
                 let a = make_f7_words(n_words, seed_a);
                 let b = make_f7_words(n_words, seed_b);
                 let mut avx_out = vec![0u64; n_words];
@@ -581,7 +567,7 @@ mod tests {
 
             #[test]
             fn test_avx2_sub7_proptest((n_words, seed_a, seed_b) in f7_word_batch_strategy()) {
-                crate::contract::require(&[("avx2", has_avx2_f7())]);
+                crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
                 let a = make_f7_words(n_words, seed_a);
                 let b = make_f7_words(n_words, seed_b);
                 let mut avx_out = vec![0u64; n_words];
@@ -594,7 +580,7 @@ mod tests {
 
             #[test]
             fn test_avx2_mul7_proptest((n_words, seed_a, seed_b) in f7_word_batch_strategy()) {
-                crate::contract::require(&[("avx2", has_avx2_f7())]);
+                crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
                 let a = make_f7_words(n_words, seed_a);
                 let b = make_f7_words(n_words, seed_b);
                 let mut avx_out = vec![0u64; n_words];
@@ -607,7 +593,7 @@ mod tests {
 
             #[test]
             fn test_avx2_neg7_proptest((n_words, seed_a, _seed_b) in f7_word_batch_strategy()) {
-                crate::contract::require(&[("avx2", has_avx2_f7())]);
+                crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
                 let a = make_f7_words(n_words, seed_a);
                 let mut avx_out = vec![0u64; n_words];
                 // SAFETY: AVX2 verified; n_words is multiple of 4.

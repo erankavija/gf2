@@ -2,7 +2,7 @@
 //! binary.
 
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use tuning_campaign_support::transport::{
     child_case, retain_libtest_result_lines, run_libtest_child, write_result_line, FRESH_CASE_VAR,
 };
@@ -13,6 +13,8 @@ enum Case {
     Crash,
     Silent,
     Twice,
+    BehindText { first: bool },
+    NotUtf8,
 }
 
 #[test]
@@ -32,6 +34,19 @@ fn child() {
             emit(1);
             emit(2);
         }
+        Case::BehindText { first } => {
+            let behind = || println!("noise GF2_TUNING_RESULT=2");
+            if first {
+                behind();
+                emit(1);
+            } else {
+                emit(1);
+                behind();
+            }
+        }
+        Case::NotUtf8 => io::stdout()
+            .write_all(b"GF2_TUNING_RESULT=\"a\xffb\"\n")
+            .unwrap(),
     }
 }
 
@@ -56,13 +71,14 @@ fn the_result_is_found_behind_the_progress_line_of_one_test_thread() {
 }
 
 #[test]
-fn only_a_libtest_progress_line_may_precede_a_result() {
+fn the_progress_line_is_stripped_and_other_text_is_kept() {
     let line = "GF2_TUNING_RESULT=1";
     assert_eq!(
         retain_libtest_result_lines(&format!("test a::b ... {line}\nok\n")),
         line
     );
-    assert_eq!(retain_libtest_result_lines(&format!("noise {line}")), "");
+    let noisy = format!("noise {line}");
+    assert_eq!(retain_libtest_result_lines(&noisy), noisy);
 }
 
 #[test]
@@ -83,6 +99,24 @@ fn a_child_with_two_results_fails() {
         let error = run(Case::Twice, env).unwrap_err();
         assert!(error.contains("2 lines"), "{error}");
     }
+}
+
+#[test]
+fn a_second_result_behind_other_text_fails() {
+    for first in [true, false] {
+        for env in [&[][..], &one_test_thread()] {
+            let error = run(Case::BehindText { first }, env).unwrap_err();
+            assert!(error.contains("2 lines"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_result_that_is_not_utf8_fails() {
+    let outcome: Result<String, String> =
+        run_libtest_child(module_path!(), "child", &Case::NotUtf8, &[]);
+    let error = outcome.unwrap_err();
+    assert!(error.contains("UTF-8"), "{error}");
 }
 
 #[test]

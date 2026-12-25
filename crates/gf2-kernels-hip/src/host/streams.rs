@@ -7,8 +7,6 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(feature = "hip")]
-use super::alloc::Owner;
 use super::completion::{cleanup_diagnostic, CompletionTarget, Pending, StreamState};
 use super::{current_device, on_device};
 use std::sync::MutexGuard;
@@ -114,14 +112,6 @@ impl HipStream {
         CompletionTarget::Explicit(self).wait(|_| {})
     }
 
-    #[cfg(feature = "hip")]
-    pub(crate) fn submit<'a>(
-        &self,
-        operands: impl IntoIterator<Item = Option<&'a Owner>, IntoIter: Clone>,
-    ) -> Result<MutexGuard<'_, Pending>, HipError> {
-        self.pending.submit(operands)
-    }
-
     pub(crate) fn admit(&self) -> Result<MutexGuard<'_, Pending>, HipError> {
         self.pending.admit()
     }
@@ -183,7 +173,7 @@ impl Drop for HipStream {
 // including hipStreamDestroy in `Drop`, runs on the receiving thread. The only
 // vendor thread-safety statement is for hipStreamQuery, which the HIP 7.17.0
 // stream management reference (same text in the 7.16.0 runtime API header)
-// calls thread-safe. For kernel launches, hipMemcpyAsync, hipEventRecord,
+// calls thread-safe. For kernel launches, hipMemcpyAsync,
 // hipLaunchHostFunc (test-only), hipStreamSynchronize and hipStreamDestroy
 // the claim rests on indirect vendor statements only:
 // hipStreamSynchronize's note that the stream is associated with its device
@@ -205,12 +195,12 @@ unsafe impl Send for HipStream {}
 
 // SAFETY: the vendor guarantee is limited to hipStreamQuery, which the HIP
 // 7.17.0 reference (same text in 7.16.0) calls thread-safe. Every other call
-// on a shared stream (kernel launches, hipMemcpyAsync, hipEventRecord,
+// on a shared stream (kernel launches, hipMemcpyAsync,
 // hipStreamSynchronize, and hipLaunchHostFunc, which only a single-threaded
 // test calls) rests on the indirect statements named for `Send`. For
 // hipMemcpyAsync, kernel launches and hipStreamSynchronize it also rests on
 // tests that use a real stream from a thread other than its creator, one
-// thread at a time; hipEventRecord and hipLaunchHostFunc have no such test.
+// thread at a time; hipLaunchHostFunc has no such test.
 // The gf2-sim `hybrid_scheduler` and `hybrid_resume` tests create streams on
 // the calling thread and make hipMemcpyAsync, kernel launches and
 // hipStreamSynchronize on them from rayon workers. No test makes these calls
@@ -227,8 +217,6 @@ unsafe impl Send for HipStream {}
 // gf2-sim hybrid scheduler sizes its pool to its worker count and lends worker
 // `i` stream `i` (`pool.get(i % n_streams)`) on a rayon thread, which uses it
 // through the launch paths (`submit`/`admit`) and `synchronize`;
-// `HipEvent::record` takes a shared `&HipStream` and calls hipEventRecord
-// outside those paths, so threads with their own events can reach one stream;
 // `HipStreamPool::acquire` and `acquire_idle` under concurrent callers use
 // `is_idle` and the same paths; and the completion tests. Open question: @/issue/9c7e6369.
 unsafe impl Sync for HipStream {}
@@ -387,7 +375,7 @@ mod tests {
             let stream = HipStream::default_stream_for_test();
             let id = Allocation::PinnedHost(if fail { 17 } else { 16 });
             let owner = Storage::synthetic(id);
-            drop(stream.submit([Some(&owner)]).unwrap());
+            drop(stream.pending.submit([Some(&owner)]).unwrap());
             drop(owner);
             let unwound = std::panic::catch_unwind(|| {
                 stream

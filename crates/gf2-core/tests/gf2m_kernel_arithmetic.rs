@@ -8,7 +8,7 @@ use gf2_kernels_simd::gf2m::{detect, Gf2mMulFn};
 use proptest::prelude::*;
 
 #[test]
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn test_gf256_mul() {
     use std::arch::is_x86_feature_detected;
 
@@ -36,7 +36,7 @@ fn test_gf256_mul() {
 }
 
 #[test]
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn test_gf16_mul() {
     use std::arch::is_x86_feature_detected;
 

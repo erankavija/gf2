@@ -37,6 +37,7 @@ pub const K_CHUNK_CAP_MAX: usize = 1 << 21;
 /// Populated at runtime by [`detect`] when both AVX2 and FMA3 are
 /// available. The prime `p` is a runtime argument.
 #[derive(Copy, Clone)]
+#[non_exhaustive]
 pub struct FpMediumF64Fns {
     /// Whole-gemm `Fp<P>` AVX2 + FMA3 f64-cascade kernel for medium primes.
     pub batch_gemm_fn: FpMediumF64GemmFn,
@@ -82,32 +83,21 @@ pub struct FpMediumF64Fns {
 /// Detect and return the best available medium-prime f64-FMA SIMD
 /// function bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// either AVX2 or FMA3.
 pub fn detect() -> Option<FpMediumF64Fns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return detect_x86();
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detect_x86() -> Option<FpMediumF64Fns> {
-    use std::arch::is_x86_feature_detected;
+    #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-        Some(FpMediumF64Fns {
+        return Some(FpMediumF64Fns {
             batch_gemm_fn: batch_gemm_safe,
             matvec_fn: matvec_safe,
             matvec_transposed_fn: matvec_transposed_safe,
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn batch_gemm_safe(
     a: &[f64],
@@ -122,26 +112,26 @@ fn batch_gemm_safe(
     crate::entry_check::assert_shape("fp_medium_f64_gemm", "a", a.len(), m, k);
     crate::entry_check::assert_shape("fp_medium_f64_gemm", "bt", bt.len(), n, k);
     crate::entry_check::assert_shape("fp_medium_f64_gemm", "c", c.len(), m, n);
-    // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are available
+    // SAFETY: `detect` only returns this pointer when AVX2 and FMA3 are available
     // at runtime. The assertions above keep the shape products from wrapping
     // in the kernel's own length assertions.
     unsafe { crate::x86::fp_medium_f64::fp_medium_f64_gemm(a, bt, m, k, n, p, k_chunk_cap, c) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn matvec_safe(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
     use crate::entry_check::{assert_planes, assert_shape};
     let m = out.len();
     let k = rows.len().checked_div(m).unwrap_or(0);
     assert_shape("exact_matvec", "rows", rows.len(), m, k);
     let planes = assert_planes("exact_matvec", "x", x.len(), 1, k, 1..=2);
-    // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are
+    // SAFETY: `detect` only returns this pointer when AVX2 and FMA3 are
     // available at runtime, and the checks above give `rows.len() == m * k`
     // and `x.len() == planes * k`.
     unsafe { crate::x86::fp_medium_f64::exact_matvec(rows, x, k, planes, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn matvec_transposed_safe(
     rows: &[i32],
     x: &[f64],
@@ -155,7 +145,7 @@ fn matvec_transposed_safe(
     assert_shape("exact_matvec", "rows", rows.len(), m, k);
     let x_planes = assert_planes("exact_matvec", "x", x.len(), 1, k, 1..=2);
     let w_planes = assert_planes("exact_matvec", "w", w.len(), 1, m, 1..=2);
-    // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are
+    // SAFETY: `detect` only returns this pointer when AVX2 and FMA3 are
     // available at runtime, and the checks above give `rows.len() == m * k`,
     // `x.len() == x_planes * k` and `w.len() == w_planes * m`.
     unsafe {
@@ -192,7 +182,7 @@ impl TryFrom<ExactTile> for fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]]) {
     type Error = ();
 
     fn try_from(tile: ExactTile) -> Result<Self, Self::Error> {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         if tile == ExactTile::FourByTwelve && detect().is_some() {
             return Ok(|a, b, c| {
                 assert_eq!(a.len(), b.len());
@@ -232,20 +222,17 @@ fn pack<T>(src: &[T], k: usize, lanes: usize, word: impl Fn(&T) -> i32) -> Vec<f
     packed
 }
 
-/// A detected single-threaded kernel for a bounded signed matrix product.
-#[derive(Clone, Copy, Debug)]
-pub struct ExactGemm {
-    shape: [usize; 3],
-    width: u32,
-    tile: ExactTile,
-    group: usize,
-}
-
-impl ExactGemm {
+impl FpMediumF64Fns {
     /// Selects a kernel for nonempty m × k and k × n operands. Returns None
-    /// for unavailable AVX2/FMA, unrepresentable extents, a zero panel group,
-    /// or a width outside the exact region of [`max_exact_digit_width`].
-    pub fn detect(shape: [usize; 3], width: u32, tile: ExactTile, group: usize) -> Option<Self> {
+    /// for unrepresentable extents, a zero panel group, or a width outside
+    /// the exact region of [`max_exact_digit_width`].
+    pub fn exact_gemm(
+        &self,
+        shape: [usize; 3],
+        width: u32,
+        tile: ExactTile,
+        group: usize,
+    ) -> Option<ExactGemm> {
         let [m, k, n] = shape;
         if m == 0 || n == 0 || group == 0 || !(1..=max_exact_digit_width(k)?).contains(&width) {
             return None;
@@ -256,15 +243,26 @@ impl ExactGemm {
             std::alloc::Layout::array::<f64>(packed).ok()?;
         }
         std::alloc::Layout::array::<f64>(m.checked_mul(n)?).ok()?;
-        detect()?;
-        Some(Self {
+        Some(ExactGemm {
             shape,
             width,
             tile,
             group: group.min(n.div_ceil(nr)),
         })
     }
+}
 
+/// A single-threaded kernel for a bounded signed matrix product, from
+/// [`FpMediumF64Fns::exact_gemm`].
+#[derive(Clone, Copy, Debug)]
+pub struct ExactGemm {
+    shape: [usize; 3],
+    width: u32,
+    tile: ExactTile,
+    group: usize,
+}
+
+impl ExactGemm {
     fn check_lengths(self, a: usize, bt: usize, out: usize) {
         let [m, k, n] = self.shape;
         assert_eq!(a, m * k, "exact_gemm: a shape");
@@ -298,10 +296,10 @@ impl ExactGemm {
         };
         let a = pack(a, k, mr, project);
         let bt = pack(bt, k, nr, project);
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        // SAFETY: detect checked the ISA and padded extents. Each allocation
-        // holds all interleaved panels including the ragged edges. The shape
-        // check bounds every live output store.
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `detect` checked the ISA and `exact_gemm` the padded extents.
+        // Each allocation holds all interleaved panels including the ragged
+        // edges. The shape check bounds every live output store.
         unsafe {
             use crate::x86::fp_medium_f64::signed_product;
             match self.tile {
@@ -313,7 +311,7 @@ impl ExactGemm {
                 }
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         unreachable!(
             "exact GEMM requires AVX2 and FMA: {:?}",
             (a.len(), bt.len(), self.group)
@@ -322,7 +320,7 @@ impl ExactGemm {
 
     // |word| ≤ 2^31 and |digit| ≤ 2^15.
     const SPLIT_PRODUCT_BITS: u32 = i32::BITS - 1 + i16::BITS - 1;
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     pub(crate) const SPLIT_DEPTH: usize = 1 << (f64::MANTISSA_DIGITS - Self::SPLIT_PRODUCT_BITS);
 
     /// Whether each signed base-2^16 digit channel fits in i64 (`k · 2^46 < 2^63`).
@@ -357,8 +355,8 @@ impl ExactGemm {
             ((i64::from(word(x)) + (1 << (i16::BITS - 1))) >> i16::BITS) as i32
         });
         let right = [low.as_slice(), high.as_slice()];
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        // SAFETY: detection checks the ISA and padded extent of each panel.
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `detect` checks the ISA and `exact_gemm` the padded extents.
         // The capacity check bounds both signed sums; check_lengths bounds the stores.
         unsafe {
             use crate::x86::fp_medium_f64::split_product;
@@ -371,7 +369,7 @@ impl ExactGemm {
                 }
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             let _ = (left, right, finish);
             unreachable!("split GEMM requires AVX2 and FMA");
@@ -386,13 +384,13 @@ mod tests {
     #[test]
     fn detect_returns_some_only_when_avx2_fma_present() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             let expected = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
             assert_eq!(fns.is_some(), expected);
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             assert!(fns.is_none());
         }
@@ -410,13 +408,22 @@ mod tests {
         }
     }
 
+    fn exact_gemm(
+        shape: [usize; 3],
+        width: u32,
+        tile: ExactTile,
+        group: usize,
+    ) -> Option<ExactGemm> {
+        detect()?.exact_gemm(shape, width, tile, group)
+    }
+
     #[test]
     fn signed_tile_is_exact_at_the_inclusive_bound() {
         for tile in [ExactTile::FourByTwelve, ExactTile::OneByFour] {
             let (mr, nr) = tile.shape();
             for k in [2047, 2048, 2049] {
                 let shape = [mr + 1, k, 2 * nr + 1];
-                let plan = ExactGemm::detect(shape, 21, tile, 2);
+                let plan = exact_gemm(shape, 21, tile, 2);
                 assert_eq!(plan.is_some(), detect().is_some() && k <= 2048);
                 if let Some(plan) = plan {
                     let digit = 1 << 21;
@@ -518,7 +525,7 @@ mod tests {
             let (mr, nr) = tile.shape();
             for k in [1, 63, 64, 65, 127, 128, 129, 256, 257] {
                 let [m, n] = [mr + 1, 2 * nr + 1];
-                let Some(plan) = ExactGemm::detect([m, k, n], 1, tile, 2) else {
+                let Some(plan) = exact_gemm([m, k, n], 1, tile, 2) else {
                     assert!(detect().is_none());
                     continue;
                 };
@@ -556,13 +563,13 @@ mod tests {
             [isize::MAX as usize / size_of::<f64>(), 1, 1],
             [1 << (usize::BITS / 2 - 1), 1, 1 << (usize::BITS / 2 - 1)],
         ] {
-            assert!(ExactGemm::detect(shape, 21, tile, 1).is_none());
+            assert!(exact_gemm(shape, 21, tile, 1).is_none());
         }
-        assert!(ExactGemm::detect([1; 3], 32, tile, 1).is_none());
-        let Some(plan) = ExactGemm::detect([1; 3], 2, tile, 1) else {
+        assert!(exact_gemm([1; 3], 32, tile, 1).is_none());
+        let Some(plan) = exact_gemm([1; 3], 2, tile, 1) else {
             return;
         };
-        assert!(!ExactGemm::detect([1, 1 << 17, 1], 1, tile, 1)
+        assert!(!exact_gemm([1, 1 << 17, 1], 1, tile, 1)
             .unwrap()
             .supports_split_i32());
         for (a, bt) in [

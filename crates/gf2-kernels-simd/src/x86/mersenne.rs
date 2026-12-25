@@ -8,9 +8,6 @@
 //! runtime; `crate::mersenne::detect` returns the safe dispatched table.
 
 use crate::mersenne::{M31_GEMM_FOLD_GROUP, M31_GEMM_MAX_DEPTH, M31_GEMM_ROWS, M31_GEMM_STRIP};
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 const M31: u64 = (1 << 31) - 1;
@@ -84,8 +81,8 @@ pub(crate) unsafe fn m31_gemm_slab(a: &[u32], stride: usize, b: &[u32], acc: &mu
     assert!(a.len() >= extent, "m31_gemm_slab: left extent is too small");
 
     // Two u64 vectors per output row. Reserve half the registers for inputs,
-    // products and folding (16 YMM registers in 64-bit mode, eight in 32-bit).
-    const REGISTERS: usize = if cfg!(target_arch = "x86_64") { 16 } else { 8 };
+    // products and folding.
+    const REGISTERS: usize = 16;
     const ROWS: usize = REGISTERS / 2 / 2;
     let (blocks, tail) = acc.as_chunks_mut::<ROWS>();
     for (i, output) in blocks.iter_mut().enumerate() {
@@ -131,13 +128,10 @@ unsafe fn m31_gemm_block<const ROWS: usize>(
         // SAFETY: these four terms index the strip and every left row.
         unsafe {
             m31_gemm_term(&rows, depth, b0, &mut sums);
-            #[cfg(target_arch = "x86_64")]
             hold_m31_sums_in_registers(&mut sums);
             m31_gemm_term(&rows, depth + 1, b1, &mut sums);
-            #[cfg(target_arch = "x86_64")]
             hold_m31_sums_in_registers(&mut sums);
             m31_gemm_term(&rows, depth + 2, b2, &mut sums);
-            #[cfg(target_arch = "x86_64")]
             hold_m31_sums_in_registers(&mut sums);
             m31_gemm_term(&rows, depth + 3, b3, &mut sums);
         }
@@ -184,7 +178,6 @@ unsafe fn m31_gemm_block<const ROWS: usize>(
 /// # Safety
 ///
 /// The host supports AVX2.
-#[cfg(target_arch = "x86_64")]
 #[inline]
 #[target_feature(enable = "avx2")]
 fn hold_m31_sums_in_registers<const ROWS: usize>(sums: &mut [[__m256i; 2]; ROWS]) {

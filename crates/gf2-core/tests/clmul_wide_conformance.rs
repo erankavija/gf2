@@ -167,27 +167,19 @@ fn check_public_product<const N: usize, const M: usize>() {
 /// kernel of the split's last basecase product, the narrowest that holds it.
 #[cfg(feature = "simd")]
 fn expected_lane<const N: usize>() -> &'static str {
-    let (k4, k9) = (
-        gf2_kernels_simd::gf2m_wide::detect(),
-        gf2_kernels_simd::gf2m_wide::detect_571(),
-    );
-    let basecase = if k9.is_some() {
-        9
-    } else if k4.is_some() {
-        4
-    } else {
+    let Some(fns) = gf2_kernels_simd::gf2m_wide::detect() else {
         return PORTABLE_LANE;
     };
     let mut words = N;
     if N != 4 && N != 9 {
-        while words > basecase {
+        while words > 9 {
             words = words.div_ceil(2);
         }
     }
-    match (k4, k9) {
-        (Some(fns), _) if words <= 4 => fns.name,
-        (_, Some(fns)) if words <= 9 => fns.name,
-        _ => PORTABLE_LANE,
+    if words <= 4 {
+        fns.wide256.name
+    } else {
+        fns.wide571.name
     }
 }
 

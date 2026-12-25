@@ -51,8 +51,8 @@ pub(crate) fn word_dot(
     modulus: gf2_kernels_simd::gf2m::WordModulus,
     scalar_only: bool,
 ) -> gf2_kernels_simd::gf2m::WordDot {
-    let dot =
-        gf2_kernels_simd::gf2m::WordDot::new(modulus, scalar_only || cfg!(not(feature = "simd")));
+    let fns = crate::simd::maybe_gf2m().filter(|_| !scalar_only);
+    let dot = gf2_kernels_simd::gf2m::WordDot::new(modulus, fns);
     #[cfg(any(test, feature = "test-support"))]
     LAST_WORD_DOT_LANE.set(Some(if dot.is_clmul() {
         WordDotLane::Clmul

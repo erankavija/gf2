@@ -142,7 +142,7 @@ fn resolved_transpose_block() -> (
 
     #[cfg(feature = "simd")]
     if let Some(fns) = crate::simd::maybe_transpose() {
-        return (fns.transpose_64x64, fns.lane);
+        return (fns.transpose_64x64_fn, fns.lane);
     }
     (transpose_64x64_scalar, TransposeLane::Scalar)
 }

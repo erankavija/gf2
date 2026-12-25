@@ -1,12 +1,9 @@
 //! The default AVX2 F7 kernel implements the same packed-byte contract as the scalar tables.
-#![cfg(all(
-    feature = "test-support",
-    any(target_arch = "x86", target_arch = "x86_64")
-))]
+#![cfg(all(feature = "test-support", target_arch = "x86_64"))]
 
 use gf2_kernels_simd::bipedal::packed7::{
-    detect_avx2_f7, scalar_add7_batch, scalar_mul7_batch, scalar_neg7_batch, scalar_sub7_batch,
-    F7AvxFns, F7BinaryKernelFn,
+    detect, scalar_add7_batch, scalar_mul7_batch, scalar_neg7_batch, scalar_sub7_batch, F7AvxFns,
+    F7BinaryKernelFn,
 };
 use gf2_kernels_simd::contract::require_detected;
 
@@ -43,12 +40,12 @@ fn all_raw_byte_pairs_match_scalar_tables() {
         a.push(u64::from_le_bytes(keys.map(|key| key as u8)));
         b.push(u64::from_le_bytes(keys.map(|key| (key >> 8) as u8)));
     }
-    compare(&a, &b, &require_detected("avx2", detect_avx2_f7()));
+    compare(&a, &b, &require_detected("avx2", detect()));
 }
 
 #[test]
 fn seams_and_partial_last_words_preserve_output_guards() {
-    let fns = require_detected("avx2", detect_avx2_f7());
+    let fns = require_detected("avx2", detect());
     compare(&[], &[], &fns);
     for n in [4, 8] {
         let mut a = vec![0u64; n];

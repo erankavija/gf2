@@ -72,7 +72,7 @@ impl SelectedBackend {
 }
 
 /// The narrowest vector width in words over the bit-op bundles compiled for
-/// the target, four on x86 where AVX2 is the only bundle.
+/// the target, four on x86_64 where AVX2 is the only bundle.
 #[cfg(feature = "simd")]
 pub(crate) const BIT_OP_VECTOR_WORDS: usize = gf2_kernels_simd::MIN_VECTOR_WORDS;
 
@@ -93,7 +93,7 @@ const fn not_min_words(vector_words: usize) -> usize {
 /// reaches the narrowest vector width in 64-bit words over the bundles
 /// compiled for the target, scalar otherwise.
 ///
-/// The direct operations route from that width, 4 words on x86 where AVX2 is
+/// The direct operations route from that width, 4 words on x86_64 where AVX2 is
 /// the only bundle, except
 /// [`not_inplace`](crate::kernels::ops::not_inplace), which routes from two
 /// widths, 8 words. NOT's scalar loop already compiles to SSE2
