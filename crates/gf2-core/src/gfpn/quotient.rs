@@ -2363,7 +2363,7 @@ mod tests {
         let value = ConstQuotient::<R, P62Config>::new([Base::new(P62 - 1); R]);
         for len in [kmax - 1, kmax, kmax + 1] {
             let a = FieldVec::from(vec![value; len]);
-            assert_eq!(a.dot_product(&a), reduced_dot(a.as_slice(), a.as_slice()));
+            assert_eq!(a.dot(&a), reduced_dot(a.as_slice(), a.as_slice()));
         }
     }
 
@@ -2405,7 +2405,7 @@ mod tests {
         assert!(Fp::<P62>::max_unreduced_additions() < 17);
         assert_eq!(F::max_unreduced_additions(), 1);
         let a = FieldVec::from(vec![F::new([Fp::new(P62 - 1); 17]); 3]);
-        assert_eq!(a.dot_product(&a), reduced_dot(a.as_slice(), a.as_slice()));
+        assert_eq!(a.dot(&a), reduced_dot(a.as_slice(), a.as_slice()));
     }
 
     fn assert_wide_pairings<const R: usize, C: ConstQuotientConfig<R>>(
@@ -2491,7 +2491,7 @@ mod tests {
                 .map(|i| (0..len).fold(F::zero(), |acc, j| acc + a[(i, j)] * x[j]))
                 .collect();
             if len > 0 {
-                assert_eq!(x.dot_product(&x), reduced_dot(x.as_slice(), x.as_slice()));
+                assert_eq!(x.dot(&x), reduced_dot(x.as_slice(), x.as_slice()));
             }
             assert_eq!(a.matvec(&x), expected_vec);
             assert_eq!(sparse.matvec(&x), expected_vec);

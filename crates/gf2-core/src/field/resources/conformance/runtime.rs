@@ -307,7 +307,7 @@ fn mixed_operations() {
         b.set(2, 2, y.clone());
         let mut vector = FieldVec::from(vec![x.clone(), x.clone(), y.clone()]);
         let plain = FieldVec::from(vec![x.clone(); 3]);
-        check(&[plain.dot_product(&vector), plain.simd_dot_product(&vector)]);
+        check(&[plain.dot(&vector), plain.simd_dot(&vector)]);
         check(vector.scale(&x).as_slice());
         check(vector.mul_vec(&plain).as_slice());
         check(vector.add_vec(&plain).as_slice());

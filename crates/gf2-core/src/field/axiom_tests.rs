@@ -644,7 +644,7 @@ fn check_product_sums<F: FiniteField + Debug>(
                     }
                 } else {
                     let (x, y) = (FieldVec::from(a[..n].to_vec()), b[..n].to_vec());
-                    prop_assert_eq!(&x.dot_product(&FieldVec::from(y.clone())), &expected);
+                    prop_assert_eq!(&x.dot(&FieldVec::from(y.clone())), &expected);
                     let dense = FieldMatrix::from_row_major(1, n, x).matvec(&FieldVec::from(y));
                     prop_assert_eq!(
                         dense.as_slice(),

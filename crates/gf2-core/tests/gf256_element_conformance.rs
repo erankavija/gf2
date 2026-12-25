@@ -119,8 +119,8 @@ fn vector_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64)
         if len == 0 {
             continue;
         }
-        let dot = narrow::<Cfg>(&x).dot_product(&narrow::<Cfg>(&y));
-        let wide_dot = wide::<Cfg>(&x).dot_product(&wide::<Cfg>(&y));
+        let dot = narrow::<Cfg>(&x).dot(&narrow::<Cfg>(&y));
+        let wide_dot = wide::<Cfg>(&x).dot(&wide::<Cfg>(&y));
         assert_eq!(Gf2mWide::from(dot), wide_dot, "dot len {len}");
     }
 }

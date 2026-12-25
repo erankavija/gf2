@@ -1,4 +1,4 @@
-//! Allocation witness for `simd_dot_product`: a call allocates nothing,
+//! Allocation witness for `simd_dot`: a call allocates nothing,
 //! whichever handles and policies its operands carry.
 
 #![cfg(feature = "test-support")]
@@ -32,14 +32,14 @@ fn no_combination_of_handles_allocates() {
         let field = make(Ordinary);
         for n in [1, 2, 4, 63, 64, 65, chunk - 1, chunk + 1] {
             let a = operand(n, &field, &field);
-            let expected = a.simd_dot_product(&a);
+            let expected = a.simd_dot(&a);
             for other in [field.clone(), make(Ordinary), make(Prepare), make(Prohibit)] {
                 for (x, y) in [
                     (&a, operand(n, &other, &other)),
                     (&a, operand(n, &field, &other)),
                     (&operand(n, &field, &other), a.clone()),
                 ] {
-                    let (sum, allocated) = count(|| x.simd_dot_product(&y));
+                    let (sum, allocated) = count(|| x.simd_dot(&y));
                     assert_eq!(sum, expected);
                     assert_eq!(
                         allocated.allocations + allocated.reallocations,

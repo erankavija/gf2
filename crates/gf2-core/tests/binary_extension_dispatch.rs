@@ -639,10 +639,10 @@ fn scalar_dispatch_keeps_the_runtime_field_off_the_vector_kernels() {
             .collect()
     };
     reset_max_effective_dot_chunk_len();
-    let dot = vector(&plain, 37).simd_dot_product(&vector(&plain, 53));
+    let dot = vector(&plain, 37).simd_dot(&vector(&plain, 53));
     assert_eq!(max_effective_dot_chunk_len() > 0, clmul_host);
     reset_max_effective_dot_chunk_len();
-    let forced_dot = vector(&scalar_plain, 37).simd_dot_product(&vector(&scalar_plain, 53));
+    let forced_dot = vector(&scalar_plain, 37).simd_dot(&vector(&scalar_plain, 53));
     assert_eq!(
         max_effective_dot_chunk_len(),
         0,

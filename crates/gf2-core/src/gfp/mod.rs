@@ -1271,7 +1271,7 @@ mod tests {
                     reference = (reference + product) % P as u128;
                 }
                 assert_eq!(
-                    vector.dot_product(&vector).value(),
+                    vector.dot(&vector).value(),
                     reference as u64,
                     "P={P}, len={len}"
                 );

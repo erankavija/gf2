@@ -2875,7 +2875,7 @@ mod tests {
                 let b = FieldVec::from(vec![y.clone(); 64]);
                 reset_max_effective_dot_chunk_len();
                 take_table_observations();
-                check(&a.simd_dot_product(&b));
+                check(&a.simd_dot(&b));
                 assert_eq!(max_effective_dot_chunk_len(), 0);
                 check(&(&x * &y));
                 check(&(&x / &y));

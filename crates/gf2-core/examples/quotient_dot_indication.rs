@@ -47,7 +47,7 @@ where
             .collect()
     };
     let (a, b) = (vector(), vector());
-    let delayed = || black_box(&a).dot_product(black_box(&b));
+    let delayed = || black_box(&a).dot(black_box(&b));
     let reduced = || {
         let (a, b) = (black_box(a.as_slice()), black_box(b.as_slice()));
         let mut acc = ConstQuotient::<R, C>::zero();

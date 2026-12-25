@@ -3803,7 +3803,7 @@ mod tests {
             let mut expected = Vec::with_capacity(len);
             let mut cur = u.clone();
             for _ in 0..len {
-                expected.push(v.dot_product(&cur));
+                expected.push(v.dot(&cur));
                 cur = a.matvec(&cur);
             }
             for packing in [true, false] {

@@ -124,7 +124,7 @@ enum Operation {
     /// The lazy expression `A^T * B`.
     TransMul,
     Scale,
-    /// `FieldVec::simd_dot_product`.
+    /// `FieldVec::simd_dot`.
     SimdDot,
     SparseMatvec,
     SparseTmatvec,
@@ -885,7 +885,7 @@ impl Cell<'_> {
                 inputs,
                 vectors,
                 |_| (),
-                |(x, y), _| x.dot_product(y),
+                |(x, y), _| x.dot(y),
                 |dot, ()| vec![dot],
                 residue,
             ),
@@ -1495,7 +1495,7 @@ impl Cell<'_> {
                 self.inputs(&carrier),
                 || (vector(self.seed), vector(self.seed_b().unwrap())),
                 |_| (),
-                |(x, y), _| x.simd_dot_product(y),
+                |(x, y), _| x.simd_dot(y),
                 |dot, ()| vec![dot],
                 residue,
             );

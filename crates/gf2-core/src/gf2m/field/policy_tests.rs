@@ -49,8 +49,8 @@ fn operations(a: &Vector, b: &Vector, c: &Gf2mElement) -> Vec<Operation> {
     if n == 0 {
         return out;
     }
-    out.push(("dot_product", ab.clone(), one(a.dot_product(b))));
-    out.push(("simd_dot_product", ab.clone(), one(a.simd_dot_product(b))));
+    out.push(("dot", ab.clone(), one(a.dot(b))));
+    out.push(("simd_dot", ab.clone(), one(a.simd_dot(b))));
     out.push(("matvec", ab.clone(), row(a).matvec(b)));
     let sparse = SpFieldMatrix::from_dense(&row(a));
     out.push(("sparse matvec", ab.clone(), sparse.matvec(b)));
@@ -195,12 +195,12 @@ fn portable_dot_products_resolve_every_entry() {
             let winner = if resolved { &field } else { &other };
             for n in [2, 63, 64, 65] {
                 let (a, b) = operands(&field, &field, n, None);
-                let expected = a.dot_product(&b);
+                let expected = a.dot(&b);
                 // Index zero supplies the first handle of the resolution.
                 for place in places(n).filter(|&place| place != 0) {
                     let (a, b) = operands(&field, &other, n, Some(place));
                     for sum in [
-                        a.simd_dot_product(&b),
+                        a.simd_dot(&b),
                         Gf2mElement::portable_dot_product(a.as_slice(), b.as_slice()),
                     ] {
                         let at = format!("{degree} {policy:?} {n} {place}");
@@ -308,13 +308,13 @@ fn equal_policies_run_each_product_sum_once() {
                 run();
                 WORD_DOT_RUNS.get()
             };
-            assert_eq!(runs(&|| drop(a.dot_product(&b))), 1, "dot {n}");
+            assert_eq!(runs(&|| drop(a.dot(&b))), 1, "dot {n}");
             assert_eq!(runs(&|| drop(row.matvec(&b))), 1, "matvec {n}");
             assert_eq!(runs(&|| drop(sparse.matvec(&b))), 1, "spmv {n}");
             let rhs = two_columns(&b);
             assert_eq!(runs(&|| drop(sparse.matmat(&rhs))), 1, "spmm {n}");
             // The batch kernel, where the host has one, is not counted.
-            assert!(runs(&|| drop(a.simd_dot_product(&b))) <= 1, "simd {n}");
+            assert!(runs(&|| drop(a.simd_dot(&b))) <= 1, "simd {n}");
         }
     }
 }
@@ -432,8 +432,8 @@ fn a_foreign_entry_reaches_the_arithmetic() {
                 FieldMatrix::from_row_major(2, n, rows.into())
             };
             let cases: [(&str, &dyn Fn()); 24] = [
-                ("simd dot", &|| drop(a.simd_dot_product(b))),
-                ("dot", &|| drop(a.dot_product(b))),
+                ("simd dot", &|| drop(a.simd_dot(b))),
+                ("dot", &|| drop(a.dot(b))),
                 ("add", &|| drop(a.add_vec(b))),
                 ("sub", &|| drop(a.sub_vec(b))),
                 ("mul", &|| drop(a.mul_vec(b))),
@@ -814,7 +814,7 @@ fn dense_product_sums_take_the_lane_of_the_resolved_handle() {
             take_lane().expect("the one-word route was not taken")
         };
         take_lane();
-        let lane = check(&a.dot_product(&b));
+        let lane = check(&a.dot(&b));
         assert_eq!(check(row.matvec(&b).get(0)), lane);
         lane
     };
