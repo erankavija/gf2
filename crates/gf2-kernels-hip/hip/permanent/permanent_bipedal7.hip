@@ -1,6 +1,6 @@
 // Permanent computation kernel for GF(7) (F_7) on gfx1030.
 //
-// Implements `permanent_bipedal7_hip_batch_on_stream`: a batched entry point that
+// Implements `permanent_bipedal7_hip_batch`: a batched entry point that
 // computes the Ryser permanent over F_7 for M independent n×n matrices in a
 // single kernel launch. One HIP block is assigned to each matrix; only
 // thread 0 of each block executes the Gray walk (sequential by design —
@@ -330,17 +330,13 @@ extern "C" int permanent_bipedal7_hip_lut_checksum(unsigned long long* out_ptr) 
 //                  via direct byte arithmetic.
 //   m            — batch size (number of matrices).
 //   out_ptr      — device pointer to M uint64_t outputs.
-//   stream       — hipStream_t, or null for the default stream.
-//   kernel_start_event — timing hipEvent_t to record before the kernel, or null.
 //
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal7_hip_batch_on_stream(const unsigned char* matrices_ptr,
-                                                       int n,
-                                                       int m,
-                                                       unsigned long long* out_ptr,
-                                                       void* stream,
-                                                       void* kernel_start_event) {
+extern "C" int permanent_bipedal7_hip_batch(const unsigned char* matrices_ptr,
+                                            int n,
+                                            int m,
+                                            unsigned long long* out_ptr) {
     if (m <= 0) return 0; // hipSuccess — nothing to do
     if (n <= 0 || n > 63) return 1; // hipErrorInvalidValue
 
@@ -349,22 +345,12 @@ extern "C" int permanent_bipedal7_hip_batch_on_stream(const unsigned char* matri
     // immediately (idle). The GPU win comes from M blocks in flight.
     dim3 grid((unsigned int)m, 1, 1);
     dim3 block(1, 1, 1);
-    hipStream_t hip_stream = reinterpret_cast<hipStream_t>(stream);
-
-    // The instrumented Rust path supplies this timing event. Record it in the
-    // launch wrapper, immediately before the kernel submission, so its device
-    // timestamp is a real kernel-start boundary rather than a queued marker.
-    if (kernel_start_event != nullptr) {
-        hipError_t record_status = hipEventRecord(
-            reinterpret_cast<hipEvent_t>(kernel_start_event), hip_stream);
-        if (record_status != hipSuccess) return (int)record_status;
-    }
 
     hipLaunchKernelGGL(permanent_bipedal7_kernel,
                        grid,
                        block,
                        /*sharedMemBytes=*/0,
-                       hip_stream,
+                       /*stream=*/0,
                        matrices_ptr,
                        n,
                        m,
@@ -372,9 +358,3 @@ extern "C" int permanent_bipedal7_hip_batch_on_stream(const unsigned char* matri
 
     return (int)hipGetLastError();
 }
-
-// The horizontal-product F_7 lookup circuit must read this translation unit's
-// established d_MUL_LUT. ROCm device linking is per HIP source under the
-// crate's build, so include the shared micro implementation here rather than
-// duplicate the LUT or introduce an unresolved cross-unit device symbol.
-#include "horizontal_product_micro.hip"

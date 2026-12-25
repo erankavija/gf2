@@ -7,8 +7,6 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(feature = "hip")]
-use super::alloc::Owner;
 use super::completion::{cleanup_diagnostic, CompletionTarget, Pending, StreamState};
 use super::{current_device, on_device};
 use std::sync::MutexGuard;
@@ -112,14 +110,6 @@ impl HipStream {
     /// fails, later calls return the saved cause without calling HIP.
     pub fn synchronize(&self) -> Result<(), HipError> {
         CompletionTarget::Explicit(self).wait(|_| {})
-    }
-
-    #[cfg(feature = "hip")]
-    pub(crate) fn submit<'a>(
-        &self,
-        operands: impl IntoIterator<Item = Option<&'a Owner>, IntoIter: Clone>,
-    ) -> Result<MutexGuard<'_, Pending>, HipError> {
-        self.pending.submit(operands)
     }
 
     pub(crate) fn admit(&self) -> Result<MutexGuard<'_, Pending>, HipError> {
@@ -389,7 +379,7 @@ mod tests {
             let stream = HipStream::default_stream_for_test();
             let id = Allocation::PinnedHost(if fail { 17 } else { 16 });
             let owner = Storage::synthetic(id);
-            drop(stream.submit([Some(&owner)]).unwrap());
+            drop(stream.pending.submit([Some(&owner)]).unwrap());
             drop(owner);
             let unwound = std::panic::catch_unwind(|| {
                 stream
