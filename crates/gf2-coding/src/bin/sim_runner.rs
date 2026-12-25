@@ -17,8 +17,8 @@ use gf2_coding::grand::OrbGrandConfig;
 use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedDecoder, NrBaseGraph};
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::product::{
-    ChasePyndiahConfig, ChasePyndiahDecoder, ExtendedBchComponent, ProductCode, TurboDecoder,
-    TurboDecoderConfig,
+    ChasePyndiahConfig, ChasePyndiahDecoder, ComponentEngine, ExtendedBchComponent, ProductCode,
+    TurboDecoder, TurboDecoderConfig, TurboDecoderResult,
 };
 use gf2_coding::simulation::{
     BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationResult, SimulationResults,
@@ -26,11 +26,69 @@ use gf2_coding::simulation::{
 };
 use gf2_coding::traits::block::BlockCode;
 
+/// A closed vocabulary of the campaign file: one spelling per variant, which
+/// parsing accepts and `name` returns.
+macro_rules! toml_names {
+    ($(#[$meta:meta])* enum $type:ident { $($variant:ident = $name:literal,)+ }) => {
+        $(#[$meta])*
+        #[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
+        enum $type {
+            $(#[serde(rename = $name)] $variant,)+
+        }
+
+        impl $type {
+            fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+        }
+    };
+}
+
+toml_names! {
+    /// LDPC decoder algorithm of [`resolve_algorithm`].
+    enum LdpcAlgorithm {
+        NormalizedMinSum = "nms",
+        MinSum = "min_sum",
+        SumProduct = "sum_product",
+        OffsetMinSum = "offset_ms",
+    }
+}
+
+toml_names! {
+    /// Component code of a product curve.
+    enum Component {
+        Ebch16x11 = "ebch_16_11",
+        Ebch16x7 = "ebch_16_7",
+        Ebch32x26 = "ebch_32_26",
+        Ebch64x57 = "ebch_64_57",
+        Crc25x15 = "crc_25_15",
+        Drm32x21 = "drm_32_21",
+        Drm32x21Dynamic = "drm_32_21_dynamic",
+    }
+}
+
+toml_names! {
+    /// GLDPC code of a curve.
+    enum GldpcVariant {
+        Lentmaier1024 = "lentmaier_1024",
+    }
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ChannelKind {
+    /// BPSK over AWGN.
+    Awgn,
+    /// QPSK over block fading.
+    Rician,
+}
+
 /// TOML channel parameters for one curve.
 #[derive(Debug, Deserialize)]
 struct ChannelToml {
-    /// `"awgn"` or `"rician"`.
-    kind: String,
+    kind: ChannelKind,
     /// Rician LOS-to-scatter power ratio.
     k_factor: Option<f64>,
     /// Number of QPSK symbols per coherence block.
@@ -107,9 +165,9 @@ impl ChannelModel for AnyChannel {
 fn build_channel(cfg: Option<&ChannelToml>) -> Result<AnyChannel, String> {
     match cfg {
         None => Ok(AnyChannel::Awgn(BpskAwgnChannel)),
-        Some(ch) => match ch.kind.as_str() {
-            "awgn" => Ok(AnyChannel::Awgn(BpskAwgnChannel)),
-            "rician" => {
+        Some(ch) => match ch.kind {
+            ChannelKind::Awgn => Ok(AnyChannel::Awgn(BpskAwgnChannel)),
+            ChannelKind::Rician => {
                 let rician_cfg = RicianConfig {
                     k_factor: ch.k_factor.ok_or("rician channel requires `k_factor`")?,
                     coherence_block: ch
@@ -147,7 +205,6 @@ fn build_channel(cfg: Option<&ChannelToml>) -> Result<AnyChannel, String> {
                     rician_cfg,
                 ))
             }
-            other => Err(format!("unknown channel kind: {other}")),
         },
     }
 }
@@ -200,18 +257,14 @@ struct CurveConfig {
     n: Option<usize>,
     /// Target message length after rate matching.
     k: Option<usize>,
-    /// Decoder algorithm: `"nms"`, `"min_sum"`, `"sum_product"`, `"offset_ms"`.
-    algorithm: Option<String>,
+    algorithm: Option<LdpcAlgorithm>,
     /// Scaling factor for NMS / offset for offset-MS.
     scale: Option<f32>,
 
-    /// Component code name: `"ebch_16_11"`, `"ebch_16_7"`, `"ebch_32_26"`,
-    /// `"ebch_64_57"`, `"drm_32_21"`, `"drm_32_21_dynamic"`.
-    component: Option<String>,
+    component: Option<Component>,
     turbo: Option<TurboConfig>,
 
-    /// GLDPC code variant: `"lentmaier_1024"`.
-    variant: Option<String>,
+    variant: Option<GldpcVariant>,
     /// SOGRAND configuration for GLDPC check-node decoder.
     sogrand: Option<SograndConfig>,
 
@@ -273,6 +326,7 @@ impl SnrRange {
 
 /// Turbo decoder parameters embedded in a product-code curve.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TurboConfig {
     /// Frames per worker in a parallel product batch. By default, divide the
     /// outstanding frame-error target among workers, rounding up with at least
@@ -298,12 +352,10 @@ struct TurboConfig {
     no_early_termination: Option<bool>,
     /// Use Pyndiah-style extrinsic: L_E = L_APP - L_Ch (not subtracting L_A).
     pyndiah_extrinsic: Option<bool>,
-    /// Use BCJR trellis decoder instead of SOGRAND for component SISO.
-    use_bcjr: Option<bool>,
-    /// Use GPU-accelerated batch BCJR via HIP/ROCm.
-    #[cfg(feature = "hip")]
-    use_gpu_bcjr: Option<bool>,
-    /// Use Chase-Pyndiah decoder instead of SOGRAND/BCJR turbo decoder.
+    /// Component SISO decoder.
+    #[serde(default)]
+    engine: ComponentEngine,
+    /// Use the Chase-Pyndiah decoder in place of `engine`.
     chase_pyndiah: Option<ChasePyndiahToml>,
 }
 
@@ -430,18 +482,21 @@ fn load_campaign(path: &str) -> Result<CampaignConfig, String> {
     Ok(campaign)
 }
 
-fn resolve_algorithm(name: &str, scale: Option<f32>) -> Result<DecoderAlgorithm, String> {
-    match name {
-        "nms" => {
+fn resolve_algorithm(
+    algorithm: LdpcAlgorithm,
+    scale: Option<f32>,
+) -> Result<DecoderAlgorithm, String> {
+    match algorithm {
+        LdpcAlgorithm::NormalizedMinSum => {
             let alpha = scale.unwrap_or(0.75);
             if !(alpha > 0.0 && alpha <= 1.0) {
                 return Err(format!("nms requires a `scale` in (0, 1], got {alpha}"));
             }
             Ok(DecoderAlgorithm::NormalizedMinSum(alpha))
         }
-        "min_sum" => Ok(DecoderAlgorithm::MinSum),
-        "sum_product" => Ok(DecoderAlgorithm::SumProduct),
-        "offset_ms" => {
+        LdpcAlgorithm::MinSum => Ok(DecoderAlgorithm::MinSum),
+        LdpcAlgorithm::SumProduct => Ok(DecoderAlgorithm::SumProduct),
+        LdpcAlgorithm::OffsetMinSum => {
             let beta = scale.ok_or("offset_ms requires a `scale` (beta) value")?;
             if !(beta.is_finite() && beta >= 0.0) {
                 return Err(format!(
@@ -450,7 +505,6 @@ fn resolve_algorithm(name: &str, scale: Option<f32>) -> Result<DecoderAlgorithm,
             }
             Ok(DecoderAlgorithm::OffsetMinSum(beta))
         }
-        other => Err(format!("unknown algorithm: {other}")),
     }
 }
 
@@ -524,11 +578,8 @@ fn run_curve(
             let bg = curve.base_graph.ok_or("ldpc curve requires `base_graph`")?;
             let n = curve.n.ok_or("ldpc curve requires `n`")?;
             let k = curve.k.ok_or("ldpc curve requires `k`")?;
-            let alg_name = curve
-                .algorithm
-                .as_deref()
-                .ok_or("ldpc curve requires `algorithm`")?;
-            let algorithm = resolve_algorithm(alg_name, curve.scale)?;
+            let algorithm = curve.algorithm.ok_or("ldpc curve requires `algorithm`")?;
+            let algorithm = resolve_algorithm(algorithm, curve.scale)?;
 
             if n <= k {
                 return Err(format!(
@@ -561,9 +612,8 @@ fn run_curve(
             }
         }
         CurveType::Product => {
-            let comp_name = curve
+            let component = curve
                 .component
-                .as_deref()
                 .ok_or("product curve requires `component`")?;
             let turbo_cfg = curve
                 .turbo
@@ -571,8 +621,8 @@ fn run_curve(
                 .ok_or("product curve requires `turbo` config")?;
 
             // One component instance goes to the encoder, one to the decoder.
-            match comp_name {
-                "ebch_16_11" => run_product(
+            match component {
+                Component::Ebch16x11 => run_product(
                     ExtendedBchComponent::ebch_16_11(),
                     ExtendedBchComponent::ebch_16_11(),
                     turbo_cfg,
@@ -580,7 +630,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                "ebch_16_7" => run_product(
+                Component::Ebch16x7 => run_product(
                     ExtendedBchComponent::ebch_16_7(),
                     ExtendedBchComponent::ebch_16_7(),
                     turbo_cfg,
@@ -588,7 +638,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                "ebch_32_26" => run_product(
+                Component::Ebch32x26 => run_product(
                     ExtendedBchComponent::ebch_32_26(),
                     ExtendedBchComponent::ebch_32_26(),
                     turbo_cfg,
@@ -596,7 +646,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                "ebch_64_57" => run_product(
+                Component::Ebch64x57 => run_product(
                     ExtendedBchComponent::ebch_64_57(),
                     ExtendedBchComponent::ebch_64_57(),
                     turbo_cfg,
@@ -604,7 +654,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                "crc_25_15" => run_product(
+                Component::Crc25x15 => run_product(
                     CrcCode::crc_25_15(),
                     CrcCode::crc_25_15(),
                     turbo_cfg,
@@ -612,7 +662,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                "drm_32_21" => run_product(
+                Component::Drm32x21 => run_product(
                     DrmCode::drm_32_21(),
                     DrmCode::drm_32_21(),
                     turbo_cfg,
@@ -620,7 +670,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                "drm_32_21_dynamic" => run_product(
+                Component::Drm32x21Dynamic => run_product(
                     DrmCode::drm_32_21_dynamic(),
                     DrmCode::drm_32_21_dynamic(),
                     turbo_cfg,
@@ -628,17 +678,12 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                other => Err(format!("unknown component: {other}")),
             }?
         }
         CurveType::Gldpc => {
-            let variant = curve
-                .variant
-                .as_deref()
-                .ok_or("gldpc curve requires `variant`")?;
+            let variant = curve.variant.ok_or("gldpc curve requires `variant`")?;
             let code = match variant {
-                "lentmaier_1024" => QcGldpcCode::lentmaier_1024(),
-                other => return Err(format!("unknown gldpc variant: {other}")),
+                GldpcVariant::Lentmaier1024 => QcGldpcCode::lentmaier_1024(),
             };
             channel.check_codeword(BlockCode::n(&code))?;
             if let Some(sc) = &curve.sogrand {
@@ -692,9 +737,7 @@ fn build_turbo_decoder_config(turbo_cfg: &TurboConfig) -> TurboDecoderConfig {
         list_bler_threshold: turbo_cfg.list_bler_threshold,
         no_early_termination: turbo_cfg.no_early_termination.unwrap_or(false),
         pyndiah_extrinsic: turbo_cfg.pyndiah_extrinsic.unwrap_or(false),
-        use_bcjr: turbo_cfg.use_bcjr.unwrap_or(false),
-        #[cfg(feature = "hip")]
-        use_gpu_bcjr: turbo_cfg.use_gpu_bcjr.unwrap_or(false),
+        engine: turbo_cfg.engine,
     }
 }
 
@@ -739,6 +782,16 @@ where
 /// Boxed decode closure used by per-thread decoder instances.
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
 
+/// The report of a product decode, whose `queries` is 0 for a decoder that
+/// issues none: the simulation counts iterations in place of a `None`.
+fn product_report(result: TurboDecoderResult) -> gf2_coding::traits::DecoderResult {
+    let queries = Some(result.total_queries.unwrap_or(0));
+    gf2_coding::traits::DecoderResult {
+        queries,
+        ..result.into()
+    }
+}
+
 /// Builds the decoder `turbo_cfg` selects for the product code of `component`.
 fn product_decoder<C>(component: C, turbo_cfg: &TurboConfig) -> Result<ProductDecodeFn, String>
 where
@@ -748,7 +801,7 @@ where
         let decoder =
             ChasePyndiahDecoder::with_config(component, build_chase_pyndiah_config(cp_toml))
                 .map_err(|e| e.to_string())?;
-        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+        Ok(Box::new(move |llrs| product_report(decoder.decode(llrs))))
     } else {
         check_factor("alpha", turbo_cfg.alpha)?;
         if let Some(alpha_final) = turbo_cfg.alpha_final {
@@ -757,15 +810,12 @@ where
         if let Some(clamp) = turbo_cfg.extrinsic_clamp {
             check_bound("extrinsic_clamp", clamp)?;
         }
-        let bcjr = turbo_cfg.use_bcjr.unwrap_or(false);
-        #[cfg(feature = "hip")]
-        let bcjr = bcjr || turbo_cfg.use_gpu_bcjr.unwrap_or(false);
-        if !bcjr {
+        if turbo_cfg.engine == ComponentEngine::Sogrand {
             check_list_size(turbo_cfg.list_size)?;
         }
         let decoder = TurboDecoder::with_config(component, build_turbo_decoder_config(turbo_cfg))
             .map_err(|e| e.to_string())?;
-        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+        Ok(Box::new(move |llrs| product_report(decoder.decode(llrs))))
     }
 }
 
@@ -830,7 +880,7 @@ where
             FrameOutcome {
                 bit_errors: count_bit_errors(&message, &result.decoded_bits),
                 iterations: result.iterations,
-                queries: result.queries.unwrap_or(result.iterations),
+                queries: result.queries.expect("`product_report` sets the count"),
             }
         };
 
@@ -952,7 +1002,7 @@ fn print_dry_run(
                 );
                 println!(
                     "    algorithm:  {}",
-                    curve.algorithm.as_deref().unwrap_or("-")
+                    curve.algorithm.map_or("-", LdpcAlgorithm::name)
                 );
                 if let Some(s) = curve.scale {
                     println!("    scale:      {s}");
@@ -961,19 +1011,25 @@ fn print_dry_run(
             CurveType::Product => {
                 println!(
                     "    component:  {}",
-                    curve.component.as_deref().unwrap_or("-")
+                    curve.component.map_or("-", Component::name)
                 );
                 if let Some(t) = &curve.turbo {
                     println!(
-                        "    turbo:      iters={}, alpha={}, list={}, queries={}",
-                        t.max_iterations, t.alpha, t.list_size, t.max_queries
+                        "    turbo:      iters={}, alpha={}, list={}, queries={}, engine={}",
+                        t.max_iterations,
+                        t.alpha,
+                        t.list_size,
+                        t.max_queries,
+                        t.chase_pyndiah
+                            .as_ref()
+                            .map_or(t.engine.name(), |_| "chase_pyndiah")
                     );
                 }
             }
             CurveType::Gldpc => {
                 println!(
                     "    variant:    {}",
-                    curve.variant.as_deref().unwrap_or("-")
+                    curve.variant.map_or("-", GldpcVariant::name)
                 );
                 if let Some(sc) = &curve.sogrand {
                     println!(
@@ -1082,16 +1138,13 @@ fn main() {
         let detail = match curve.curve_type {
             CurveType::Product => curve
                 .component
-                .as_deref()
-                .map_or(String::new(), |c| format!(", {c}")),
+                .map_or(String::new(), |c| format!(", {}", c.name())),
             CurveType::Gldpc => curve
                 .variant
-                .as_deref()
-                .map_or(String::new(), |v| format!(", {v}")),
+                .map_or(String::new(), |v| format!(", {}", v.name())),
             CurveType::Ldpc => curve
                 .algorithm
-                .as_deref()
-                .map_or(String::new(), |a| format!(", {a}")),
+                .map_or(String::new(), |a| format!(", {}", a.name())),
         };
         eprintln!(
             "[{}/{}] Running: {} ({}{}, {} SNR points)",
@@ -1215,28 +1268,29 @@ max_frames = 1000
         assert_eq!(ldpc.base_graph, Some(NrBaseGraph::Bg2));
         assert_eq!(ldpc.n, Some(256));
         assert_eq!(ldpc.k, Some(121));
-        assert_eq!(ldpc.algorithm.as_deref(), Some("nms"));
+        assert_eq!(ldpc.algorithm, Some(LdpcAlgorithm::NormalizedMinSum));
         assert_eq!(ldpc.scale, Some(0.75));
         assert_eq!(ldpc.min_errors, 100);
         assert_eq!(ldpc.max_frames, 500000);
 
         let sp = &config.curve[1];
         assert_eq!(sp.curve_type, CurveType::Ldpc);
-        assert_eq!(sp.algorithm.as_deref(), Some("sum_product"));
+        assert_eq!(sp.algorithm, Some(LdpcAlgorithm::SumProduct));
         assert!(sp.scale.is_none());
 
         let prod = &config.curve[2];
         assert_eq!(prod.curve_type, CurveType::Product);
-        assert_eq!(prod.component.as_deref(), Some("ebch_16_11"));
+        assert_eq!(prod.component, Some(Component::Ebch16x11));
         let turbo = prod.turbo.as_ref().unwrap();
         assert_eq!(turbo.max_iterations, 20);
         assert!((turbo.alpha - 0.5).abs() < f32::EPSILON);
         assert_eq!(turbo.list_size, 4);
         assert_eq!(turbo.max_queries, 1_000_000);
+        assert_eq!(turbo.engine, ComponentEngine::Sogrand);
 
         let gldpc = &config.curve[3];
         assert_eq!(gldpc.curve_type, CurveType::Gldpc);
-        assert_eq!(gldpc.variant.as_deref(), Some("lentmaier_1024"));
+        assert_eq!(gldpc.variant, Some(GldpcVariant::Lentmaier1024));
     }
 
     #[cfg(feature = "parallel")]
@@ -1300,7 +1354,7 @@ max_frames = 1000
 
     #[test]
     fn test_resolve_algorithm_nms() {
-        let alg = resolve_algorithm("nms", Some(0.8)).unwrap();
+        let alg = resolve_algorithm(LdpcAlgorithm::NormalizedMinSum, Some(0.8)).unwrap();
         match alg {
             DecoderAlgorithm::NormalizedMinSum(s) => assert!((s - 0.8).abs() < f32::EPSILON),
             _ => panic!("expected NormalizedMinSum"),
@@ -1309,7 +1363,7 @@ max_frames = 1000
 
     #[test]
     fn test_resolve_algorithm_nms_default_scale() {
-        let alg = resolve_algorithm("nms", None).unwrap();
+        let alg = resolve_algorithm(LdpcAlgorithm::NormalizedMinSum, None).unwrap();
         match alg {
             DecoderAlgorithm::NormalizedMinSum(s) => assert!((s - 0.75).abs() < f32::EPSILON),
             _ => panic!("expected NormalizedMinSum"),
@@ -1318,19 +1372,19 @@ max_frames = 1000
 
     #[test]
     fn test_resolve_algorithm_sum_product() {
-        let alg = resolve_algorithm("sum_product", None).unwrap();
+        let alg = resolve_algorithm(LdpcAlgorithm::SumProduct, None).unwrap();
         assert!(matches!(alg, DecoderAlgorithm::SumProduct));
     }
 
     #[test]
     fn test_resolve_algorithm_min_sum() {
-        let alg = resolve_algorithm("min_sum", None).unwrap();
+        let alg = resolve_algorithm(LdpcAlgorithm::MinSum, None).unwrap();
         assert!(matches!(alg, DecoderAlgorithm::MinSum));
     }
 
     #[test]
     fn test_resolve_algorithm_offset_ms() {
-        let alg = resolve_algorithm("offset_ms", Some(0.3)).unwrap();
+        let alg = resolve_algorithm(LdpcAlgorithm::OffsetMinSum, Some(0.3)).unwrap();
         match alg {
             DecoderAlgorithm::OffsetMinSum(b) => assert!((b - 0.3).abs() < f32::EPSILON),
             _ => panic!("expected OffsetMinSum"),
@@ -1339,14 +1393,70 @@ max_frames = 1000
 
     #[test]
     fn test_resolve_algorithm_offset_ms_missing_scale() {
-        let result = resolve_algorithm("offset_ms", None);
+        let result = resolve_algorithm(LdpcAlgorithm::OffsetMinSum, None);
         assert!(result.is_err());
     }
 
+    /// Parses `SAMPLE_TOML` with `part` replaced.
+    fn parse_with(part: &str, replacement: &str) -> Result<CampaignConfig, String> {
+        assert!(SAMPLE_TOML.contains(part), "{part}");
+        toml::from_str(&SAMPLE_TOML.replacen(part, replacement, 1)).map_err(|e| e.to_string())
+    }
+
     #[test]
-    fn test_resolve_algorithm_unknown() {
-        let result = resolve_algorithm("foo_bar", None);
-        assert!(result.is_err());
+    fn every_vocabulary_spelling_parses_to_its_own_name() {
+        for name in ["nms", "min_sum", "sum_product", "offset_ms"] {
+            let campaign = parse_with("\"nms\"", &format!("\"{name}\"")).unwrap();
+            assert_eq!(campaign.curve[0].algorithm.unwrap().name(), name);
+        }
+        for name in [
+            "ebch_16_11",
+            "ebch_16_7",
+            "ebch_32_26",
+            "ebch_64_57",
+            "crc_25_15",
+            "drm_32_21",
+            "drm_32_21_dynamic",
+        ] {
+            let campaign = parse_with("\"ebch_16_11\"", &format!("\"{name}\"")).unwrap();
+            assert_eq!(campaign.curve[2].component.unwrap().name(), name);
+        }
+        let campaign = parse_with("\"nms\"", "\"nms\"").unwrap();
+        assert_eq!(campaign.curve[3].variant.unwrap().name(), "lentmaier_1024");
+        for (name, kind) in [("awgn", ChannelKind::Awgn), ("rician", ChannelKind::Rician)] {
+            let channel: ChannelToml = toml::from_str(&format!("kind = \"{name}\"")).unwrap();
+            assert_eq!(channel.kind, kind);
+        }
+        for (name, engine) in [
+            ("sogrand", ComponentEngine::Sogrand),
+            ("bcjr", ComponentEngine::Bcjr),
+            ("gpu_bcjr", ComponentEngine::GpuBcjr),
+        ] {
+            let turbo = format!("turbo = {{ engine = \"{name}\",");
+            let campaign = parse_with("turbo = {", &turbo).unwrap();
+            assert_eq!(campaign.curve[2].turbo.as_ref().unwrap().engine, engine);
+            assert_eq!(engine.name(), name);
+        }
+    }
+
+    #[test]
+    fn an_unknown_value_or_turbo_key_is_a_parse_error_that_names_it() {
+        for (part, replacement, named) in [
+            ("\"nms\"", "\"foo\"", "foo"),
+            ("\"ebch_16_11\"", "\"foo\"", "foo"),
+            ("\"lentmaier_1024\"", "\"foo\"", "foo"),
+            ("scale = 0.75", "channel = { kind = \"foo\" }", "foo"),
+            ("turbo = {", "turbo = { engine = \"foo\",", "foo"),
+            ("turbo = {", "turbo = { use_bcjr = true,", "use_bcjr"),
+            (
+                "turbo = {",
+                "turbo = { use_gpu_bcjr = true,",
+                "use_gpu_bcjr",
+            ),
+        ] {
+            let error = parse_with(part, replacement).unwrap_err();
+            assert!(error.contains(&format!("`{named}`")), "{error}");
+        }
     }
 
     #[test]
@@ -1558,6 +1668,41 @@ max_frames = 1
     }
 
     #[test]
+    fn a_component_decoder_without_queries_reports_zero_queries() {
+        let turbo = "turbo = { max_iterations = 2, alpha = 0.5, list_size = 2, max_queries = 200";
+        for (extra, counts_queries) in [
+            ("", true),
+            (", engine = \"bcjr\"", false),
+            (", chase_pyndiah = {}", false),
+        ] {
+            let campaign: CampaignConfig = toml::from_str(&format!(
+                "campaign = {{ name = \"queries\", output_dir = \"ignored\" }}\n\
+                 [[curve]]\nname = \"queries\"\ntype = \"product\"\n\
+                 component = \"ebch_16_11\"\n{turbo}{extra} }}\n\
+                 snr = {{ start = 4.0, stop = 4.0, step = 1.0 }}\n\
+                 min_errors = 5\nmax_frames = 2\n"
+            ))
+            .unwrap();
+            for parallel in [false, true] {
+                let output_dir = scratch("gf2-sim-runner-queries");
+                let results = run_curve(
+                    &campaign.curve[0],
+                    output_dir.to_str().unwrap(),
+                    parallel,
+                    42,
+                    &Default::default(),
+                )
+                .unwrap();
+                let point = &results.points[0];
+                assert!(point.avg_iterations.unwrap() >= 1.0);
+                let reported = point.avg_queries_per_bit.unwrap();
+                assert_eq!(reported > 0.0, counts_queries, "{extra}: {reported}");
+                assert_eq!(reported == 0.0, !counts_queries, "{extra}: {reported}");
+            }
+        }
+    }
+
+    #[test]
     fn a_rician_product_curve_runs_every_point() {
         let toml_str = r#"
 [campaign]
@@ -1600,7 +1745,7 @@ coherence_block = 128
 taps = 4
 "#;
         let ch: ChannelToml = toml::from_str(toml_str).unwrap();
-        assert_eq!(ch.kind, "rician");
+        assert_eq!(ch.kind, ChannelKind::Rician);
         assert_eq!(ch.k_factor, Some(5.0));
         assert_eq!(ch.coherence_block, Some(128));
         assert_eq!(ch.taps, Some(4));
@@ -1699,7 +1844,7 @@ taps = 4
     fn a_decoder_that_cannot_be_built_is_an_error_of_the_curve() {
         let component = CrcCode::new(50, 28, (1 << 22) | 1).unwrap();
         let turbo_cfg: TurboConfig = toml::from_str(
-            "max_iterations = 1\nalpha = 0.5\nlist_size = 1\nmax_queries = 1\nuse_bcjr = true",
+            "max_iterations = 1\nalpha = 0.5\nlist_size = 1\nmax_queries = 1\nengine = \"bcjr\"",
         )
         .unwrap();
         let config = SimulationConfig {

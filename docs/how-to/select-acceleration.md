@@ -359,7 +359,7 @@ GPU paths run only where the caller selects them:
 |---|---|
 | BCH syndromes and decoding | `BinaryBchDecoder::compute_syndromes_batch_gpu` or `correct_batch_gpu` in place of the CPU batch calls |
 | Max-log soft demapping of Gray-QAM presets | `GpuGrayQamSoftDemapper::new(spec, max_batch)` as the `BatchSoftDemapper<f32>` |
-| Product-code SISO decoding | `TurboDecoderConfig::use_gpu_bcjr`, or `use_gpu_bcjr = true` in the `turbo` table of a `sim_runner` curve |
+| Product-code SISO decoding | `ComponentEngine::GpuBcjr` as `TurboDecoderConfig::engine`, or `engine = "gpu_bcjr"` in the `turbo` table of a `sim_runner` curve |
 | DVB-T2 (`@/citation/Etsi2015`) LDPC belief-propagation decoding in `gf2-sim`; demapping and BCH decoding stay on the CPU | `with_gpu(true)` on the `gf2_sim::presets::dvb_t2` builder, or `dvb_t2_awgn_campaign --gpu` from `experiments/dvb-t2-awgn` |
 
 The consumers handle HIP failures differently
@@ -367,7 +367,8 @@ The consumers handle HIP failures differently
 `GpuGrayQamSoftDemapper::new` returns the `HipError` of a failed allocation or
 upload as `GpuDemapperError::Device`, and a failed demap launch panics. In `gf2-sim`, `strict_gpu` on the
 pipeline configuration, or `--strict-gpu`, makes device memory exhaustion
-fatal.
+fatal. In a build without the `hip` feature, `ComponentEngine::GpuBcjr` decodes
+with the CPU BCJR decoder to the same output and logs one `tracing` warning.
 
 `gf2_kernels_hip::host::device_mem_info` returns `Ok` when a device is
 visible. Check the device paths against the CPU on the target device:

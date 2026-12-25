@@ -228,14 +228,14 @@ fn test_gpu_batch64_matches_serial_cpu() {
 #[test]
 fn test_gpu_turbo_ebch16_convergence() {
     use gf2_coding::product::{
-        ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig,
+        ComponentEngine, ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig,
     };
 
     let component = ExtendedBchComponent::ebch_16_11();
     let product = ProductCode::new(component.clone());
     let config = TurboDecoderConfig {
         max_iterations: 5,
-        use_gpu_bcjr: true,
+        engine: ComponentEngine::GpuBcjr,
         ..TurboDecoderConfig::default()
     };
     let decoder = TurboDecoder::with_config(component, config).unwrap();

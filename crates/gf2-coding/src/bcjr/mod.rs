@@ -81,7 +81,8 @@ impl BcjrDecoder {
     }
 
     /// Computes APP and extrinsic (APP minus input) LLRs; a positive LLR favours
-    /// bit 0. `list_bler_prediction` and `query_count` of the result are zero.
+    /// bit 0. `list_bler_prediction` and `query_count` of the result are `None`:
+    /// the trellis sums over every codeword, without a list or queries.
     ///
     /// # Panics
     ///
@@ -139,8 +140,8 @@ impl BcjrDecoder {
         SisoResult {
             app_llrs,
             extrinsic_llrs,
-            list_bler_prediction: 0.0,
-            query_count: 0,
+            list_bler_prediction: None,
+            query_count: None,
         }
     }
 
@@ -493,8 +494,8 @@ mod tests {
         let input: Vec<Llr> = vec![Llr::new(3.0); 7];
         let result = decoder.decode_siso(&input);
 
-        assert_eq!(result.list_bler_prediction, 0.0);
-        assert_eq!(result.query_count, 0);
+        assert_eq!(result.list_bler_prediction, None);
+        assert_eq!(result.query_count, None);
         assert_eq!(result.app_llrs.len(), 7);
         assert_eq!(result.extrinsic_llrs.len(), 7);
     }

@@ -3,7 +3,9 @@
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
-use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
+use gf2_coding::product::{
+    ComponentEngine, ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig,
+};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::IterativeSoftDecoder;
@@ -28,6 +30,7 @@ fn test_fig3_ebch_product_encode_decode() {
     let turbo_config = TurboDecoderConfig {
         max_iterations: 5,
         alpha: 0.5,
+        engine: ComponentEngine::Sogrand,
         list_size: 2,
         max_queries: 100_000,
         list_bler_threshold: None,
@@ -35,9 +38,6 @@ fn test_fig3_ebch_product_encode_decode() {
         extrinsic_clamp: None,
         no_early_termination: false,
         pyndiah_extrinsic: false,
-        use_bcjr: false,
-        #[cfg(feature = "hip")]
-        use_gpu_bcjr: false,
     };
     let turbo = TurboDecoder::with_config(component, turbo_config).unwrap();
 

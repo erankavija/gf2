@@ -419,8 +419,8 @@ fn debug_of_codes_channels_and_grand_is_bounded() {
     let siso = SisoResult {
         app_llrs: vec![Llr::new(1.0); 4000],
         extrinsic_llrs: vec![Llr::new(1.0); 4000],
-        list_bler_prediction: 0.0,
-        query_count: 0,
+        list_bler_prediction: Some(0.0),
+        query_count: Some(0),
     };
     assert_bounded(&siso, Some(4000));
     assert_bounded(
@@ -613,8 +613,8 @@ fn debug_of_erased_product_and_transform_types_is_bounded() {
         decoded_bits: BitVec::zeros(4000),
         iterations: 1,
         converged: true,
-        total_queries: 0,
-        queries_per_bit: 0.0,
+        total_queries: Some(0),
+        queries_per_bit: Some(0.0),
     };
     assert_bounded(&turbo_result, Some(4000));
     assert_bounded(&CodingTuning::CONSERVATIVE, None);
