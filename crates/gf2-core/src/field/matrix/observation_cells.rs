@@ -132,7 +132,7 @@ observation_cells! {
         sum crate::field::expr::KC_COPY;
     }
     observed {
-        // The `None` variants and route 0 are written only by resets.
+        // The `None` variants are written only by resets.
         last(crate::alg::m4rm::M4rmEffectiveScheduleObservation::None)
             crate::alg::m4rm::M4RM_EFFECTIVE_SCHEDULE_OBSERVATION;
         last(None) crate::alg::m4rm::M4RM_ROW_STRIPS;
@@ -140,7 +140,7 @@ observation_cells! {
         sum crate::field::charpoly::KELLER_GEHRIG_ATTEMPTS;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_PARTITIONS;
-        last(0) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;
+        last(None) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;
         #[cfg(test)]
         sum crate::gfpn::quotient::POLICY_READS;
         #[cfg(test)]
