@@ -16,7 +16,7 @@ use crate::EsN0Db;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::PipelineConfig;
-use crate::error::{BuildError, FatalError, StageError};
+use crate::error::{exec_err, BuildError, FatalError, StageError};
 use crate::executor::results::{SimulationResults, SnrPointResult};
 use crate::executor::{RunPlan, Scheduler};
 use crate::frame_sim::DvbT2BicmFrameSim;
@@ -123,14 +123,6 @@ pub struct CheckpointedSweep {
     pub interrupted: bool,
 }
 
-/// Builds the `ExecutionValidation` stage error this module reports for
-/// checkpointed-run configuration / drain-contract violations.
-fn execution_validation(reason: String) -> StageError {
-    StageError::Fatal(FatalError::BuildError(BuildError::ExecutionValidation {
-        reason,
-    }))
-}
-
 impl Scheduler {
     /// The checkpoint identity of `pipeline` under this scheduler's effective
     /// route, including CPU degradation when a GPU stream pool is unavailable.
@@ -205,7 +197,7 @@ impl Scheduler {
         for stream_id in 0..tally.streams() {
             let in_flight = tally.in_flight(stream_id);
             if in_flight != 0 {
-                return Err(execution_validation(format!(
+                return Err(exec_err(format!(
                     "drain_for_checkpoint: stream {stream_id} still reports {in_flight} \
                      in-flight batch(es) after the worker join; a worker abandoned a \
                      batch mid-flight, so the checkpoint is not written"
@@ -290,7 +282,7 @@ impl Scheduler {
         })?;
         let config = pipeline.config();
         let dir = config.checkpoint_dir.clone().ok_or_else(|| {
-            SweepError::Stage(execution_validation(
+            SweepError::Stage(exec_err(
                 "run_sweep_checkpointed requires PipelineConfig::checkpoint_dir".to_string(),
             ))
         })?;

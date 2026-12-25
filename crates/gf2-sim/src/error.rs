@@ -1,6 +1,6 @@
 //! Error type hierarchy for the simulation pipeline.
 
-use crate::connector::StageId;
+use crate::graph::StageId;
 
 /// The top-level error returned by [`Stage::process`](crate::Stage::process)
 /// and the pipeline run entry points.
@@ -71,7 +71,7 @@ pub enum FatalError {
     },
     /// No usable GPU device was found at pipeline construction.
     DeviceUnavailable,
-    /// The pipeline failed to build.
+    /// A [`BuildError`], raised when a pipeline is built, run or resumed.
     BuildError(BuildError),
     /// A recoverable error was retried on a CPU fallback that also failed.
     CpuFallbackAlsoFailed {
@@ -80,7 +80,8 @@ pub enum FatalError {
     },
 }
 
-/// An error raised while building a pipeline from a stage graph.
+/// An error in the construction of a pipeline, in the validation a run applies
+/// to it, or in the checkpoint a run resumes from.
 #[derive(Debug)]
 pub enum BuildError {
     /// The stage graph contains a cycle.
@@ -99,9 +100,9 @@ pub enum BuildError {
         /// The consumer's expected input element type.
         to_type: std::any::TypeId,
     },
-    /// One or more stages are not reachable from the source.
+    /// The stage graph is not one weakly connected component.
     Disconnected {
-        /// The disconnected stages.
+        /// The stages outside the component of the first added stage.
         stages: Vec<StageId>,
     },
     /// A connection names a stage id that refers to no added stage.
@@ -151,12 +152,12 @@ pub enum BuildError {
         /// A human-readable explanation of the rejected channel parameter.
         reason: String,
     },
-    /// Execution-start validation rejected the built pipeline.
+    /// A pipeline, its configuration or the state of its run failed a
+    /// validation that has no dedicated variant.
     ///
-    /// Raised as `StageError::Fatal(FatalError::BuildError(..))` when the
-    /// stage order or edge lineage is inconsistent (an edge that does not
-    /// go forward in the stage list, an out-of-range edge endpoint), or when a
-    /// stage-driven run entry point does not support the pipeline's shape.
+    /// Raised by a preset's `build()` and, as
+    /// `StageError::Fatal(FatalError::BuildError(..))`, by the run entry
+    /// points.
     ExecutionValidation {
         /// A human-readable explanation of the inconsistency found.
         reason: String,
@@ -188,7 +189,7 @@ impl std::fmt::Display for BuildError {
                 f,
                 "incompatible types on edge {from_stage:?} → {to_stage:?}: {from_type:?} → {to_type:?}"
             ),
-            Self::Disconnected { stages } => write!(f, "unreachable stages: {stages:?}"),
+            Self::Disconnected { stages } => write!(f, "disconnected stages: {stages:?}"),
             Self::UnknownStage { stage } => write!(f, "unknown stage {stage:?}"),
             Self::MissingRunPlan => write!(f, "the pipeline carries no run plan"),
             Self::NoFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has no CPU fallback"),

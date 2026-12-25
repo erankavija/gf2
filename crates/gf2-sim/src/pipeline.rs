@@ -1,9 +1,9 @@
 //! The [`Pipeline`] — a built, runnable graph of stages.
 
 use crate::config::PipelineConfig;
-use crate::connector::Edge;
 use crate::error::StageError;
 use crate::executor::{CheckpointedSweep, RunPlan, Scheduler, SimulationResults};
+use crate::graph::Edge;
 use crate::snr_checkpoint::SweepError;
 use crate::stage::AnyStage;
 
@@ -65,7 +65,7 @@ impl Pipeline {
     ///
     /// The `from` and `to` fields of each [`Edge`] are **positions in
     /// [`stages()`](Pipeline::stages)**, not the original insertion-order
-    /// [`StageId`](crate::connector::StageId)s. `pipeline.stages()[edge.from.0]` is the producer stage
+    /// [`StageId`](crate::graph::StageId)s. `pipeline.stages()[edge.from.0]` is the producer stage
     /// and `pipeline.stages()[edge.to.0]` is the consumer stage.
     pub fn edges(&self) -> &[Edge] {
         &self.edges
@@ -89,8 +89,10 @@ impl Pipeline {
     ///
     /// # Errors
     ///
-    /// Returns a [`StageError`] if the pipeline carries no [`RunPlan`] (built via
-    /// the graph API without a preset) or a GPU stage faults fatally.
+    /// Returns a [`StageError`] if a GPU stage faults fatally, or
+    /// [`BuildError::MissingRunPlan`](crate::BuildError::MissingRunPlan)
+    /// (wrapped fatal) if the pipeline carries no [`RunPlan`] (built via the
+    /// graph API without a preset).
     pub fn run(&self) -> Result<SimulationResults, StageError> {
         let scheduler = Scheduler::from_pipeline(self);
         scheduler.run(self)
@@ -118,7 +120,8 @@ impl Pipeline {
     ///
     /// A [`SweepError`]: `Load` for an invalid/mismatched checkpoint, `Io` for
     /// a failed checkpoint write, `Stage` for a GPU fault, a failed drain, a
-    /// missing `checkpoint_dir`, or a missing [`RunPlan`].
+    /// missing `checkpoint_dir`, or a missing [`RunPlan`]
+    /// ([`BuildError::MissingRunPlan`](crate::BuildError::MissingRunPlan)).
     ///
     /// # Examples
     ///

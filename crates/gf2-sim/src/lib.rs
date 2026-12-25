@@ -47,7 +47,6 @@ pub mod batch;
 pub mod channels;
 pub mod checkpoint;
 pub mod config;
-pub mod connector;
 pub mod error;
 pub mod executor;
 pub mod frame_sim;
@@ -70,8 +69,6 @@ pub use batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
 #[doc(inline)]
 pub use config::PipelineConfig;
 #[doc(inline)]
-pub use connector::{Edge, StageId};
-#[doc(inline)]
 pub use error::{BuildError, FatalError, RecoverableError, StageError};
 #[doc(inline)]
 pub use executor::{
@@ -82,6 +79,8 @@ pub use executor::{
 pub use frame_sim::DvbT2BicmFrameSim;
 #[doc(inline)]
 pub use graph::Chain;
+#[doc(inline)]
+pub use graph::{Edge, StageId};
 #[doc(inline)]
 pub use parallel::{
     frame_word_pos, map_indices_in_order, point_key, run_snr_point, run_snr_point_range,

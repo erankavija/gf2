@@ -2,15 +2,34 @@
 //! stages, [`Chain::connect`]s producers to consumers with a runtime type
 //! check, and [`Chain::build`]s a [`Pipeline`] whose stage list is a
 //! topological order of the DAG. A stage may have several outgoing and several
-//! incoming edges.
+//! incoming edges. [`Edge`] and [`StageId`] identify the graph's connections
+//! and stages.
 
+use std::any::TypeId;
 use std::collections::VecDeque;
 
-use crate::connector::{Edge, StageId};
 use crate::error::BuildError;
 use crate::pipeline::Pipeline;
 use crate::stage::{AnyStage, ExecutionClass};
 use crate::PipelineConfig;
+
+/// A directed edge in the pipeline graph, connecting a producer to a consumer.
+///
+/// Built during graph construction; the build pass type-checks `element_type`
+/// against the producing and consuming stages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edge {
+    /// The producing stage.
+    pub from: StageId,
+    /// The consuming stage.
+    pub to: StageId,
+    /// The [`TypeId`] of the batch element flowing across this edge.
+    pub element_type: TypeId,
+}
+
+/// An opaque, stable identifier for a stage within one pipeline build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StageId(pub u32);
 
 /// A mutable builder for a stage graph that compiles into a [`Pipeline`].
 ///
@@ -153,7 +172,7 @@ impl Chain {
     ///   [`cpu_fallback`](crate::Stage::cpu_fallback).
     /// * [`BuildError::Cyclic`] — the graph contains a cycle.
     /// * [`BuildError::Disconnected`] — the graph is not a single
-    ///   weakly-connected component (e.g. multiple disjoint roots/sinks).
+    ///   weakly-connected component.
     pub fn build(self) -> Result<Pipeline, BuildError> {
         for (position, stage) in self.stages.iter().enumerate() {
             if stage.execution_class() == ExecutionClass::GpuOnly && !stage.has_cpu_fallback() {
@@ -336,6 +355,12 @@ mod tests {
     }
 
     #[test]
+    fn test_stage_id_ordering() {
+        assert!(StageId(0) < StageId(1));
+        assert_eq!(StageId(5), StageId(5));
+    }
+
+    #[test]
     fn test_add_assigns_sequential_ids() {
         let mut chain = Chain::new();
         let a = chain.add(erase(BitId));
@@ -513,22 +538,22 @@ mod tests {
 
         assert_eq!(
             sorted_edges[0].from,
-            crate::connector::StageId(0),
+            StageId(0),
             "P→M edge from must be position 0 (P)"
         );
         assert_eq!(
             sorted_edges[0].to,
-            crate::connector::StageId(1),
+            StageId(1),
             "P→M edge to must be position 1 (M)"
         );
         assert_eq!(
             sorted_edges[1].from,
-            crate::connector::StageId(1),
+            StageId(1),
             "M→C edge from must be position 1 (M)"
         );
         assert_eq!(
             sorted_edges[1].to,
-            crate::connector::StageId(2),
+            StageId(2),
             "M→C edge to must be position 2 (C)"
         );
     }

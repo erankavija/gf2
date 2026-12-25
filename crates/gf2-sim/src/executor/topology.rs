@@ -1166,7 +1166,7 @@ impl NrPoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connector::{Edge, StageId};
+    use crate::graph::{Edge, StageId};
     use crate::stage::{erase, Stage};
     use crate::PipelineConfig;
     use gf2_core::BitVec;
