@@ -359,7 +359,7 @@ fn debug_of_dvb_t2_chain_types_is_bounded() {
     assert_bounded(&DvbT2CellMapper::new(modcod), Some(16200));
     let codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     assert_bounded(&codec, Some(16200));
-    assert_bounded(&DvbT2ConcatBatchDecoder::new(&codec), Some(16200));
+    assert_bounded(&DvbT2ConcatBatchDecoder::new(codec.clone()), Some(16200));
     assert_bounded(
         &ConcatError::LdpcDecodeFailed {
             bbframe: BitVec::zeros(7032),

@@ -226,7 +226,8 @@ fn dvb_t2_decode_is_worker_and_route_invariant() {
             erase(on_backend(stage, route, DvbT2Decode::with_portable_lanes))
         },
         |route, workers| {
-            let decoder = DvbT2ConcatBatchDecoder::with_selectors(&codec, route.selectors.clone());
+            let decoder =
+                DvbT2ConcatBatchDecoder::with_selectors((*codec).clone(), route.selectors.clone());
             on_backend(decoder, route, DvbT2ConcatBatchDecoder::with_portable_lanes)
                 .ldpc()
                 .batch_route_with_workers(WAVE, workers)

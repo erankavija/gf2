@@ -26,7 +26,7 @@ pub fn decoder_on(
     codec: &DvbT2Concat,
     selectors: DecodeSelectors,
 ) -> DvbT2ConcatBatchDecoder {
-    let decoder = DvbT2ConcatBatchDecoder::with_selectors(codec, selectors);
+    let decoder = DvbT2ConcatBatchDecoder::with_selectors(codec.clone(), selectors);
     match backend {
         LaneBackend::Portable => decoder.with_portable_lanes(),
         LaneBackend::Avx2 => decoder,

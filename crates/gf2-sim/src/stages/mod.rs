@@ -482,7 +482,8 @@ impl DvbT2Decode {
     fn build(codec: Arc<DvbT2Concat>, selectors: DecodeSelectors, portable: bool) -> Self {
         let (shared, chosen) = (codec.clone(), selectors.clone());
         let factory: ConcatDecoderFactory = Box::new(move || {
-            let decoder = DvbT2ConcatBatchDecoder::with_selectors(&shared, chosen.clone());
+            let decoder =
+                DvbT2ConcatBatchDecoder::with_selectors((*shared).clone(), chosen.clone());
             if portable {
                 decoder.with_portable_lanes()
             } else {
@@ -704,7 +705,7 @@ mod tests {
     #[test]
     fn decode_stage_matches_per_frame_decoding_at_each_batch_size() {
         let codec = short_codec();
-        let lanes = DvbT2ConcatBatchDecoder::new(&codec).batch_granularity();
+        let lanes = DvbT2ConcatBatchDecoder::new((*codec).clone()).batch_granularity();
         let frames = noisy_frames(&codec, lanes + 3);
         let expected: Vec<_> = frames.iter().map(|llrs| per_frame(&codec, llrs)).collect();
 

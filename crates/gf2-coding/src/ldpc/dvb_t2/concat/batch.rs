@@ -58,7 +58,7 @@ use std::num::NonZeroUsize;
 ///     })
 ///     .collect();
 ///
-/// let mut decoder = DvbT2ConcatBatchDecoder::new(&codec);
+/// let mut decoder = DvbT2ConcatBatchDecoder::new(codec);
 /// let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 /// let mut decoded = vec![BitVec::new(); views.len()];
 /// let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
@@ -91,7 +91,7 @@ impl DvbT2ConcatBatchDecoder {
     ///
     /// As [`Self::with_selectors`], and as [`tuning::active`].
     #[must_use]
-    pub fn new(codec: &DvbT2Concat) -> Self {
+    pub fn new(codec: DvbT2Concat) -> Self {
         let selectors = tuning::active().section.decode().clone();
         Self::with_selectors(codec, selectors)
     }
@@ -102,23 +102,27 @@ impl DvbT2ConcatBatchDecoder {
     /// results and per-frame outcomes are identical on every route
     /// (`docs/reference/ldpc-decoder-numerical-contract.md`).
     ///
-    /// Construction clones both codes and allocates the workspace of an
-    /// [`LdpcBatchDecoder`] and one FECFRAME-length codeword per lane.
+    /// Construction moves both codes out of `codec` and allocates the workspace
+    /// of an [`LdpcBatchDecoder`] and one FECFRAME-length codeword per lane.
     ///
     /// # Panics
     ///
     /// As [`LdpcBatchDecoder::with_selectors`].
     #[must_use]
-    pub fn with_selectors(codec: &DvbT2Concat, selectors: DecodeSelectors) -> Self {
-        let ldpc = LdpcBatchDecoder::with_selectors(
-            codec.ldpc_code.clone(),
-            codec.decoder_config,
-            selectors,
-        )
-        .with_max_iterations(codec.max_ldpc_iterations);
-        let codewords = vec![BitVec::with_capacity(codec.n_ldpc); ldpc.batch_granularity()];
+    pub fn with_selectors(codec: DvbT2Concat, selectors: DecodeSelectors) -> Self {
+        let DvbT2Concat {
+            bch_code,
+            ldpc_code,
+            decoder_config,
+            max_ldpc_iterations,
+            n_ldpc,
+            ..
+        } = codec;
+        let ldpc = LdpcBatchDecoder::with_selectors(ldpc_code, decoder_config, selectors)
+            .with_max_iterations(max_ldpc_iterations);
+        let codewords = vec![BitVec::with_capacity(n_ldpc); ldpc.batch_granularity()];
         Self {
-            bch_code: codec.bch_code.clone(),
+            bch_code,
             ldpc,
             codewords,
         }

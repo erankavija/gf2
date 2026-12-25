@@ -88,7 +88,7 @@ fn the_batch_contract_holds() {
 #[test]
 fn the_decoder_reports_the_shape_of_the_codec_and_the_ldpc_granularity() {
     let codec = codec();
-    let decoder = DvbT2ConcatBatchDecoder::with_selectors(&codec, selectors(1));
+    let decoder = DvbT2ConcatBatchDecoder::with_selectors(codec.clone(), selectors(1));
     assert_eq!(decoder.frame_len(), codec.n_ldpc());
     assert_eq!(decoder.decoded_len(), codec.k_bch());
     assert_eq!(
@@ -138,7 +138,7 @@ fn the_decoder_takes_the_configuration_and_cap_of_the_codec() {
 
 #[test]
 fn the_default_constructor_reads_the_active_coding_section() {
-    let decoder = DvbT2ConcatBatchDecoder::new(&codec());
+    let decoder = DvbT2ConcatBatchDecoder::new(codec());
     assert_eq!(
         decoder.ldpc().selectors(),
         tuning::active().section.decode()
@@ -163,7 +163,7 @@ fn normal_frames_round_trip_through_the_batch_decoder() {
 }
 
 fn decode_with_shapes(frame_len: usize, words: usize, outcomes: usize) {
-    let mut decoder = DvbT2ConcatBatchDecoder::with_selectors(&codec(), selectors(1));
+    let mut decoder = DvbT2ConcatBatchDecoder::with_selectors(codec(), selectors(1));
     let frame = vec![Llr::zero(); frame_len];
     decoder.decode_batch(
         &[&frame, &frame],

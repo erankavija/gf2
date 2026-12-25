@@ -134,6 +134,23 @@ impl std::fmt::Debug for DvbT2Concat {
     }
 }
 
+impl Clone for DvbT2Concat {
+    /// Clones the codes, the configuration and a prepared encoder, and
+    /// allocates the decoder workspace anew in O(nnz).
+    fn clone(&self) -> Self {
+        Self {
+            bch_code: self.bch_code.clone(),
+            ldpc_code: self.ldpc_code.clone(),
+            ldpc_encoder: self.ldpc_encoder.clone(),
+            ldpc_decoder: Mutex::new(LdpcDecoder::with_config(
+                self.ldpc_code.clone(),
+                self.decoder_config,
+            )),
+            ..*self
+        }
+    }
+}
+
 impl DvbT2Concat {
     /// Construct a DVB-T2 concatenated codec.
     ///
@@ -425,6 +442,33 @@ mod tests {
     use super::*;
 
     /// Lengths of `@/citation/Etsi2015` Table 6a for Normal 1/2.
+    #[test]
+    fn a_clone_keeps_the_configuration_and_decodes_alike() {
+        let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
+        let config =
+            DecoderConfig::new(crate::ldpc::DecoderAlgorithm::NormalizedMinSum(0.75), true);
+        codec.set_decoder_config(config);
+        codec.set_max_ldpc_iterations(7);
+        let bbframe = BitVec::random_seeded(codec.k_bch(), 3);
+        let fecframe = codec.encode(&bbframe);
+        let clone = codec.clone();
+
+        assert_eq!(clone.decoder_config, config);
+        assert_eq!(clone.max_ldpc_iterations(), 7);
+        assert_eq!(clone.encode(&bbframe), fecframe);
+        // A few weak wrong signs keep the decoder iterating.
+        let llrs: Vec<Llr> = (0..fecframe.len())
+            .map(|i| {
+                let sign = if fecframe.get(i) { -1.0 } else { 1.0 };
+                Llr::new(if i % 97 == 0 { -0.5 * sign } else { 2.0 * sign })
+            })
+            .collect();
+        assert_eq!(
+            clone.decode_soft_counted(&llrs),
+            codec.decode_soft_counted(&llrs)
+        );
+    }
+
     #[test]
     fn test_normal_rate_1_2_lengths() {
         let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2);
