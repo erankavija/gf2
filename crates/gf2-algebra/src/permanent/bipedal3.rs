@@ -289,8 +289,7 @@ pub fn permanent_bipedal3_singleword_simd(
     );
     assert!(
         n <= 63,
-        "permanent_bipedal3_singleword_simd: single-u64 fast path requires n <= 63; got n = {}",
-        n
+        "permanent_bipedal3_singleword_simd: order must satisfy n <= 63; got n = {n}"
     );
 
     if n == 0 {
@@ -784,21 +783,38 @@ mod tests {
             }
         }
         let matrices = [square_zero_matrix(64)];
-        let messages = [
+        assert_eq!(
             refusal(|| permanent_bipedal3(&matrices[0])),
+            "permanent_bipedal3: order must satisfy n <= 63; got n = 64"
+        );
+        assert_eq!(
             refusal(|| permanent_bipedal3_batch(&matrices)),
-            #[cfg(feature = "parallel")]
+            "permanent_bipedal3_batch: single-word path requires n <= 63; got n = 64"
+        );
+        #[cfg(feature = "parallel")]
+        assert_eq!(
             refusal(|| crate::permanent::permanent_bipedal3_parallel(&matrices[0])),
-            #[cfg(feature = "simd")]
+            "permanent_bipedal3_parallel_with_chunk: order must satisfy n <= 63; got n = 64"
+        );
+        #[cfg(feature = "simd")]
+        assert_eq!(
             refusal(|| permanent_bipedal3_singleword_simd(&matrices[0], &required_bipedal_avx2())),
-            #[cfg(feature = "hip")]
+            "permanent_bipedal3_singleword_simd: order must satisfy n <= 63; got n = 64"
+        );
+        #[cfg(feature = "hip")]
+        assert_eq!(
             refusal(|| crate::gpu::permanent_batch_bipedal3(&matrices)),
-        ];
-        for message in messages {
-            assert!(
-                message.contains("63") && message.ends_with("64"),
-                "unexpected refusal: {message}"
-            );
-        }
+            "GPU permanent order must be in 1..=63, got 64"
+        );
+    }
+
+    /// A zero row ends the call before the walk.
+    #[cfg(feature = "simd")]
+    #[test]
+    fn test_permanent_bipedal3_singleword_simd_admits_order_63() {
+        assert_eq!(
+            permanent_bipedal3_singleword_simd(&square_zero_matrix(63), &required_bipedal_avx2()),
+            Fp::<3>::new(0)
+        );
     }
 }

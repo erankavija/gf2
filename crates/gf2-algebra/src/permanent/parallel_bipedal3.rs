@@ -121,7 +121,7 @@ pub fn last_effective_partition() -> Option<PermanentPartitionObservation> {
 ///
 /// Panics if `mat.rows() != mat.cols()` (matrix must be square).
 ///
-/// Panics if `mat.cols() > 63` (single-`u64` fast path requires `n ≤ 63`).
+/// Panics if `mat.cols() > 63`: the walk visits `2^n - 1` subsets.
 ///
 /// # Complexity
 ///
@@ -161,8 +161,7 @@ fn permanent_with_fold(
     );
     assert!(
         n <= 63,
-        "permanent_bipedal3_parallel_with_chunk: single-u64 fast path requires n <= 63; got n = {}",
-        n
+        "permanent_bipedal3_parallel_with_chunk: order must satisfy n <= 63; got n = {n}"
     );
     assert!(
         chunk_subsets >= 1,
