@@ -193,7 +193,7 @@ impl Scheduler {
     ///
     /// GPU stage errors are handled via
     /// [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback):
-    /// a recoverable OOM substitutes the registered `CpuLdpcBp` fallback
+    /// a recoverable OOM substitutes the `CpuLdpcBp` fallback
     /// (with a `tracing::warn!`), unless `strict_gpu` is set (promotion to
     /// [`FatalError::OutOfMemory`](crate::FatalError::OutOfMemory)). Fatal
     /// errors write a JSON diagnostic dump to the configured
@@ -285,7 +285,7 @@ impl Scheduler {
         #[cfg(feature = "hip")]
         if self.gpu_active() {
             // The hybrid loop's GPU stage comes FROM the pipeline (the preset
-            // placed it there with its fallback registered), never from a
+            // placed it there), never from a
             // template reconstruction.
             if let Some(gpu_stage) = hybrid::find_gpu_ldpc_stage(pipeline) {
                 return run_uncheckpointed_point(config, |frames| {

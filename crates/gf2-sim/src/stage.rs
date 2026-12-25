@@ -40,10 +40,12 @@ pub trait Stage<I, O>: Send + Sync {
     /// Returns the paired CPU fallback stage, if any.
     ///
     /// Defaults to `None`. A GPU stage overrides it so the executor can
-    /// substitute on OOM.
+    /// substitute on OOM; [`Chain::build`](crate::graph::Chain::build) rejects
+    /// a [`GpuOnly`](ExecutionClass::GpuOnly) stage without one.
     fn cpu_fallback(&self) -> Option<&Self::CpuFallback> {
         None
     }
+}
 }
 
 /// The execution class of a [`Stage`].
@@ -55,18 +57,6 @@ pub enum ExecutionClass {
     GpuOnly,
     /// May run on either CPU or GPU.
     Hybrid,
-}
-
-/// How a [`Stage`]'s CPU fallback is provided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FallbackKind {
-    /// The stage is its own fallback (CPU stages).
-    SelfFallback,
-    /// The stage has a separate CPU fallback registered.
-    Registered,
-    /// No fallback; the stage fails on OOM unless a fallback was registered
-    /// externally by the preset and `--strict-gpu` is off.
-    None,
 }
 
 /// A batch type crossing a stage boundary.
@@ -89,6 +79,17 @@ impl<T: std::any::Any + Send + Sync + BatchSize> TypedBatch for T {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+/// The concrete batch behind `input`, or [`StageError::TypeMismatch`].
+pub(crate) fn downcast_batch<T: 'static>(input: &dyn TypedBatch) -> Result<&T, StageError> {
+    let input = input.as_any();
+    input
+        .downcast_ref::<T>()
+        .ok_or_else(|| StageError::TypeMismatch {
+            expected: TypeId::of::<T>(),
+            actual: input.type_id(),
+        })
 }
 
 /// Provides the frame count for a concrete batch type.
@@ -125,8 +126,10 @@ pub trait AnyStage: Send + Sync {
     /// The execution class of the erased stage.
     fn execution_class(&self) -> ExecutionClass;
 
-    /// How this stage's CPU fallback is provided.
-    fn fallback_kind(&self) -> FallbackKind;
+    /// Whether the stage has a [`Stage::cpu_fallback`].
+    fn has_cpu_fallback(&self) -> bool {
+        false
+    }
 
     /// Processes a type-erased batch.
     ///
@@ -168,7 +171,7 @@ pub trait AnyStage: Send + Sync {
         "unnamed-stage"
     }
 
-    /// Runs the stage's registered CPU fallback on a type-erased batch.
+    /// Runs the stage's CPU fallback on a type-erased batch.
     ///
     /// Returns `None` when the stage has no CPU fallback; the default always
     /// does. `_scratch` is the faulting GPU stage's scratch, which
@@ -229,14 +232,8 @@ where
         Stage::execution_class(&self.stage)
     }
 
-    fn fallback_kind(&self) -> FallbackKind {
-        // The adapter cannot observe whether `S::CpuFallback == S`, so it
-        // never reports `SelfFallback`.
-        if self.stage.cpu_fallback().is_some() {
-            FallbackKind::Registered
-        } else {
-            FallbackKind::None
-        }
+    fn has_cpu_fallback(&self) -> bool {
+        self.stage.cpu_fallback().is_some()
     }
 
     fn process_any(
@@ -244,13 +241,7 @@ where
         input: &dyn TypedBatch,
         scratch: &mut dyn AnyScratch,
     ) -> Result<Box<dyn TypedBatch>, StageError> {
-        let input = input
-            .as_any()
-            .downcast_ref::<I>()
-            .ok_or_else(|| StageError::TypeMismatch {
-                expected: TypeId::of::<I>(),
-                actual: input.as_any().type_id(),
-            })?;
+        let input = downcast_batch::<I>(input)?;
         let scratch = scratch
             .as_any_mut()
             .downcast_mut::<S::Scratch>()
@@ -284,29 +275,17 @@ where
         let fb = self.stage.cpu_fallback()?;
         // A default scratch is reproducible only for a stateless `()` scratch.
         if TypeId::of::<<S::CpuFallback as Stage<I, O>>::Scratch>() != TypeId::of::<()>() {
-            return Some(Err(StageError::Fatal(
-                crate::error::FatalError::BuildError(
-                    crate::error::BuildError::ExecutionValidation {
-                        reason: format!(
-                            "stage `{}` has a CPU fallback with stateful scratch `{}`: a \
-                         default-initialised scratch is not reproducible across the \
-                         erased fallback boundary, so the \
-                         fallback is refused rather than silently default-seeded",
-                            std::any::type_name::<S>(),
-                            std::any::type_name::<<S::CpuFallback as Stage<I, O>>::Scratch>(),
-                        ),
-                    },
-                ),
-            )));
+            return Some(Err(crate::error::exec_err(format!(
+                "stage `{}` has a CPU fallback with stateful scratch `{}`: a \
+                 default-initialised scratch is not reproducible across the \
+                 erased fallback boundary, so the fallback is refused",
+                std::any::type_name::<S>(),
+                std::any::type_name::<<S::CpuFallback as Stage<I, O>>::Scratch>(),
+            ))));
         }
-        let input = match input.as_any().downcast_ref::<I>() {
-            Some(i) => i,
-            None => {
-                return Some(Err(StageError::TypeMismatch {
-                    expected: TypeId::of::<I>(),
-                    actual: input.as_any().type_id(),
-                }))
-            }
+        let input = match downcast_batch::<I>(input) {
+            Ok(input) => input,
+            Err(error) => return Some(Err(error)),
         };
         let mut fb_scratch = <<S::CpuFallback as Stage<I, O>>::Scratch as Default>::default();
         Some(
@@ -400,7 +379,7 @@ mod tests {
         assert_ne!(erased.input_type(), erased.output_type());
 
         assert_eq!(erased.execution_class(), ExecutionClass::CpuOnly);
-        assert_eq!(erased.fallback_kind(), FallbackKind::None);
+        assert!(!erased.has_cpu_fallback());
 
         let input: Box<dyn TypedBatch> = Box::new(InBatch(21));
         let mut scratch: Box<dyn AnyScratch> = Box::new(0u32);
@@ -533,7 +512,7 @@ mod tests {
 
         let result = erased
             .cpu_fallback_process_any(input.as_ref(), scratch.as_mut())
-            .expect("a fallback IS registered, so the hook must engage");
+            .expect("the stage has a fallback, so the hook must engage");
         match result {
             Err(StageError::Fatal(crate::error::FatalError::BuildError(
                 crate::error::BuildError::ExecutionValidation { reason },
@@ -590,10 +569,11 @@ mod tests {
             fallback: UnitFallback,
         });
         let input: Box<dyn TypedBatch> = Box::new(InBatch(5));
+        assert!(erased.has_cpu_fallback());
         let mut scratch = erased.default_scratch();
         let out = erased
             .cpu_fallback_process_any(input.as_ref(), scratch.as_mut())
-            .expect("fallback registered")
+            .expect("the stage has a fallback")
             .expect("`()`-scratch fallback must run");
         assert_eq!(
             out.as_any().downcast_ref::<OutBatch>(),
@@ -620,9 +600,6 @@ mod tests {
             fn execution_class(&self) -> ExecutionClass {
                 ExecutionClass::CpuOnly
             }
-            fn fallback_kind(&self) -> FallbackKind {
-                FallbackKind::None
-            }
             fn process_any(
                 &self,
                 _: &dyn TypedBatch,
@@ -634,6 +611,7 @@ mod tests {
 
         let m = MinimalAny;
         assert!(m.stage_as_any().is_none());
+        assert!(!m.has_cpu_fallback());
         let mut scratch = m.default_scratch();
         assert!((*scratch).as_any_mut().downcast_mut::<()>().is_some());
         assert_eq!(m.name(), "unnamed-stage");
@@ -641,39 +619,6 @@ mod tests {
         assert!(m
             .cpu_fallback_process_any(input.as_ref(), scratch.as_mut())
             .is_none());
-    }
-
-    #[test]
-    fn test_fallback_kind_registered_for_stage_with_fallback() {
-        struct UnitFb2;
-        impl Stage<InBatch, OutBatch> for UnitFb2 {
-            type Scratch = ();
-            type CpuFallback = Self;
-            fn process(&self, i: &InBatch, _: &mut ()) -> Result<OutBatch, StageError> {
-                Ok(OutBatch(i.0))
-            }
-            fn execution_class(&self) -> ExecutionClass {
-                ExecutionClass::CpuOnly
-            }
-        }
-        struct GpuWithFb {
-            fb: UnitFb2,
-        }
-        impl Stage<InBatch, OutBatch> for GpuWithFb {
-            type Scratch = ();
-            type CpuFallback = UnitFb2;
-            fn process(&self, _: &InBatch, _: &mut ()) -> Result<OutBatch, StageError> {
-                Ok(OutBatch(0))
-            }
-            fn execution_class(&self) -> ExecutionClass {
-                ExecutionClass::GpuOnly
-            }
-            fn cpu_fallback(&self) -> Option<&UnitFb2> {
-                Some(&self.fb)
-            }
-        }
-        let erased: Box<dyn AnyStage> = erase(GpuWithFb { fb: UnitFb2 });
-        assert_eq!(erased.fallback_kind(), FallbackKind::Registered);
     }
 
     #[test]
@@ -722,7 +667,7 @@ mod tests {
         let mut scratch = erased.default_scratch();
         let result = erased
             .cpu_fallback_process_any(wrong_input.as_ref(), scratch.as_mut())
-            .expect("fallback IS registered");
+            .expect("the stage has a fallback");
         assert!(
             matches!(result, Err(StageError::TypeMismatch { .. })),
             "wrong input type must produce TypeMismatch"

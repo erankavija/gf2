@@ -16,8 +16,6 @@ use gf2_coding::CodeRate;
 use crate::error::BuildError;
 use crate::graph::Chain;
 use crate::pipeline::Pipeline;
-#[cfg(feature = "hip")]
-use crate::stage::erase;
 use crate::stages::dvb_t2_bicm_stages;
 use crate::PipelineConfig;
 
@@ -175,8 +173,7 @@ impl Builder<Ready> {
     /// When `true` under the `hip` feature, [`build`](Builder::build) replaces
     /// the combined CPU decode stage with the
     /// [`ExecutionClass::GpuOnly`](crate::ExecutionClass) LDPC BP decode stage
-    /// (`gpu::ldpc_bp::GpuLdpcBp`, its `CpuLdpcBp` fallback registered on the
-    /// pipeline) followed by the CPU BCH outer-decode tail
+    /// (`gpu::ldpc_bp::GpuLdpcBp`) followed by the CPU BCH outer-decode tail
     /// ([`DvbT2BchTail`](crate::stages::DvbT2BchTail)): an eight-stage chain.
     /// Without `hip` the chain stays all-CPU (seven stages).
     #[must_use]
@@ -251,21 +248,18 @@ impl Builder<Ready> {
             // The GPU stage runs the same iteration cap as the codec's own
             // soft decode, so its hard decisions match the CPU chain's.
             let max_iters = stages.codec.max_ldpc_iterations();
-            let gpu_id = chain.add(erase(crate::gpu::ldpc_bp::GpuLdpcBp::new(
-                stages.codec.ldpc_code(),
-                decoder,
-                max_iters,
-            )));
-            let fb_id = chain.add(erase(crate::gpu::ldpc_bp::CpuLdpcBp::new(
-                stages.codec.ldpc_code(),
-                decoder,
-                max_iters,
-            )));
-            chain.register_fallback(gpu_id, fb_id);
-            ids.push(gpu_id);
-            ids.push(chain.add(erase(crate::stages::DvbT2BchTail::new(
-                stages.codec.clone(),
-            ))));
+            ids.push(
+                chain.add(crate::stage::erase(crate::gpu::ldpc_bp::GpuLdpcBp::new(
+                    stages.codec.ldpc_code(),
+                    decoder,
+                    max_iters,
+                ))),
+            );
+            ids.push(
+                chain.add(crate::stage::erase(crate::stages::DvbT2BchTail::new(
+                    stages.codec.clone(),
+                ))),
+            );
         }
 
         for pair in ids.windows(2) {
@@ -504,11 +498,6 @@ mod tests {
 
         assert_eq!(pipeline.stage_count(), 8, "GPU chain: 7 stages + BCH tail");
         assert_eq!(pipeline.edges().len(), 7);
-        assert_eq!(
-            pipeline.fallback_count(),
-            1,
-            "the GPU LDPC stage's CpuLdpcBp fallback must be registered"
-        );
 
         let gpu_stages: Vec<_> = pipeline
             .stages()
@@ -549,7 +538,6 @@ mod tests {
             .expect("in-scope MODCOD builds");
 
         assert_eq!(pipeline.stage_count(), 7);
-        assert_eq!(pipeline.fallback_count(), 0);
         assert!(
             pipeline
                 .stages()

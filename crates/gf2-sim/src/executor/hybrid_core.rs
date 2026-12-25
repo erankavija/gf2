@@ -103,7 +103,7 @@ impl HybridDecode<'_> {
         let result = dispatch_with_fallback(
             raw,
             || {
-                // CPU fallback: run the registered CpuLdpcBp on the same LLR
+                // CPU fallback: run the CpuLdpcBp on the same LLR
                 // batch. The per-frame iteration count is recorded as
                 // `max_iterations` (the stage's cap), the convention shared
                 // with the topology executor's `gpu_ldpc_max_iters`;

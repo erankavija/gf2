@@ -1447,7 +1447,6 @@ mod tests {
     use crate::stage::{erase, Stage};
     use crate::PipelineConfig;
     use gf2_core::BitVec;
-    use std::collections::HashMap;
 
     struct BitId;
     impl Stage<BitPackedBatch, BitPackedBatch> for BitId {
@@ -1495,7 +1494,7 @@ mod tests {
     /// Assembles a raw (builder-bypassing) pipeline so the defensive arms —
     /// unreachable through `Chain::build` — can be exercised.
     fn raw_pipeline(stages: Vec<Box<dyn AnyStage>>, edges: Vec<Edge>) -> Pipeline {
-        Pipeline::from_parts(stages, edges, HashMap::new(), neutral_config())
+        Pipeline::from_parts(stages, edges, neutral_config())
     }
 
     fn bit_edge(from: u32, to: u32) -> Edge {

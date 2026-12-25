@@ -98,8 +98,7 @@ pub use snr_checkpoint::{
 };
 #[doc(inline)]
 pub use stage::{
-    erase, AnyScratch, AnyStage, BatchSize, ErasedStage, ExecutionClass, FallbackKind, Stage,
-    TypedBatch,
+    erase, AnyScratch, AnyStage, BatchSize, ErasedStage, ExecutionClass, Stage, TypedBatch,
 };
 
 pub use gf2_coding::{EbN0Db, EsN0Db};

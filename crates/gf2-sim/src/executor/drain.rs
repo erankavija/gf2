@@ -872,8 +872,7 @@ mod tests {
             inject_gpu_oom_modulus: None,
             interrupt: Default::default(),
         };
-        let pipeline =
-            Pipeline::from_parts(vec![], vec![], std::collections::HashMap::new(), config);
+        let pipeline = Pipeline::from_parts(vec![], vec![], config);
         let sched = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0);
         let err = sched
             .run_sweep_checkpointed(&pipeline, false, &|_, _| {})

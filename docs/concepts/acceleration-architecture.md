@@ -204,7 +204,7 @@ fatal ones, and the consumers differ in how they act on it:
 ### Hybrid executor
 
 In `gf2-sim`, every stage declares an `ExecutionClass` (`CpuOnly`, `GpuOnly`,
-`Hybrid`) and a `FallbackKind`. The `Scheduler` builds a rayon pool of
+`Hybrid`), and a `GpuOnly` stage a CPU fallback. The `Scheduler` builds a rayon pool of
 `parallelism` threads and, with the `hip` feature, one HIP stream per worker.
 Each worker owns a strided partition of the frame indices and processes it in
 batches: it prepares batch `N+1` on the CPU while batch `N` runs on its own

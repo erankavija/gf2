@@ -836,19 +836,22 @@ mod gpu {
     }
 
     /// A GpuOnly stage type the executor has no stream-aware dispatch for.
-    struct UnknownGpuProbe;
+    struct UnknownGpuProbe(CpuIdentityProbe);
     impl Stage<SymbolBatch, SymbolBatch> for UnknownGpuProbe {
         type Scratch = ();
-        type CpuFallback = Self;
+        type CpuFallback = CpuIdentityProbe;
         fn process(&self, i: &SymbolBatch, _: &mut ()) -> Result<SymbolBatch, StageError> {
             Ok(i.clone())
         }
         fn execution_class(&self) -> ExecutionClass {
             ExecutionClass::GpuOnly
         }
+        fn cpu_fallback(&self) -> Option<&CpuIdentityProbe> {
+            Some(&self.0)
+        }
     }
 
-    /// The CPU fallback target `Chain::build` requires for a GpuOnly stage.
+    /// The CPU fallback `Chain::build` requires of a GpuOnly stage.
     struct CpuIdentityProbe;
     impl Stage<SymbolBatch, SymbolBatch> for CpuIdentityProbe {
         type Scratch = ();
@@ -864,10 +867,10 @@ mod gpu {
     #[test]
     fn test_unknown_gpu_only_stage_with_active_pool_is_typed_error() {
         let mut chain = Chain::new();
-        let gpu = chain.add(erase(UnknownGpuProbe));
-        let cpu = chain.add(erase(CpuIdentityProbe));
-        chain.register_fallback(gpu, cpu);
-        let pipeline = chain.build().expect("single-stage chain builds");
+        chain.add(erase(UnknownGpuProbe(CpuIdentityProbe)));
+        let mut pipeline = chain.build().expect("single-stage chain builds");
+        let dumps = crate::common::tempdir("unknown-gpu-stage");
+        pipeline.config_mut().diagnostic_dump_dir = Some(dumps.to_path_buf());
         let sched = gpu_scheduler(1);
         assert!(sched.gpu_active(), "GPU host must build an active pool");
 
@@ -898,9 +901,7 @@ mod gpu {
         let reference = stage.process(&input, &mut scratch).expect("process");
 
         let mut chain = Chain::new();
-        let gpu = chain.add(erase(stage));
-        let cpu = chain.add(erase(gf2_sim::channels::Awgn::new(EsN0Db(6.0), 4)));
-        chain.register_fallback(gpu, cpu);
+        chain.add(erase(stage));
         let pipeline = chain.build().expect("chain builds");
         let sched = gpu_scheduler(1);
         assert!(sched.gpu_active());
@@ -939,13 +940,7 @@ mod gpu {
         let reference = stage.process(&input, &mut ()).expect("process");
 
         let mut chain = Chain::new();
-        let gpu = chain.add(erase(stage));
-        let cpu = chain.add(erase(gf2_sim::gpu::demap::CpuGrayQamDemapper::new(
-            DvbT2Modulation::Qam16,
-            DemapMethod::MaxLog,
-            0.25,
-        )));
-        chain.register_fallback(gpu, cpu);
+        chain.add(erase(stage));
         let pipeline = chain.build().expect("chain builds");
         let sched = gpu_scheduler(1);
         assert!(sched.gpu_active());
