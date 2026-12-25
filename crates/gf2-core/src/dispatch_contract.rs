@@ -2,12 +2,13 @@
 //! and by each dependent crate's suite, which runs it against its own
 //! dependency build of this crate.
 
-use crate::gf2m::wide::{clmul_wide, last_clmul_wide_lane, PORTABLE_LANE};
+use crate::gf2m::wide::{clmul_wide, last_clmul_wide_lane, WideProductLane};
 use crate::kernels::backend::{select_backend_for_size, SelectedBackend};
 use crate::kernels::ops::{and_popcount_route, popcount_route, PopcountRoute};
 use crate::matrix::{matvec_route, transpose_block_lane, MatvecRoute};
 use crate::residual_shift::{residual_shift_route, ResidualShiftRoute};
 use crate::tuning::{self, CoreTuning, SectionResolution};
+use gf2_kernels_simd::gf2m_wide::ClmulWideLane;
 use gf2_kernels_simd::transpose::TransposeLane;
 
 /// What decides the routes of one build of this crate.
@@ -219,30 +220,30 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     } else {
         None
     };
-    let mut wide = |words: usize, kernel: Option<&'static str>| {
+    let mut wide = |words: usize, kernel: Option<ClmulWideLane>| {
         let lane = last_clmul_wide_lane();
         assert_eq!(
             lane,
-            kernel.unwrap_or(PORTABLE_LANE),
+            kernel.map_or(WideProductLane::Portable, WideProductLane::Kernel),
             "{words}-word product"
         );
         witnesses.push(witness(
             "gf2m::wide::clmul_wide",
             format!("words={words}"),
-            lane,
-            lane == PORTABLE_LANE,
+            lane.name(),
+            lane == WideProductLane::Portable,
         ));
     };
     // Widths without their own kernel take the split, whose last basecase
     // product runs on the narrowest kernel that holds it.
     let _: [u64; 2] = clmul_wide(&[3u64; 1], &[5u64; 1]);
-    wide(1, wide_kernels.as_ref().map(|fns| fns.wide256.name));
+    wide(1, wide_kernels.as_ref().map(|fns| fns.wide256.lane));
     let _: [u64; 8] = clmul_wide(&[3u64; 4], &[5u64; 4]);
-    wide(4, wide_kernels.as_ref().map(|fns| fns.wide256.name));
+    wide(4, wide_kernels.as_ref().map(|fns| fns.wide256.lane));
     let _: [u64; 18] = clmul_wide(&[3u64; 9], &[5u64; 9]);
-    wide(9, wide_kernels.as_ref().map(|fns| fns.wide571.name));
+    wide(9, wide_kernels.as_ref().map(|fns| fns.wide571.lane));
     let _: [u64; 32] = clmul_wide(&[3u64; 16], &[5u64; 16]);
-    wide(16, wide_kernels.as_ref().map(|fns| fns.wide571.name));
+    wide(16, wide_kernels.as_ref().map(|fns| fns.wide571.lane));
 
     let block_rows = crate::sparse::SpBitMatrix::identity(1)
         .to_default_block_csr()

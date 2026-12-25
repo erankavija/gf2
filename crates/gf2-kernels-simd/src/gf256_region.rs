@@ -75,7 +75,27 @@ pub type XorFn = fn(&mut [u8], &[u8]);
 /// row the block addresses, when the block is not empty.
 pub type GemmBlockFn = fn(&GemmBlock<'_>, &mut [u8], usize);
 
-/// The kernels of one backend.
+/// One lane of the byte-region kernels.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub enum Gf256RegionLane {
+    /// The portable kernels, on every target.
+    Portable,
+    /// Split-table products through `vpshufb`.
+    Avx2Pshufb,
+}
+
+impl Gf256RegionLane {
+    /// The tag that diagnostics carry.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Portable => "portable",
+            Self::Avx2Pshufb => "avx2-pshufb",
+        }
+    }
+}
+
+/// The kernels of one lane.
 #[derive(Clone, Copy, Debug)]
 pub struct Gf256RegionFns {
     /// Region multiply-add.
@@ -89,8 +109,8 @@ pub struct Gf256RegionFns {
     /// Columns one step of `gemm_block_fn` carries across the inner dimension
     /// of a block.
     pub gemm_strip: usize,
-    /// The backend, for diagnostics.
-    pub name: &'static str,
+    /// The lane of every kernel in the bundle.
+    pub lane: Gf256RegionLane,
 }
 
 impl Gf256RegionFns {
@@ -103,7 +123,7 @@ impl Gf256RegionFns {
             xor_fn: xor_portable,
             gemm_block_fn: gemm_block_portable,
             gemm_strip: 1,
-            name: "portable",
+            lane: Gf256RegionLane::Portable,
         }
     }
 }
@@ -206,6 +226,12 @@ pub(crate) fn gemm_block_scalar(
 mod tests {
     use super::*;
 
+    #[test]
+    fn lane_names_are_the_recorded_tags() {
+        assert_eq!(Gf256RegionLane::Portable.name(), "portable");
+        assert_eq!(Gf256RegionLane::Avx2Pshufb.name(), "avx2-pshufb");
+    }
+
     /// Shift-and-add multiplication modulo `x^8 + low`.
     fn multiply(mut a: u8, mut b: u8, low: u8) -> u8 {
         let mut product = 0;
@@ -292,8 +318,13 @@ mod tests {
                                 products[i] = multiply(c, products[i], low);
                                 sums[i] ^= products[i];
                             }
-                            assert_eq!(scaled, products, "{} len {len} offset {offset}", fns.name);
-                            assert_eq!(got, sums, "{} len {len} offset {offset}", fns.name);
+                            assert_eq!(
+                                scaled,
+                                products,
+                                "{} len {len} offset {offset}",
+                                fns.lane.name()
+                            );
+                            assert_eq!(got, sums, "{} len {len} offset {offset}", fns.lane.name());
                         }
                     }
                 }
@@ -323,7 +354,12 @@ mod tests {
                             *dst ^= v;
                         }
                         (fns.xor_fn)(&mut got[at..at + len], src);
-                        assert_eq!(got, expected, "{} len {len} src {from} dst {at}", fns.name);
+                        assert_eq!(
+                            got,
+                            expected,
+                            "{} len {len} src {from} dst {at}",
+                            fns.lane.name()
+                        );
                     }
                 }
             }
@@ -359,9 +395,10 @@ mod tests {
                             expected[y_at + i] ^= multiply(0x8e, x[x_phase + i], 0x1d);
                         }
                         assert_eq!(
-                            got, expected,
+                            got,
+                            expected,
                             "{} len {len} y phase {y_phase} x phase {x_phase}",
-                            fns.name
+                            fns.lane.name()
                         );
                     }
                 }
@@ -409,9 +446,10 @@ mod tests {
                             }
                         }
                         assert_eq!(
-                            got, expected,
+                            got,
+                            expected,
                             "{} rows {rows} depth {depth} width {width}",
-                            fns.name
+                            fns.lane.name()
                         );
                     }
                 }
@@ -452,7 +490,7 @@ mod tests {
                 assert!(
                     result.is_err(),
                     "{} {rows} {depth} {width} {c_len}",
-                    fns.name
+                    fns.lane.name()
                 );
             }
             let empty = GemmBlock {

@@ -28,11 +28,9 @@ pub struct Gf2mBatchFns {
     pub mul_fn: Gf2mBatchMulFn,
     /// Element-wise batch square with Barrett reduction.
     pub square_fn: Gf2mBatchSquareFn,
-    /// Lane tag of the published kernels.
-    pub name: &'static str,
 }
 
-table_debug!(Gf2mBatchFns { name });
+table_debug!(Gf2mBatchFns);
 
 /// Detect and return the best available batch GF(2^m) multiply/square bundle.
 ///
@@ -49,7 +47,6 @@ pub fn detect() -> Option<Gf2mBatchFns> {
         return Some(Gf2mBatchFns {
             mul_fn: gf2m_batch_mul_ymm_unroll4_safe,
             square_fn: gf2m_batch_square_ymm_unroll4_safe,
-            name: "avx2+vpclmulqdq-ymm-unroll4",
         });
     }
     None
