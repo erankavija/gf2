@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// is at most [`Self::order`].  A candidate cap limits the number of patterns
 /// visited; the uncapped bound is still checked when an enumerator is
 /// constructed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OsdConfig {
     /// Maximum Hamming weight of an error pattern.
     pub order: usize,
