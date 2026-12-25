@@ -35,7 +35,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use gf2_coding::dvb_t2_bicm_harness::{mod_str, rate_display, rate_underscore};
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
@@ -384,8 +383,19 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
-fn rate_str(r: CodeRate) -> &'static str {
-    rate_underscore(r)
+/// Rate spelling in file names, such as `1_2`.
+fn rate_str(r: CodeRate) -> String {
+    r.to_string().replace('/', "_")
+}
+
+/// Modulation spelling in file names and log fields, such as `16qam`.
+fn mod_str(m: DvbT2Modulation) -> &'static str {
+    match m {
+        DvbT2Modulation::Qpsk => "qpsk",
+        DvbT2Modulation::Qam16 => "16qam",
+        DvbT2Modulation::Qam64 => "64qam",
+        DvbT2Modulation::Qam256 => "256qam",
+    }
 }
 
 fn curve_csv_name(rate: CodeRate, modulation: DvbT2Modulation) -> String {
@@ -523,7 +533,7 @@ fn write_readme(path: &Path, args: &Args, snr_points: &[f64], total_wall_seconds
              --output curve_{}_{}.png\n\
          ```\n",
         invocation.join(" "),
-        rate_display(args.rate),
+        args.rate,
         mod_str(args.modulation),
         snr_points.first().copied().unwrap_or(0.0),
         snr_points.last().copied().unwrap_or(0.0),
@@ -658,7 +668,7 @@ fn run_campaign(args: &Args) -> Result<(), String> {
 
     eprintln!(
         "Campaign (gf2-sim pipeline): {} {} | decoder={:?} demap={:?} | gpu={} strict_gpu={}",
-        rate_display(args.rate),
+        args.rate,
         mod_str(args.modulation),
         args.decoder.algorithm(),
         args.demap,
@@ -698,7 +708,7 @@ fn run_campaign(args: &Args) -> Result<(), String> {
     tracing::info!(
         name: "campaign_start",
         event_type = "campaign_start",
-        rate = %rate_display(args.rate),
+        rate = %args.rate,
         modulation = %mod_str(args.modulation),
         seed = args.seed,
         gpu_enabled = args.gpu,
@@ -916,6 +926,22 @@ mod tests {
     fn build_snr_range_inclusive_endpoints() {
         let r = build_snr_range(4.0, 5.0, 0.5);
         assert_eq!(r, vec![4.0, 4.5, 5.0]);
+    }
+
+    #[test]
+    fn csv_names_spell_rate_and_modulation() {
+        assert_eq!(
+            curve_csv_name(CodeRate::Rate1_2, DvbT2Modulation::Qam16),
+            "curve_1_2_16qam.csv"
+        );
+        assert_eq!(
+            curve_csv_name(CodeRate::Rate3_4, DvbT2Modulation::Qam64),
+            "curve_3_4_64qam.csv"
+        );
+        assert_eq!(
+            calib_csv_name(CodeRate::Rate2_3, DvbT2Modulation::Qam64),
+            "calibration_2_3_64qam.csv"
+        );
     }
 
     #[test]

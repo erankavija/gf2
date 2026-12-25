@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use rand::Rng as _;
 
 use crate::EbN0Db;
-use gf2_coding::dvb_t2_bicm_harness::{box_muller_cos, rate_f64, BicmAwgnChannel};
+use gf2_coding::dvb_t2_bicm_harness::{box_muller_cos, BicmAwgnChannel};
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::{DvbT2Modcod, DvbT2Modulation};
 use gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat;
 use gf2_coding::ldpc::dvb_t2::FrameSize;
@@ -142,7 +142,7 @@ impl DvbT2BicmFrameSim {
         decoder: DecoderConfig,
         demap: DemapMethod,
     ) -> Result<Self, BuildError> {
-        let es_n0_db = eb_n0_db.to_es_n0_db(modulation.bits_per_cell(), rate_f64(rate));
+        let es_n0_db = eb_n0_db.to_es_n0_db(modulation.bits_per_cell(), rate.fraction());
         Self::new(rate, modulation, es_n0_db, decoder, demap)
     }
 
@@ -220,7 +220,7 @@ impl DvbT2BicmFrameSim {
     #[must_use]
     pub fn eb_n0_db(&self, rate: CodeRate) -> EbN0Db {
         self.es_n0_db
-            .to_eb_n0_db(self.bits_per_symbol, rate_f64(rate))
+            .to_eb_n0_db(self.bits_per_symbol, rate.fraction())
     }
 
     /// Simulates one frame: random `k`-bit BBFRAME, BCH+LDPC encode,
@@ -458,6 +458,22 @@ mod tests {
         assert!(
             (roundtrip.0 - 5.0).abs() < 0.5,
             "eb_n0 roundtrip: {roundtrip}"
+        );
+    }
+
+    #[test]
+    fn from_eb_n0_converts_at_the_rate_of_every_accepted_code() {
+        let sim = DvbT2BicmFrameSim::from_eb_n0_db(
+            CodeRate::Rate3_5,
+            DvbT2Modulation::Qam16,
+            EbN0Db(5.0),
+            DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
+            DemapMethod::ExactLogMap,
+        )
+        .unwrap();
+        assert_eq!(
+            sim.es_n0_db(),
+            EbN0Db(5.0).to_es_n0_db(4, CodeRate::Rate3_5.fraction())
         );
     }
 

@@ -28,6 +28,35 @@ pub enum CodeRate {
     Rate5_6,
 }
 
+impl CodeRate {
+    /// The rate as a fraction.
+    #[must_use]
+    pub fn fraction(self) -> f64 {
+        match self {
+            Self::Rate1_2 => 0.5,
+            Self::Rate3_5 => 3.0 / 5.0,
+            Self::Rate2_3 => 2.0 / 3.0,
+            Self::Rate3_4 => 0.75,
+            Self::Rate4_5 => 4.0 / 5.0,
+            Self::Rate5_6 => 5.0 / 6.0,
+        }
+    }
+}
+
+/// Slash notation, such as `1/2`.
+impl std::fmt::Display for CodeRate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Rate1_2 => "1/2",
+            Self::Rate3_5 => "3/5",
+            Self::Rate2_3 => "2/3",
+            Self::Rate3_4 => "3/4",
+            Self::Rate4_5 => "4/5",
+            Self::Rate5_6 => "5/6",
+        })
+    }
+}
+
 /// What one bounded-distance decode established about a received word.
 ///
 /// The three variants are exhaustive and mutually exclusive. They describe

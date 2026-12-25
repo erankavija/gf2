@@ -206,14 +206,7 @@ mod dvb_t2_parameter_validation {
             );
 
             let calculated_rate = code.k() as f64 / code.n() as f64;
-            let expected_rate = match rate {
-                CodeRate::Rate1_2 => 0.5,
-                CodeRate::Rate3_5 => 0.6,
-                CodeRate::Rate2_3 => 2.0 / 3.0,
-                CodeRate::Rate3_4 => 0.75,
-                CodeRate::Rate4_5 => 0.8,
-                CodeRate::Rate5_6 => 5.0 / 6.0,
-            };
+            let expected_rate = rate.fraction();
             assert!(
                 (calculated_rate - expected_rate).abs() < 0.01,
                 "Rate mismatch for {:?}: expected {}, got {}",

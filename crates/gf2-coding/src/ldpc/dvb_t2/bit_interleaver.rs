@@ -38,6 +38,18 @@ impl DvbT2Modulation {
     }
 }
 
+/// The constellation name, such as `16-QAM`.
+impl std::fmt::Display for DvbT2Modulation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Qpsk => "QPSK",
+            Self::Qam16 => "16-QAM",
+            Self::Qam64 => "64-QAM",
+            Self::Qam256 => "256-QAM",
+        })
+    }
+}
+
 /// MODCOD selector for the DVB-T2 bit interleaver.
 ///
 /// Selects the interleaver parameters `(Nc, Nr, twist[], K_ldpc, Q_ldpc)`.
