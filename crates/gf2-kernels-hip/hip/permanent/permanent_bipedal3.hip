@@ -29,7 +29,7 @@
 //
 // Compile with: hipcc --offload-arch=gfx1030 -fPIC -O3
 
-#include <hip/hip_runtime.h>
+#include "../launch.h"
 #include <stdint.h>
 
 // ---------------------------------------------------------------------------
@@ -329,18 +329,5 @@ extern "C" int permanent_bipedal3_hip_batch(const unsigned char* matrices_ptr,
     // One block per matrix, one thread per block.
     // Thread 0 of each block executes the Gray walk; all other threads return
     // immediately (idle). The GPU win comes from M blocks in flight.
-    dim3 grid((unsigned int)m, 1, 1);
-    dim3 block(1, 1, 1);
-
-    hipLaunchKernelGGL(permanent_bipedal3_kernel,
-                       grid,
-                       block,
-                       /*sharedMemBytes=*/0,
-                       /*stream=*/0,
-                       matrices_ptr,
-                       n,
-                       m,
-                       out_ptr);
-
-    return (int)hipGetLastError();
+    return launch_kernel(permanent_bipedal3_kernel, m, 1, nullptr, matrices_ptr, n, m, out_ptr);
 }

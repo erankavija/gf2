@@ -124,7 +124,7 @@ impl GpuChaChaAwgn {
         device.run([self.d_key.owner(), self.d_out.owner()], || {
             // SAFETY: `d_key` holds the uploaded 8-word key; `d_out` is sized for
             // `capacity >= n_words` u32 lanes (asserted). The kernel reads the key
-            // and writes exactly `n_words` words; the FFI returns hipGetLastError.
+            // and writes exactly `n_words` words; the FFI returns the launch's error.
             check_hip(
                 unsafe {
                     ffi::launch_chacha20_words(

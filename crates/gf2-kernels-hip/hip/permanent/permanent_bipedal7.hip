@@ -57,7 +57,7 @@
 //
 // Compile with: hipcc --offload-arch=gfx1030 -fPIC -O3
 
-#include <hip/hip_runtime.h>
+#include "../launch.h"
 #include <stdint.h>
 
 // ---------------------------------------------------------------------------
@@ -302,15 +302,7 @@ extern "C" int permanent_bipedal7_hip_init(const unsigned char* host_add_lut,
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
 extern "C" int permanent_bipedal7_hip_lut_checksum(unsigned long long* out_ptr) {
-    dim3 grid(1, 1, 1);
-    dim3 block(1, 1, 1);
-    hipLaunchKernelGGL(permanent_bipedal7_lut_checksum_kernel,
-                       grid,
-                       block,
-                       /*sharedMemBytes=*/0,
-                       /*stream=*/0,
-                       out_ptr);
-    return (int)hipGetLastError();
+    return launch_kernel(permanent_bipedal7_lut_checksum_kernel, 1, 1, nullptr, out_ptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,18 +335,5 @@ extern "C" int permanent_bipedal7_hip_batch(const unsigned char* matrices_ptr,
     // One block per matrix, one thread per block.
     // Thread 0 of each block executes the Gray walk; all other threads return
     // immediately (idle). The GPU win comes from M blocks in flight.
-    dim3 grid((unsigned int)m, 1, 1);
-    dim3 block(1, 1, 1);
-
-    hipLaunchKernelGGL(permanent_bipedal7_kernel,
-                       grid,
-                       block,
-                       /*sharedMemBytes=*/0,
-                       /*stream=*/0,
-                       matrices_ptr,
-                       n,
-                       m,
-                       out_ptr);
-
-    return (int)hipGetLastError();
+    return launch_kernel(permanent_bipedal7_kernel, m, 1, nullptr, matrices_ptr, n, m, out_ptr);
 }

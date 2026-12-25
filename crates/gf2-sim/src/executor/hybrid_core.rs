@@ -361,7 +361,7 @@ mod tests {
                 snr_idx: 0,
                 seed: 0,
             };
-            let decode = |strict_gpu, max_batch| {
+            let decode = |strict_gpu, worker: &mut LdpcWorkerState| {
                 HybridDecode {
                     gpu_stage: &stage,
                     policy: crate::executor::failure::FailurePolicy {
@@ -372,25 +372,24 @@ mod tests {
                     tally: None,
                     interrupt: None,
                 }
-                .decode_batch(
-                    &mut LdpcWorkerState::new(max_batch),
-                    &stream,
-                    &ctx,
-                    0,
-                    &preps,
-                )
+                .decode_batch(worker, &stream, &ctx, 0, &preps)
             };
 
             let cap = LDPC_BATCH_CAP as u32;
-            let (_, device_iters) = decode(false, preps.len()).expect("device decode");
-            assert!(device_iters.iter().any(|&count| count < cap));
-
             let cpu = stage.cpu_fallback().unwrap().process(&llrs, &mut ());
-            let (words, iters) = decode(false, i32::MAX as usize).expect("CPU fallback");
-            assert_eq!(words, cpu.unwrap().frames);
+            let cpu = cpu.unwrap().frames;
+            let mut worker = LdpcWorkerState::new(i32::MAX as usize);
+            let (words, iters) = decode(false, &mut worker).expect("CPU fallback");
+            assert_eq!(words, cpu);
             assert_eq!(iters, vec![cap; preps.len()]);
 
-            let strict = decode(true, i32::MAX as usize);
+            // The same worker returns to the device once its build fits.
+            worker.max_batch = preps.len();
+            let (words, iters) = decode(false, &mut worker).expect("device decode");
+            assert_eq!(words, cpu);
+            assert!(iters.iter().any(|&count| count < cap));
+
+            let strict = decode(true, &mut LdpcWorkerState::new(i32::MAX as usize));
             assert!(matches!(
                 strict,
                 Err(StageError::Fatal(FatalError::OutOfMemory { .. }))

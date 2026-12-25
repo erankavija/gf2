@@ -17,8 +17,7 @@ fn main() {
         .file("hip/chacha20_awgn.hip")
         .file("hip/ldpc_bp.hip");
 
-    let hip_feature = env::var("CARGO_FEATURE_HIP").is_ok();
-    if hip_feature {
+    if env::var("CARGO_FEATURE_HIP").is_ok() {
         build
             .file("hip/bch_syndrome.hip")
             .file("hip/permanent/permanent_bipedal3.hip")
@@ -40,17 +39,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={lib_path}");
     println!("cargo:rustc-link-lib=dylib=amdhip64");
 
-    println!("cargo:rerun-if-changed=hip/host_runtime.hip");
-    println!("cargo:rerun-if-changed=hip/bcjr_kernel.hip");
-    println!("cargo:rerun-if-changed=hip/gray_qam_demapper.hip");
-    println!("cargo:rerun-if-changed=hip/chacha20_awgn.hip");
-    println!("cargo:rerun-if-changed=hip/ldpc_bp.hip");
-    if hip_feature {
-        println!("cargo:rerun-if-changed=hip/bch_syndrome.hip");
-        println!("cargo:rerun-if-changed=hip/permanent/permanent_bipedal3.hip");
-        println!("cargo:rerun-if-changed=hip/permanent/permanent_bipedal5.hip");
-        println!("cargo:rerun-if-changed=hip/permanent/permanent_bipedal7.hip");
-    }
+    println!("cargo:rerun-if-changed=hip");
     println!("cargo:rustc-env=GF2_ROCM_LIB_PATH={lib_path}");
 }
 

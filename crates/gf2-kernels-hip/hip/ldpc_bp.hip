@@ -90,7 +90,7 @@
 // a host-side base-graph + per-`i_LS`-shift → flat-layout expansion added in
 // Phase E (`23d3525f`). The kernel never sees a circulant shift.
 
-#include <hip/hip_runtime.h>
+#include "launch.h"
 #include <stdint.h>
 
 // Algorithm selector (mirrors `gf2_coding::ldpc::DecoderAlgorithm`).
@@ -372,11 +372,6 @@ extern "C" __global__ void ldpc_syndrome_kernel(
 
 static constexpr int BLOCK_THREADS = 256;
 
-static inline dim3 grid_for(long long work) {
-    long long g = (work + BLOCK_THREADS - 1) / BLOCK_THREADS;
-    return dim3((unsigned int)g);
-}
-
 extern "C" int launch_ldpc_init(
     const float* channel_llrs,
     float* v2c,
@@ -387,12 +382,9 @@ extern "C" int launch_ldpc_init(
     void* stream) {
     long long work = (long long)batch_size * (long long)n;
     if (work <= 0) return 0;
-    hipLaunchKernelGGL(
-        ldpc_init_kernel,
-        grid_for(work), dim3(BLOCK_THREADS), 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        ldpc_init_kernel, work, BLOCK_THREADS, stream,
         channel_llrs, v2c, var_col_ptr, n, edges, batch_size);
-    return static_cast<int>(hipGetLastError());
 }
 
 extern "C" int launch_ldpc_check_update(
@@ -410,13 +402,10 @@ extern "C" int launch_ldpc_check_update(
     void* stream) {
     long long work = (long long)batch_size * (long long)m;
     if (work <= 0) return 0;
-    hipLaunchKernelGGL(
-        ldpc_check_update_kernel,
-        grid_for(work), dim3(BLOCK_THREADS), 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        ldpc_check_update_kernel, work, BLOCK_THREADS, stream,
         v2c, c2v, check_row_ptr, check_edge_to_var_edge, frame_done,
         m, edges, batch_size, algorithm, alpha, beta);
-    return static_cast<int>(hipGetLastError());
 }
 
 extern "C" int launch_ldpc_var_update(
@@ -433,13 +422,10 @@ extern "C" int launch_ldpc_var_update(
     void* stream) {
     long long work = (long long)batch_size * (long long)n;
     if (work <= 0) return 0;
-    hipLaunchKernelGGL(
-        ldpc_var_update_kernel,
-        grid_for(work), dim3(BLOCK_THREADS), 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        ldpc_var_update_kernel, work, BLOCK_THREADS, stream,
         channel_llrs, v2c, c2v, var_col_ptr, var_edge_to_check_edge,
         hard_bits, frame_done, n, edges, batch_size);
-    return static_cast<int>(hipGetLastError());
 }
 
 extern "C" int launch_ldpc_syndrome(
@@ -454,11 +440,8 @@ extern "C" int launch_ldpc_syndrome(
     void* stream) {
     long long work = (long long)batch_size * (long long)m;
     if (work <= 0) return 0;
-    hipLaunchKernelGGL(
-        ldpc_syndrome_kernel,
-        grid_for(work), dim3(BLOCK_THREADS), 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        ldpc_syndrome_kernel, work, BLOCK_THREADS, stream,
         hard_bits, check_row_ptr, check_edge_var, frame_unsatisfied,
         frame_done, m, n, batch_size);
-    return static_cast<int>(hipGetLastError());
 }

@@ -33,7 +33,7 @@
 // a fixed output index. There are no atomics, no cross-thread reductions, and
 // no occupancy-derived dimensions, so the output is reproducible run-to-run.
 
-#include <hip/hip_runtime.h>
+#include "launch.h"
 #include <stdint.h>
 
 // ---------------------------------------------------------------------------
@@ -216,14 +216,9 @@ extern "C" int launch_chacha20_words(
     int n_words,
     void* stream) {
     if (n_words <= 0) return 0;
-    dim3 block(BLOCK_THREADS);
-    dim3 grid(((long long)n_words + BLOCK_THREADS - 1) / BLOCK_THREADS);
-    hipLaunchKernelGGL(
-        chacha20_words_kernel,
-        grid, block, 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        chacha20_words_kernel, n_words, BLOCK_THREADS, stream,
         key, base_word_pos, out, n_words);
-    return static_cast<int>(hipGetLastError());
 }
 
 extern "C" int launch_chacha20_awgn(
@@ -233,12 +228,7 @@ extern "C" int launch_chacha20_awgn(
     int n_samples,
     void* stream) {
     if (n_samples <= 0) return 0;
-    dim3 block(BLOCK_THREADS);
-    dim3 grid(((long long)n_samples + BLOCK_THREADS - 1) / BLOCK_THREADS);
-    hipLaunchKernelGGL(
-        chacha20_awgn_kernel,
-        grid, block, 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        chacha20_awgn_kernel, n_samples, BLOCK_THREADS, stream,
         key, base_word_pos, out, n_samples);
-    return static_cast<int>(hipGetLastError());
 }
