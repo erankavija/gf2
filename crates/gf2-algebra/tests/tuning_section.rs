@@ -105,7 +105,7 @@ fn programmatic_conservative_is_complete_and_zero_is_rejected() {
         .unwrap();
     assert!(complete.contains("\"permanent\":{\"gray_chunk_subsets\":65536}"));
     assert_eq!(
-        PermanentSelectors::try_new(0),
+        PermanentSelectors::new(0),
         Err(SectionError::SelectorOutOfRange {
             family: "permanent",
             field: "gray_chunk_subsets",

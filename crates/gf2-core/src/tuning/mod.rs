@@ -19,7 +19,7 @@
 //! };
 //!
 //! let mut selectors = CoreSelectors::CONSERVATIVE.clone();
-//! selectors.bit_backend = BitBackendSelectors::try_new(Some(16)).unwrap();
+//! selectors.bit_backend = BitBackendSelectors::new(Some(16));
 //! let id = ProfileId::parse("example").unwrap();
 //! let prepared = PreparedEnvelope::compiled(
 //!     id.clone(),
@@ -523,14 +523,15 @@ pub struct BitBackendSelectors {
 }
 
 impl BitBackendSelectors {
-    /// Builds a validated bit-backend selector family. `None` derives the
+    /// Builds a bit-backend selector family. `None` derives the
     /// threshold from the vector width, and a profile encodes it by omission.
     ///
     /// Every `usize` word count is admissible, including zero, because zero
     /// means that the gated route is eligible for every buffer when the
     /// feature is available.
-    pub fn try_new(simd_min_words: Option<usize>) -> Result<Self, ProfileError> {
-        Ok(Self { simd_min_words })
+    #[must_use]
+    pub fn new(simd_min_words: Option<usize>) -> Self {
+        Self { simd_min_words }
     }
 
     /// Returns the caller's override of the SIMD threshold in words of the
@@ -573,7 +574,7 @@ impl PolynomialSelectors {
     /// Returns [`ProfileError::SelectorOutOfRange`] when a bounded threshold
     /// that must be positive is zero. The Karatsuba output-length ceiling may
     /// be zero.
-    pub fn try_new(
+    pub fn new(
         karatsuba_min_degree: usize,
         karatsuba_max_out_len: usize,
         div_rem_fast_min_len: usize,
@@ -647,7 +648,7 @@ impl BitMatrixSelectors {
     /// Returns [`ProfileError::SelectorOutOfRange`] when
     /// `transpose_macro_tile_blocks` is zero because the macro-tile walk must
     /// advance by at least one block.
-    pub fn try_new(transpose_macro_tile_blocks: Option<usize>) -> Result<Self, ProfileError> {
+    pub fn new(transpose_macro_tile_blocks: Option<usize>) -> Result<Self, ProfileError> {
         if transpose_macro_tile_blocks == Some(0) {
             return Err(out_of_range(
                 ProfileFamily::BitMatrix,
@@ -680,7 +681,7 @@ impl SoaBatchSelectors {
     ///
     /// Returns [`ProfileError::SelectorOutOfRange`] when `parallel_chunk_len`
     /// is zero because parallel chunks must advance.
-    pub fn try_new(parallel_chunk_len: usize) -> Result<Self, ProfileError> {
+    pub fn new(parallel_chunk_len: usize) -> Result<Self, ProfileError> {
         if parallel_chunk_len == 0 {
             return Err(out_of_range(
                 ProfileFamily::SoaBatch,
@@ -714,7 +715,7 @@ impl M4rmSelectors {
     ///
     /// Returns [`ProfileError::SelectorOutOfRange`] for zero extents, more
     /// than eight tables or more than eight bits per table.
-    pub fn try_new(
+    pub fn new(
         table_width: Option<usize>,
         table_count: Option<usize>,
         row_block: Option<usize>,
@@ -799,7 +800,7 @@ impl PleSelectors {
     /// Returns [`ProfileError::SelectorOutOfRange`] when a panel base, scalar
     /// base or u16-lane width is zero, or when a SIMD panel width exceeds its
     /// kernel's asserted bound.
-    pub fn try_new(
+    pub fn new(
         panel_base_max_cols: Option<usize>,
         scalar_base_max_cols: usize,
         panel_byte_lane_max_cols: usize,
@@ -1190,12 +1191,13 @@ pub struct GemmSelectors {
 
 impl GemmSelectors {
     /// Sets the AXPY threshold, which admits every `usize` value.
-    pub fn try_new(axpy_fast_path_min_volume: usize) -> Result<Self, ProfileError> {
-        Ok(Self {
+    #[must_use]
+    pub fn new(axpy_fast_path_min_volume: usize) -> Self {
+        Self {
             montgomery: MontgomeryGemm::STRUCTURAL,
             axpy_fast_path_min_volume,
             ..CoreSelectors::CONSERVATIVE.gemm
-        })
+        }
     }
 
     /// Sets the minimum number of products that can run simultaneously before
@@ -1403,15 +1405,16 @@ pub struct CharpolySelectors {
 }
 
 impl CharpolySelectors {
-    /// Builds a validated characteristic-polynomial selector family.
+    /// Builds a characteristic-polynomial selector family.
     ///
     /// Every early-stop margin is admissible; see
     /// [`crate::field::charpoly::MINPOLY_EARLY_STOP_BITS`].
-    pub fn try_new(minpoly_early_stop_bits: usize) -> Result<Self, ProfileError> {
-        Ok(Self {
+    #[must_use]
+    pub fn new(minpoly_early_stop_bits: usize) -> Self {
+        Self {
             minpoly_early_stop_bits,
             block_krylov_width: CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width,
-        })
+        }
     }
 
     /// Sets the block Krylov projection width for [`crate::field::matrix::FieldMatrix::charpoly`].
@@ -1458,10 +1461,7 @@ impl PrimeRouteSelectors {
     /// zero, because the k-axis walk must advance, or when it exceeds
     /// [`gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX`], above which a
     /// chunk's sum leaves the f64 exact-integer range.
-    pub fn try_new(
-        resident_min_order: usize,
-        f64_k_chunk_cap: usize,
-    ) -> Result<Self, ProfileError> {
+    pub fn new(resident_min_order: usize, f64_k_chunk_cap: usize) -> Result<Self, ProfileError> {
         if f64_k_chunk_cap == 0
             || f64_k_chunk_cap > gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX
         {
@@ -2079,13 +2079,11 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 return Err(SectionError::InvalidBody("null sparse family".into()))
             }
         };
-        let bit_backend =
-            BitBackendSelectors::try_new(section_optional(bit_backend.simd_min_words)?)
-                .map_err(core_section_error)?;
+        let bit_backend = BitBackendSelectors::new(section_optional(bit_backend.simd_min_words)?);
         let bit_matrix =
-            BitMatrixSelectors::try_new(section_optional(bit_matrix.transpose_macro_tile_blocks)?)
+            BitMatrixSelectors::new(section_optional(bit_matrix.transpose_macro_tile_blocks)?)
                 .map_err(core_section_error)?;
-        let soa_batch = SoaBatchSelectors::try_new(
+        let soa_batch = SoaBatchSelectors::new(
             section_optional(soa_batch.parallel_chunk_len)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2105,14 +2103,14 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 })
             })
             .transpose()?;
-        let m4rm = M4rmSelectors::try_new(
+        let m4rm = M4rmSelectors::new(
             section_optional(m4rm.table_width)?,
             section_optional(m4rm.table_count)?,
             section_optional(m4rm.row_block)?,
         )
         .map_err(core_section_error)?
         .with_parallel_min_worker_bytes(parallel_min_worker_bytes);
-        let ple = PleSelectors::try_new(
+        let ple = PleSelectors::new(
             section_optional(ple.panel_base_max_cols)?,
             section_optional(ple.scalar_base_max_cols)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.ple.scalar_base_max_cols),
@@ -2145,7 +2143,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         )?;
         let byte_row_panel_cols =
             positive(gemm.byte_row_panel_cols, ProfileField::ByteRowPanelCols)?;
-        let gemm = GemmSelectors::try_new(
+        let gemm = GemmSelectors::new(
             section_optional(gemm.axpy_fast_path_min_volume)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2153,7 +2151,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .axpy_fast_path_min_volume,
             ),
         )
-        .map_err(core_section_error)?
         .with_panel_parallel_min_products(
             section_optional(gemm.panel_parallel_min_products)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2222,7 +2219,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         )?)
         .with_transpose_tile_bytes(section_optional(gemm.transpose_tile_bytes)?)
         .with_byte_row_panel_cols(byte_row_panel_cols);
-        let charpoly = CharpolySelectors::try_new(
+        let charpoly = CharpolySelectors::new(
             section_optional(charpoly.minpoly_early_stop_bits)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2230,12 +2227,11 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .minpoly_early_stop_bits,
             ),
         )
-        .map_err(core_section_error)?
         .with_block_krylov_width(
             section_optional(charpoly.block_krylov_width)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width),
         );
-        let polynomial = PolynomialSelectors::try_new(
+        let polynomial = PolynomialSelectors::new(
             section_optional(polynomial.karatsuba_min_degree)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2262,7 +2258,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
-        let prime_route = PrimeRouteSelectors::try_new(
+        let prime_route = PrimeRouteSelectors::new(
             section_optional(prime_route.resident_min_order)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors

@@ -103,7 +103,7 @@ pub enum DecodedWord {
 ///     })
 ///     .collect();
 ///
-/// let selectors = DecodeSelectors::try_new(1, usize::MAX, 1, 1)
+/// let selectors = DecodeSelectors::new(1, usize::MAX, 1, 1)
 ///     .unwrap()
 ///     .with_qc_route(QcRouteBounds::new(0, NonZeroUsize::MAX, 4, usize::MAX));
 /// let decoder = LdpcBatchDecoder::with_selectors(
@@ -663,7 +663,7 @@ mod tests {
 
     /// Selectors that give every wave the lane route.
     fn lane_selectors() -> DecodeSelectors {
-        DecodeSelectors::try_new(1, usize::MAX, 1, 1)
+        DecodeSelectors::new(1, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED)
     }
@@ -671,7 +671,7 @@ mod tests {
     /// Selectors that give a wave of fewer than four frames the single-frame
     /// route and the lane route otherwise.
     fn mixed_selectors() -> DecodeSelectors {
-        DecodeSelectors::try_new(4, usize::MAX, 1, 1)
+        DecodeSelectors::new(4, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED)
     }
@@ -840,7 +840,7 @@ mod tests {
             for algorithm in MIN_SUM_FAMILY {
                 let config = DecoderConfig::new(algorithm, true);
                 for max_workers in [1, 24] {
-                    let selectors = DecodeSelectors::try_new(4, usize::MAX, max_workers, 1)
+                    let selectors = DecodeSelectors::new(4, usize::MAX, max_workers, 1)
                         .unwrap()
                         .with_qc_route(QcRouteBounds::CLOSED);
                     for workers in [1, 6, 12, 24] {
@@ -996,7 +996,7 @@ mod tests {
         }
 
         let lanes_to = |max_edges| {
-            DecodeSelectors::try_new(1, max_edges, 1, 1)
+            DecodeSelectors::new(1, max_edges, 1, 1)
                 .unwrap()
                 .with_qc_route(QcRouteBounds::CLOSED)
         };

@@ -252,13 +252,13 @@ impl Field {
         };
         match self {
             Self::LaneMinFrames => {
-                DecodeSelectors::try_new(candidate, max_edges, 1, GRANULES_PER_TASK.get())
+                DecodeSelectors::new(candidate, max_edges, 1, GRANULES_PER_TASK.get())
             }
             Self::LaneMaxEdges => {
-                DecodeSelectors::try_new(min_frames, candidate, 1, GRANULES_PER_TASK.get())
+                DecodeSelectors::new(min_frames, candidate, 1, GRANULES_PER_TASK.get())
             }
             Self::GranulesPerTask => {
-                DecodeSelectors::try_new(min_frames, max_edges, POOL_THREADS, candidate)
+                DecodeSelectors::new(min_frames, max_edges, POOL_THREADS, candidate)
             }
         }
         .map_err(|error| error.to_string())

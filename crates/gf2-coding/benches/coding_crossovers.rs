@@ -122,7 +122,7 @@ impl State {
 
 fn ldpc(check: bool) {
     let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-    let lane = DecodeSelectors::try_new(1, usize::MAX, usize::MAX, 1)
+    let lane = DecodeSelectors::new(1, usize::MAX, usize::MAX, 1)
         .unwrap()
         .with_qc_route(QcRouteBounds::CLOSED);
     for (name, code) in [

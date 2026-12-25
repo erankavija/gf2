@@ -105,7 +105,7 @@ fn grouped(sizes: &Sizes) -> Grouped {
 }
 
 fn selectors(granules_per_task: usize) -> DecodeSelectors {
-    DecodeSelectors::try_new(0, 0, 1, granules_per_task).unwrap()
+    DecodeSelectors::new(0, 0, 1, granules_per_task).unwrap()
 }
 
 fn decode_all<D: BatchSoftDecoder>(
@@ -217,7 +217,7 @@ fn lane_decoder() -> LdpcBatchDecoder {
         DecoderConfig::default(),
         CAP,
         DecodedWord::Codeword,
-        DecodeSelectors::try_new(1, usize::MAX, 24, 1)
+        DecodeSelectors::new(1, usize::MAX, 24, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED),
     )

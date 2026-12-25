@@ -358,7 +358,7 @@ fn check_batch_decodes(
             BatchRoute::Qc(LaneBackend::detected()),
         ),
         (
-            DecodeSelectors::try_new(1, usize::MAX, 1, 1)
+            DecodeSelectors::new(1, usize::MAX, 1, 1)
                 .unwrap()
                 .with_qc_route(QcRouteBounds::CLOSED),
             BatchRoute::Lane(LaneBackend::detected()),

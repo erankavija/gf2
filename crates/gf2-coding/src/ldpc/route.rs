@@ -260,7 +260,7 @@ mod tests {
     ];
 
     fn selectors(min_frames: usize, max_edges: usize) -> DecodeSelectors {
-        DecodeSelectors::try_new(min_frames, max_edges, 1, 1).unwrap()
+        DecodeSelectors::new(min_frames, max_edges, 1, 1).unwrap()
     }
 
     const PORTABLE: LaneCapability = LaneCapability::Present(LaneBackend::Portable);
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn worker_limit_bounds_configured_decode_concurrency() {
-        let s = DecodeSelectors::try_new(1, 1000, 2, 1).unwrap();
+        let s = DecodeSelectors::new(1, 1000, 2, 1).unwrap();
         for workers in [1, 2, 3, 6, 12, 24] {
             let got = decide_batch_route(
                 &s,
@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn open_bounds_take_the_qc_route_for_every_min_sum_wave_of_a_qc_code() {
-        let lanes_open = DecodeSelectors::try_new(1, usize::MAX, usize::MAX, 1)
+        let lanes_open = DecodeSelectors::new(1, usize::MAX, usize::MAX, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::OPEN);
         // The conservative family closes the lane route, so no claim applies.
@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn sum_product_and_absent_structure_keep_the_route_without_qc() {
-        let s = DecodeSelectors::try_new(2, usize::MAX, 1, 1).unwrap();
+        let s = DecodeSelectors::new(2, usize::MAX, 1, 1).unwrap();
         for workers in WORKERS {
             for frames in 0..=8 {
                 let got = decide_qc(
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn min_lifting_size_bounds_the_qc_route_from_below() {
         let bounds = make_bounds(8, usize::MAX, usize::MAX, usize::MAX);
-        let s = DecodeSelectors::try_new(2, usize::MAX, 1, 1)
+        let s = DecodeSelectors::new(2, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(bounds);
         for algorithm in MIN_SUM_FAMILY {
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn max_workers_bounds_the_qc_route_from_above() {
         let bounds = make_bounds(0, 12, usize::MAX, usize::MAX);
-        let s = DecodeSelectors::try_new(2, usize::MAX, 1, 1)
+        let s = DecodeSelectors::new(2, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(bounds);
         for algorithm in MIN_SUM_FAMILY {
@@ -554,7 +554,7 @@ mod tests {
     fn an_eligible_lane_route_claims_waves_from_its_bound() {
         let bounds = make_bounds(0, usize::MAX, 4, usize::MAX);
         // Lanes are eligible from two frames at up to six workers.
-        let s = DecodeSelectors::try_new(2, usize::MAX, 6, 1)
+        let s = DecodeSelectors::new(2, usize::MAX, 6, 1)
             .unwrap()
             .with_qc_route(bounds);
         for algorithm in MIN_SUM_FAMILY {
@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn the_lane_claim_is_bounded_by_lifting_size_from_above() {
         let bounds = make_bounds(0, usize::MAX, 4, 24);
-        let s = DecodeSelectors::try_new(2, usize::MAX, 6, 1)
+        let s = DecodeSelectors::new(2, usize::MAX, 6, 1)
             .unwrap()
             .with_qc_route(bounds);
         for algorithm in MIN_SUM_FAMILY {
@@ -598,7 +598,7 @@ mod tests {
 
     #[test]
     fn closed_bounds_keep_the_route_without_qc() {
-        let s = DecodeSelectors::try_new(2, usize::MAX, 1, 1)
+        let s = DecodeSelectors::new(2, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED);
         for algorithm in MIN_SUM_FAMILY {
@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn without_an_override_the_lane_claim_scales_with_the_qc_vector_width() {
         // Lanes are eligible from two frames at one worker.
-        let s = DecodeSelectors::try_new(2, usize::MAX, 1, 1).unwrap();
+        let s = DecodeSelectors::new(2, usize::MAX, 1, 1).unwrap();
         assert_eq!(s.qc_route(), None);
         for backend in [LaneBackend::Portable, LaneBackend::Avx2] {
             let bounds = QcRouteBounds::structural(backend);

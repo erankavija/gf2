@@ -813,7 +813,7 @@ mod imp {
             let code = ldpc_batch_code();
             let cap = 20;
             let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-            let every_wave = DecodeSelectors::try_new(1, usize::MAX, 1, 1)
+            let every_wave = DecodeSelectors::new(1, usize::MAX, 1, 1)
                 .unwrap()
                 .with_qc_route(gf2_coding::ldpc::QcRouteBounds::CLOSED);
             for portable in [false, true] {

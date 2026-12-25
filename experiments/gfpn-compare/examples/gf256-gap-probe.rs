@@ -307,7 +307,7 @@ fn sliced_product<const PARALLEL: bool>(
             gf2_core::alg::m4rm::multiply_with_selectors_for_test(
                 a,
                 b,
-                &gf2_core::tuning::M4rmSelectors::try_new(
+                &gf2_core::tuning::M4rmSelectors::new(
                     Some(env_or("SCHED_WIDTH", 8)),
                     Some(env_or("SCHED_COUNT", 8)),
                     None,
@@ -393,7 +393,7 @@ fn main() {
             let a = BitMatrix::random_seeded(n, n, 1);
             let b = BitMatrix::random_seeded(n, n, 2);
             let selectors =
-                gf2_core::tuning::M4rmSelectors::try_new(Some(num(2)), Some(num(3)), None).unwrap();
+                gf2_core::tuning::M4rmSelectors::new(Some(num(2)), Some(num(3)), None).unwrap();
             let r = gf2_core::alg::m4rm::m4rm_schedule_route(n, n);
             print!("default_route={:?} ", r);
             let f = || gf2_core::alg::m4rm::multiply_with_selectors_for_test(&a, &b, &selectors);

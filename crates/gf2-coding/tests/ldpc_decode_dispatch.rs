@@ -94,7 +94,7 @@ fn without_the_lane_capability_the_lane_route_names_the_portable_backend() {
         LaneBackend::Portable
     };
     let open = || {
-        DecodeSelectors::try_new(0, usize::MAX, 1, 1)
+        DecodeSelectors::new(0, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED)
     };
@@ -123,8 +123,7 @@ fn without_the_lane_capability_the_lane_route_names_the_portable_backend() {
 fn every_route_threshold_is_a_decode_selector() {
     assert_eq!(
         DecodeSelectors::CONSERVATIVE,
-        DecodeSelectors::try_new(LANE_MIN_FRAMES, LANE_MAX_EDGES, 1, GRANULES_PER_TASK.get())
-            .unwrap()
+        DecodeSelectors::new(LANE_MIN_FRAMES, LANE_MAX_EDGES, 1, GRANULES_PER_TASK.get()).unwrap()
     );
     let backend = LaneBackend::detected();
     for code in codes() {
@@ -135,7 +134,7 @@ fn every_route_threshold_is_a_decode_selector() {
         let by_edges =
             [LANE_MAX_EDGES, edges - 1, edges, edges + 1].map(|lane_max_edges| (0, lane_max_edges));
         for (lane_min_frames, lane_max_edges) in by_frames.chain(by_edges) {
-            let selectors = DecodeSelectors::try_new(lane_min_frames, lane_max_edges, 1, 1)
+            let selectors = DecodeSelectors::new(lane_min_frames, lane_max_edges, 1, 1)
                 .unwrap()
                 .with_qc_route(QcRouteBounds::CLOSED);
             for algorithm in ALGORITHMS {
@@ -167,7 +166,7 @@ const WORKERS: [usize; 5] = [1, 2, 6, 12, 24];
 
 /// Lanes open from two frames up to one worker, as in a calibrated profile.
 fn lane_selectors() -> DecodeSelectors {
-    DecodeSelectors::try_new(2, usize::MAX, 1, 1).unwrap()
+    DecodeSelectors::new(2, usize::MAX, 1, 1).unwrap()
 }
 
 /// Codes with retained QC structure on both sides of the lane-claim ceilings:

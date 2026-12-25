@@ -54,7 +54,7 @@ pub fn route_selectors(route: BatchRoute) -> DecodeSelectors {
         BatchRoute::SingleFrame => {
             DecodeSelectors::CONSERVATIVE.with_qc_route(QcRouteBounds::CLOSED)
         }
-        BatchRoute::Lane(_) => DecodeSelectors::try_new(1, usize::MAX, 24, 1)
+        BatchRoute::Lane(_) => DecodeSelectors::new(1, usize::MAX, 24, 1)
             .expect("a positive group count")
             .with_qc_route(QcRouteBounds::CLOSED),
         BatchRoute::Qc(_) => DecodeSelectors::CONSERVATIVE,

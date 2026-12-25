@@ -186,7 +186,7 @@ use gf2_core::tuning::{self, CompiledProfileProvenance, PreparedEnvelope, Profil
 
 // Table family from redundancy 32 at any batch length; bit-sliced and fold
 // families from 64 messages per batch.
-let encode = EncodeSelectors::try_new(32, 1, 64, 64)?;
+let encode = EncodeSelectors::new(32, 1, 64, 64);
 let id = ProfileId::parse("bch-encode-local")?;
 let prepared = PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
     .insert(CodingTuning::from_selectors(CodingSelectors {
@@ -279,7 +279,7 @@ trait
 `frames` built):
 
 ```rust
-let selectors = DecodeSelectors::try_new(1, usize::MAX, 1, 1)?
+let selectors = DecodeSelectors::new(1, usize::MAX, 1, 1)?
     .with_qc_route(QcRouteBounds::new(0, NonZeroUsize::MAX, 4, usize::MAX));
 let decoder = LdpcBatchDecoder::with_selectors(
     code,

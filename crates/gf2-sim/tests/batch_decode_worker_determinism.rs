@@ -53,7 +53,7 @@ fn routes() -> Vec<Route> {
     ldpc_batch_routes()
         .into_iter()
         .map(|(selectors, backend, route)| {
-            let widened = DecodeSelectors::try_new(
+            let widened = DecodeSelectors::new(
                 selectors.lane_min_frames(),
                 selectors.lane_max_edges(),
                 WORKER_COUNTS[1],

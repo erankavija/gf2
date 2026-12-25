@@ -72,7 +72,7 @@ impl Route {
             Route::LaneFromFourFrames(_) => 4,
             Route::SingleFrame | Route::Qc(_) => usize::MAX,
         };
-        let selectors = DecodeSelectors::try_new(lane_min_frames, usize::MAX, 1, 1).unwrap();
+        let selectors = DecodeSelectors::new(lane_min_frames, usize::MAX, 1, 1).unwrap();
         match self {
             Route::Qc(_) => selectors.with_qc_route(QcRouteBounds::OPEN),
             _ => selectors.with_qc_route(QcRouteBounds::CLOSED),

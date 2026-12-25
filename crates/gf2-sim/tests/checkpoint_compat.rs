@@ -376,7 +376,7 @@ fn sorted_frames(batches: &[Vec<usize>]) -> Vec<usize> {
 #[test]
 fn test_v2_resume_byte_identical_batch_decode() {
     for (selectors, backend, route) in ldpc_batch_routes() {
-        let widened = DecodeSelectors::try_new(
+        let widened = DecodeSelectors::new(
             selectors.lane_min_frames(),
             selectors.lane_max_edges(),
             BATCH_WORKERS,
