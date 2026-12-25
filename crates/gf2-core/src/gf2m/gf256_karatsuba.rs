@@ -168,6 +168,8 @@ pub fn product<const PARALLEL: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "parallel")]
+    use std::num::NonZeroUsize;
 
     #[test]
     fn structural_route_starts_after_one_byte_block_in_one_worker() {
@@ -184,7 +186,7 @@ mod tests {
             });
         };
         #[cfg(all(feature = "parallel", not(verify_lean)))]
-        crate::compute::field::run_in_dedicated_parallel_pool(1, check);
+        crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(1), check);
         #[cfg(any(not(feature = "parallel"), verify_lean))]
         check();
     }
@@ -232,7 +234,10 @@ mod tests {
         };
         #[cfg(all(feature = "parallel", not(verify_lean)))]
         for workers in [1, 4] {
-            crate::compute::field::run_in_dedicated_parallel_pool(workers, check);
+            crate::compute::field::run_in_dedicated_parallel_pool(
+                NonZeroUsize::new(workers),
+                check,
+            );
         }
         #[cfg(any(not(feature = "parallel"), verify_lean))]
         check();
@@ -241,7 +246,7 @@ mod tests {
             let n = 2 * width;
             let serial = || assert!(Byte::gemm_capability(Routes::AUTOMATIC, n, n, n).subcubic);
             #[cfg(all(feature = "parallel", not(verify_lean)))]
-            crate::compute::field::run_in_dedicated_parallel_pool(1, serial);
+            crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(1), serial);
             #[cfg(any(not(feature = "parallel"), verify_lean))]
             serial();
         }
@@ -301,17 +306,20 @@ mod tests {
             schedule(&shape, blocking)
         };
         for workers in [2, 3, 5, 6] {
-            crate::compute::field::run_in_dedicated_parallel_pool(workers, || {
-                assert_eq!(square(1, shape.n), None);
-                assert_eq!(square(shape.k, 64), None);
-                assert_eq!(square(1, 64), Some(Schedule::Parallel));
-                for multi_wave in [false, true] {
-                    crate::field::panel_gemm::with_base_batch(multi_wave, workers, || {
-                        assert_eq!(square(1, 64), None);
-                    });
-                }
-                assert_eq!(square(1, 64), Some(Schedule::Parallel));
-            });
+            crate::compute::field::run_in_dedicated_parallel_pool(
+                NonZeroUsize::new(workers),
+                || {
+                    assert_eq!(square(1, shape.n), None);
+                    assert_eq!(square(shape.k, 64), None);
+                    assert_eq!(square(1, 64), Some(Schedule::Parallel));
+                    for multi_wave in [false, true] {
+                        crate::field::panel_gemm::with_base_batch(multi_wave, workers, || {
+                            assert_eq!(square(1, 64), None);
+                        });
+                    }
+                    assert_eq!(square(1, 64), Some(Schedule::Parallel));
+                },
+            );
         }
     }
 

@@ -5824,6 +5824,7 @@ mod campaign_owner {
     use gf2_core::field::vec::{DotChunkCandidate, FieldVec};
     use gf2_core::gf2m::{Gf2mElement, Gf2mField, Gf2mWideConfig, Poly11b};
     use serde::{Deserialize, Serialize};
+    use std::num::NonZeroUsize;
     use tuning_campaign_support::{seed, statistics, transport};
 
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
@@ -7221,7 +7222,7 @@ mod campaign_owner {
                     ))
                 };
                 if cell.field == ExtentField::Soa {
-                    run_in_dedicated_parallel_pool(4, finish)?
+                    run_in_dedicated_parallel_pool(NonZeroUsize::new(4), finish)?
                 } else {
                     finish()?
                 }
@@ -8102,11 +8103,9 @@ mod campaign_owner {
                 scalar_equal: result == oracle,
             });
         }
-        let dedicated_pool_width =
-            run_in_dedicated_parallel_pool(
-                4,
-                || Ok::<usize, String>(rayon::current_num_threads()),
-            )?;
+        let dedicated_pool_width = run_in_dedicated_parallel_pool(NonZeroUsize::new(4), || {
+            Ok::<usize, String>(rayon::current_num_threads())
+        })?;
         let report = CapabilityReport {
             scope: CapabilityScope::RepresentativePrerequisites,
             full_grid_probes: false,

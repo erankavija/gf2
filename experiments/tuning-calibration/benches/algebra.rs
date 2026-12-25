@@ -11,6 +11,7 @@ use std::env;
 use std::fs;
 use std::hint::black_box;
 use std::io::{self, Read};
+use std::num::NonZeroUsize;
 
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::parallel_bipedal3::{
@@ -725,7 +726,7 @@ fn execute_case(
     let expected = expected_partition(case.dimension, case.candidate)?;
     let case_sha256 = case_json.digest();
     let (parallel, pool_threads, samples, observed_requested, observed_partition) =
-        run_in_dedicated_parallel_pool(POOL_THREADS, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(POOL_THREADS), || {
             let mut progress = io::stderr();
             let pool_threads = rayon::current_num_threads();
             let mut parallel = Vec::with_capacity(FIXTURE_BANKS);
@@ -1296,7 +1297,8 @@ fn list_grid() -> Result<ReportOutput, String> {
 }
 
 fn capability_report() -> Result<ReportOutput, String> {
-    let width = run_in_dedicated_parallel_pool(POOL_THREADS, rayon::current_num_threads);
+    let width =
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(POOL_THREADS), rayon::current_num_threads);
     if width != POOL_THREADS {
         return Err(format!("dedicated pool exposed width {width}"));
     }

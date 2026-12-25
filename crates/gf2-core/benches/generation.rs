@@ -3,6 +3,7 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::gf2m::generation::{GenerationStrategy, PrimitiveGenerator};
+#[cfg(feature = "parallel")]
 use std::num::NonZeroUsize;
 
 fn bench_exhaustive_first(c: &mut Criterion) {

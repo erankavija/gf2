@@ -1095,7 +1095,7 @@ fn execute_case(case: CodingCase, case_json: CanonicalJson) -> Result<ChildResul
 
     let expected = field.schedule(stratum, case.candidate)?;
     let case_sha256 = case_json.digest();
-    let observed = run_in_dedicated_parallel_pool(POOL_THREADS, || {
+    let observed = run_in_dedicated_parallel_pool(NonZeroUsize::new(POOL_THREADS), || {
         if rayon::current_num_threads() != POOL_THREADS {
             return Err("dedicated pool does not have the declared width".to_owned());
         }
@@ -1811,7 +1811,8 @@ fn list_grid() -> Result<ReportOutput, String> {
 }
 
 fn capability_report() -> Result<ReportOutput, String> {
-    let width = run_in_dedicated_parallel_pool(POOL_THREADS, rayon::current_num_threads);
+    let width =
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(POOL_THREADS), rayon::current_num_threads);
     if width != POOL_THREADS {
         return Err(format!("dedicated pool exposed width {width}"));
     }

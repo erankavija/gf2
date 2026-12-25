@@ -8,6 +8,8 @@ use gf2_core::field::{
 use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::rng::splitmix64;
+#[cfg(feature = "parallel")]
+use std::num::NonZeroUsize;
 
 #[test]
 fn separates_prime_power_and_square_free_factors() {
@@ -250,10 +252,13 @@ fn seeded_splits_agree_across_pools() {
     let input = FieldPoly::x_pow_minus_one(&Fp::<2>::new(1), 31);
     let expected = check(&input);
     for workers in [1, 2, 4] {
-        gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, || {
-            for seed in [42, 42, 0, u64::MAX] {
-                assert_eq!(factor_with_seed(&input, seed).unwrap(), expected);
-            }
-        });
+        gf2_core::compute::field::run_in_dedicated_parallel_pool(
+            NonZeroUsize::new(workers),
+            || {
+                for seed in [42, 42, 0, u64::MAX] {
+                    assert_eq!(factor_with_seed(&input, seed).unwrap(), expected);
+                }
+            },
+        );
     }
 }

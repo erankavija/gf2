@@ -1297,8 +1297,9 @@ mod small_prime_rows {
         for shapes in shapes_list {
             let operands = operands::<P>(shapes);
             let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
-            let expected =
-                run_in_dedicated_parallel_pool(1, || batch(Routes::AUTOMATIC, &pairs, false, None));
+            let expected = run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
+                batch(Routes::AUTOMATIC, &pairs, false, None)
+            });
             for ((a, b), product) in operands.iter().zip(&expected) {
                 if a.rows() * a.cols() * b.cols() <= 65 * 65 * 65 {
                     assert_eq!(product, &prime_schoolbook(a, b), "{shapes:?}");
@@ -1308,9 +1309,10 @@ mod small_prime_rows {
                 let tasks = expected_tasks::<P>(shapes, workers, grain);
                 staged += usize::from(tasks.is_some());
                 for record in [true, false] {
-                    let (products, _observed) = run_in_dedicated_parallel_pool(workers, || {
-                        observe_gemm(|| batch(Routes::AUTOMATIC, &pairs, record, None))
-                    });
+                    let (products, _observed) =
+                        run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), || {
+                            observe_gemm(|| batch(Routes::AUTOMATIC, &pairs, record, None))
+                        });
                     assert_eq!(products, expected, "{shapes:?}, {workers} workers");
                     #[cfg(feature = "simd")]
                     assert_eq!(
@@ -1412,10 +1414,10 @@ mod small_prime_rows {
 
         let square = matrix(65, 65, 71, &zero, &element);
         let eliminate = || (square.rank(), square.rref(), square.inv());
-        let eliminated = run_in_dedicated_parallel_pool(1, eliminate);
+        let eliminated = run_in_dedicated_parallel_pool(NonZeroUsize::new(1), eliminate);
 
         for workers in WORKERS {
-            run_in_dedicated_parallel_pool(workers, || {
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), || {
                 let route = panel_route(&zero, m, k, n, PanelThreshold::Karatsuba);
                 let shapes = [(m, k, n); 3];
                 let _tasks = match route {

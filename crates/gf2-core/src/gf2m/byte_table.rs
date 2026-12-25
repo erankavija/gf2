@@ -776,8 +776,10 @@ mod tests {
             force_gemm_task_rows(NonZeroUsize::new(7));
             let shape = GemmShape { m: 19, k: 3, n: 5 };
             let plan = || GemmPlan::new(&shape, Gf256GemmBlocking::structural(), false);
-            run_in_dedicated_parallel_pool(1, || assert_eq!(plan().grain, shape.m));
-            run_in_dedicated_parallel_pool(3, || {
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
+                assert_eq!(plan().grain, shape.m)
+            });
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(3), || {
                 assert_eq!(plan().grain, 7);
                 #[cfg(feature = "simd")]
                 if gf2_kernels_simd::mersenne::detect().is_some() {
@@ -1077,11 +1079,11 @@ mod tests {
             n: 64,
         };
         let forced = || row_grain(&tiny, blocking, 32, NonZeroUsize::new(7));
-        run_in_dedicated_parallel_pool(1, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
             assert_eq!(forced(), tiny.m);
             assert_eq!(row_grain(&large, blocking, 32, None), large.m);
         });
-        run_in_dedicated_parallel_pool(3, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(3), || {
             let rows = row_grain(&large, blocking, 32, None);
             assert_eq!(large.m.div_ceil(rows), 3);
             assert_eq!(row_grain(&tiny, blocking, 32, None), tiny.m);

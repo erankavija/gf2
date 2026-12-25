@@ -22,12 +22,6 @@ pub enum GenerationStrategy {
     },
 }
 
-/// Thread count in rayon's encoding, where 0 takes its default.
-#[cfg(feature = "parallel")]
-fn pool_threads(threads: Option<NonZeroUsize>) -> usize {
-    threads.map_or(0, NonZeroUsize::get)
-}
-
 /// Generator for primitive polynomials of a given degree.
 #[derive(Debug)]
 pub struct PrimitiveGenerator {
@@ -117,17 +111,14 @@ impl PrimitiveGenerator {
         #[cfg(feature = "parallel")]
         if let GenerationStrategy::ParallelExhaustive { threads } = self.strategy {
             use rayon::prelude::*;
-            return crate::compute::field::run_in_dedicated_parallel_pool(
-                pool_threads(threads),
-                || {
-                    crate::field::matrix::exclude_pool_waits(|| {
-                        (0..high_bit)
-                            .into_par_iter()
-                            .map(|lower_bits| high_bit | lower_bits)
-                            .find_first(keep)
-                    })
-                },
-            );
+            return crate::compute::field::run_in_dedicated_parallel_pool(threads, || {
+                crate::field::matrix::exclude_pool_waits(|| {
+                    (0..high_bit)
+                        .into_par_iter()
+                        .map(|lower_bits| high_bit | lower_bits)
+                        .find_first(keep)
+                })
+            });
         }
 
         (0..high_bit)
@@ -143,18 +134,15 @@ impl PrimitiveGenerator {
         #[cfg(feature = "parallel")]
         if let GenerationStrategy::ParallelExhaustive { threads } = self.strategy {
             use rayon::prelude::*;
-            return crate::compute::field::run_in_dedicated_parallel_pool(
-                pool_threads(threads),
-                || {
-                    crate::field::matrix::exclude_pool_waits(|| {
-                        (0..high_bit)
-                            .into_par_iter()
-                            .map(|lower_bits| high_bit | lower_bits)
-                            .filter(keep)
-                            .collect()
-                    })
-                },
-            );
+            return crate::compute::field::run_in_dedicated_parallel_pool(threads, || {
+                crate::field::matrix::exclude_pool_waits(|| {
+                    (0..high_bit)
+                        .into_par_iter()
+                        .map(|lower_bits| high_bit | lower_bits)
+                        .filter(keep)
+                        .collect()
+                })
+            });
         }
 
         (0..high_bit)
