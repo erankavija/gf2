@@ -53,8 +53,8 @@ impl ByteAccumulator {
 
     fn from_column(fixture: &Fixture, column: usize) -> Self {
         let mut accumulator = Self::ZERO;
-        for row in 0..fixture.n() {
-            accumulator.values[row] = fixture.matrix_bytes()[row * fixture.n() + column];
+        for (row, value) in accumulator.values.iter_mut().enumerate().take(fixture.n()) {
+            *value = fixture.matrix_bytes()[row * fixture.n() + column];
         }
         accumulator
     }
