@@ -1262,7 +1262,7 @@ fn derive_generator<X: FieldExtension>(
             .first()
             .expect("a cyclotomic coset contains its representative");
         let factor = minimal_polynomial(extension, &root.pow(representative))?;
-        generator = FieldPoly::lcm(&generator, &factor);
+        generator = generator.lcm(&factor);
     }
 
     let in_memory_length =
@@ -1842,7 +1842,7 @@ mod tests {
         let mut generator = power.minimal_polynomial();
         for _ in 2..=2 * t {
             power = &power * &alpha;
-            generator = gf2_core::gf2m::Gf2mPoly::lcm(&generator, &power.minimal_polynomial());
+            generator = generator.lcm(&power.minimal_polynomial());
         }
         generator
     }

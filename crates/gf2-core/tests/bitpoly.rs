@@ -57,7 +57,7 @@ fn seeded_field_conformance() {
                 let (q, r) = a.div_rem(&b);
                 assert_eq!((Poly::from(&q), Poly::from(&r)), f.div_rem(&g));
             }
-            assert_eq!(Poly::from(&a.gcd(&b)), Poly::gcd(&f, &g));
+            assert_eq!(Poly::from(&a.gcd(&b)), f.gcd(&g));
             let (d, s, t) = a.extended_gcd(&b);
             assert_eq!(
                 (Poly::from(&d), Poly::from(&s), Poly::from(&t)),

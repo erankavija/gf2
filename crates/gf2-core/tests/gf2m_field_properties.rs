@@ -174,7 +174,7 @@ mod poly_tests {
             let p1 = Gf2mPoly_::new(vec![field.element(a), field.element(b), field.element(1)]);
             let p2 = Gf2mPoly_::new(vec![field.element(c), field.element(d), field.element(1)]);
 
-            let gcd = Gf2mPoly_::gcd(&p1, &p2);
+            let gcd = p1.gcd(&p2);
 
             if !gcd.is_zero() && gcd.degree().is_some() {
                 let (_, r1) = p1.div_rem(&gcd);

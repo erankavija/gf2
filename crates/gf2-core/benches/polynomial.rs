@@ -131,7 +131,7 @@ fn bench_poly_gcd(c: &mut Criterion) {
                 BenchmarkId::new(field_name, degree),
                 &(&p1, &p2),
                 |b, (p1, p2)| {
-                    b.iter(|| black_box(Gf2mPoly::gcd(p1, p2)));
+                    b.iter(|| black_box(p1.gcd(p2)));
                 },
             );
         }

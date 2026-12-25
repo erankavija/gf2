@@ -3999,7 +3999,7 @@ mod poly_tests {
         let p1 = Gf2mPoly_::new(vec![field.element(1), field.element(1)]);
         let p2 = Gf2mPoly_::new(vec![field.element(2), field.element(1)]);
 
-        let gcd = Gf2mPoly_::gcd(&p1, &p2);
+        let gcd = p1.gcd(&p2);
 
         assert_eq!(gcd.degree(), Some(0));
         assert!(gcd.coeff(0).is_one());
@@ -4016,7 +4016,7 @@ mod poly_tests {
         let f2 = Gf2mPoly_::new(vec![field.element(3), field.element(1)]);
         let p2 = &common * &f2;
 
-        let gcd = Gf2mPoly_::gcd(&p1, &p2);
+        let gcd = p1.gcd(&p2);
 
         assert_eq!(gcd.degree(), Some(1));
         assert!(gcd.coeff(1).is_one());
@@ -4027,7 +4027,7 @@ mod poly_tests {
         let field = Gf2mField::new(4, 0b10011);
         let poly = Gf2mPoly_::new(vec![field.element(1), field.element(2), field.element(3)]);
 
-        let gcd = Gf2mPoly_::gcd(&poly, &poly);
+        let gcd = poly.gcd(&poly);
 
         assert_eq!(gcd.degree(), poly.degree());
         assert!(gcd.coeff(gcd.degree().unwrap()).is_one());
@@ -4039,7 +4039,7 @@ mod poly_tests {
         let poly = Gf2mPoly_::new(vec![field.element(1), field.element(2)]);
         let zero = Gf2mPoly_::zero(&field);
 
-        let gcd = Gf2mPoly_::gcd(&poly, &zero);
+        let gcd = poly.gcd(&zero);
 
         assert_eq!(gcd.degree(), poly.degree());
     }

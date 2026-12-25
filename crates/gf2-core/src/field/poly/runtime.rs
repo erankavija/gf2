@@ -52,8 +52,8 @@ fn arithmetic_resolves_both_operands_before_products_and_division() {
             check_poly(&q, &winner);
             check_poly(&r, &winner);
             assert_eq!(&q * rhs + r, *lhs);
-            check_poly(&Poly::gcd(lhs, rhs), &winner);
-            check_poly(&Poly::lcm(lhs, rhs), &winner);
+            check_poly(&lhs.gcd(rhs), &winner);
+            check_poly(&lhs.lcm(rhs), &winner);
         }
         check_poly(&(-&b), &winner);
         check_poly(&b.mul_scalar(&x), &winner);

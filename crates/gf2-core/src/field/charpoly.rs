@@ -478,7 +478,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         }
         let p = vector_minpoly_in_quotient(a, &e, basis, pivot_row_of_col);
         if let Some(prev) = &lcm_so_far {
-            lcm_so_far = Some(FieldPoly::lcm(prev, &p));
+            lcm_so_far = Some(prev.lcm(&p));
         } else {
             lcm_so_far = Some(p.clone());
         }
@@ -516,7 +516,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         let mut combined = u_action;
         combined.axpy_resolved(Routes::AUTOMATIC, &one, &v_action);
         let combined_min = vector_minpoly_in_quotient(a, &combined, basis, pivot_row_of_col);
-        let new_lcm = FieldPoly::lcm(&u_min, v_min);
+        let new_lcm = u_min.lcm(v_min);
         // The construction guarantees `combined_min == new_lcm`. Accept
         // unconditionally if so; otherwise fall back to plain `u + v`
         // and re-verify (defensive: covers degenerate fixed points the
@@ -599,7 +599,7 @@ fn coprime_split<F: FiniteField>(
     p: &FieldPoly<F>,
     q: &FieldPoly<F>,
 ) -> (FieldPoly<F>, FieldPoly<F>) {
-    let g0 = FieldPoly::gcd(p, q);
+    let g0 = p.gcd(q);
     if g0.is_zero() || is_constant_one(&g0) {
         return (p.clone(), q.clone());
     }
@@ -609,7 +609,7 @@ fn coprime_split<F: FiniteField>(
     // Defensive cap; each iteration strips one g-saturation.
     let max_iters = p.len() + q.len() + 2;
     for _ in 0..max_iters {
-        let g = FieldPoly::gcd(&a, &b);
+        let g = a.gcd(&b);
         if is_constant_one(&g) {
             return (a, b);
         }
@@ -624,7 +624,7 @@ fn coprime_split<F: FiniteField>(
             let new_b = poly_div_exact(&b, &g_b);
             // Re-add the missing g-mass to a so that a · b = lcm(p, q).
             // Required factor: g_b / gcd(g_a, g_b).
-            let inter = FieldPoly::gcd(&g_a, &g_b);
+            let inter = g_a.gcd(&g_b);
             let extra = poly_div_exact(&g_b, &inter);
             let new_a_candidate = (&a * &extra).monic();
             if poly_divides(&new_a_candidate, p) {
@@ -644,7 +644,7 @@ fn coprime_split<F: FiniteField>(
             }
         } else {
             let new_a = poly_div_exact(&a, &g_a);
-            let inter = FieldPoly::gcd(&g_a, &g_b);
+            let inter = g_a.gcd(&g_b);
             let extra = poly_div_exact(&g_a, &inter);
             let new_b_candidate = (&b * &extra).monic();
             if poly_divides(&new_b_candidate, q) {
@@ -664,11 +664,11 @@ fn coprime_split<F: FiniteField>(
 /// `p` at every prime of `g`. Computed by repeated GCD: `s_0 = gcd(p, g)`,
 /// `s_{k+1} = gcd(p, s_k²)` until stable.
 fn saturate_with<F: FiniteField>(p: &FieldPoly<F>, g: &FieldPoly<F>) -> FieldPoly<F> {
-    let mut s = FieldPoly::gcd(p, g);
+    let mut s = p.gcd(g);
     let max_iters = p.len() + 2;
     for _ in 0..max_iters {
         let s_sq = &s * &s;
-        let next = FieldPoly::gcd(p, &s_sq);
+        let next = p.gcd(&s_sq);
         if next == s {
             return s;
         }
@@ -1653,7 +1653,7 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
         if p.degree().map(|d| d > n).unwrap_or(true) {
             continue;
         }
-        lcm_so_far = FieldPoly::lcm(&lcm_so_far, &p);
+        lcm_so_far = lcm_so_far.lcm(&p);
 
         // Early-exit: when lcm has degree n, it must equal minpoly (since
         // minpoly divides charpoly which has degree n). Verify and return.
@@ -1707,7 +1707,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
     let blocks_a = cyclic_decomposition_inner(choice, a, packed, packed);
     let mut p_a = FieldPoly::one_like(&zero);
     for blk in &blocks_a {
-        p_a = FieldPoly::lcm(&p_a, &blk.poly);
+        p_a = p_a.lcm(&blk.poly);
     }
     if annihilates(choice, &p_a, &driver, packed) {
         return p_a;
@@ -1719,7 +1719,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
     let blocks_at = cyclic_decomposition_inner(choice, &at, packed, packed);
     let mut p_at = FieldPoly::one_like(&zero);
     for blk in &blocks_at {
-        p_at = FieldPoly::lcm(&p_at, &blk.poly);
+        p_at = p_at.lcm(&blk.poly);
     }
     if annihilates(choice, &p_at, &driver, packed) {
         return p_at;
@@ -2534,7 +2534,7 @@ mod tests {
                     break next_poly.monic();
                 }
             };
-            acc = FieldPoly::lcm(&acc, &p);
+            acc = acc.lcm(&p);
         }
         acc
     }
