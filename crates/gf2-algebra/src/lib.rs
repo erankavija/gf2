@@ -26,7 +26,7 @@ pub mod gpu;
 /// Test-only helpers exposed for integration tests, benchmarks, and downstream
 /// crates via the `test-support` feature.
 #[cfg(any(test, feature = "test-support"))]
-pub mod testutil;
+pub mod test_support;
 
 #[cfg(test)]
 mod tests {

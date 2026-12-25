@@ -7,7 +7,7 @@ use gf2_algebra::permanent::{
     determinant_singular_probability, enumerate_permanent_zero_probability, permanent_ryser,
     try_visit_permanent_anchor_matrices, ExactProbability,
 };
-use gf2_algebra::testutil::random_matrix_with_rng;
+use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
 use gf2_stats::intervals::clopper_pearson_interval;

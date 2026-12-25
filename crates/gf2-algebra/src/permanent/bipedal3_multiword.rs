@@ -258,7 +258,7 @@ fn fold_mul_words(mag: &[u64], sgn: &[u64], n: usize) -> Fp<3> {
 mod tests {
     use super::*;
     use crate::permanent::ryser::permanent_ryser;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
 
     #[test]
     fn test_gray_bit_at_matches_scalar_for_small_k() {

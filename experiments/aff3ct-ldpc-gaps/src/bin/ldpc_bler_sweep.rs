@@ -1,7 +1,7 @@
 //! LDPC-only AWGN-BPSK BLER sweep for comparison against aff3ct
 //! (`@/citation/Cassagne2019`). The LDPC batch decoder (normalized min-sum,
 //! early termination) decodes noisy all-zero codewords of the `--code`
-//! [`ComparisonCode`] drawn from [`gf2_sim::testutil::AwgnLlrSource`]; a frame
+//! [`ComparisonCode`] drawn from [`gf2_sim::test_support::AwgnLlrSource`]; a frame
 //! error is a nonzero bit among the K message bits. The output CSV has header
 //! `es_n0_db,gf2_sim_bler,gf2_sim_fps` and one row per Es/N0 point.
 

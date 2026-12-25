@@ -32,7 +32,7 @@ mod hip_bench {
     use gf2_kernels_hip::host::device_mem_info;
     use gf2_sim::channels::es_n0_db_to_sigma_f64;
     use gf2_sim::gpu::nr_5g_ldpc::GpuNr5gDecoder;
-    use gf2_sim::testutil::AwgnLlrSource;
+    use gf2_sim::test_support::AwgnLlrSource;
     use gf2_sim::LlrBatch;
 
     /// BG1 message length at Z = 384.

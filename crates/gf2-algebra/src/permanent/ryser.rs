@@ -121,7 +121,7 @@ pub fn permanent_ryser<F: FiniteField>(matrix: &[F], n: usize) -> F {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
     use gf2_core::field::{ConstField, FiniteField};
     use gf2_core::gfp::Fp;
 

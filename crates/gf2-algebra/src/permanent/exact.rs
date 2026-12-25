@@ -288,7 +288,7 @@ fn greatest_common_divisor(mut left: BigUint, mut right: BigUint) -> BigUint {
 mod tests {
     use super::*;
     use crate::permanent::permanent_ryser;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
 
     #[test]
     fn fixed_expansions_match_ryser() {

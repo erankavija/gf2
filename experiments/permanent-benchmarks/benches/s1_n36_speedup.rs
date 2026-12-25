@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::{permanent_bipedal3, permanent_mod3_reference};
-use gf2_algebra::testutil::{host_fingerprint, random_matrix};
+use gf2_algebra::test_support::{host_fingerprint, random_matrix};
 
 const S1_SEED_BASE: u64 = 0xc98e_d603_0000_0000_u64;
 
@@ -146,7 +146,7 @@ fn run_offline_cells(
 /// With `S1_OFFLINE=1`, runs the offline harness and exits; otherwise runs the
 /// Criterion groups as `criterion_main!(s1_benches)` would.
 fn main() {
-    use gf2_algebra::testutil::today_yyyy_mm_dd;
+    use gf2_algebra::test_support::today_yyyy_mm_dd;
     use std::fs::{self, File, OpenOptions};
     use std::io::Write as IoWrite;
 

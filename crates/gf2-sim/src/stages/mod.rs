@@ -640,7 +640,7 @@ pub fn dvb_t2_bicm_stages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::AwgnLlrSource;
+    use crate::test_support::AwgnLlrSource;
     use gf2_coding::ldpc::dvb_t2::concat::ConcatError;
     use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
     use gf2_coding::traits::BatchSoftDecoder;

@@ -50,7 +50,7 @@ pub mod rng;
 #[cfg(any(test, feature = "bench-seed"))]
 pub mod bench_seed;
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod dispatch_contract;
 
 #[cfg(feature = "test-scratch")]

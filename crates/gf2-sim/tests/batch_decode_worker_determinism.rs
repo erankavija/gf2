@@ -30,7 +30,7 @@ use gf2_sim::stage::{erase, AnyStage, TypedBatch};
 use gf2_sim::stages::batch_decode::BatchDecodeScratch;
 use gf2_sim::stages::nr_5g::Nr5gDecode;
 use gf2_sim::stages::DvbT2Decode;
-use gf2_sim::testutil::AwgnLlrSource;
+use gf2_sim::test_support::AwgnLlrSource;
 use gf2_sim::{Scheduler, TopologyExecutor};
 
 const SEED: u64 = 0xDE16_0FC5;

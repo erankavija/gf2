@@ -7,7 +7,7 @@
 use gf2_algebra::gpu::HipError;
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::ryser::permanent_ryser;
-use gf2_algebra::testutil::random_matrix;
+use gf2_algebra::test_support::random_matrix;
 use gf2_core::gfp::Fp;
 
 /// One lane past the 16-lane `Packed7` word, and odd, so the kernels apply the

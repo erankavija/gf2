@@ -266,7 +266,7 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$LEAN_CFG" charon cargo \
   --opaque 'gf2_algebra::permanent::reference' \
   --opaque 'gf2_algebra::permanent::parallel_bipedal3' \
   --opaque 'gf2_algebra::packed::scalar' \
-  --opaque 'gf2_algebra::testutil' \
+  --opaque 'gf2_algebra::test_support' \
   --opaque 'gf2_core::gfp' \
   --opaque 'gf2_core::gfpn' \
   --opaque 'gf2_core::field' \

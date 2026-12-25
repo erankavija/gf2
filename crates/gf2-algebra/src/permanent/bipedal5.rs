@@ -160,7 +160,7 @@ mod tests {
     use super::*;
     use crate::packed::Packed5Matrix;
     use crate::permanent::ryser::permanent_ryser;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
     use gf2_core::gfp::Fp;
 
     fn to_packed5_matrix(row_major: &[Fp<5>], n: usize) -> Packed5Matrix {

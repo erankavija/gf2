@@ -8,7 +8,7 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::Llr;
 use gf2_core::BitVec;
 use gf2_sim::gpu::nr_5g_ldpc::GpuNr5gDecoder;
-use gf2_sim::testutil::AwgnLlrSource;
+use gf2_sim::test_support::AwgnLlrSource;
 use gf2_sim::LlrBatch;
 use std::sync::Arc;
 

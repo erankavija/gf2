@@ -1,12 +1,12 @@
 //! Criterion benchmarks for `permanent_mod3_reference` and `permanent_bipedal3`
-//! on inputs from [`gf2_algebra::testutil::random_matrix`], seeded per cell.
+//! on inputs from [`gf2_algebra::test_support::random_matrix`], seeded per cell.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use std::time::Duration;
 
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::{permanent_bipedal3, permanent_mod3_reference};
-use gf2_algebra::testutil::random_matrix;
+use gf2_algebra::test_support::random_matrix;
 
 /// Distinct from test seeds, so rotating those leaves the bench inputs
 /// unchanged.

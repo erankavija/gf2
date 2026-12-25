@@ -22,7 +22,7 @@ use rand::SeedableRng;
 
 /// `k` uniform bits from `StdRng` seeded with `seed`.
 pub fn random_bbframe(k: usize, seed: u64) -> BitVec {
-    gf2_sim::testutil::random_bitvec(k, &mut StdRng::seed_from_u64(seed))
+    gf2_sim::test_support::random_bitvec(k, &mut StdRng::seed_from_u64(seed))
 }
 
 /// Asserts `frames`, `errors`, `total_iterations` and the bit patterns of

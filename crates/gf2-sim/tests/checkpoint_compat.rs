@@ -29,7 +29,7 @@ use gf2_sim::snr_checkpoint::{
 };
 use gf2_sim::stage::Stage;
 use gf2_sim::stages::batch_decode::{BatchDecode, BatchDecodeScratch};
-use gf2_sim::testutil::AwgnLlrSource;
+use gf2_sim::test_support::AwgnLlrSource;
 use gf2_sim::PipelineConfig;
 
 fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV4> {

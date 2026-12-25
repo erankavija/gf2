@@ -430,7 +430,7 @@ mod tests {
     use crate::packed::Bipedal3Matrix;
     use crate::permanent::reference::permanent_mod3_reference;
     use crate::permanent::ryser::permanent_ryser;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
     use gf2_core::gfp::Fp;
     use gf2_core::kernels::backend::contract::{assert_each, Implementation};
 

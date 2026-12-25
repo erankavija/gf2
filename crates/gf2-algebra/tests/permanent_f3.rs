@@ -5,7 +5,7 @@
 
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::permanent_bipedal3_singleword;
-use gf2_algebra::testutil::random_matrix_with_rng;
+use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
 use gf2_kernels_hip::permanent::permanent_gf3_batch_dispatch;

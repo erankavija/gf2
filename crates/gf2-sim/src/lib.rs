@@ -63,7 +63,7 @@ pub mod stages;
 
 /// Deterministic generators for tests and benches.
 #[cfg(any(test, feature = "test-support"))]
-pub mod testutil;
+pub mod test_support;
 
 #[doc(inline)]
 pub use batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};

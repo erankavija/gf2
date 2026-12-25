@@ -19,7 +19,7 @@ high-N GPU data.
 - `gf2_core::field::matrix::FieldMatrix::det` — the project's canonical determinant.
 - `gf2_algebra::gpu::permanent_batch_bipedal{3,5,7}` (`--features hip`) — the
   epic's GPU batch permanent.
-- `gf2_algebra::testutil::random_matrix_with_rng` — the seed-pinned LCG draw.
+- `gf2_algebra::test_support::random_matrix_with_rng` — the seed-pinned LCG draw.
 
 The **only new logic** is the GPU-batched sampling loop in
 `src/main.rs::run_cell_gpu`: it draws N independent seeded matrices in the

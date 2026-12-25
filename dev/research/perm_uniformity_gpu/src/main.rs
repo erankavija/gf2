@@ -11,7 +11,7 @@
 //   * perm_uniformity::png::write_png_file               -- the PNG encoder.
 //   * gf2_core::field::matrix::FieldMatrix::det            -- canonical det.
 //   * gf2_algebra::gpu::permanent_batch_bipedal{3,5,7}   -- GPU permanent.
-//   * gf2_algebra::testutil::random_matrix_with_rng      -- seed-pinned draws.
+//   * gf2_algebra::test_support::random_matrix_with_rng      -- seed-pinned draws.
 //
 // The ONLY new logic here is the GPU-batched sampling loop: for each cell we
 // draw N independent seeded random matrices *in the same seed->matrix order
@@ -63,7 +63,7 @@ mod harness {
     };
     use gf2_algebra::packed::{Bipedal3Matrix, Packed5Matrix, Packed7Matrix};
     use gf2_algebra::permanent::{permanent_bipedal3, permanent_bipedal5, permanent_bipedal7};
-    use gf2_algebra::testutil::random_matrix_with_rng;
+    use gf2_algebra::test_support::random_matrix_with_rng;
     use gf2_core::field::matrix::FieldMatrix;
     use gf2_core::gfp::Fp;
     use gf2_core::rng::Lcg;

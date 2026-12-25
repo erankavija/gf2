@@ -17,7 +17,7 @@ use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::bipedal3::{
     permanent_bipedal3_batch, permanent_bipedal3_singleword, permanent_bipedal3_singleword_simd,
 };
-use gf2_algebra::testutil::random_matrix;
+use gf2_algebra::test_support::random_matrix;
 use gf2_kernels_simd::bipedal::BipedalAvx2Fns;
 
 const SCHEMA_VERSION: &str = "batched-f3-avx2-v1";

@@ -8,7 +8,7 @@ use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
 use gf2_algebra::permanent::bipedal3::{
     permanent_bipedal3_singleword, permanent_bipedal3_singleword_simd,
 };
-use gf2_algebra::testutil::{host_fingerprint, random_matrix, today_yyyy_mm_dd};
+use gf2_algebra::test_support::{host_fingerprint, random_matrix, today_yyyy_mm_dd};
 use std::io::Write;
 use std::time::Instant;
 

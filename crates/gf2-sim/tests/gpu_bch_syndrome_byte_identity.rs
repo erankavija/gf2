@@ -24,7 +24,7 @@ use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::BitVec;
 use gf2_kernels_hip::{BchFieldTables, GpuBchSyndrome};
-use gf2_sim::testutil::SplitMix64;
+use gf2_sim::test_support::SplitMix64;
 use rand::RngCore;
 
 fn below(rng: &mut SplitMix64, bound: usize) -> usize {

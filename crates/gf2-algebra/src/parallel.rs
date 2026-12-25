@@ -87,7 +87,7 @@ fn process_chunk<const P: u64, W: PackedField<Fp<P>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
 
     fn check_workers<const P: u64, M: Sync>(
         maximum_n: usize,

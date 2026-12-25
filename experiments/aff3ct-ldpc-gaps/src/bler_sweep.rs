@@ -14,7 +14,7 @@ use gf2_coding::{LdpcCode, Llr};
 
 use gf2_sim::channels::es_n0_db_to_sigma_f64;
 use gf2_sim::parallel::WorkerCtx;
-use gf2_sim::testutil::AwgnLlrSource;
+use gf2_sim::test_support::AwgnLlrSource;
 use gf2_sim::EsN0Db;
 
 /// Normalization factor of the min-sum decoder of the sweep.

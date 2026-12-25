@@ -159,7 +159,7 @@ mod tests {
     use super::*;
     use crate::packed::Packed7Matrix;
     use crate::permanent::ryser::permanent_ryser;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
     use gf2_core::gfp::Fp;
 
     fn to_packed7_matrix(row_major: &[Fp<7>], n: usize) -> Packed7Matrix {

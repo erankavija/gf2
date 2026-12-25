@@ -1,11 +1,11 @@
 //! Test vectors for the F_3 `permanent_*` family: hand-checked small-n cases
 //! and seeded random cross-checks of `permanent_ryser`,
 //! `permanent_mod3_reference` and `permanent_bipedal3`. Random matrices come
-//! from [`gf2_algebra::testutil::random_matrix`].
+//! from [`gf2_algebra::test_support::random_matrix`].
 
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::{permanent_bipedal3, permanent_mod3_reference, permanent_ryser};
-use gf2_algebra::testutil::random_matrix;
+use gf2_algebra::test_support::random_matrix;
 use gf2_core::gfp::Fp;
 
 /// Assert all three implementations return `expected` for the given flat

@@ -35,7 +35,7 @@ rayon = "1"
 # Per-thread counting allocator of the allocation-witness tests.
 thread-allocations = { workspace = true }
 # Self-dev-dependency exposing the `test-support` feature so integration
-# tests and benches can use `gf2_sim::testutil::AwgnLlrSource` — the SSOT
+# tests and benches can use `gf2_sim::test_support::AwgnLlrSource` — the SSOT
 # for the deterministic SplitMix64 + Box-Muller AWGN channel-LLR source
 # Mirrors the `gf2-algebra` pattern (see
 # `crates/gf2-algebra/Cargo.toml`).
@@ -45,7 +45,7 @@ gf2-sim = { path = ".", features = ["test-support"] }
 hip = ["dep:gf2-kernels-hip", "gf2-coding/hip"]
 
 # Exposes the canonical test/bench-only deterministic AWGN channel-LLR source
-# (`testutil::AwgnLlrSource`) to integration tests, benches, and experiments.
+# (`test_support::AwgnLlrSource`) to integration tests, benches, and experiments.
 # Off by default; auto-enabled for this crate's own tests and benches
 # via the self-dev-dependency above. Mirrors `gf2-algebra`'s `test-support`.
 test-support = []

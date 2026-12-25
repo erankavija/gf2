@@ -11,7 +11,7 @@ use gf2_algebra::permanent::{
     permanental_rank_status, CanonicalSubspace, CompressedRankState, CompressedTransitionTable,
     ExactProbability, SupportedPrimeField, Vector3, CANONICAL_SUBSPACE_HASH_DOMAIN,
 };
-use gf2_algebra::testutil::permanental_rank_bruteforce;
+use gf2_algebra::test_support::permanental_rank_bruteforce;
 use gf2_core::gfp::Fp;
 
 type ResidueVector = [u8; 3];

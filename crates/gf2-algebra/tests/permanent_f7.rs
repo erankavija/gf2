@@ -8,7 +8,7 @@
 use gf2_algebra::packed::packed7::MUL_LUT;
 use gf2_algebra::packed::Packed7Matrix;
 use gf2_algebra::permanent::bipedal7::permanent_bipedal7_singleword;
-use gf2_algebra::testutil::random_matrix_with_rng;
+use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
 use gf2_kernels_hip::host::{synchronize_device, DeviceBuffer};
