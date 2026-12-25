@@ -567,8 +567,8 @@ impl GpuGrayQamDemapper {
     ///
     /// # Panics
     ///
-    /// Panics if `pam_levels` has the wrong length for `m`, if `is_bpsk` disagrees with `m == 1`, or if
-    /// `max_batch` exceeds `i32::MAX`.
+    /// Panics if `pam_levels` has the wrong length for `m`, or if `max_batch`
+    /// exceeds `i32::MAX`.
     ///
     /// # Complexity
     ///
@@ -576,18 +576,13 @@ impl GpuGrayQamDemapper {
     pub fn new(
         pam_levels: &[f32],
         m: u8,
-        is_bpsk: bool,
         max_batch: usize,
         device_id: i32,
     ) -> Result<Self, GpuGrayQamError> {
         if !matches!(m, 1 | 2 | 4 | 6 | 8) {
             return Err(GpuGrayQamError::BitsPerSymbol { m });
         }
-        assert_eq!(
-            is_bpsk,
-            m == 1,
-            "GpuGrayQamDemapper::new: is_bpsk={is_bpsk} inconsistent with m={m}"
-        );
+        let is_bpsk = m == 1;
         let (m_half, axis_len) = if is_bpsk {
             (0u8, 2usize)
         } else {
@@ -1045,7 +1040,7 @@ mod tests {
             GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1, missing)
                 .err()
                 .map(device_error),
-            match GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1, missing) {
+            match GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, 1, missing) {
                 Err(GpuGrayQamError::Device(error)) => Some(error),
                 _ => None,
             },
@@ -1071,7 +1066,7 @@ mod tests {
     fn a_demapper_for_an_unserved_symbol_width_is_an_error() {
         for (m, levels) in [(0, 1), (3, 2), (10, 32)] {
             assert_eq!(
-                GpuGrayQamDemapper::new(&vec![0.0; levels], m, false, 1, 0).err(),
+                GpuGrayQamDemapper::new(&vec![0.0; levels], m, 1, 0).err(),
                 Some(GpuGrayQamError::BitsPerSymbol { m })
             );
         }
@@ -1089,7 +1084,7 @@ mod tests {
                 drop(GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, over, 0));
             }),
             ("demapper", |over| {
-                drop(GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, over, 0));
+                drop(GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, over, 0));
             }),
             ("ldpc", |over| {
                 let layout = single_check_layout();
@@ -1212,7 +1207,7 @@ mod tests {
             .iter()
             .map(|v| v / 10.0f32.sqrt())
             .collect();
-        GpuGrayQamDemapper::new(&pam_levels, 4, false, 64, 0).expect("build demapper")
+        GpuGrayQamDemapper::new(&pam_levels, 4, 64, 0).expect("build demapper")
     }
 
     #[cfg(feature = "hip")]
@@ -1269,7 +1264,7 @@ mod tests {
         assert_eq!(reuse, Err(seam::injected_failure()));
 
         let fresh_stream = host::HipStream::new().unwrap();
-        let other = GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1, 0).unwrap();
+        let other = GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, 1, 0).unwrap();
         assert_eq!(
             other.demap_batch_on_stream(&rx, &rx, None, None, &nv, &fresh_stream, &mut scratch),
             Err(seam::injected_failure())

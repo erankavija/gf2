@@ -259,13 +259,12 @@ mod imp {
         /// Returns a [`StageError`] (via [`map_hip_error`](crate::gpu::map_hip_error))
         /// if the device allocation or level-table upload fails.
         pub fn build_demapper(&self, max_batch: usize) -> Result<KernelGpuDemapper, StageError> {
-            // `new` accepts only m = 4 or 6, so the kernel's
-            // `is_bpsk == (m == 1)` invariant holds with `false`.
-            KernelGpuDemapper::new(&self.pam_levels, self.m, false, max_batch, self.device_id)
-                .map_err(|e| match e {
+            KernelGpuDemapper::new(&self.pam_levels, self.m, max_batch, self.device_id).map_err(
+                |e| match e {
                     GpuGrayQamError::Device(e) => map_hip_error(e, "GpuGrayQamDemapper::new"),
                     GpuGrayQamError::BitsPerSymbol { m } => unreachable!("m = {m} is not 4 or 6"),
-                })
+                },
+            )
         }
 
         /// Demaps each frame with one call of `demap`, given the frame's I and Q

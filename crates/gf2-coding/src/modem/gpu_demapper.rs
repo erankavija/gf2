@@ -94,10 +94,9 @@ impl GpuGrayQamSoftDemapper {
     pub fn new(spec: ModemSpec<f32>, max_batch: usize) -> Result<Self, GpuDemapperError> {
         let cpu = FastGrayQamDemapper::<f32>::new(spec)?;
         let m = cpu.spec().bits_per_symbol();
-        let is_bpsk = m == 1;
         // The CPU fast path holds the levels in f64; the device kernel takes f32.
         let pam_levels_f32: Vec<f32> = cpu.pam_levels().iter().map(|&v| v as f32).collect();
-        let gpu = GpuGrayQamDemapper::new(&pam_levels_f32, m, is_bpsk, max_batch, 0)?;
+        let gpu = GpuGrayQamDemapper::new(&pam_levels_f32, m, max_batch, 0)?;
 
         let view = cpu.spec();
         let input_caps = view.capabilities();
