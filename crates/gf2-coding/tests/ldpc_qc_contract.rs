@@ -287,7 +287,7 @@ impl gf2_coding::traits::BatchSoftDecoder for QcFrames {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [gf2_coding::traits::DecodeOutcome],
+        outcomes: &mut [gf2_coding::traits::DecodeIntoResult],
     ) {
         assert_eq!(frames.len(), decoded.len());
         assert_eq!(frames.len(), outcomes.len());

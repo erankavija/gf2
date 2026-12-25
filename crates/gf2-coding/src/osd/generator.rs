@@ -8,7 +8,7 @@ use crate::traits::{DecoderResult, SoftDecoder};
 
 use super::{
     reprocess, ColumnPreference, MostReliableBasis, OsdCandidate, OsdConfig, OsdEngineError,
-    OsdOutcome, OsdSemantics, OsdWork, ReprocessedColumns,
+    OsdResult, OsdSemantics, OsdWork, ReprocessedColumns,
 };
 
 /// Order-`m` OSD for a code that exposes its generator matrix.
@@ -48,7 +48,7 @@ impl<C: std::fmt::Debug> std::fmt::Debug for GeneratorMatrixOsdDecoder<C> {
 #[derive(Clone, PartialEq)]
 pub struct GeneratorMatrixOsdResult {
     decoded_bits: Option<BitVec>,
-    outcome: OsdOutcome,
+    outcome: OsdResult,
 }
 
 impl std::fmt::Debug for GeneratorMatrixOsdResult {
@@ -183,12 +183,12 @@ impl GeneratorMatrixOsdResult {
     }
 
     /// Returns the complete shared-engine outcome.
-    pub const fn outcome(&self) -> &OsdOutcome {
+    pub const fn outcome(&self) -> &OsdResult {
         &self.outcome
     }
 
     /// Consumes the result and returns the complete shared-engine outcome.
-    pub fn into_outcome(self) -> OsdOutcome {
+    pub fn into_outcome(self) -> OsdResult {
         self.outcome
     }
 }

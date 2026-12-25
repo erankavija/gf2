@@ -14,7 +14,7 @@ use gf2_coding::pooled::PooledBatchDecoder;
 #[cfg(feature = "parallel")]
 use gf2_coding::traits::block::BatchEncoder;
 #[cfg(feature = "parallel")]
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 #[cfg(feature = "parallel")]
 use gf2_coding::CodeRate;
 #[cfg(feature = "parallel")]
@@ -68,7 +68,7 @@ fn bench_ldpc_decode_quick(c: &mut Criterion) {
     let frames: Vec<&[Llr]> = llr_blocks.iter().map(Vec::as_slice).collect();
     let mut decoder = message_pool(&code, 20);
     let mut decoded = vec![BitVec::new(); batch_size];
-    let mut outcomes = vec![DecodeOutcome::default(); batch_size];
+    let mut outcomes = vec![DecodeIntoResult::default(); batch_size];
 
     let mut group = c.benchmark_group("ldpc_decode_quick");
     group.throughput(Throughput::Bytes((code.k() * batch_size) as u64 / 8));
@@ -96,7 +96,7 @@ fn bench_batch_sizes(c: &mut Criterion) {
         let llr_blocks: Vec<Vec<Llr>> = (0..*batch_size).map(|_| llrs.clone()).collect();
         let frames: Vec<&[Llr]> = llr_blocks.iter().map(Vec::as_slice).collect();
         let mut decoded = vec![BitVec::new(); *batch_size];
-        let mut outcomes = vec![DecodeOutcome::default(); *batch_size];
+        let mut outcomes = vec![DecodeIntoResult::default(); *batch_size];
         group.throughput(Throughput::Bytes((code.k() * batch_size) as u64 / 8));
 
         group.bench_with_input(

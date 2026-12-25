@@ -7,7 +7,7 @@ use crate::bch::dvb_t2::DvbT2BchCode;
 use crate::ldpc::LdpcBatchDecoder;
 use crate::llr::Llr;
 use crate::traits::block::BlockCode;
-use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
 use crate::tuning::{self, DecodeSelectors};
 use gf2_core::BitVec;
 use std::num::NonZeroUsize;
@@ -24,7 +24,7 @@ use std::num::NonZeroUsize;
 ///
 /// A frame's BBFRAME and LDPC iteration count equal those of
 /// [`DvbT2Concat::decode_soft_counted`] on the same LLRs, in either arm of its
-/// result. The frame's [`DecodeOutcome`] is that of the LDPC inner decode:
+/// result. The frame's [`DecodeIntoResult`] is that of the LDPC inner decode:
 /// `converged` is false where `decode_soft_counted` returns
 /// [`ConcatError::LdpcDecodeFailed`](super::ConcatError::LdpcDecodeFailed),
 /// and the decoded word is then that error's BBFRAME estimate. The outcome of
@@ -40,7 +40,7 @@ use std::num::NonZeroUsize;
 /// use gf2_coding::ldpc::dvb_t2::concat::{DvbT2Concat, DvbT2ConcatBatchDecoder};
 /// use gf2_coding::ldpc::dvb_t2::FrameSize;
 /// use gf2_coding::llr::Llr;
-/// use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+/// use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 /// use gf2_coding::CodeRate;
 /// use gf2_core::BitVec;
 ///
@@ -61,7 +61,7 @@ use std::num::NonZeroUsize;
 /// let mut decoder = DvbT2ConcatBatchDecoder::new(&codec);
 /// let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 /// let mut decoded = vec![BitVec::new(); views.len()];
-/// let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+/// let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 /// decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 ///
 /// assert_eq!(decoded, bbframes);
@@ -173,7 +173,7 @@ impl BatchSoftDecoder for DvbT2ConcatBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
     }
@@ -182,7 +182,7 @@ impl BatchSoftDecoder for DvbT2ConcatBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         let n = self.frame_len();

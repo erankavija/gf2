@@ -13,7 +13,7 @@ use gf2_coding::ldpc::{
     QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::LANES;
@@ -86,7 +86,7 @@ pub struct BatchWorker {
     /// Converted LLRs of the batch.
     packed: Vec<Llr>,
     decoded: Vec<BitVec>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
     n: usize,
     k: usize,
     /// Information-window decisions of the last batch, `k` bytes per frame.
@@ -130,7 +130,7 @@ impl BatchWorker {
             decoder,
             packed: vec![Llr::zero(); batch * n],
             decoded: vec![BitVec::new(); batch],
-            outcomes: vec![DecodeOutcome::default(); batch],
+            outcomes: vec![DecodeIntoResult::default(); batch],
             n,
             k,
             decisions: vec![0; batch * k],
@@ -145,7 +145,7 @@ impl BatchWorker {
 
     /// Outcomes of the last batch, in frame order.
     #[must_use]
-    pub fn outcomes(&self) -> &[DecodeOutcome] {
+    pub fn outcomes(&self) -> &[DecodeIntoResult] {
         &self.outcomes
     }
 
@@ -244,11 +244,17 @@ impl BatchWorker {
 /// A decoder that decodes one frame per call.
 pub trait FrameDecoder {
     /// Decodes `llrs` with at most `cap` iterations into `codeword`.
-    fn decode_frame(&mut self, llrs: &[Llr], cap: usize, codeword: &mut BitVec) -> DecodeOutcome;
+    fn decode_frame(&mut self, llrs: &[Llr], cap: usize, codeword: &mut BitVec)
+        -> DecodeIntoResult;
 }
 
 impl FrameDecoder for QcDecoder {
-    fn decode_frame(&mut self, llrs: &[Llr], cap: usize, codeword: &mut BitVec) -> DecodeOutcome {
+    fn decode_frame(
+        &mut self,
+        llrs: &[Llr],
+        cap: usize,
+        codeword: &mut BitVec,
+    ) -> DecodeIntoResult {
         self.decode_codeword_into(llrs, cap, codeword)
     }
 }
@@ -337,7 +343,12 @@ pub fn qc_worker(
 }
 
 impl FrameDecoder for LayeredDecoder {
-    fn decode_frame(&mut self, llrs: &[Llr], cap: usize, codeword: &mut BitVec) -> DecodeOutcome {
+    fn decode_frame(
+        &mut self,
+        llrs: &[Llr],
+        cap: usize,
+        codeword: &mut BitVec,
+    ) -> DecodeIntoResult {
         self.decode_codeword_into(llrs, cap, codeword)
     }
 }

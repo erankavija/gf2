@@ -4,7 +4,7 @@
 
 use std::num::NonZeroUsize;
 
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::Llr;
 use gf2_core::BitVec;
 
@@ -20,18 +20,18 @@ use crate::stage::{ExecutionClass, Stage};
 /// erased stage downcasts to it without naming the decoder.
 #[derive(Default)]
 pub struct BatchDecodeScratch {
-    /// Per-frame [`DecodeOutcome::iterations`] of the most recent
+    /// Per-frame [`DecodeIntoResult::iterations`] of the most recent
     /// [`BatchDecode::process`] call, in input-frame order.
     pub iterations: Vec<u64>,
     decoder: Option<Box<dyn BatchSoftDecoder + Send + Sync>>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
     /// Always empty between calls; holds the allocation of the frame views.
     frame_views: Vec<&'static [Llr]>,
 }
 
 #[cfg(all(test, feature = "hip"))]
 impl BatchDecodeScratch {
-    pub(crate) fn outcomes(&self) -> &[DecodeOutcome] {
+    pub(crate) fn outcomes(&self) -> &[DecodeIntoResult] {
         &self.outcomes
     }
 }
@@ -118,7 +118,7 @@ where
         scratch.outcomes.clear();
         scratch
             .outcomes
-            .resize(views.len(), DecodeOutcome::default());
+            .resize(views.len(), DecodeIntoResult::default());
 
         let workers = NonZeroUsize::new(
             rayon::current_thread_index().map_or(1, |_| rayon::current_num_threads()),

@@ -3,7 +3,7 @@
 //! accumulation order, so variable sums equal the canonical decoder's.
 
 use super::{
-    DecodeOutcome, DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcCode, MinSumRule,
+    DecodeIntoResult, DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcCode, MinSumRule,
     QuasiCyclicLdpc,
 };
 use crate::llr::Llr;
@@ -433,7 +433,7 @@ impl QcDecoder {
         llrs: &[Llr],
         max_iterations: usize,
         codeword: &mut BitVec,
-    ) -> DecodeOutcome {
+    ) -> DecodeIntoResult {
         assert_eq!(llrs.len(), self.layout.n(), "LLR length must equal n");
         match &self.layout.col_order {
             None => {
@@ -488,7 +488,7 @@ impl QcDecoder {
         }
         codeword.resize(self.layout.n(), false);
         codeword.write_bits(0, &self.words, self.layout.n());
-        DecodeOutcome {
+        DecodeIntoResult {
             iterations,
             converged: syndrome_check_passed,
             syndrome_check_passed,

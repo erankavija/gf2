@@ -24,7 +24,7 @@ use gf2_coding::traits::block::ParityCheckMatrixAccess;
 use gf2_coding::traits::block::{BinaryBlockCode, BlockCode, BlockEncoder};
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{
-    BatchSoftDecoder, DecodeOutcome, DecoderResult, IterativeBatchDecoder, IterativeSoftDecoder,
+    BatchSoftDecoder, DecodeIntoResult, DecoderResult, IterativeBatchDecoder, IterativeSoftDecoder,
     SoftDecoder,
 };
 use gf2_core::BitVec;
@@ -563,9 +563,9 @@ fn rate_matched_nr_adapter_satisfies_the_batch_contract() {
     assert_adapter(decoder(), decoder(), CAP, &frames);
 }
 
-fn decode_one<D: BatchSoftDecoder>(decoder: &mut D, frame: &[Llr]) -> (BitVec, DecodeOutcome) {
+fn decode_one<D: BatchSoftDecoder>(decoder: &mut D, frame: &[Llr]) -> (BitVec, DecodeIntoResult) {
     let mut decoded = [BitVec::new()];
-    let mut outcomes = [DecodeOutcome::default()];
+    let mut outcomes = [DecodeIntoResult::default()];
     decoder.decode_batch(&[frame], &mut decoded, &mut outcomes);
     let [word] = decoded;
     (word, outcomes[0])
@@ -585,12 +585,12 @@ fn trait_object_worker_context_defaults_to_the_same_decode() {
     let views: Vec<_> = frames.iter().map(Vec::as_slice).collect();
     let mut decoder = IterativeBatchDecoder::new(LdpcDecoder::new(ldpc_batch_code()), CAP);
     let mut expected = vec![BitVec::new(); frames.len()];
-    let mut expected_outcomes = vec![DecodeOutcome::default(); frames.len()];
+    let mut expected_outcomes = vec![DecodeIntoResult::default(); frames.len()];
     decoder.decode_batch(&views, &mut expected, &mut expected_outcomes);
     let decoder: &mut dyn BatchSoftDecoder = &mut decoder;
     for workers in [1, 6, 24] {
         let mut decoded = vec![BitVec::new(); frames.len()];
-        let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+        let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
         decoder.decode_batch_with_workers(
             &views,
             &mut decoded,

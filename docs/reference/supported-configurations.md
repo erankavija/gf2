@@ -50,7 +50,7 @@ a visible device yields `HipError::NoDevice`, which the dispatcher reports as
 
 `gf2_coding::traits::BatchSoftDecoder` decodes a batch of whole frames of
 `f32` LLRs (`gf2_coding::llr::Llr`) into caller-provided words and per-frame
-`DecodeOutcome`s in input order. Its scope is soft-decision whole-frame block
+`DecodeIntoResult`s in input order. Its scope is soft-decision whole-frame block
 decoding; hard-decision and streaming decoding have their own entry points.
 
 By category, the implementers include:

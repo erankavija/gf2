@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 use gf2_core::BitVec;
 
 use crate::llr::Llr;
-use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
 use crate::tuning::DecodeSelectors;
 
 /// Batch decoder that spreads a batch over the workers of a rayon pool, each
@@ -193,7 +193,7 @@ impl<D: BatchSoftDecoder + Send> BatchSoftDecoder for PooledBatchDecoder<D> {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
     }
@@ -202,7 +202,7 @@ impl<D: BatchSoftDecoder + Send> BatchSoftDecoder for PooledBatchDecoder<D> {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         // This executor launches tasks on the current pool, including from outside

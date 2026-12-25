@@ -9,7 +9,7 @@
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode, QcDecoder};
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 #[path = "support/ldpc_workers.rs"]
@@ -32,7 +32,7 @@ enum Worker {
 struct State {
     worker: Worker,
     decoded: Vec<BitVec>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
 }
 
 impl State {
@@ -49,7 +49,7 @@ impl State {
         Self {
             worker,
             decoded: vec![BitVec::new(); frames],
-            outcomes: vec![DecodeOutcome::default(); frames],
+            outcomes: vec![DecodeIntoResult::default(); frames],
         }
     }
 

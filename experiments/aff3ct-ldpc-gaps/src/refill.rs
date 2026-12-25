@@ -15,7 +15,7 @@
 
 use gf2_coding::ldpc::{EdgeLayout, LdpcCode};
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::DecodeOutcome;
+use gf2_coding::traits::DecodeIntoResult;
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::{detect, F32x8, LaneMask, LaneMinSumRule, LdpcLaneFns, LANES};
 use serde::Serialize;
@@ -39,7 +39,7 @@ pub enum Schedule {
 /// Per-frame codewords, outcomes and, when sized, posteriors of a call.
 pub struct Output {
     pub words: Vec<BitVec>,
-    pub outcomes: Vec<DecodeOutcome>,
+    pub outcomes: Vec<DecodeIntoResult>,
     /// `n` posteriors per frame, or empty to skip them.
     pub post: Vec<Llr>,
 }
@@ -51,7 +51,7 @@ impl Output {
     pub fn new(count: usize, n: usize) -> Self {
         Self {
             words: vec![BitVec::new(); count],
-            outcomes: vec![DecodeOutcome::default(); count],
+            outcomes: vec![DecodeIntoResult::default(); count],
             post: vec![Llr::zero(); n * count],
         }
     }
@@ -255,7 +255,7 @@ impl Observe for Trace {
 ///
 /// Panics when two frames would share a lane-step.
 #[must_use]
-pub fn earliest_free(schedule: Schedule, results: &[DecodeOutcome]) -> Vec<Slots> {
+pub fn earliest_free(schedule: Schedule, results: &[DecodeIntoResult]) -> Vec<Slots> {
     let mut free = [0; LANES];
     let mut history: Vec<Slots> = Vec::new();
     for (i, result) in results.iter().enumerate() {
@@ -406,7 +406,7 @@ impl Lanes {
             word.push_bit(bits & (1 << lane) != 0);
         }
         let passed = failed & (1 << lane) == 0;
-        out.outcomes[frame] = DecodeOutcome {
+        out.outcomes[frame] = DecodeIntoResult {
             iterations: age,
             converged: passed,
             syndrome_check_passed: passed,
@@ -718,7 +718,7 @@ mod tests {
         code: &LdpcCode,
         llrs: &[f32],
         cap: usize,
-    ) -> (Vec<DecodeOutcome>, [(Schedule, Trace); 3]) {
+    ) -> (Vec<DecodeIntoResult>, [(Schedule, Trace); 3]) {
         let route = BatchRoute::Lane(LaneBackend::Avx2);
         let frames = Llr::from_f32_slice(llrs)
             .chunks_exact(code.n())

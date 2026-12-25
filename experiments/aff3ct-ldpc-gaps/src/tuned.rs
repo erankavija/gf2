@@ -318,7 +318,7 @@ mod tests {
     use gf2_coding::llr::Llr;
     use gf2_coding::test_support::{ldpc_batch_code, ldpc_batch_frames, LDPC_BATCH_CAP};
     use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-    use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+    use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
     use gf2_coding::tuning::{self, DecodeSelectors};
     use gf2_coding::tuning::{CodingTuning, CodingTuningCodec};
     use gf2_core::tuning::ProfileRegistryBuilder;
@@ -527,7 +527,7 @@ mod tests {
             &mut self,
             frames: &[&[Llr]],
             decoded: &mut [BitVec],
-            outcomes: &mut [DecodeOutcome],
+            outcomes: &mut [DecodeIntoResult],
         ) {
             assert_eq!(frames.len(), decoded.len());
             assert_eq!(frames.len(), outcomes.len());
@@ -594,7 +594,7 @@ mod tests {
             let mut decoder = decoder(2);
             let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
             let mut decoded = vec![BitVec::new(); LANES];
-            let mut outcomes = vec![DecodeOutcome::default(); LANES];
+            let mut outcomes = vec![DecodeIntoResult::default(); LANES];
             decoder.decode_batch_with_workers(
                 &views,
                 &mut decoded,
@@ -779,7 +779,7 @@ mod tests {
                 LdpcBatchDecoder::with_config(attached.clone(), nms).with_max_iterations(2);
             let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
             let mut decoded = vec![BitVec::new(); views.len()];
-            let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+            let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
             direct.decode_batch_with_workers(&views, &mut decoded, &mut outcomes, count);
             let production = direct.last_wave_route().expect("decoded");
             assert!(matches!(production, BatchRoute::Qc(_)));

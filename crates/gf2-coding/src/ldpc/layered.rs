@@ -4,7 +4,7 @@
 
 use super::flooding_profile::FloodingProfile;
 use super::nr_5g::FILLER_LLR;
-use super::{DecodeOutcome, LaneBackend, LdpcCode};
+use super::{DecodeIntoResult, LaneBackend, LdpcCode};
 use crate::llr::Llr;
 use gf2_core::BitVec;
 pub use gf2_kernels_simd::ldpc_layered::LayeredRule;
@@ -776,7 +776,7 @@ impl LayeredDecoder {
         llrs: &[Llr],
         max_iterations: usize,
         codeword: &mut BitVec,
-    ) -> DecodeOutcome {
+    ) -> DecodeIntoResult {
         assert_eq!(llrs.len(), self.schedule.n, "LLR length must equal n");
         // Quantize in code order, which vectorizes, then permute bytes.
         let quantized = match &self.strides {
@@ -842,7 +842,7 @@ impl LayeredDecoder {
         (self.pack_signs)(beliefs, &mut self.words);
         codeword.resize(beliefs.len(), false);
         codeword.write_bits(0, &self.words, beliefs.len());
-        DecodeOutcome {
+        DecodeIntoResult {
             iterations,
             converged: syndrome_check_passed,
             syndrome_check_passed,

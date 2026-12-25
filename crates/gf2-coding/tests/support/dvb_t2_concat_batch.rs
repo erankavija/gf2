@@ -9,7 +9,7 @@ use gf2_coding::ldpc::LaneBackend;
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::ldpc_batch_route_of;
 pub use gf2_coding::test_support::ldpc_batch_routes as routes;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, DecoderResult};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult, DecoderResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 
@@ -54,7 +54,7 @@ pub fn batch_results(
 ) -> Vec<DecoderResult> {
     let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); frames.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
     decoder.decode_batch(&views, &mut decoded, &mut outcomes);
     decoded
         .into_iter()

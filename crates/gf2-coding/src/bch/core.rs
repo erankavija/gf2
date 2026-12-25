@@ -194,18 +194,18 @@ impl<V: UintExt> std::fmt::Debug for BinaryBchDecoder<'_, V> {
 
 /// Structured evidence from one [`BinaryBchDecoder::decode`].
 ///
-/// The report carries the [`outcome`](Self::outcome) the fast path would have
+/// It carries the [`outcome`](Self::outcome) the fast path would have
 /// returned, plus the words and coordinates behind it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct BchDecodeReport {
+pub struct BchDecodeResult {
     outcome: BchDecodeOutcome,
     recovered: Option<RecoveredWord>,
     error_positions: Vec<usize>,
 }
 
-impl std::fmt::Debug for BchDecodeReport {
+impl std::fmt::Debug for BchDecodeResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BchDecodeReport")
+        f.debug_struct("BchDecodeResult")
             .field("outcome", &self.outcome)
             .field("recovered", &self.recovered)
             .field("errors", &self.error_positions.len())
@@ -228,7 +228,7 @@ impl std::fmt::Debug for RecoveredWord {
     }
 }
 
-impl BchDecodeReport {
+impl BchDecodeResult {
     /// Returns the decode outcome.
     pub fn outcome(&self) -> BchDecodeOutcome {
         self.outcome
@@ -505,13 +505,13 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     ///
     /// That of [`correct_in_place`](Self::correct_in_place), plus one
     /// polynomial division by the generator to recover the information word.
-    pub fn decode(&self, received: &BitVec) -> Result<BchDecodeReport, BchError> {
+    pub fn decode(&self, received: &BitVec) -> Result<BchDecodeResult, BchError> {
         let mut workspace = self.workspace();
         let mut corrected = received.clone();
         let outcome = self.correct_in_place_with(&mut corrected, &mut workspace)?;
         let error_positions = workspace.positions.clone();
         Ok(
-            self.report(outcome, corrected, error_positions, |codeword| {
+            self.result(outcome, corrected, error_positions, |codeword| {
                 self.extract_message(codeword)
             }),
         )
@@ -522,8 +522,8 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     ///
     /// This is [`decode`](Self::decode) for the word
     /// [`correct_systematic_in_place`](Self::correct_systematic_in_place)
-    /// corrects: the report's codeword is in `layout`, its error positions
-    /// index `received`, and its [`message`](BchDecodeReport::message) is the
+    /// corrects: the result's codeword is in `layout`, its error positions
+    /// index `received`, and its [`message`](BchDecodeResult::message) is the
     /// systematic message, the first $k$ coordinates of the corrected word.
     ///
     /// # Errors
@@ -538,7 +538,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
         &self,
         received: &BitVec,
         layout: SystematicLayout,
-    ) -> Result<BchDecodeReport, BchError> {
+    ) -> Result<BchDecodeResult, BchError> {
         let mut workspace = self.workspace();
         let mut corrected = received.clone();
         let outcome = self.correct_systematic_in_place(&mut corrected, layout, &mut workspace)?;
@@ -550,7 +550,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
             .collect();
         error_positions.sort_unstable();
         Ok(
-            self.report(outcome, corrected, error_positions, |codeword| {
+            self.result(outcome, corrected, error_positions, |codeword| {
                 let mut message = BitVec::zeros(self.code.k());
                 message.write_bits(0, codeword.words(), self.code.k());
                 message
@@ -558,17 +558,17 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
         )
     }
 
-    /// Assembles the report of a finished decode, keeping the corrected word
+    /// Assembles the result of a finished decode, keeping the corrected word
     /// and its positions only where the outcome vouches for them.
-    fn report(
+    fn result(
         &self,
         outcome: BchDecodeOutcome,
         corrected: BitVec,
         error_positions: Vec<usize>,
         message: impl FnOnce(&BitVec) -> BitVec,
-    ) -> BchDecodeReport {
+    ) -> BchDecodeResult {
         match outcome {
-            BchDecodeOutcome::Uncorrectable => BchDecodeReport {
+            BchDecodeOutcome::Uncorrectable => BchDecodeResult {
                 outcome,
                 recovered: None,
                 error_positions: Vec::new(),
@@ -580,7 +580,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
                 } else {
                     error_positions
                 };
-                BchDecodeReport {
+                BchDecodeResult {
                     outcome,
                     recovered: Some(RecoveredWord {
                         codeword: corrected,
@@ -1356,7 +1356,7 @@ mod canonical_decoder_tests {
     /// Encodes `message` as the coefficient vector of `m(x) * g(x)`.
     ///
     /// This is the encoding the construction model defines, and the inverse
-    /// of the information word [`BchDecodeReport::message`] reports.
+    /// of the information word [`BchDecodeResult::message`] reports.
     fn encode(code: &BinaryBchCode, message: &[bool]) -> BitVec {
         assert_eq!(message.len(), code.k(), "a message has k coordinates");
         let word = bits_to_word(message);

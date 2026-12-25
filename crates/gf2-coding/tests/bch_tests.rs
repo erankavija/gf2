@@ -10,7 +10,7 @@
 use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbT2BchCode, DvbT2BchDecoder, FrameSize};
 use gf2_coding::bch::error::BchError;
 use gf2_coding::bch::spec::{BinaryBchCode, DesignedDistance};
-use gf2_coding::bch::{BchDecodeOutcome, BchDecodeReport, BinaryBchDecoder, SystematicLayout};
+use gf2_coding::bch::{BchDecodeOutcome, BchDecodeResult, BinaryBchDecoder, SystematicLayout};
 use gf2_coding::error::CodeError;
 use gf2_coding::traits::block::{BlockCode, BlockEncoder};
 use gf2_coding::CodeRate;
@@ -79,7 +79,7 @@ fn assert_generator_vanishes_at_consecutive_powers(code: &BinaryBchCode, t: usiz
 }
 
 /// Decodes a word in the default layout, the one [`encode`] writes.
-fn decode(code: &BinaryBchCode, received: &BitVec) -> BchDecodeReport {
+fn decode(code: &BinaryBchCode, received: &BitVec) -> BchDecodeResult {
     BinaryBchDecoder::new(code)
         .decode_systematic(received, SystematicLayout::default())
         .expect("a length-n word decodes")
@@ -1017,7 +1017,7 @@ mod layout_decode_tests {
         code: &BinaryBchCode,
         received: &BitVec,
         layout: SystematicLayout,
-    ) -> (BchDecodeOutcome, BitVec, BchDecodeReport) {
+    ) -> (BchDecodeOutcome, BitVec, BchDecodeResult) {
         let decoder = BinaryBchDecoder::new(code);
         let mut workspace = decoder.workspace();
         let mut word = received.clone();

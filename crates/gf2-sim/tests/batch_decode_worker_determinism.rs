@@ -426,7 +426,7 @@ mod worker_context {
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};
 
-    use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+    use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
     use gf2_coding::Llr;
     use gf2_core::BitVec;
     use gf2_sim::batch::LlrBatch;
@@ -452,7 +452,7 @@ mod worker_context {
             &mut self,
             frames: &[&[Llr]],
             decoded: &mut [BitVec],
-            outcomes: &mut [DecodeOutcome],
+            outcomes: &mut [DecodeIntoResult],
         ) {
             self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
         }
@@ -461,7 +461,7 @@ mod worker_context {
             &mut self,
             frames: &[&[Llr]],
             decoded: &mut [BitVec],
-            outcomes: &mut [DecodeOutcome],
+            outcomes: &mut [DecodeIntoResult],
             workers: NonZeroUsize,
         ) {
             self.0.lock().unwrap().push(workers.get());
@@ -470,7 +470,7 @@ mod worker_context {
                 for llr in *frame {
                     word.push_bit(llr.hard_decision());
                 }
-                *outcome = DecodeOutcome::default();
+                *outcome = DecodeIntoResult::default();
             }
         }
     }

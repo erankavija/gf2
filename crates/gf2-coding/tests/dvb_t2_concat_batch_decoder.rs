@@ -19,7 +19,7 @@ use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig};
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_batch_route_of};
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
@@ -168,7 +168,7 @@ fn decode_with_shapes(frame_len: usize, words: usize, outcomes: usize) {
     decoder.decode_batch(
         &[&frame, &frame],
         &mut vec![BitVec::new(); words],
-        &mut vec![DecodeOutcome::default(); outcomes],
+        &mut vec![DecodeIntoResult::default(); outcomes],
     );
 }
 

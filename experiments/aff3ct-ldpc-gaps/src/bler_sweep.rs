@@ -9,7 +9,7 @@ use gf2_core::BitVec;
 use rayon::prelude::*;
 
 use gf2_coding::ldpc::{DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::{LdpcCode, Llr};
 
 use gf2_sim::channels::es_n0_db_to_sigma_f64;
@@ -72,7 +72,7 @@ pub fn slice_errors(
         .collect();
     let views: Vec<&[Llr]> = llrs.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); views.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
     let workers = NonZeroUsize::new(
         rayon::current_thread_index().map_or(1, |_| rayon::current_num_threads()),
     )

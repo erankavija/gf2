@@ -8,7 +8,7 @@ use gf2_coding::ldpc::{
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{ldpc_batch_code, ldpc_lane_backends, LDPC_BATCH_CAP};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning::{
     self, DecodeSelectors, GRANULES_PER_TASK, LANE_MAX_EDGES, LANE_MIN_FRAMES,
 };
@@ -309,7 +309,7 @@ fn every_wave_of_a_longer_batch_takes_the_qc_route() {
         decoder.decode_batch(
             &views,
             &mut vec![BitVec::new(); frames],
-            &mut vec![DecodeOutcome::default(); frames],
+            &mut vec![DecodeIntoResult::default(); frames],
         );
         decoder.last_wave_route()
     };
@@ -352,7 +352,7 @@ fn qc_waves_decode_as_the_single_frame_decoder() {
                     decoder = decoder.with_portable_lanes();
                 }
                 let mut decoded = vec![BitVec::new(); frames];
-                let mut outcomes = vec![DecodeOutcome::default(); frames];
+                let mut outcomes = vec![DecodeIntoResult::default(); frames];
                 decoder.decode_batch_with_workers(
                     &views[..frames],
                     &mut decoded,

@@ -19,7 +19,7 @@ use gf2_coding::ldpc::{
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning::{
     CodingSelectors, CodingTuning, CodingTuningCodec, DecodeSelectors, GRANULES_PER_TASK,
     LANE_MAX_EDGES, LANE_MIN_FRAMES,
@@ -977,7 +977,7 @@ fn operands_digest(bank_digests: &[String]) -> String {
     tuple_digest(b"gf2-coding-decode-operands-v1", bank_digests)
 }
 
-fn results_digest(results: &[(BitVec, DecodeOutcome)]) -> String {
+fn results_digest(results: &[(BitVec, DecodeIntoResult)]) -> String {
     let mut hash = Sha256Hasher::new();
     hash.update(b"gf2-coding-decode-output-v1\0");
     hash.update((results.len() as u64).to_le_bytes());
@@ -1037,7 +1037,7 @@ impl Entry {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         match self {
             Self::Direct(decoder) => decoder.decode_batch(frames, decoded, outcomes),
@@ -1049,7 +1049,7 @@ impl Entry {
 struct Observed {
     schedule: Schedule,
     workspace_bytes: usize,
-    batch: Vec<(BitVec, DecodeOutcome)>,
+    batch: Vec<(BitVec, DecodeIntoResult)>,
     samples: Vec<TimingSample>,
 }
 
@@ -1134,7 +1134,7 @@ fn execute_case(case: CodingCase, case_json: CanonicalJson) -> Result<ChildResul
             .map(|frames| frames.iter().map(Vec::as_slice).collect())
             .collect();
         let mut decoded = vec![BitVec::new(); stratum.frames];
-        let mut outcomes = vec![DecodeOutcome::default(); stratum.frames];
+        let mut outcomes = vec![DecodeIntoResult::default(); stratum.frames];
         let mut batch = Vec::with_capacity(single.len());
         for frames in &views {
             entry.decode(frames, &mut decoded, &mut outcomes);

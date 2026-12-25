@@ -2013,7 +2013,7 @@ pub fn pooled_decode(
     use crate::ldpc::{DecodedWord, LdpcBatchDecoder};
     use crate::llr::Llr;
     use crate::pooled::PooledBatchDecoder;
-    use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+    use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
     use gf2_core::BitVec;
 
     let mut pool = PooledBatchDecoder::new(|| {
@@ -2023,7 +2023,7 @@ pub fn pooled_decode(
     });
     let views: Vec<&[Llr]> = blocks.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); blocks.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); blocks.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); blocks.len()];
     pool.decode_batch(&views, &mut decoded, &mut outcomes);
     decoded
         .into_iter()

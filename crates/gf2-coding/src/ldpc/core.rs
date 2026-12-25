@@ -11,7 +11,7 @@ use crate::traits::block::{
     copy_binary_matrix, validate_batch, validate_length, validate_matrix_shape, BatchEncoder,
     BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess,
 };
-pub use crate::traits::DecodeOutcome;
+pub use crate::traits::DecodeIntoResult;
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
 use crate::transform::CoordinateMap;
 use crate::CodeFingerprint;
@@ -1285,7 +1285,7 @@ impl LdpcDecoder {
         llrs: &[Llr],
         max_iterations: usize,
         codeword: &mut BitVec,
-    ) -> DecodeOutcome {
+    ) -> DecodeIntoResult {
         assert_eq!(llrs.len(), self.code.n(), "LLR length must equal n");
 
         // Reset all messages: check-to-variable to zero, and every
@@ -1329,7 +1329,7 @@ impl LdpcDecoder {
             codeword.push_bit(bit);
         }
 
-        DecodeOutcome {
+        DecodeIntoResult {
             iterations,
             converged,
             syndrome_check_passed,
@@ -1388,7 +1388,7 @@ impl IterativeSoftDecoder for LdpcDecoder {
     fn decode_iterative(&mut self, llrs: &[Llr], max_iterations: usize) -> DecoderResult {
         let mut decoded_codeword = BitVec::with_capacity(self.code.n());
         let outcome = self.decode_codeword_into(llrs, max_iterations, &mut decoded_codeword);
-        let DecodeOutcome {
+        let DecodeIntoResult {
             iterations,
             converged,
             syndrome_check_passed: syndrome_passed,

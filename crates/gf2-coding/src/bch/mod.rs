@@ -28,7 +28,7 @@ pub mod matrix;
 pub mod spec;
 pub use encode::{LayoutView, SystematicLayout};
 
-pub use core::{BchDecodeOutcome, BchDecodeReport, BchDecodeWorkspace, BinaryBchDecoder, CodeRate};
+pub use core::{BchDecodeOutcome, BchDecodeResult, BchDecodeWorkspace, BinaryBchDecoder, CodeRate};
 pub use matrix::{CachedMatrices, MatrixFill};
 pub use spec::{
     BchCode, BchDistanceBound, BchLength, BchSpec, BinaryBchCode, DenseBchCode, DesignedDistance,

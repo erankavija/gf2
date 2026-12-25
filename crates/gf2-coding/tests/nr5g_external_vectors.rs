@@ -16,7 +16,7 @@ use gf2_coding::ldpc::QcRouteBounds;
 use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::BlockEncoder;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult, IterativeSoftDecoder};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use std::path::PathBuf;
@@ -372,7 +372,7 @@ fn check_batch_decodes(
         let mut decoder = batch_decoder(rm, selectors);
         assert_eq!(decoder.batch_route(frames.len()), route, "{label}");
         let mut decoded = vec![BitVec::new(); frames.len()];
-        let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+        let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
         decoder.decode_batch(&views, &mut decoded, &mut outcomes);
         for (f, outcome) in outcomes.iter().enumerate() {
             assert!(

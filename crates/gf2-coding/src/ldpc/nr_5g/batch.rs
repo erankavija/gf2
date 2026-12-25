@@ -5,7 +5,7 @@
 use super::{default_config, Nr5gRateMatchedCode};
 use crate::ldpc::{BatchRoute, DecoderConfig, LdpcBatchDecoder};
 use crate::llr::Llr;
-use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
 use crate::tuning::{self, DecodeSelectors};
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::LANES;
@@ -41,7 +41,7 @@ use std::num::NonZeroUsize;
 /// use gf2_coding::ldpc::QuasiCyclicLdpc;
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
-/// use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+/// use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 /// use gf2_core::BitVec;
 ///
 /// let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49);
@@ -63,7 +63,7 @@ use std::num::NonZeroUsize;
 ///
 /// let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 /// let mut decoded = vec![BitVec::new(); views.len()];
-/// let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+/// let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 /// decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 ///
 /// assert_eq!(decoded, messages);
@@ -219,7 +219,7 @@ impl BatchSoftDecoder for Nr5gRateMatchedBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
     }
@@ -228,7 +228,7 @@ impl BatchSoftDecoder for Nr5gRateMatchedBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         let n = self.frame_len();
@@ -456,7 +456,7 @@ mod tests {
                 let algorithm = DecoderAlgorithm::NormalizedMinSum(0.75);
                 let mut decoder = decoder_on(backend, &case, algorithm, CAP, selectors);
                 let mut decoded = vec![BitVec::new(); FRAMES];
-                let mut outcomes = vec![DecodeOutcome::default(); FRAMES];
+                let mut outcomes = vec![DecodeIntoResult::default(); FRAMES];
                 decoder.decode_batch(&views, &mut decoded, &mut outcomes);
                 assert_eq!(decoded, messages, "{:?}", decoder.selectors());
                 assert!(outcomes.iter().all(|outcome| outcome.converged));
@@ -482,7 +482,7 @@ mod tests {
         decoder.decode_batch(
             &[&frame, &frame],
             &mut vec![BitVec::new(); words],
-            &mut vec![DecodeOutcome::default(); outcomes],
+            &mut vec![DecodeIntoResult::default(); outcomes],
         );
     }
 

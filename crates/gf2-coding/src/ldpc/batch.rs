@@ -9,7 +9,7 @@ use super::{
     LdpcCode, LdpcDecoder, QcCapability, QcDecoder, SOFT_DECODE_MAX_ITERATIONS,
 };
 use crate::llr::Llr;
-use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
 use crate::tuning::{self, DecodeSelectors};
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::{F32x8, LaneMask, LaneMinSumRule, LdpcLaneFns, LANES};
@@ -77,7 +77,7 @@ pub enum DecodedWord {
 /// };
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
-/// use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+/// use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 /// use gf2_coding::tuning::DecodeSelectors;
 /// use std::num::NonZeroUsize;
 /// use gf2_core::BitVec;
@@ -114,7 +114,7 @@ pub enum DecodedWord {
 /// let mut decoder: Box<dyn BatchSoftDecoder> = Box::new(decoder);
 /// let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 /// let mut decoded = vec![BitVec::new(); views.len()];
-/// let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+/// let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 /// decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 ///
 /// assert_eq!(decoded, codewords);
@@ -366,7 +366,7 @@ impl LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         posteriors: &mut [Llr],
     ) {
         self.decode_batch_with_posteriors_and_workers(
@@ -387,7 +387,7 @@ impl LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         posteriors: &mut [Llr],
         workers: NonZeroUsize,
     ) {
@@ -403,7 +403,7 @@ impl LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         mut posteriors: Option<&mut [Llr]>,
         workers: NonZeroUsize,
     ) {
@@ -457,7 +457,7 @@ impl LdpcBatchDecoder {
         on_qc: bool,
         wave: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         mut posteriors: Option<&mut [Llr]>,
     ) {
         let n = self.frame_len();
@@ -496,7 +496,7 @@ impl LdpcBatchDecoder {
         rule: LaneMinSumRule,
         wave: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         mut posteriors: Option<&mut [Llr]>,
     ) {
         let layout = self.single.edge_layout();
@@ -571,7 +571,7 @@ impl LdpcBatchDecoder {
                 }
             }
             let passed = failing >> lane & 1 == 0;
-            outcomes[lane] = DecodeOutcome {
+            outcomes[lane] = DecodeIntoResult {
                 iterations: iterations[lane],
                 converged: passed,
                 syndrome_check_passed: passed,
@@ -623,7 +623,7 @@ impl BatchSoftDecoder for LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
     }
@@ -632,7 +632,7 @@ impl BatchSoftDecoder for LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         self.decode_waves(frames, decoded, outcomes, None, workers);
@@ -767,7 +767,7 @@ mod tests {
             );
 
             let mut decoded = vec![BitVec::new(); FRAMES];
-            let mut outcomes = vec![DecodeOutcome::default(); FRAMES];
+            let mut outcomes = vec![DecodeIntoResult::default(); FRAMES];
             decoder.decode_batch(&views(&clean), &mut decoded, &mut outcomes);
             assert_eq!(decoded, messages, "{:?}", decoder.selectors());
         }
@@ -831,7 +831,7 @@ mod tests {
             selectors.clone(),
         );
         let mut decoded = vec![BitVec::new(); frames.len()];
-        let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+        let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
         let mut posteriors = vec![Llr::new(f32::NAN); frames.len() * n];
         decoder.decode_batch_with_posteriors_and_workers(
             &views(frames),
@@ -1072,7 +1072,7 @@ mod tests {
         decoder.decode_batch(
             &[&frame, &frame],
             &mut vec![BitVec::new(); words],
-            &mut vec![DecodeOutcome::default(); outcomes],
+            &mut vec![DecodeIntoResult::default(); outcomes],
         );
     }
 
@@ -1107,7 +1107,7 @@ mod tests {
         decoder.decode_batch_with_posteriors(
             &[&frame],
             &mut [BitVec::new()],
-            &mut [DecodeOutcome::default()],
+            &mut [DecodeIntoResult::default()],
             &mut vec![Llr::zero(); code().n() - 1],
         );
     }

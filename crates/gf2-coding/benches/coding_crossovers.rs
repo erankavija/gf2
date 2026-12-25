@@ -17,7 +17,7 @@ use gf2_coding::ldpc::{
     BatchRoute, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode, LdpcDecoder,
     QcRouteBounds,
 };
-use gf2_coding::traits::{block::BatchEncoder, BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{block::BatchEncoder, BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_coding::{CodeRate, Llr};
 use gf2_core::BitVec;
@@ -110,7 +110,7 @@ fn bch(family: EncodeFamily, check: bool) {
 struct State {
     decoder: LdpcBatchDecoder,
     words: Vec<BitVec>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
 }
 
 impl State {
@@ -155,7 +155,7 @@ fn ldpc(check: bool) {
                         .map(|_| State {
                             decoder: decoder(),
                             words: vec![BitVec::new(); batch],
-                            outcomes: vec![DecodeOutcome::default(); batch],
+                            outcomes: vec![DecodeIntoResult::default(); batch],
                         })
                         .collect();
                     let route = states[0].decoder.batch_route_with_workers(batch, width);

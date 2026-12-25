@@ -19,7 +19,7 @@ use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_lane_backends, ldpc_zero_syndrome};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, DecoderResult};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult, DecoderResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -117,7 +117,7 @@ impl Route {
 #[derive(Debug, PartialEq)]
 struct FrameResult {
     codeword: BitVec,
-    outcome: DecodeOutcome,
+    outcome: DecodeIntoResult,
     posterior: Vec<u32>,
 }
 
@@ -160,7 +160,7 @@ fn single_frame_results(
 fn batch_results(decoder: &mut LdpcBatchDecoder, frames: &[&[Llr]]) -> Vec<FrameResult> {
     let n = decoder.frame_len();
     let mut decoded = vec![BitVec::new(); frames.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
     let mut posteriors = vec![Llr::zero(); frames.len() * n];
     decoder.decode_batch_with_posteriors(frames, &mut decoded, &mut outcomes, &mut posteriors);
     decoded

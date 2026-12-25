@@ -206,7 +206,7 @@ the family in that code's declared layout; no encode call forces a family.
 ### Route LDPC batch decoding
 
 `BatchSoftDecoder` decodes a batch of frames, each a slice of `f32` LLRs, into
-caller-provided `BitVec` words and `DecodeOutcome`s in input order. Its scope
+caller-provided `BitVec` words and `DecodeIntoResult`s in input order. Its scope
 is soft-decision whole-frame block decoding. `LdpcBatchDecoder` implements it
 for `gf2-coding`'s LDPC codes in waves of eight frames (`LANES`), each frame
 stopping as the single-frame decoder `LdpcDecoder` stops it. Each wave takes
@@ -289,7 +289,7 @@ assert!(matches!(decoder.batch_route(3), BatchRoute::Qc(_)));
 let mut decoder: Box<dyn BatchSoftDecoder> = Box::new(decoder);
 let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 let mut decoded = vec![BitVec::new(); views.len()];
-let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 ```
 
@@ -316,7 +316,7 @@ sized by `RAYON_NUM_THREADS`, or a pool the caller installs.
 
 `PooledBatchDecoder` implements `BatchSoftDecoder` over one inner decoder per
 worker of the rayon pool current at construction and returns decoded words and
-`DecodeOutcome`s in input order. With `LdpcBatchDecoder` as the inner decoder, each worker decodes its waves
+`DecodeIntoResult`s in input order. With `LdpcBatchDecoder` as the inner decoder, each worker decodes its waves
 on the routes of [Route LDPC batch decoding](#route-ldpc-batch-decoding).
 `parallel` spreads the waves over the workers; without it the pool decodes on
 the calling thread.
@@ -336,7 +336,7 @@ let mut decoder = rayon_pool.install(|| {
 
 let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 let mut decoded = vec![BitVec::new(); views.len()];
-let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 rayon_pool.install(|| decoder.decode_batch(&views, &mut decoded, &mut outcomes));
 ```
 

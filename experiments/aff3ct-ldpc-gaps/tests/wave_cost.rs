@@ -9,7 +9,7 @@ use gf2_coding::test_support::{
     ldpc_batch_code, ldpc_batch_frames, ldpc_lane_backends, LDPC_BATCH_CAP,
 };
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-use gf2_coding::traits::DecodeOutcome;
+use gf2_coding::traits::DecodeIntoResult;
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::LANES;
 
@@ -34,7 +34,7 @@ fn lane_routes() -> impl Iterator<Item = BatchRoute> {
 
 struct Decoded {
     words: Vec<BitVec>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
     posteriors: Vec<u32>,
 }
 
@@ -42,7 +42,7 @@ fn decode(decoder: &mut LdpcBatchDecoder, frames: &[Vec<Llr>]) -> Decoded {
     let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
     let n = frames[0].len();
     let mut words = vec![BitVec::new(); frames.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
     let mut posteriors = vec![Llr::zero(); frames.len() * n];
     decoder.decode_batch_with_posteriors(&views, &mut words, &mut outcomes, &mut posteriors);
     Decoded {

@@ -12,7 +12,7 @@ mod syndrome;
 pub use bp_osd::{BpOsdDecodeError, BpOsdDecoder, BpOsdResult, BpOsdStage, BpOsdTermination};
 pub use engine::{
     reprocess, ColumnPreference, MostReliableBasis, OsdCandidate, OsdComplexityMetric,
-    OsdComplexityPolicy, OsdEngineError, OsdOutcome, OsdSegmentWork, OsdSemantics, OsdWork,
+    OsdComplexityPolicy, OsdEngineError, OsdResult, OsdSegmentWork, OsdSemantics, OsdWork,
     ReprocessedColumns,
 };
 pub use generator::{GeneratorMatrixOsdDecoder, GeneratorMatrixOsdResult};
