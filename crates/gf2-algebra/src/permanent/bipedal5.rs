@@ -26,7 +26,7 @@ use crate::packed::PackedField;
 ///
 /// Panics if `mat.rows() != mat.cols()` (matrix must be square).
 ///
-/// Panics if `mat.cols() > 63` (single-word path requires `n ≤ 63`).
+/// Panics if `mat.cols() > 63` (the order must satisfy `n ≤ 63`).
 ///
 /// # Complexity
 ///
@@ -48,7 +48,7 @@ pub fn permanent_bipedal5(mat: &Packed5Matrix) -> Fp<5> {
     );
     assert!(
         n <= 63,
-        "permanent_bipedal5: single-word path requires n <= 63; got n = {n}"
+        "permanent_bipedal5: order must satisfy n <= 63; got n = {n}"
     );
 
     // The 0×0 matrix has one permutation (the empty one), with product 1.
@@ -116,7 +116,7 @@ pub fn permanent_bipedal5_parallel(mat: &Packed5Matrix) -> Fp<5> {
 pub fn permanent_bipedal5_parallel_with_chunk(mat: &Packed5Matrix, chunk_subsets: usize) -> Fp<5> {
     let n = mat.cols();
     assert_eq!(mat.rows(), n, "matrix must be square");
-    assert!(n <= 63, "single-word path requires n <= 63; got n = {n}");
+    assert!(n <= 63, "order must satisfy n <= 63; got n = {n}");
     assert!(chunk_subsets >= 1, "chunk_subsets must be >= 1");
     crate::parallel::permanent_blocks(
         n,
@@ -219,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "single-word path requires n <=")]
+    #[should_panic(expected = "order must satisfy n <=")]
     fn test_permanent5_panics_on_n_64() {
         let data = vec![Fp::<5>::new(0); 64 * 64];
         let m = Packed5Matrix::from_row_major(&data, 64, 64);

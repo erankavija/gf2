@@ -42,7 +42,7 @@ pub fn permanent_bipedal7(mat: &Packed7Matrix) -> Fp<7> {
     );
     assert!(
         n <= LANES,
-        "permanent_bipedal7: single-word path requires n <= {LANES}; got n = {n}"
+        "permanent_bipedal7: order must satisfy n <= {LANES}; got n = {n}"
     );
 
     // The 0×0 matrix has one permutation (the empty one), with product 1.
@@ -115,10 +115,7 @@ pub fn permanent_bipedal7_parallel(mat: &Packed7Matrix) -> Fp<7> {
 pub fn permanent_bipedal7_parallel_with_chunk(mat: &Packed7Matrix, chunk_subsets: usize) -> Fp<7> {
     let n = mat.cols();
     assert_eq!(mat.rows(), n, "matrix must be square");
-    assert!(
-        n <= LANES,
-        "single-word path requires n <= {LANES}; got n = {n}"
-    );
+    assert!(n <= LANES, "order must satisfy n <= {LANES}; got n = {n}");
     assert!(chunk_subsets >= 1, "chunk_subsets must be >= 1");
     crate::parallel::permanent_blocks(
         n,
@@ -208,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "single-word path requires n <=")]
+    #[should_panic(expected = "order must satisfy n <=")]
     fn test_permanent_bipedal7_panics_on_n_exceeding_lanes() {
         let n = LANES + 1;
         let data = vec![Fp::<7>::new(0); n * n];

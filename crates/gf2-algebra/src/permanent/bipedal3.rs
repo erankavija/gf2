@@ -192,7 +192,7 @@ fn permanent_bipedal3_batch_with_kernel(
     }
     assert!(
         n <= 63,
-        "permanent_bipedal3_batch: single-word path requires n <= 63; got n = {n}"
+        "permanent_bipedal3_batch: order must satisfy n <= 63; got n = {n}"
     );
 
     let Some(kernel) = kernel else {
@@ -789,7 +789,7 @@ mod tests {
         );
         assert_eq!(
             refusal(|| permanent_bipedal3_batch(&matrices)),
-            "permanent_bipedal3_batch: single-word path requires n <= 63; got n = 64"
+            "permanent_bipedal3_batch: order must satisfy n <= 63; got n = 64"
         );
         #[cfg(feature = "parallel")]
         assert_eq!(
