@@ -188,6 +188,7 @@ impl BarrettReducer {
 /// # Complexity
 ///
 /// `128 - degree` conditional shift-XOR steps.
+#[cfg(any(test, feature = "test-support"))]
 pub fn naive_reduce(product: u128, modulus: u128, degree: u32) -> u64 {
     let mut r = product;
     for bit in (degree..128).rev() {

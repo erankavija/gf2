@@ -19,6 +19,7 @@ mod ref_demapper;
 mod ref_mapper;
 mod scalar;
 mod spec;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_oracle;
 mod types;
