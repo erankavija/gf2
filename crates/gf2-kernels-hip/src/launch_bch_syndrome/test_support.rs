@@ -4,7 +4,7 @@
 use std::ptr;
 
 use super::BchFieldTables;
-use crate::host::DeviceBuffer;
+use crate::host::{DeviceBuffer, DeviceId};
 use crate::{check_hip, check_kernel_sizes, ffi, HipError};
 
 /// Computes `out[j] = a[j] * b[j]` over GF(2^m) on the device with the
@@ -24,7 +24,7 @@ pub fn gf_mul_device_batch(
     tables: &BchFieldTables,
     a: &[u16],
     b: &[u16],
-    device_id: i32,
+    device_id: DeviceId,
 ) -> Result<Vec<u16>, HipError> {
     assert_eq!(
         a.len(),
@@ -96,7 +96,7 @@ mod tests {
     fn products_wait_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_gf_mul_test", 5, 0, || {
             let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
-            gf_mul_device_batch(&tables, &[1], &[1], 0)
+            gf_mul_device_batch(&tables, &[1], &[1], DeviceId::default())
         });
     }
 
@@ -117,7 +117,8 @@ mod tests {
                 b_in.push(b);
             }
         }
-        let gpu = gf_mul_device_batch(&tables, &a_in, &b_in, 0).expect("device gf_mul");
+        let gpu =
+            gf_mul_device_batch(&tables, &a_in, &b_in, DeviceId::default()).expect("device gf_mul");
         assert_eq!(gpu.len(), 256);
 
         for (idx, (&a, &b)) in a_in.iter().zip(b_in.iter()).enumerate() {

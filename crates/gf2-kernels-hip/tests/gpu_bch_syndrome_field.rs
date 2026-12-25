@@ -6,6 +6,7 @@
 use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FieldPoly;
 use gf2_core::gf2m::{Gf2mField, Gf2mPoly};
+use gf2_kernels_hip::host::DeviceId;
 use gf2_kernels_hip::launch_bch_syndrome::{BchFieldTables, GpuBchSyndrome};
 
 /// GF(2^4) with the standard primitive polynomial x^4 + x + 1 (`0b10011`).
@@ -50,7 +51,8 @@ fn test_gpu_uploaded_tables_equal_cpu_for_dvb_fields() {
         let two_t = 24usize;
         let pts = eval_points(&field, two_t);
         let n = 100usize;
-        let ev = GpuBchSyndrome::new(&tables, &pts, n, 4, 0).expect("build evaluator");
+        let ev =
+            GpuBchSyndrome::new(&tables, &pts, n, 4, DeviceId::default()).expect("build evaluator");
         let words_per_frame = n.div_ceil(64);
         let out = ev
             .evaluate_batch(&vec![0u64; words_per_frame], 1)
@@ -106,7 +108,8 @@ fn test_gpu_bch15_horner_fixture_matches_cpu_and_hand() {
 
     // An odd point count is as valid as the `2t` of a narrow-sense code.
     for points in [two_t, two_t - 1] {
-        let ev = GpuBchSyndrome::new(&tables, &pts[..points], n, 4, 0).expect("build evaluator");
+        let ev = GpuBchSyndrome::new(&tables, &pts[..points], n, 4, DeviceId::default())
+            .expect("build evaluator");
         let gpu = ev.evaluate_batch(&stream, 1).expect("evaluate");
 
         assert_eq!(gpu, cpu[..points], "GPU syndromes must equal CPU oracle");

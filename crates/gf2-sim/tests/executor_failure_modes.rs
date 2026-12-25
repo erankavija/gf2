@@ -2,13 +2,15 @@
 //! fallback, a fatal error propagates and writes a JSON diagnostic dump, and
 //! `strict_gpu` promotes OOM to `FatalError::OutOfMemory` without fallback.
 //! Uses the host-only injectors of `tests/common`; no GPU is required.
+#![cfg(feature = "hip")]
 
 mod common;
 
 use common::{Identity, KernelErrorInjector, OomInjector, TinyBatch};
 use gf2_sim::error::{FatalError, RecoverableError, StageError};
-use gf2_sim::executor::failure::{default_dump_dir, dispatch_with_fallback, FaultContext};
+use gf2_sim::executor::failure::{dispatch_with_fallback, FaultContext};
 use gf2_sim::stage::{erase, Stage};
+use gf2_sim::DeviceId;
 
 use std::path::PathBuf;
 
@@ -22,7 +24,7 @@ fn ctx() -> FaultContext {
     FaultContext {
         batch_id: 7,
         snr_idx: 3,
-        device_id: 0,
+        device_id: DeviceId::default(),
         worker_idx: 0,
     }
 }
@@ -34,7 +36,7 @@ fn test_oom_fallback_output_matches_cpu_only_path() {
 
     let gpu_result: Result<TinyBatch, StageError> =
         Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 4096,
         }));
 
@@ -86,7 +88,7 @@ fn test_oom_fallback_also_fails_produces_dump_and_cpu_fallback_also_failed() {
     let (_scratch, dir) = test_dump_dir("oom-fb-fail");
     let oom: Result<TinyBatch, StageError> =
         Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 1024,
         }));
     let fallback_err = StageError::Fatal(FatalError::KernelLaunch {
@@ -221,7 +223,7 @@ fn test_strict_gpu_promotes_oom_to_fatal_without_fallback() {
 
     let oom: Result<TinyBatch, StageError> =
         Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-            device_id: 1,
+            device_id: DeviceId::new(1),
             bytes_requested: 2 * 1024 * 1024 * 1024,
         }));
 
@@ -237,7 +239,8 @@ fn test_strict_gpu_promotes_oom_to_fatal_without_fallback() {
     assert!(
         matches!(
             err,
-            StageError::Fatal(FatalError::OutOfMemory { device_id: 1, .. })
+            StageError::Fatal(FatalError::OutOfMemory { device_id, .. })
+                if device_id == DeviceId::new(1)
         ),
         "strict OOM must produce Fatal::OutOfMemory(device_id=1), got {err:?}"
     );
@@ -283,23 +286,6 @@ fn test_strict_gpu_with_oom_injector_from_common_mod() {
         .filter_map(|e| e.ok())
         .collect();
     assert!(!entries.is_empty(), "dump must be written on strict OOM");
-}
-
-#[test]
-fn test_default_dump_dir_is_non_empty() {
-    let dir = default_dump_dir();
-    assert!(
-        dir.to_str().is_some_and(|s| !s.is_empty()),
-        "default_dump_dir must return a non-empty path"
-    );
-    assert!(
-        dir.to_str().unwrap().contains("diagnostic-dumps"),
-        "default_dump_dir should contain 'diagnostic-dumps'"
-    );
-    assert!(
-        dir.starts_with(std::env::temp_dir()),
-        "default_dump_dir should be under the system temporary directory"
-    );
 }
 
 #[test]

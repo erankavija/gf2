@@ -8,7 +8,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::completion::{cleanup_diagnostic, CompletionTarget, Pending, StreamState};
-use super::{current_device, on_device};
+use super::{current_device, on_device, DeviceId};
 use std::sync::MutexGuard;
 
 use crate::{check_hip, ffi, HipError, HIP_ERROR_NOT_READY};
@@ -27,7 +27,7 @@ use crate::{check_hip, ffi, HipError, HIP_ERROR_NOT_READY};
 pub struct HipStream {
     pub(super) pending: StreamState,
     raw: *mut c_void,
-    device_id: i32,
+    device_id: DeviceId,
 }
 
 impl std::fmt::Debug for HipStream {
@@ -44,7 +44,7 @@ impl HipStream {
         Self {
             pending: StreamState::default(),
             raw: ptr::null_mut(),
-            device_id: 0,
+            device_id: DeviceId::default(),
         }
     }
 
@@ -103,7 +103,7 @@ impl HipStream {
     }
 
     /// Returns the HIP device selected when this stream was created.
-    pub fn device_id(&self) -> i32 {
+    pub fn device_id(&self) -> DeviceId {
         self.device_id
     }
 
@@ -248,7 +248,7 @@ unsafe impl Sync for HipStream {}
 /// `hipStreamQuery` and on indirect vendor statements for other calls; no
 /// vendor guarantee covers concurrent waits on one stream (@/issue/9c7e6369).
 pub struct HipStreamPool {
-    device_id: i32,
+    device_id: DeviceId,
     streams: Vec<HipStream>,
     /// Round-robin cursor; atomic so `&self` acquisition needs no lock.
     next: AtomicUsize,
@@ -275,7 +275,7 @@ impl HipStreamPool {
     /// # Panics
     ///
     /// Panics if `n == 0`.
-    pub fn new(device_id: i32, n: usize) -> Result<Self, HipError> {
+    pub fn new(device_id: DeviceId, n: usize) -> Result<Self, HipError> {
         assert!(n > 0, "HipStreamPool::new: n must be non-zero");
         let streams = on_device(device_id, || (0..n).map(|_| HipStream::new()).collect())?;
         Ok(Self {
@@ -286,7 +286,7 @@ impl HipStreamPool {
     }
 
     /// Returns the device this pool's streams are bound to.
-    pub fn device_id(&self) -> i32 {
+    pub fn device_id(&self) -> DeviceId {
         self.device_id
     }
 
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn test_acquire_round_robin_order() {
-        let pool = HipStreamPool::new(0, 3).expect("create 3-stream pool");
+        let pool = HipStreamPool::new(DeviceId::default(), 3).expect("create 3-stream pool");
         let a = pool.acquire().as_raw();
         let b = pool.acquire().as_raw();
         let c = pool.acquire().as_raw();
@@ -451,7 +451,7 @@ mod tests {
             let _ = release.recv();
         }
 
-        let pool = HipStreamPool::new(0, 2).expect("create 2-stream pool");
+        let pool = HipStreamPool::new(DeviceId::default(), 2).expect("create 2-stream pool");
         let (busy, drained) = (pool.get(0), pool.get(1));
         drained.synchronize().expect("drain");
         let (release, held) = channel::<()>();
@@ -488,7 +488,7 @@ mod tests {
             fn hipStreamGetFlags(stream: *mut c_void, flags: *mut u32) -> i32;
         }
 
-        let pool = HipStreamPool::new(0, 1).unwrap();
+        let pool = HipStreamPool::new(DeviceId::default(), 1).unwrap();
         let blocking = HipStream::new().unwrap();
         let non_blocking = HipStream::new_non_blocking().unwrap();
         for (stream, expected) in [(pool.get(0), 0), (&blocking, 0), (&non_blocking, 1)] {

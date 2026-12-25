@@ -1,6 +1,6 @@
 //! Host-side HIP infrastructure: [`HipStream`] and [`HipStreamPool`]
 //! ([`streams`]), [`DeviceBuffer<T>`] and [`PinnedHostBuffer<T>`] ([`alloc`]),
-//! and [`GfxTarget`] detection ([`arch`]).
+//! [`GfxTarget`] detection ([`arch`]), and the device identity [`DeviceId`].
 //! Every `unsafe` FFI call sits behind a wrapper with a `// SAFETY:` comment;
 //! the wrappers are safe except the asynchronous pinned copies, whose
 //! `# Safety` sections state what the caller owes until the stream drains.
@@ -18,6 +18,7 @@ pub mod alloc;
 pub mod arch;
 pub(crate) mod completion;
 mod device;
+mod device_id;
 pub(crate) use device::{current_device, on_device, DefaultStream};
 pub mod streams;
 
@@ -39,6 +40,7 @@ pub(crate) fn test_device_count() -> i32 {
 
 pub use alloc::{device_mem_info, device_mem_info_for, DeviceBuffer, PinnedHostBuffer};
 pub use arch::GfxTarget;
+pub use device_id::DeviceId;
 pub use streams::{HipStream, HipStreamPool};
 
 /// Waits for all work on the calling host thread's current HIP device.

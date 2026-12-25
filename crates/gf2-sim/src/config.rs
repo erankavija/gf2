@@ -54,10 +54,10 @@ pub struct PipelineConfig {
     /// Test-only GPU out-of-memory fault injection.
     ///
     /// `Some(m)` makes the GPU LDPC dispatch raise
-    /// [`RecoverableError::OutOfMemory`](crate::error::RecoverableError::OutOfMemory)
-    /// instead of launching the kernel: the topology executor on each frame
-    /// whose global index `g` satisfies `g % m == 0`, the scheduler and the
-    /// checkpointed sweep on each batch whose first global frame index does.
+    /// `RecoverableError::OutOfMemory` instead of launching the kernel: the
+    /// topology executor on each frame whose global index `g` satisfies
+    /// `g % m == 0`, the scheduler and the checkpointed sweep on each batch
+    /// whose first global frame index does.
     /// All three paths use the CPU fallback, or promote OOM to a
     /// fatal error under `strict_gpu`. The modulus is part of the
     /// checkpoint identity.

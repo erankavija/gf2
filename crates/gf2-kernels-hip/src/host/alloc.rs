@@ -10,8 +10,8 @@ use std::ptr;
 use std::sync::Arc;
 
 use crate::host::completion::{self, Allocation};
-use crate::host::on_device;
 use crate::host::streams::HipStream;
+use crate::host::{on_device, DeviceId};
 use crate::{check_hip, ffi, HipError, HIP_ERROR_OUT_OF_MEMORY};
 
 /// Returns the free / total device memory (bytes) for the device the calling
@@ -39,7 +39,7 @@ pub fn device_mem_info() -> Result<(usize, usize), HipError> {
 ///
 /// Returns [`HipError::Hip`] if `hipGetDevice`, `hipSetDevice`, or
 /// `hipMemGetInfo` fails.
-pub fn device_mem_info_for(device_id: i32) -> Result<(usize, usize), HipError> {
+pub fn device_mem_info_for(device_id: DeviceId) -> Result<(usize, usize), HipError> {
     on_device(device_id, device_mem_info)
 }
 
@@ -49,7 +49,7 @@ pub(crate) struct Storage(Backing);
 enum Backing {
     Device {
         ptr: *mut c_void,
-        device_id: i32,
+        device_id: DeviceId,
     },
     Pinned(*mut c_void),
     #[cfg(all(test, feature = "hip"))]
@@ -119,7 +119,7 @@ pub struct DeviceBuffer<T> {
     owner: Option<Owner>,
     ptr: *mut c_void,
     len: usize,
-    device_id: i32,
+    device_id: DeviceId,
     _marker: PhantomData<T>,
 }
 
@@ -143,7 +143,7 @@ impl<T> DeviceBuffer<T> {
     ///
     /// Returns [`HipError::OutOfMemory`] on `hipErrorOutOfMemory`, otherwise
     /// [`HipError::Hip`].
-    pub fn new(len: usize, device_id: i32) -> Result<Self, HipError> {
+    pub fn new(len: usize, device_id: DeviceId) -> Result<Self, HipError> {
         let bytes = len.saturating_mul(std::mem::size_of::<T>());
         if len == 0 || bytes == 0 {
             return Ok(Self {
@@ -191,7 +191,7 @@ impl<T> DeviceBuffer<T> {
     /// Returns [`HipError::OutOfMemory`] if the request exceeds total device
     /// memory or `hipMalloc` reports `hipErrorOutOfMemory`; otherwise
     /// [`HipError::Hip`].
-    pub fn new_with_fallback(len: usize, device_id: i32) -> Result<Self, HipError> {
+    pub fn new_with_fallback(len: usize, device_id: DeviceId) -> Result<Self, HipError> {
         let bytes = len.saturating_mul(std::mem::size_of::<T>());
         if bytes > 0 {
             // A `hipMemGetInfo` error is tolerated: the request falls through
@@ -224,7 +224,7 @@ impl<T> DeviceBuffer<T> {
     }
 
     /// The device this buffer was allocated on.
-    pub fn device_id(&self) -> i32 {
+    pub fn device_id(&self) -> DeviceId {
         self.device_id
     }
 
@@ -456,7 +456,7 @@ impl<T: Copy + Default> PinnedHostBuffer<T> {
     ///
     /// Returns [`HipError::OutOfMemory`] on `hipErrorOutOfMemory`, otherwise
     /// [`HipError::Hip`].
-    pub fn new(len: usize, device_id: i32) -> Result<Self, HipError> {
+    pub fn new(len: usize, device_id: DeviceId) -> Result<Self, HipError> {
         let bytes = len.saturating_mul(std::mem::size_of::<T>());
         if len == 0 || bytes == 0 {
             return Ok(Self {
@@ -556,20 +556,20 @@ unsafe impl<T: Send> Send for PinnedHostBuffer<T> {}
 /// each is rejected for calling an `unsafe` method outside an `unsafe` block.
 ///
 /// ```compile_fail,E0133
-/// use gf2_kernels_hip::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
+/// use gf2_kernels_hip::host::{DeviceBuffer, DeviceId, HipStream, PinnedHostBuffer};
 /// let stream = HipStream::new().unwrap();
-/// let dev = DeviceBuffer::<f32>::new(32, 0).unwrap();
-/// let src = PinnedHostBuffer::<f32>::new(32, 0).unwrap();
+/// let dev = DeviceBuffer::<f32>::new(32, DeviceId::default()).unwrap();
+/// let src = PinnedHostBuffer::<f32>::new(32, DeviceId::default()).unwrap();
 /// dev.copy_from_pinned_async(&src, &stream).unwrap();
 /// drop(src);
 /// stream.synchronize().unwrap();
 /// ```
 ///
 /// ```compile_fail,E0133
-/// use gf2_kernels_hip::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
+/// use gf2_kernels_hip::host::{DeviceBuffer, DeviceId, HipStream, PinnedHostBuffer};
 /// let stream = HipStream::new().unwrap();
-/// let dev = DeviceBuffer::<f32>::new(32, 0).unwrap();
-/// let mut dst = PinnedHostBuffer::<f32>::new(32, 0).unwrap();
+/// let dev = DeviceBuffer::<f32>::new(32, DeviceId::default()).unwrap();
+/// let mut dst = PinnedHostBuffer::<f32>::new(32, DeviceId::default()).unwrap();
 /// dev.copy_to_pinned_async(&mut dst, &stream).unwrap();
 /// let _unsynchronized = dst.as_slice()[0];
 /// drop(dst);
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn test_device_buffer_empty_is_null() {
-        let buf = DeviceBuffer::<f32>::new(0, 0).expect("empty buffer");
+        let buf = DeviceBuffer::<f32>::new(0, DeviceId::default()).expect("empty buffer");
         assert!(buf.is_empty());
         assert_eq!(buf.len(), 0);
         assert!(buf.as_ptr().is_null());
@@ -594,7 +594,8 @@ mod tests {
     #[test]
     fn test_device_buffer_h2d_d2h_roundtrip() {
         let src: Vec<f32> = (0..64).map(|i| i as f32 * 1.5).collect();
-        let buf = DeviceBuffer::<f32>::new(src.len(), 0).expect("alloc device buffer");
+        let buf =
+            DeviceBuffer::<f32>::new(src.len(), DeviceId::default()).expect("alloc device buffer");
         buf.copy_from_host(&src).expect("H2D");
         let mut dst = vec![0.0f32; src.len()];
         buf.copy_to_host(&mut dst).expect("D2H");
@@ -605,12 +606,12 @@ mod tests {
     fn test_pinned_async_roundtrip_over_stream() {
         let n = 32usize;
         let stream = HipStream::new().expect("create stream");
-        let mut h2d = PinnedHostBuffer::<f32>::new(n, 0).expect("pinned in");
+        let mut h2d = PinnedHostBuffer::<f32>::new(n, DeviceId::default()).expect("pinned in");
         for (i, slot) in h2d.as_mut_slice().iter_mut().enumerate() {
             *slot = i as f32 - 7.0;
         }
-        let dev = DeviceBuffer::<f32>::new(n, 0).expect("device buffer");
-        let mut d2h = PinnedHostBuffer::<f32>::new(n, 0).expect("pinned out");
+        let dev = DeviceBuffer::<f32>::new(n, DeviceId::default()).expect("device buffer");
+        let mut d2h = PinnedHostBuffer::<f32>::new(n, DeviceId::default()).expect("pinned out");
         let pending = completion::StreamCompletion::new(&stream);
         let submission = stream
             .pending
@@ -637,7 +638,7 @@ mod tests {
     /// device and a pinned buffer of that device on a thread bound to
     /// `free_device`, and returns whether the stream was busy before the frees
     /// and idle after them. The queued work does not touch the freed buffers.
-    fn free_on_bound_thread_during_pending_work(free_device: i32) -> (bool, bool) {
+    fn free_on_bound_thread_during_pending_work(free_device: DeviceId) -> (bool, bool) {
         let stream = HipStream::new().expect("create stream");
         let device_id = stream.device_id();
         let device = DeviceBuffer::<u32>::new(1 << 10, device_id).expect("device buffer");
@@ -673,7 +674,7 @@ mod tests {
             eprintln!("skipped: {device_count} HIP device(s), this test needs two");
             return;
         }
-        let (busy_before, idle_after) = free_on_bound_thread_during_pending_work(1);
+        let (busy_before, idle_after) = free_on_bound_thread_during_pending_work(DeviceId::new(1));
         if busy_before {
             assert!(idle_after, "a cross-device free left the stream busy");
         }
@@ -682,7 +683,7 @@ mod tests {
     #[test]
     fn test_device_buffer_oom_is_structured() {
         let huge = 256usize * 1024 * 1024 * 1024; // 256 GiB of u8
-        let err = DeviceBuffer::<u8>::new_with_fallback(huge, 0)
+        let err = DeviceBuffer::<u8>::new_with_fallback(huge, DeviceId::default())
             .expect_err("256 GiB allocation must fail");
         match err {
             HipError::OutOfMemory {
@@ -690,7 +691,11 @@ mod tests {
                 device_id,
             } => {
                 assert_eq!(bytes_requested, huge);
-                assert_eq!(device_id, 0, "OOM must carry the requested device id");
+                assert_eq!(
+                    device_id,
+                    DeviceId::default(),
+                    "OOM must carry the requested device id"
+                );
             }
             other => panic!("expected structured OOM, got {other}"),
         }
@@ -699,7 +704,7 @@ mod tests {
     /// Assumes a single-GPU host, where device 0 is the only valid index.
     #[test]
     fn test_device_mem_info_for_honors_device_id() {
-        let (free0, total0) = device_mem_info_for(0).expect("device 0 mem info");
+        let (free0, total0) = device_mem_info_for(DeviceId::default()).expect("device 0 mem info");
         assert!(free0 <= total0, "free must not exceed total");
         assert!(total0 > 0, "a real GPU reports nonzero total memory");
 

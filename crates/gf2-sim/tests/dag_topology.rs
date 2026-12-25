@@ -832,7 +832,7 @@ mod gpu {
     use gf2_sim::batch::SymbolBatch;
     use gf2_sim::gpu::awgn::{GpuAwgn, GpuAwgnScratch};
     use gf2_sim::gpu::demap::GpuGrayQamDemapper;
-    use gf2_sim::{BuildError, FatalError, RecoverableError};
+    use gf2_sim::{BuildError, DeviceId, FatalError, RecoverableError};
 
     fn gpu_scheduler(workers: usize) -> Scheduler {
         Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, SEED).unwrap()
@@ -926,7 +926,7 @@ mod gpu {
         ) -> Result<BitPackedBatch, StageError> {
             if self.out_of_memory {
                 return Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-                    device_id: 0,
+                    device_id: DeviceId::default(),
                     bytes_requested: 1,
                 }));
             }

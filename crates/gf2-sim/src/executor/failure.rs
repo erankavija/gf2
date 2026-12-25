@@ -1,13 +1,18 @@
-//! OOM auto-fallback dispatch and hard-fail diagnostic dump:
-//! [`dispatch_with_fallback`] wraps every GPU stage invocation in the hybrid
-//! scheduler loop and the topology executor's `GpuOnly` arm.
+//! OOM auto-fallback dispatch and hard-fail diagnostic dump, compiled under the
+//! `hip` feature: `dispatch_with_fallback` wraps every GPU stage invocation in
+//! the hybrid scheduler loop and the topology executor's `GpuOnly` arm.
 
 use std::num::NonZeroU64;
 use std::path::PathBuf;
+#[cfg(feature = "hip")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "hip")]
+use gf2_kernels_hip::host::DeviceId;
+#[cfg(feature = "hip")]
 use serde::Serialize;
 
+#[cfg(feature = "hip")]
 use crate::error::{FatalError, RecoverableError, StageError};
 
 /// Failure-mode parameters threaded through GPU stage dispatch, built from the
@@ -29,7 +34,7 @@ pub(crate) struct FailurePolicy<'p> {
     /// (the topology executor keys each one-frame dispatch on its global
     /// frame index; the scheduler hybrid loop keys each batch on the batch's
     /// FIRST global frame index), driving the production
-    /// [`dispatch_with_fallback`] path. Mirrors
+    /// `dispatch_with_fallback` path. Mirrors
     /// [`PipelineConfig::inject_gpu_oom_modulus`](crate::PipelineConfig::inject_gpu_oom_modulus).
     pub(crate) inject_gpu_oom_modulus: Option<NonZeroU64>,
 }
@@ -54,6 +59,7 @@ pub(crate) fn injects_oom_at(modulus: Option<NonZeroU64>, g: u64) -> bool {
 /// Context passed to [`dispatch_with_fallback`] for tracing and diagnostics.
 /// Carries the per-batch identifiers that appear in the `tracing::warn!` /
 /// `tracing::error!` events and in the JSON dump.
+#[cfg(feature = "hip")]
 #[derive(Debug, Clone, Copy)]
 pub struct FaultContext {
     /// The batch identifier (global frame index or batch sequence number).
@@ -61,12 +67,13 @@ pub struct FaultContext {
     /// The SNR-point index in the sweep.
     pub snr_idx: usize,
     /// The HIP device the GPU stage ran on (0-indexed).
-    pub device_id: i32,
+    pub device_id: DeviceId,
     /// The rayon worker that dispatched the stage.
     pub worker_idx: usize,
 }
 
 /// JSON record written per hard-fail event into `diagnostic_dump_dir`.
+#[cfg(feature = "hip")]
 #[derive(Debug, Serialize)]
 struct DiagnosticDump {
     /// Event kind: always `"hard_fail"` for this record.
@@ -88,6 +95,7 @@ struct DiagnosticDump {
 /// and rename. A failed write (permission error, full filesystem) is logged
 /// with `tracing::error!` and otherwise ignored: the run aborts on the stage
 /// error, not on the dump I/O error.
+#[cfg(feature = "hip")]
 fn write_diagnostic_dump(fatal: &FatalError, ctx: FaultContext, dump_dir: &std::path::Path) {
     let timestamp_ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -118,7 +126,7 @@ fn write_diagnostic_dump(fatal: &FatalError, ctx: FaultContext, dump_dir: &std::
     let record = DiagnosticDump {
         event: "hard_fail",
         timestamp_ns,
-        device_id: ctx.device_id,
+        device_id: ctx.device_id.index(),
         worker_idx: ctx.worker_idx,
         snr_idx: ctx.snr_idx,
         batch_id: ctx.batch_id,
@@ -163,7 +171,7 @@ fn write_diagnostic_dump(fatal: &FatalError, ctx: FaultContext, dump_dir: &std::
             kernel,
             snr_idx = ctx.snr_idx,
             batch_id = ctx.batch_id,
-            device_id = ctx.device_id,
+            device_id = ctx.device_id.index(),
             worker_idx = ctx.worker_idx,
             "GPU stage hard-fail: diagnostic dump written"
         );
@@ -171,7 +179,7 @@ fn write_diagnostic_dump(fatal: &FatalError, ctx: FaultContext, dump_dir: &std::
         tracing::error!(
             snr_idx = ctx.snr_idx,
             batch_id = ctx.batch_id,
-            device_id = ctx.device_id,
+            device_id = ctx.device_id.index(),
             "GPU stage hard-fail: could not serialise diagnostic record"
         );
     }
@@ -219,6 +227,7 @@ pub fn default_dump_dir() -> PathBuf {
 /// # Complexity
 ///
 /// `O(1)` bookkeeping plus the fallback stage call when invoked.
+#[cfg(feature = "hip")]
 pub fn dispatch_with_fallback<T, F>(
     gpu_result: Result<T, StageError>,
     run_fallback: F,
@@ -254,7 +263,7 @@ where
                     tracing::error!(
                         batch_id = ctx.batch_id,
                         snr_idx = ctx.snr_idx,
-                        device_id = *device_id,
+                        device_id = device_id.index(),
                         worker_idx = ctx.worker_idx,
                         "GPU stage OOM with strict_gpu: promoting to fatal"
                     );
@@ -265,7 +274,7 @@ where
             tracing::warn!(
                 batch_id = ctx.batch_id,
                 snr_idx = ctx.snr_idx,
-                device_id,
+                device_id = device_id.index(),
                 worker_idx = ctx.worker_idx,
                 "GPU stage recoverable error; substituting CPU fallback"
             );
@@ -280,7 +289,7 @@ where
                     tracing::error!(
                         batch_id = ctx.batch_id,
                         snr_idx = ctx.snr_idx,
-                        device_id,
+                        device_id = device_id.index(),
                         worker_idx = ctx.worker_idx,
                         fallback_error = ?fallback_err,
                         "CPU fallback also failed after GPU recoverable error"
@@ -295,7 +304,7 @@ where
             tracing::error!(
                 batch_id = ctx.batch_id,
                 snr_idx = ctx.snr_idx,
-                device_id = ctx.device_id,
+                device_id = ctx.device_id.index(),
                 worker_idx = ctx.worker_idx,
                 error = ?fatal,
                 "GPU stage hard-fail: aborting run"
@@ -308,6 +317,65 @@ where
 }
 
 #[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn test_injects_oom_at_none_never_fires() {
+        assert!(!injects_oom_at(None, 0));
+        assert!(!injects_oom_at(None, 100));
+    }
+
+    #[test]
+    fn test_injects_oom_at_modulus_logic() {
+        assert!(injects_oom_at(NonZeroU64::new(1), 0));
+        assert!(injects_oom_at(NonZeroU64::new(1), 7));
+        assert!(injects_oom_at(NonZeroU64::new(3), 0));
+        assert!(injects_oom_at(NonZeroU64::new(3), 3));
+        assert!(injects_oom_at(NonZeroU64::new(3), 6));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 1));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 2));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 5));
+    }
+
+    #[test]
+    fn test_failure_policy_injects_oom_at_delegates() {
+        let tmp = std::path::Path::new("/tmp");
+        let policy = FailurePolicy {
+            strict_gpu: false,
+            dump_dir: tmp,
+            inject_gpu_oom_modulus: NonZeroU64::new(4),
+        };
+        assert!(policy.injects_oom_at(0));
+        assert!(policy.injects_oom_at(4));
+        assert!(!policy.injects_oom_at(1));
+        let silent = FailurePolicy {
+            strict_gpu: false,
+            dump_dir: tmp,
+            inject_gpu_oom_modulus: None,
+        };
+        assert!(!silent.injects_oom_at(0));
+    }
+
+    #[test]
+    fn test_default_dump_dir_is_non_empty() {
+        let dir = default_dump_dir();
+        assert!(
+            dir.to_str().is_some_and(|s| !s.is_empty()),
+            "default_dump_dir must return a non-empty path"
+        );
+        assert!(
+            dir.to_str().unwrap().contains("diagnostic-dumps"),
+            "default_dump_dir should contain 'diagnostic-dumps'"
+        );
+        assert!(
+            dir.starts_with(std::env::temp_dir()),
+            "default_dump_dir should be under the system temporary directory"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "hip"))]
 mod tests {
     use super::*;
     use crate::error::{FatalError, RecoverableError, StageError};
@@ -316,7 +384,7 @@ mod tests {
         FaultContext {
             batch_id: 1,
             snr_idx: 2,
-            device_id: 0,
+            device_id: DeviceId::default(),
             worker_idx: 0,
         }
     }
@@ -341,7 +409,7 @@ mod tests {
         let (_scratch, dir) = dump_dir();
         let result: Result<u32, StageError> =
             Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-                device_id: 0,
+                device_id: DeviceId::default(),
                 bytes_requested: 1024,
             }));
         let out = dispatch_with_fallback(result, || Ok(99_u32), ctx(), false, &dir);
@@ -354,7 +422,7 @@ mod tests {
         let (_scratch, dir) = dump_dir();
         let result: Result<u32, StageError> =
             Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-                device_id: 1,
+                device_id: DeviceId::new(1),
                 bytes_requested: 2048,
             }));
         let err = dispatch_with_fallback(result, || Ok(0_u32), ctx(), true, &dir)
@@ -407,7 +475,7 @@ mod tests {
         let (_scratch, dir) = dump_dir();
         let result: Result<u32, StageError> =
             Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-                device_id: 0,
+                device_id: DeviceId::default(),
                 bytes_requested: 512,
             }));
         let fallback_err = StageError::Fatal(FatalError::KernelLaunch {
@@ -424,6 +492,58 @@ mod tests {
             ),
             "expected CpuFallbackAlsoFailed, got {err:?}"
         );
+    }
+
+    /// The dump and its file name spell a device as its bare index, in the
+    /// `Debug` text of `args` too.
+    #[test]
+    fn a_dump_names_devices_by_their_bare_index() {
+        let oom = |device_id| RecoverableError::OutOfMemory {
+            device_id,
+            bytes_requested: 512,
+        };
+        let failed = || {
+            Err(StageError::Fatal(FatalError::KernelLaunch {
+                hip_code: 7,
+                kernel: "fallback",
+                args: String::new(),
+            }))
+        };
+        for (strict, kernel, args) in [
+            (true, "OOM", "device 1: 512 bytes requested"),
+            (
+                false,
+                "CpuFallbackAlsoFailed",
+                "OutOfMemory { device_id: 1, bytes_requested: 512 }",
+            ),
+        ] {
+            let (_scratch, dir) = dump_dir();
+            let ctx = FaultContext {
+                device_id: DeviceId::new(3),
+                ..ctx()
+            };
+            let failure: Result<u32, _> = Err(StageError::Recoverable(oom(DeviceId::new(1))));
+            dispatch_with_fallback(failure, failed, ctx, strict, &dir).unwrap_err();
+            let entry = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let timestamp = name.strip_suffix("-3-2.json").expect(&name);
+            assert_eq!(
+                std::fs::read_to_string(entry.path()).unwrap(),
+                format!(
+                    r#"{{
+  "event": "hard_fail",
+  "timestamp_ns": {timestamp},
+  "device_id": 3,
+  "worker_idx": 0,
+  "snr_idx": 2,
+  "batch_id": 1,
+  "hip_code": -1,
+  "kernel": "{kernel}",
+  "args": "{args}"
+}}"#
+                )
+            );
+        }
     }
 
     #[test]
@@ -461,43 +581,6 @@ mod tests {
             "TypeMismatch must pass through unchanged"
         );
         assert!(!dir.exists());
-    }
-
-    #[test]
-    fn test_injects_oom_at_none_never_fires() {
-        assert!(!injects_oom_at(None, 0));
-        assert!(!injects_oom_at(None, 100));
-    }
-
-    #[test]
-    fn test_injects_oom_at_modulus_logic() {
-        assert!(injects_oom_at(NonZeroU64::new(1), 0));
-        assert!(injects_oom_at(NonZeroU64::new(1), 7));
-        assert!(injects_oom_at(NonZeroU64::new(3), 0));
-        assert!(injects_oom_at(NonZeroU64::new(3), 3));
-        assert!(injects_oom_at(NonZeroU64::new(3), 6));
-        assert!(!injects_oom_at(NonZeroU64::new(3), 1));
-        assert!(!injects_oom_at(NonZeroU64::new(3), 2));
-        assert!(!injects_oom_at(NonZeroU64::new(3), 5));
-    }
-
-    #[test]
-    fn test_failure_policy_injects_oom_at_delegates() {
-        let tmp = std::path::Path::new("/tmp");
-        let policy = FailurePolicy {
-            strict_gpu: false,
-            dump_dir: tmp,
-            inject_gpu_oom_modulus: NonZeroU64::new(4),
-        };
-        assert!(policy.injects_oom_at(0));
-        assert!(policy.injects_oom_at(4));
-        assert!(!policy.injects_oom_at(1));
-        let silent = FailurePolicy {
-            strict_gpu: false,
-            dump_dir: tmp,
-            inject_gpu_oom_modulus: None,
-        };
-        assert!(!silent.injects_oom_at(0));
     }
 
     #[test]

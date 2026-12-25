@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use crate::checkpoint::ConfigHash;
 use crate::graph::StageId;
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
+#[cfg(feature = "hip")]
+use gf2_kernels_hip::host::DeviceId;
 
 /// The top-level error returned by [`Stage::process`](crate::Stage::process)
 /// and the pipeline run entry points.
@@ -35,15 +37,17 @@ pub enum StageError {
 
 /// An error the executor may recover from by substituting a CPU fallback.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RecoverableError {
     /// A GPU allocation failed.
     ///
     /// The executor substitutes the stage's CPU fallback on the offending
     /// batch and continues. Promoted to
     /// [`FatalError::OutOfMemory`] when `--strict-gpu` is set.
+    #[cfg(feature = "hip")]
     OutOfMemory {
         /// The HIP device that ran out of memory.
-        device_id: i32,
+        device_id: DeviceId,
         /// The allocation size, in bytes, that failed.
         bytes_requested: usize,
     },
@@ -53,14 +57,16 @@ pub enum RecoverableError {
 
 /// An unrecoverable error that aborts the run.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum FatalError {
     /// A GPU allocation failed and no recovery is permitted.
     ///
     /// Promoted from [`RecoverableError::OutOfMemory`] when `--strict-gpu` is
     /// set, or raised unconditionally when a CPU fallback is also OOM.
+    #[cfg(feature = "hip")]
     OutOfMemory {
         /// The HIP device that ran out of memory.
-        device_id: i32,
+        device_id: DeviceId,
         /// The allocation size, in bytes, that failed.
         bytes_requested: usize,
     },
@@ -264,6 +270,7 @@ impl From<BuildError> for StageError {
 impl std::fmt::Display for RecoverableError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "hip")]
             Self::OutOfMemory {
                 device_id,
                 bytes_requested,
@@ -279,6 +286,7 @@ impl std::fmt::Display for RecoverableError {
 impl std::error::Error for RecoverableError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            #[cfg(feature = "hip")]
             Self::OutOfMemory { .. } => None,
             Self::Transient(cause) => Some(cause.as_ref()),
         }
@@ -288,6 +296,7 @@ impl std::error::Error for RecoverableError {
 impl std::fmt::Display for FatalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "hip")]
             Self::OutOfMemory {
                 device_id,
                 bytes_requested,
@@ -375,10 +384,7 @@ mod tests {
 
     #[test]
     fn test_stage_error_display_recoverable() {
-        let r = StageError::Recoverable(RecoverableError::OutOfMemory {
-            device_id: 0,
-            bytes_requested: 1024,
-        });
+        let r = StageError::Recoverable(RecoverableError::Transient("link reset".into()));
         let s = format!("{r}");
         assert!(s.contains("recoverable"), "Recoverable variant: {s}");
     }

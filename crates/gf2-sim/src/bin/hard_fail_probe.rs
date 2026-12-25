@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use gf2_sim::error::{FatalError, StageError};
 use gf2_sim::executor::failure::{dispatch_with_fallback, FaultContext};
+use gf2_sim::DeviceId;
 
 /// Prints every ERROR-level event to stderr as one JSON object per line, each
 /// field rendered with `Debug`.
@@ -103,7 +104,7 @@ fn main() {
     let ctx = FaultContext {
         batch_id: 42,
         snr_idx: 3,
-        device_id: 0,
+        device_id: DeviceId::default(),
         worker_idx: 1,
     };
 

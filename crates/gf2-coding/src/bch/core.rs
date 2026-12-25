@@ -884,6 +884,7 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
         &self,
         frames: &[&BitVec],
     ) -> Result<Vec<Gf2mElement_<V>>, gf2_kernels_hip::HipError> {
+        use gf2_kernels_hip::host::DeviceId;
         use gf2_kernels_hip::{BchFieldTables, GpuBchSyndrome};
 
         let length = self.code.n();
@@ -915,7 +916,13 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
             streams.extend_from_slice(&frame.words()[..words_per_frame]);
         }
 
-        let evaluator = GpuBchSyndrome::new(&tables, &device_points, length, frames.len(), 0)?;
+        let evaluator = GpuBchSyndrome::new(
+            &tables,
+            &device_points,
+            length,
+            frames.len(),
+            DeviceId::default(),
+        )?;
         let evaluated = evaluator.evaluate_batch(&streams, frames.len())?;
 
         Ok(evaluated
@@ -1939,6 +1946,7 @@ mod canonical_decoder_tests {
         use super::*;
         use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
 
+        use gf2_kernels_hip::host::DeviceId;
         use gf2_kernels_hip::HipError;
 
         fn weight_three_words(length: usize) -> Vec<BitVec> {
@@ -2175,7 +2183,7 @@ mod canonical_decoder_tests {
                     &mut words,
                     &candidates,
                     HipError::OutOfMemory {
-                        device_id: 0,
+                        device_id: DeviceId::default(),
                         bytes_requested: 1 << 40,
                     },
                 )

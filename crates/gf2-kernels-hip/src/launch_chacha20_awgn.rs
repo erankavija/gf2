@@ -9,7 +9,7 @@
 //! bit-identical samples.
 
 use crate::host::completion::{self, StreamCompletion};
-use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
+use crate::host::{DeviceBuffer, DeviceId, HipStream, PinnedHostBuffer};
 use crate::{check_hip, check_kernel_sizes, ffi, HipError};
 
 /// Pinned host staging for [`GpuChaChaAwgn::noise_samples_into_on_stream`],
@@ -50,7 +50,7 @@ pub struct GpuChaChaAwgn {
     /// Output scratch (`u32` lanes); reinterpreted as `f32` for the noise
     /// kernel since both are 4 bytes wide with identical layout.
     d_out: DeviceBuffer<u32>,
-    device_id: i32,
+    device_id: DeviceId,
     capacity: usize,
 }
 
@@ -80,7 +80,7 @@ impl GpuChaChaAwgn {
     /// # Complexity
     ///
     /// O(`capacity`) device memory.
-    pub fn new(key: [u8; 32], device_id: i32, capacity: usize) -> Result<Self, HipError> {
+    pub fn new(key: [u8; 32], device_id: DeviceId, capacity: usize) -> Result<Self, HipError> {
         check_kernel_sizes(&[capacity]);
         let key: [u32; 8] = std::array::from_fn(|i| {
             u32::from_le_bytes(std::array::from_fn(|byte| key[4 * i + byte]))
@@ -98,7 +98,7 @@ impl GpuChaChaAwgn {
 
     /// The device this generator's buffers are bound to.
     #[must_use]
-    pub fn device_id(&self) -> i32 {
+    pub fn device_id(&self) -> DeviceId {
         self.device_id
     }
 
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn default_words_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_chacha20_words", 2, 0, || {
-            let gen = GpuChaChaAwgn::new([42; 32], 0, 1)?;
+            let gen = GpuChaChaAwgn::new([42; 32], DeviceId::default(), 1)?;
             gen.raw_words(0, 1)
         });
     }
@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn default_noise_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_chacha20_awgn", 2, 0, || {
-            let gen = GpuChaChaAwgn::new([42; 32], 0, 1)?;
+            let gen = GpuChaChaAwgn::new([42; 32], DeviceId::default(), 1)?;
             gen.noise_samples(0, 1)
         });
     }
@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn default_noise_into_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_chacha20_awgn", 2, 0, || {
-            let gen = GpuChaChaAwgn::new([42; 32], 0, 1)?;
+            let gen = GpuChaChaAwgn::new([42; 32], DeviceId::default(), 1)?;
             gen.noise_samples_into(0, &mut [0.0])
         });
     }
@@ -410,7 +410,7 @@ mod tests {
         use rand::{RngCore as _, SeedableRng as _};
 
         let key = std::array::from_fn(|i| i as u8);
-        let gen = GpuChaChaAwgn::new(key, 0, 65).expect("build generator");
+        let gen = GpuChaChaAwgn::new(key, DeviceId::default(), 65).expect("build generator");
         let mut host = rand_chacha::ChaCha20Rng::from_seed(key);
         for base in [0, 16, 1 << 20, (1 << 64) - (1 << 20)] {
             host.set_word_pos(base);
@@ -422,14 +422,15 @@ mod tests {
     #[test]
     #[should_panic(expected = "base_word_pos exceeds u64")]
     fn test_position_beyond_u64_panics() {
-        let gen = GpuChaChaAwgn::new([42; 32], 0, 1).expect("build generator");
+        let gen = GpuChaChaAwgn::new([42; 32], DeviceId::default(), 1).expect("build generator");
         let _ = gen.raw_words(1 << 64, 1);
     }
 
     #[test]
     fn test_noise_on_stream_matches_default_stream() {
         let capacity = 256usize;
-        let gen = GpuChaChaAwgn::new([42; 32], 0, capacity).expect("build generator");
+        let gen =
+            GpuChaChaAwgn::new([42; 32], DeviceId::default(), capacity).expect("build generator");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = gen.new_stream_scratch().expect("pinned staging");
         assert_eq!(scratch.capacity(), capacity);
@@ -496,7 +497,8 @@ mod tests {
 
     #[test]
     fn test_noise_on_stream_returns_after_its_work_completes() {
-        let gen = GpuChaChaAwgn::new([42; 32], 0, 1 << 16).expect("build generator");
+        let gen =
+            GpuChaChaAwgn::new([42; 32], DeviceId::default(), 1 << 16).expect("build generator");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = gen.new_stream_scratch().expect("pinned staging");
         let mut out = vec![0.0f32; 1 << 16];
@@ -510,7 +512,7 @@ mod tests {
         use crate::host::completion::seam;
 
         let stream = &HipStream::new().unwrap();
-        let gen = GpuChaChaAwgn::new([42; 32], 0, 1).unwrap();
+        let gen = GpuChaChaAwgn::new([42; 32], DeviceId::default(), 1).unwrap();
         let mut scratch = gen.new_stream_scratch().unwrap();
         let allocations = [
             gen.d_key.allocation(),
@@ -544,7 +546,7 @@ mod tests {
             context: "injected enqueue failure",
         };
         let recoverable = HipError::OutOfMemory {
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 1,
         };
         for (enqueue, reported) in [
@@ -553,7 +555,7 @@ mod tests {
         ] {
             seam::start_recording();
             let stream = HipStream::new().unwrap();
-            let gen = GpuChaChaAwgn::new([42; 32], 0, 1).unwrap();
+            let gen = GpuChaChaAwgn::new([42; 32], DeviceId::default(), 1).unwrap();
             let mut scratch = gen.new_stream_scratch().unwrap();
             seam::fail_after_copy(enqueue);
             seam::fail_next_wait(seam::injected_failure());
@@ -573,7 +575,7 @@ mod tests {
         use crate::host::completion::seam;
 
         let _guard = seam::lock_retention_tests();
-        let gen = GpuChaChaAwgn::new([42; 32], 0, 256).expect("build generator");
+        let gen = GpuChaChaAwgn::new([42; 32], DeviceId::default(), 256).expect("build generator");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = gen.new_stream_scratch().expect("pinned staging");
         let allocations = [gen.d_out.allocation(), scratch.out.allocation()];
@@ -586,7 +588,7 @@ mod tests {
         assert_eq!(reuse, Err(seam::injected_failure()));
 
         let fresh_stream = HipStream::new().unwrap();
-        let other = GpuChaChaAwgn::new([42; 32], 0, 1).unwrap();
+        let other = GpuChaChaAwgn::new([42; 32], DeviceId::default(), 1).unwrap();
         assert_eq!(
             other.noise_samples_into_on_stream(0, &mut out, &fresh_stream, &mut scratch),
             Err(seam::injected_failure())

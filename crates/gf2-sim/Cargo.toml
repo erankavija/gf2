@@ -62,3 +62,8 @@ test-support = []
 [[example]]
 name = "gpu_hybrid"
 required-features = ["hip"]
+
+# The subprocess harness of `tests/hard_fail_subprocess.rs`.
+[[bin]]
+name = "hard_fail_probe"
+required-features = ["hip"]

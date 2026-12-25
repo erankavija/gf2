@@ -101,3 +101,5 @@ pub use stage::{
 };
 
 pub use gf2_coding::{EbN0Db, EsN0Db};
+#[cfg(feature = "hip")]
+pub use gf2_kernels_hip::host::DeviceId;
