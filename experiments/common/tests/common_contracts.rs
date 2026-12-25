@@ -70,6 +70,9 @@ fn sha256_matches_the_fips_180_4_abc_vector_from_bytes_and_files() {
         .parse()
         .unwrap();
     assert_eq!(Sha256Digest::of(b"abc"), expected);
+    let bytes = expected.to_bytes();
+    assert_eq!(bytes[..4], [0xba, 0x78, 0x16, 0xbf]);
+    assert_eq!(bytes[28..], [0xf2, 0x00, 0x15, 0xad]);
 
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("abc");

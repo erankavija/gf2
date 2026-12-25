@@ -15,6 +15,7 @@ use gf2_algebra::permanent::SupportedPrimeField;
 use gf2_core::gfp::Fp;
 use gf2_sim::checkpoint::{
     CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter, ConfigHash,
+    HashAlgorithm,
 };
 use gf2_stats::weighted::{ExponentHistogram, WeightedError, WeightedRuns};
 use serde::{Deserialize, Serialize};
@@ -277,12 +278,10 @@ pub fn execute_frozen_run(
             "run identity does not match the configuration".into(),
         ));
     }
-    let hash: ConfigHash = format!(
-        "sha256:{}",
-        Sha256Digest::of(&serde_json::to_vec(&record.identity)?)
-    )
-    .parse()
-    .expect("a SHA-256 digest is a configuration hash");
+    let hash = ConfigHash::new(
+        HashAlgorithm::Sha256,
+        Sha256Digest::of(&serde_json::to_vec(&record.identity)?).to_bytes(),
+    );
     let path = directory.join("checkpoint.json");
     let checkpoint = CheckpointReader::<Progress>::for_payload(&path, hash).load_payload()?;
     let logged = logged_progress(&directory.join("execution.jsonl"), &record.identity)?;

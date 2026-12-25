@@ -108,6 +108,14 @@ impl Sha256Digest {
         Ok(Self::from_hasher(hasher))
     }
 
+    /// The 32 bytes the hexadecimal text spells.
+    pub fn to_bytes(&self) -> [u8; 32] {
+        std::array::from_fn(|i| {
+            u8::from_str_radix(&self.0[2 * i..2 * i + 2], 16)
+                .expect("a Sha256Digest holds 64 hexadecimal digits")
+        })
+    }
+
     fn from_hasher(hasher: Sha256) -> Self {
         Self(format!("{:x}", hasher.finalize()))
     }
