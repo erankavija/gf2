@@ -4,7 +4,6 @@ use crate::packed::{PackedField, PackedFieldVec};
 use gf2_core::gfp::Fp;
 
 pub mod bipedal3;
-pub mod bipedal3_multiword;
 pub mod compressed_rank;
 pub mod exact;
 pub mod rank;
@@ -13,8 +12,6 @@ pub mod ryser;
 
 pub use bipedal3::permanent_bipedal3;
 pub use bipedal3::permanent_bipedal3_batch;
-pub use bipedal3::permanent_bipedal3_singleword;
-pub use bipedal3_multiword::permanent_bipedal3_multiword;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use compressed_rank::canonical_subspaces_for_test;

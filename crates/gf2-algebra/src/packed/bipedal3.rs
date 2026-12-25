@@ -820,13 +820,6 @@ impl Bipedal3Vec {
         }
         self.mask_tail();
     }
-
-    /// The raw `(mag, sgn)` planes: bit `i & 63` of word `i >> 6` belongs to
-    /// element `i`; bits beyond `self.len()` are zero.
-    #[inline]
-    pub fn as_raw(&self) -> (&[u64], &[u64]) {
-        (&self.mag, &self.sgn)
-    }
 }
 
 impl PartialEq for Bipedal3Vec {

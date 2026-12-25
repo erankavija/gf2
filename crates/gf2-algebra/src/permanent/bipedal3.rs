@@ -1,11 +1,10 @@
-//! F_3 permanents on packed bipedal words: the size dispatcher, the scalar
-//! single-word kernel (`n ≤ 63`), and the batched entry point that evaluates
-//! up to four matrices in the lanes of one AVX2 Gray walk when AVX2 is
-//! detected. `n > 63` goes to `super::bipedal3_multiword`.
+//! F_3 permanents of order at most 63 on one packed bipedal word: the scalar
+//! kernel, and the batched entry point that evaluates up to four matrices in
+//! the lanes of one AVX2 Gray walk when AVX2 is detected.
 
 use gf2_core::gfp::Fp;
 
-use super::{bipedal3_multiword, pack_singleword_columns};
+use super::pack_singleword_columns;
 use crate::gray::gray_code_iter;
 use crate::packed::bipedal3::{Bipedal3, Bipedal3Matrix};
 use crate::packed::PackedField;
@@ -29,12 +28,9 @@ std::thread_local! {
     static AVX2_DETECTION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Compute the permanent of an `n × n` matrix over `F_3`, dispatching to
-/// the single-word fast path for `n ≤ 63` or the multi-word streaming path
-/// for `64 ≤ n ≤ N_MAX_MULTIWORD`.
+/// Compute the permanent of an `n × n` matrix over `F_3` for `n ≤ 63`.
 ///
-/// For `n ≤ 63` this selects the scalar [`permanent_bipedal3_singleword`]
-/// kernel even when AVX2 is available.
+/// The scalar kernel runs even when AVX2 is available.
 ///
 /// The permanent of an `n × n` matrix `A` over `F_3` is:
 ///
@@ -49,17 +45,24 @@ std::thread_local! {
 /// perm(A) = (-1)^n * sum_{S ⊆ [n], S ≠ ∅} (-1)^|S| * prod_{i=0}^{n-1} sum_{j ∈ S} A[i,j]
 /// ```
 ///
+/// The column sum is one Bipedal3 word, so each Gray-code step is one
+/// Bipedal3 add or sub followed by a bipedal-multiplication-tree fold of the
+/// `n` active lanes.
+///
 /// # Panics
 ///
 /// Panics if `mat.rows() != mat.cols()` (matrix must be square).
 ///
-/// Panics if `mat.cols() > bipedal3_multiword::N_MAX_MULTIWORD` (`n` must be `≤
-/// N_MAX_MULTIWORD = 255`).
+/// Panics if `mat.cols() > 63`: the walk visits `2^n - 1` subsets.
 ///
 /// # Complexity
 ///
-/// `O(n · 2^n)` field operations over `Fp<3>`. See [`permanent_bipedal3_singleword`]
-/// and [`bipedal3_multiword::permanent_bipedal3_multiword`] for per-path details.
+/// `O(n · 2^n)` field operations over `Fp<3>`:
+/// - Matrix prep: `O(n^2)` one-time lane-by-lane column extraction.
+/// - Gray walk: `2^n - 1` steps, each with 1 `Bipedal3::add` or `sub`
+///   (6 word-level bitwise ops) plus 1 `Bipedal3::fold_mul_first_n`
+///   (~6 halving steps, 2 word ops each).
+/// - Space: `O(n)` extra (the `columns` Vec plus one `Bipedal3` col-sum word).
 pub fn permanent_bipedal3(mat: &Bipedal3Matrix) -> Fp<3> {
     let n = mat.cols();
     assert_eq!(
@@ -70,30 +73,53 @@ pub fn permanent_bipedal3(mat: &Bipedal3Matrix) -> Fp<3> {
         n
     );
     assert!(
-        n <= bipedal3_multiword::N_MAX_MULTIWORD,
-        "permanent_bipedal3: n must satisfy n <= {}; got n = {}",
-        bipedal3_multiword::N_MAX_MULTIWORD,
-        n
+        n <= 63,
+        "permanent_bipedal3: order must satisfy n <= 63; got n = {n}"
     );
-    match kernel_for_dimension(n) {
-        Bipedal3Kernel::Singleword => permanent_bipedal3_singleword(mat),
-        Bipedal3Kernel::Multiword => bipedal3_multiword::permanent_bipedal3_multiword(mat),
+
+    // Edge case: the 0×0 matrix has exactly one permutation (the empty
+    // one), whose product over an empty index set is the vacuous product 1.
+    if n == 0 {
+        return Fp::<3>::new(1);
     }
-}
 
-/// Kernel [`permanent_bipedal3`] evaluates a matrix of a given dimension with.
-#[derive(Debug, PartialEq, Eq)]
-enum Bipedal3Kernel {
-    Singleword,
-    Multiword,
-}
+    if has_zero_row(mat) {
+        return Fp::<3>::new(0);
+    }
 
-/// One bipedal word holds the column sum of at most 63 rows.
-fn kernel_for_dimension(n: usize) -> Bipedal3Kernel {
-    if n <= 63 {
-        Bipedal3Kernel::Singleword
+    let columns = pack_singleword_columns(n, |j| mat.column(j));
+
+    // Lane i of col_sum holds sum_{j ∈ S} A[i,j] mod 3; lanes n..63 stay 0.
+    let mut col_sum = Bipedal3::zero();
+
+    let mut total = Fp::<3>::new(0);
+    let mut subset_size: usize = 0;
+
+    // parity +1: column `flip` entered S; -1: it left.
+    for (flip, parity) in gray_code_iter(n) {
+        if parity == 1 {
+            subset_size += 1;
+            col_sum = col_sum.add(columns[flip]);
+        } else {
+            subset_size -= 1;
+            col_sum = col_sum.sub(columns[flip]);
+        }
+
+        let term = col_sum.fold_mul_first_n(n);
+
+        // Ryser sign: (-1)^|S|.
+        if subset_size % 2 == 1 {
+            total = total - term;
+        } else {
+            total += term;
+        }
+    }
+
+    // Apply the outer (-1)^n factor from Ryser's formula.
+    if n % 2 == 1 {
+        -total
     } else {
-        Bipedal3Kernel::Multiword
+        total
     }
 }
 
@@ -104,7 +130,7 @@ fn kernel_for_dimension(n: usize) -> Bipedal3Kernel {
 /// the [`gf2_kernels_simd::bipedal::Bipedal3x4`] Gray-walk kernel. Missing
 /// lanes in a partial batch are zero-padded and omitted from the returned
 /// vector. On other hosts the function safely evaluates each matrix with
-/// [`permanent_bipedal3_singleword`].
+/// [`permanent_bipedal3`].
 ///
 /// All matrices must be square and have the same dimension `n <= 63`. The
 /// `0 x 0` permanent is supported and equals one for every matrix in the
@@ -170,7 +196,7 @@ fn permanent_bipedal3_batch_with_kernel(
     );
 
     let Some(kernel) = kernel else {
-        return matrices.iter().map(permanent_bipedal3_singleword).collect();
+        return matrices.iter().map(permanent_bipedal3).collect();
     };
 
     // A zero row makes the permanent identically zero. Remove such matrices
@@ -209,102 +235,13 @@ fn has_zero_row(mat: &Bipedal3Matrix) -> bool {
     (0..mat.rows()).any(|row| (0..mat.cols()).all(|column| mat.get(row, column).value() == 0))
 }
 
-/// Compute the permanent of an `n × n` matrix over `F_3` using the
-/// single-`u64` Bipedal3 fast path.
-///
-/// For `n ≤ 63` the column-sum vector fits in a single Bipedal3 word
-/// (one `u64` mag + one `u64` sgn pair), so each Gray-code step performs
-/// exactly one Bipedal3 add or sub followed by a horizontal
-/// bipedal-multiplication-tree fold of the `n` active lanes.
-///
-/// Prefer [`permanent_bipedal3`] for the dispatching entrypoint that also
-/// handles `n > 63`.
-///
-/// # Panics
-///
-/// Panics if `mat.rows() != mat.cols()` (matrix must be square).
-///
-/// Panics if `mat.cols() > 63` (single-u64 fast path requires `n <= 63`).
-/// The Gray walk uses a `u128` step counter so the n=63 boundary is
-/// well-defined; column-sum state still fits one Bipedal3 word.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` field operations over `Fp<3>`:
-/// - Matrix prep: `O(n^2)` one-time lane-by-lane column extraction.
-/// - Gray walk: `2^n - 1` steps, each with 1 `Bipedal3::add` or `sub`
-///   (6 word-level bitwise ops) plus 1 `Bipedal3::fold_mul_first_n`
-///   (~6 halving steps, 2 word ops each).
-/// - Space: `O(n)` extra (the `columns` Vec plus one `Bipedal3` col-sum word).
-pub fn permanent_bipedal3_singleword(mat: &Bipedal3Matrix) -> Fp<3> {
-    let n = mat.cols();
-    assert_eq!(
-        mat.rows(),
-        n,
-        "permanent_bipedal3_singleword: matrix must be square (rows={}, cols={})",
-        mat.rows(),
-        n
-    );
-    assert!(
-        n <= 63,
-        "permanent_bipedal3_singleword: single-u64 fast path requires n <= 63; got n = {}",
-        n
-    );
-
-    // Edge case: the 0×0 matrix has exactly one permutation (the empty
-    // one), whose product over an empty index set is the vacuous product 1.
-    if n == 0 {
-        return Fp::<3>::new(1);
-    }
-
-    if has_zero_row(mat) {
-        return Fp::<3>::new(0);
-    }
-
-    let columns = pack_singleword_columns(n, |j| mat.column(j));
-
-    // Lane i of col_sum holds sum_{j ∈ S} A[i,j] mod 3; lanes n..63 stay 0.
-    let mut col_sum = Bipedal3::zero();
-
-    let mut total = Fp::<3>::new(0);
-    let mut subset_size: usize = 0;
-
-    // parity +1: column `flip` entered S; -1: it left.
-    for (flip, parity) in gray_code_iter(n) {
-        if parity == 1 {
-            subset_size += 1;
-            col_sum = col_sum.add(columns[flip]);
-        } else {
-            subset_size -= 1;
-            col_sum = col_sum.sub(columns[flip]);
-        }
-
-        let term = col_sum.fold_mul_first_n(n);
-
-        // Ryser sign: (-1)^|S|.
-        if subset_size % 2 == 1 {
-            total = total - term;
-        } else {
-            total += term;
-        }
-    }
-
-    // Apply the outer (-1)^n factor from Ryser's formula.
-    if n % 2 == 1 {
-        -total
-    } else {
-        total
-    }
-}
-
 /// Compute the permanent of an `n × n` matrix over `F_3` using the AVX2
 /// bipedal batch kernel for the per-step column-sum add/sub.
 ///
-/// SIMD variant of [`permanent_bipedal3_singleword`]: each Gray-code add/sub
+/// SIMD variant of [`permanent_bipedal3`]: each Gray-code add/sub
 /// step goes through the batch kernel in `fns`, with the single column-sum
-/// word zero-padded into a 4-element `u64` buffer. The public single-matrix
-/// dispatcher selects the scalar kernel; this function exists to exercise
-/// and cross-check the single-matrix kernel.
+/// word zero-padded into a 4-element `u64` buffer. This function exists to
+/// exercise and cross-check the single-matrix kernel.
 ///
 /// # Panics
 ///
@@ -441,10 +378,6 @@ mod tests {
     type BatchBackend = fn(&[Bipedal3Matrix]) -> Vec<Fp<3>>;
 
     fn scalar_batch_backend(matrices: &[Bipedal3Matrix]) -> Vec<Fp<3>> {
-        matrices.iter().map(permanent_bipedal3_singleword).collect()
-    }
-
-    fn dispatcher_batch_backend(matrices: &[Bipedal3Matrix]) -> Vec<Fp<3>> {
         matrices.iter().map(permanent_bipedal3).collect()
     }
 
@@ -464,20 +397,16 @@ mod tests {
         assert_eq!(words, [(0b10, 0b10), (0b01, 0)]);
     }
 
-    /// Calling the public dispatcher for one matrix must neither probe for
-    /// AVX2 nor select the single-matrix SIMD path. The thread-local
+    /// A single-matrix permanent does not probe for AVX2. The thread-local
     /// probe trace is host-independent and cannot race with sibling tests.
     #[test]
-    fn test_public_dispatch_selects_scalar_singleword_kernel() {
+    fn test_single_matrix_permanent_does_not_probe_avx2() {
         let entries = vec![Fp::<3>::new(1); 4];
         let matrix = Bipedal3Matrix::from_row_major(&entries, 2, 2);
         let (actual, avx2_probes) = avx2_detection_probes_during(|| permanent_bipedal3(&matrix));
 
         assert_eq!(actual, Fp::<3>::new(2));
-        assert_eq!(
-            avx2_probes, 0,
-            "single-matrix public dispatch must not probe/select AVX2"
-        );
+        assert_eq!(avx2_probes, 0);
     }
 
     #[cfg(feature = "simd")]
@@ -578,7 +507,6 @@ mod tests {
             ("generic Ryser", ryser_batch_backend),
             ("paper reference", reference_batch_backend),
             ("scalar bipedal", scalar_batch_backend),
-            ("public dispatcher", dispatcher_batch_backend),
             ("four-lane batch", permanent_bipedal3_batch),
             #[cfg(feature = "parallel")]
             ("parallel bipedal", parallel_batch_backend),
@@ -708,7 +636,7 @@ mod tests {
     /// The single-matrix kernels of this build: the portable one on every
     /// host, and the AVX2 one when the `simd` feature is on and detected.
     fn singleword_kernels() -> Vec<Implementation<Kernel>> {
-        let scalar: Kernel = Box::new(permanent_bipedal3_singleword);
+        let scalar: Kernel = Box::new(permanent_bipedal3);
         #[allow(unused_mut)]
         let mut kernels = vec![Implementation::new("bipedal3 singleword scalar", scalar)];
         #[cfg(feature = "simd")]
@@ -802,55 +730,12 @@ mod tests {
         let _ = permanent_bipedal3(&m);
     }
 
-    #[test]
-    #[should_panic(expected = "n must satisfy n <=")]
-    fn test_permanent_bipedal3_panics_on_n_exceeding_n_max() {
-        use crate::permanent::bipedal3_multiword::N_MAX_MULTIWORD;
-        let n = N_MAX_MULTIWORD + 1;
-        let data = vec![Fp::<3>::new(0); n * n];
-        let m = Bipedal3Matrix::from_row_major(&data, n, n);
-        let _ = permanent_bipedal3(&m);
-    }
-
-    #[test]
-    #[should_panic(expected = "single-u64 fast path requires n <= 63")]
-    fn test_permanent_bipedal3_singleword_panics_on_n_64() {
-        let data = vec![Fp::<3>::new(0); 64 * 64];
-        let m = Bipedal3Matrix::from_row_major(&data, 64, 64);
-        let _ = permanent_bipedal3_singleword(&m);
-    }
-
-    #[test]
-    #[should_panic(expected = "permanent_bipedal3_singleword: matrix must be square")]
-    fn test_permanent_bipedal3_singleword_panics_on_non_square() {
-        let data = vec![Fp::<3>::new(0); 3 * 5];
-        let m = Bipedal3Matrix::from_row_major(&data, 3, 5);
-        let _ = permanent_bipedal3_singleword(&m);
-    }
-
-    /// The direct SIMD kernel takes its function bundle from the host, so
-    /// its shape checks need AVX2.
     #[cfg(feature = "simd")]
     #[test]
-    fn test_permanent_bipedal3_singleword_simd_panics_on_invalid_shape() {
-        let fns = required_bipedal_avx2();
-        for (rows, cols, expected) in [
-            (3, 5, "matrix must be square"),
-            (64, 64, "single-u64 fast path requires n <= 63"),
-        ] {
-            let data = vec![Fp::<3>::new(0); rows * cols];
-            let m = Bipedal3Matrix::from_row_major(&data, rows, cols);
-            let payload = std::panic::catch_unwind(|| permanent_bipedal3_singleword_simd(&m, &fns))
-                .expect_err("an invalid shape must panic");
-            let message = payload
-                .downcast_ref::<String>()
-                .expect("the shape checks panic with a formatted message");
-            assert!(
-                message.contains("permanent_bipedal3_singleword_simd:")
-                    && message.contains(expected),
-                "{rows}x{cols}: unexpected panic message: {message}"
-            );
-        }
+    #[should_panic(expected = "permanent_bipedal3_singleword_simd: matrix must be square")]
+    fn test_permanent_bipedal3_singleword_simd_panics_on_non_square() {
+        let m = Bipedal3Matrix::from_row_major(&[Fp::<3>::new(0); 3 * 5], 3, 5);
+        let _ = permanent_bipedal3_singleword_simd(&m, &required_bipedal_avx2());
     }
 
     fn square_zero_matrix(n: usize) -> Bipedal3Matrix {
@@ -888,22 +773,32 @@ mod tests {
         let _ = permanent_bipedal3_batch(&matrices);
     }
 
+    /// Every order admitted is walked in full, so all entries refuse 64
+    /// before any work; the GPU entry refuses before it opens a device.
     #[test]
-    #[should_panic(expected = "permanent_bipedal3_batch: single-word path requires n <= 63")]
-    fn test_batched_panics_on_n_64() {
-        let _ = permanent_bipedal3_batch(&[square_zero_matrix(64)]);
-    }
-
-    /// A dispatched call at `n >= 64` walks `2^n` subsets, so the selection
-    /// is asserted on the dispatcher's selector at the word boundary.
-    #[test]
-    fn test_permanent_bipedal3_dispatch_routes_n64_to_multiword() {
-        use crate::permanent::bipedal3_multiword::N_MAX_MULTIWORD;
-        for n in [0, 1, 63] {
-            assert_eq!(kernel_for_dimension(n), Bipedal3Kernel::Singleword, "n={n}");
+    fn test_every_entry_refuses_order_64() {
+        fn refusal<T>(entry: impl FnOnce() -> T) -> String {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(entry)) {
+                Ok(_) => panic!("order 64 was admitted"),
+                Err(payload) => *payload.downcast().expect("a formatted message"),
+            }
         }
-        for n in [64, 65, N_MAX_MULTIWORD] {
-            assert_eq!(kernel_for_dimension(n), Bipedal3Kernel::Multiword, "n={n}");
+        let matrices = [square_zero_matrix(64)];
+        let messages = [
+            refusal(|| permanent_bipedal3(&matrices[0])),
+            refusal(|| permanent_bipedal3_batch(&matrices)),
+            #[cfg(feature = "parallel")]
+            refusal(|| crate::permanent::permanent_bipedal3_parallel(&matrices[0])),
+            #[cfg(feature = "simd")]
+            refusal(|| permanent_bipedal3_singleword_simd(&matrices[0], &required_bipedal_avx2())),
+            #[cfg(feature = "hip")]
+            refusal(|| crate::gpu::permanent_batch_bipedal3(&matrices)),
+        ];
+        for message in messages {
+            assert!(
+                message.contains("63") && message.ends_with("64"),
+                "unexpected refusal: {message}"
+            );
         }
     }
 }

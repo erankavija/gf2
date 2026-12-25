@@ -1,13 +1,11 @@
 //! Scalar-vs-AVX2 sanity sweep for the single-word F_3 permanent kernels: times
-//! `permanent_bipedal3_singleword` and `permanent_bipedal3_singleword_simd` on
+//! `permanent_bipedal3` and `permanent_bipedal3_singleword_simd` on
 //! the same seeded matrices at n ∈ {16, 20, 24}, panics unless their `Fp<3>`
 //! results are bit-identical, and prints CSV rows to stdout. When AVX2 is not
 //! detected, the AVX2 row times the scalar path again.
 
 use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
-use gf2_algebra::permanent::bipedal3::{
-    permanent_bipedal3_singleword, permanent_bipedal3_singleword_simd,
-};
+use gf2_algebra::permanent::bipedal3::{permanent_bipedal3, permanent_bipedal3_singleword_simd};
 use gf2_algebra::test_support::{host_fingerprint, random_matrix, today_yyyy_mm_dd};
 use std::io::Write;
 use std::time::Instant;
@@ -76,7 +74,7 @@ fn main() {
 
         for mat in &matrices {
             let t0 = Instant::now();
-            let result = std::hint::black_box(permanent_bipedal3_singleword(mat));
+            let result = std::hint::black_box(permanent_bipedal3(mat));
             let elapsed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
             scalar_timings_us.push(elapsed_us);
             scalar_results.push(result.value());
@@ -127,7 +125,7 @@ fn main() {
 
     writeln!(
         progress,
-        "Done. Rows compare direct scalar and single-matrix AVX2 kernels; S1 separately measures the public scalar dispatcher."
+        "Done. Rows compare direct scalar and single-matrix AVX2 kernels; S1 separately measures the public scalar entry."
     )
     .unwrap();
 }
@@ -181,7 +179,7 @@ fn measure_avx2(
             let mut timings_us: Vec<f64> = Vec::with_capacity(matrices.len());
             for mat in matrices {
                 let t0 = Instant::now();
-                let _ = std::hint::black_box(permanent_bipedal3_singleword(mat));
+                let _ = std::hint::black_box(permanent_bipedal3(mat));
                 let elapsed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
                 timings_us.push(elapsed_us);
             }
@@ -203,7 +201,7 @@ fn measure_avx2(
     let mut timings_us: Vec<f64> = Vec::with_capacity(matrices.len());
     for mat in matrices {
         let t0 = Instant::now();
-        let _ = std::hint::black_box(permanent_bipedal3_singleword(mat));
+        let _ = std::hint::black_box(permanent_bipedal3(mat));
         let elapsed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
         timings_us.push(elapsed_us);
     }

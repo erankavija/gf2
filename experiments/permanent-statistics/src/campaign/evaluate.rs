@@ -4,9 +4,7 @@ use crate::sampler::{FieldOrder, MatrixAddress, MatrixSampler, StreamIndex, Stre
 use gf2_algebra::packed::{Bipedal3Matrix, Packed5Matrix, Packed7Matrix};
 use gf2_algebra::permanent::bipedal5::permanent_bipedal5_singleword;
 use gf2_algebra::permanent::bipedal7::permanent_bipedal7_singleword;
-use gf2_algebra::permanent::{
-    permanent_bipedal3_parallel, permanent_bipedal3_singleword, permanent_ryser,
-};
+use gf2_algebra::permanent::{permanent_bipedal3, permanent_bipedal3_parallel, permanent_ryser};
 use gf2_core::{
     field::{matrix::FieldMatrix, FieldVec},
     gfp::Fp,
@@ -253,7 +251,7 @@ fn evaluate_permanent<const Q: u64>(
 ) -> Result<u64, CampaignError> {
     let value = match processor_path {
         ProcessorPath::Bipedal3SingleWord => match packed {
-            Some(PackedMatrix::F3(matrix)) => permanent_bipedal3_singleword(matrix).value(),
+            Some(PackedMatrix::F3(matrix)) => permanent_bipedal3(matrix).value(),
             _ => {
                 return Err(CampaignError::Invalid(
                     "packed matrix and F_3 processor path do not agree".to_owned(),

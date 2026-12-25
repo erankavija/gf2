@@ -98,7 +98,7 @@ fn run_offline_cells(
             ref_result.value()
         );
 
-        println!("n={n}: measuring permanent_bipedal3 (scalar dispatcher) ...");
+        println!("n={n}: measuring permanent_bipedal3 (scalar kernel) ...");
         let t1 = Instant::now();
         let bip_result = std::hint::black_box(permanent_bipedal3(&mat));
         let bip_us = t1.elapsed().as_secs_f64() * 1_000_000.0;
@@ -118,9 +118,9 @@ fn run_offline_cells(
 
         let ratio = ref_us / bip_us;
         let cpu_verdict = if ratio >= 10.0 {
-            "PASS (>= 10x CPU scalar dispatcher)"
+            "PASS (>= 10x CPU scalar kernel)"
         } else {
-            "FAIL (< 10x CPU scalar dispatcher)"
+            "FAIL (< 10x CPU scalar kernel)"
         };
         let aspirational = if ratio >= 50.0 {
             " [also >= 50x — exceeds the GPU-target aspiration]"
