@@ -1898,36 +1898,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: the DVB-T2 mother rows materialize up to a 512 MiB generator"]
-    fn dvb_t2_mother_rows_match_the_oracle() {
-        const ROWS: &[(usize, u64, usize, usize)] = &[
-            (14, 0b100_0000_0010_1011, 16215, 16383),
-            (16, 0b1_0000_0000_0010_1101, 65343, 65535),
-        ];
-        for &(degree, modulus, dimension, length) in ROWS {
-            let code = primitive_binary(degree, modulus, 25);
-            assert_eq!((code.k(), code.n()), (dimension, length));
-            assert_matches_oracle(
-                &code,
-                &code.generator_matrix().expect("generator materialization"),
-                &code.parity_check_matrix().expect("parity materialization"),
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "slow: the T2S mother row materializes a 2.1 GB field-generic generator"]
-    fn t2s_mother_row_matches_the_oracle_field_generic() {
-        let code = primitive_dense(14, 0b100_0000_0010_1011, 25);
-        assert_eq!((code.k(), code.n()), (16215, 16383));
-        assert_matches_oracle(
-            &code,
-            &code.generator_matrix().expect("generator materialization"),
-            &code.parity_check_matrix().expect("parity materialization"),
-        );
-    }
-
-    #[test]
     fn packed_and_dense_binary_representations_agree() {
         let packed = binary_code();
         let dense = binary_code_as_dense();

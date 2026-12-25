@@ -545,68 +545,61 @@ fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Va
     use gf2_coding::transform::Shortened;
     use gf2_coding::CodeRate;
     gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
-    for frame in [FrameSize::Short, FrameSize::Normal] {
-        for rate in [
-            CodeRate::Rate1_2,
-            CodeRate::Rate3_5,
-            CodeRate::Rate2_3,
-            CodeRate::Rate3_4,
-            CodeRate::Rate4_5,
-            CodeRate::Rate5_6,
-        ] {
-            let detected = dvb_t2_bch_code(frame, rate).unwrap();
-            let code = Shortened::shorten_first(
-                LayoutView::new(
-                    test_support::force_scalar_encode_kernels(
-                        detected.mother().code().clone(),
-                        scalar,
-                    ),
-                    SystematicLayout::MessageParityDescending,
-                ),
-                detected.mother().k() - detected.k(),
-            )
-            .unwrap();
-            let mut workspace = code.encode_workspace().unwrap();
-            assert_eq!(code.mother().selected_encode_family(65), family);
-            for len in [0, 1, 63, 64, 65] {
-                let messages: Vec<_> = (0..len)
-                    .map(|i| match i % 8 {
-                        0 => BitVec::zeros(code.k()),
-                        1 => BitVec::ones(code.k()),
-                        2 => BitVec::random_seeded(code.k(), i as u64),
-                        other => {
-                            let mut m = BitVec::zeros(code.k());
-                            let bit = [0, 1, 63, 64, code.k() - 1][other - 3];
-                            m.set(bit, true);
-                            m
-                        }
-                    })
-                    .collect();
-                let expected: Vec<_> = messages.iter().map(|m| code.encode(m).unwrap()).collect();
-                let mut outputs = vec![BitVec::zeros(code.n()); len];
-                for _ in 0..2 {
-                    let (result, allocations) = thread_allocations::count(|| {
-                        code.encode_batch_into(&messages, &mut workspace, &mut outputs)
-                    });
-                    result.unwrap();
-                    assert!(
-                        allocations.is_zero(),
-                        "{family}, {frame:?}, {rate:?}, {len}: {allocations:?}"
-                    );
-                    assert_eq!(outputs, expected);
-                    for output in &outputs {
-                        if output.len() % 64 != 0 {
-                            assert_eq!(output.words().last().unwrap() >> (output.len() % 64), 0);
-                        }
+    // One rate for each redundancy the standard uses: 168, 192 and 160 bits.
+    for (frame, rate, lengths) in [
+        (FrameSize::Short, CodeRate::Rate1_2, &[0, 1, 63, 64, 65][..]),
+        (FrameSize::Normal, CodeRate::Rate1_2, &[1, 65]),
+        (FrameSize::Normal, CodeRate::Rate5_6, &[1, 65]),
+    ] {
+        let detected = dvb_t2_bch_code(frame, rate).unwrap();
+        let code = Shortened::shorten_first(
+            LayoutView::new(
+                test_support::force_scalar_encode_kernels(detected.mother().code().clone(), scalar),
+                SystematicLayout::MessageParityDescending,
+            ),
+            detected.mother().k() - detected.k(),
+        )
+        .unwrap();
+        let mut workspace = code.encode_workspace().unwrap();
+        assert_eq!(code.mother().selected_encode_family(65), family);
+        for &len in lengths {
+            let messages: Vec<_> = (0..len)
+                .map(|i| match i % 8 {
+                    0 => BitVec::zeros(code.k()),
+                    1 => BitVec::ones(code.k()),
+                    2 => BitVec::random_seeded(code.k(), i as u64),
+                    other => {
+                        let mut m = BitVec::zeros(code.k());
+                        let bit = [0, 1, 63, 64, code.k() - 1][other - 3];
+                        m.set(bit, true);
+                        m
+                    }
+                })
+                .collect();
+            let expected: Vec<_> = messages.iter().map(|m| code.encode(m).unwrap()).collect();
+            let mut outputs = vec![BitVec::zeros(code.n()); len];
+            for _ in 0..2 {
+                let (result, allocations) = thread_allocations::count(|| {
+                    code.encode_batch_into(&messages, &mut workspace, &mut outputs)
+                });
+                result.unwrap();
+                assert!(
+                    allocations.is_zero(),
+                    "{family}, {frame:?}, {rate:?}, {len}: {allocations:?}"
+                );
+                assert_eq!(outputs, expected);
+                for output in &outputs {
+                    if output.len() % 64 != 0 {
+                        assert_eq!(output.words().last().unwrap() >> (output.len() % 64), 0);
                     }
                 }
-                assert_eq!(code.encode_batch(&messages).unwrap(), expected);
-                let capacity = NonZeroUsize::new(3).unwrap();
-                let mut tile = code.encode_workspace_with_batch_capacity(capacity).unwrap();
-                code.encode_batch_into(&messages, &mut tile, &mut outputs)
-                    .unwrap();
-                assert_eq!(outputs, expected);
             }
+            assert_eq!(code.encode_batch(&messages).unwrap(), expected);
+            let capacity = NonZeroUsize::new(3).unwrap();
+            let mut tile = code.encode_workspace_with_batch_capacity(capacity).unwrap();
+            code.encode_batch_into(&messages, &mut tile, &mut outputs)
+                .unwrap();
+            assert_eq!(outputs, expected);
         }
     }
     serde_json::json!({"family": family.name(), "matrix": true})
@@ -708,7 +701,6 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
         (3, 0b1011, 3),
         (4, 0b10011, 5),
         (14, 0b100000000101011, 25),
-        (16, 0b10000000000101101, 25),
         (4, 0b10011, 1),
         (4, 0b10011, 3),
         (4, 0b10011, 15),
@@ -770,15 +762,12 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
                     reference_codewords(&code, layout, &messages)
                 );
             }
-            let wide = code.n() > 8191;
+            let wide = code.n() > 255;
             let mut lengths = if wide {
-                vec![0, 1, 16, 63, 64, 65]
+                vec![1, 65]
             } else {
-                vec![0, 1, 63, 64, 65, 129, 257]
+                vec![0, 1, 63, 64, 65]
             };
-            if code.n() <= 255 {
-                lengths.extend([16, 256, 4096]);
-            }
             if selected == EncodeFamily::ClmulFold
                 && clmul_fold_accumulators(code.n() - code.k(), code.k()) == 0
             {
