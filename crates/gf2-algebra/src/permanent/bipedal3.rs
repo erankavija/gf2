@@ -127,7 +127,7 @@ pub fn permanent_bipedal3(mat: &Bipedal3Matrix) -> Fp<3> {
 ///
 /// On AVX2 hosts with the `simd` feature enabled, the four matrix words are
 /// packed into the 64-bit lanes of one YMM register and evaluated together by
-/// the [`gf2_kernels_simd::bipedal::Bipedal3x4`] Gray-walk kernel. Missing
+/// the `gf2_kernels_simd::bipedal::Bipedal3x4` Gray-walk kernel. Missing
 /// lanes in a partial batch are zero-padded and omitted from the returned
 /// vector. On other hosts the function safely evaluates each matrix with
 /// [`permanent_bipedal3`].

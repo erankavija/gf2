@@ -264,7 +264,8 @@ impl std::fmt::Display for FatalError {
 impl std::error::Error for FatalError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::BuildError(error) => Some(error),
+            // `Display` is that of the `BuildError`, so the chain skips it.
+            Self::BuildError(error) => std::error::Error::source(error),
             Self::CpuFallbackAlsoFailed { original } => Some(original.as_ref()),
             _ => None,
         }

@@ -833,17 +833,22 @@ impl From<std::io::Error> for SweepError {
 impl std::fmt::Display for SweepError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SweepError::Load(FatalError::BuildError(e)) => {
-                write!(f, "checkpoint load failed: {e}")
-            }
-            SweepError::Load(e) => write!(f, "checkpoint load failed: {e:?}"),
+            SweepError::Load(e) => write!(f, "checkpoint load failed: {e}"),
             SweepError::Io(e) => write!(f, "checkpoint write failed: {e}"),
             SweepError::Stage(e) => write!(f, "checkpointed run stage fault: {e}"),
         }
     }
 }
 
-impl std::error::Error for SweepError {}
+impl std::error::Error for SweepError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Load(error) => Some(error),
+            Self::Io(error) => Some(error),
+            Self::Stage(error) => Some(error),
+        }
+    }
+}
 
 /// Reconstructs the running [`WorkerCounters`] from a loaded checkpoint.
 pub(crate) fn loaded_counters(ck: &CheckpointV4) -> WorkerCounters {

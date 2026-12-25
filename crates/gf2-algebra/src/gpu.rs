@@ -1,6 +1,6 @@
 //! HIP/ROCm host-side dispatcher for the GPU permanent kernels:
-//! [`permanent_bipedal3_batch`], [`permanent_packed5_batch`], and
-//! [`permanent_packed7_batch`] send a batch to the F_3 / F_5 / F_7 HIP device
+//! [`permanent_bipedal3_batch`], `permanent_packed5_batch`, and
+//! `permanent_packed7_batch` send a batch to the F_3 / F_5 / F_7 HIP device
 //! kernels in `gf2-kernels-hip::permanent` in one kernel launch, one block per
 //! matrix. The module exists only under the `hip` Cargo feature; the processor
 //! equivalent is `permanent_{bipedal3,packed5,packed7}` per matrix.
