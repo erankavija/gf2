@@ -11,7 +11,7 @@ results. Optimization never relaxes mathematical or standards conformance.
 
 ## Supported toolchain and commands
 
-- `rust-toolchain.toml` names the toolchain of every cargo command: run cargo with no `+toolchain` override. The MSRV is `rust-version` in the crate manifests.
+- `rust-toolchain.toml` names the toolchain of every cargo command: run cargo with no `+toolchain` override; the `compile-fail-msrv` step of `scripts/cargo-ci.sh` is the one exception. The MSRV is `rust-version` in the crate manifests.
 - Run the task-level CI contract with `./scripts/cargo-ci.sh`: fmt, the
   repository reference check, clippy over all targets, the workspace test
   build and the fast test tier. It is the `cargo-ci` gate of every task and
@@ -86,8 +86,8 @@ contract is mathematical or implemented by several backends.
 
 - Exercise word-boundary cases 0, 1, 63, 64, and 65 when bit-packed behavior is
   involved. Preserve zero tail padding and canonical little-endian bit indexing.
-- Public APIs need rustdoc stating purpose, panics, safety conditions, and
-  non-obvious complexity.
+- Public APIs need rustdoc stating purpose, panics, safety conditions, and non-obvious complexity.
+- High-level matrix operations and types take the Armadillo name where Armadillo has one (`identity` and `nullspace` are the exceptions; `rows()`, `cols()`, `nnz()` and the owned `transpose()` keep their names); Rust conventions and the invariants decide constructors, conversions, error types and the `_unchecked` suffix.
 
 The ordinary fast tier reports a test past fifteen seconds as slow and does
 not kill it. The quiet-host epic gate `test-budgets` uses the `budget` profile

@@ -9,8 +9,9 @@ matrix-permanent algorithms built on it. The crate depends on
 Choose `gf2-algebra` to compute matrix permanents over these fields or to run
 lane-parallel arithmetic over them through the `PackedField` traits.
 `gf2-core` holds the scalar `Fp<P>` field and the field linear algebra beneath
-it, and [`gf2-sim`](../gf2-sim/README.md) runs the checkpointed
-permanent-zero-fraction campaigns over its permanents.
+it, and
+[`permanent-statistics`](../../experiments/permanent-statistics/README.md) runs
+the checkpointed permanent-zero-fraction campaigns over its permanents.
 
 ## Documentation
 
