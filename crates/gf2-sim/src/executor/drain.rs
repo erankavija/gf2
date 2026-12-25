@@ -456,14 +456,12 @@ mod hybrid_checkpoint {
 
     use super::*;
     use crate::executor::hybrid_core::{
-        run_hybrid_double_buffer, worker_prefix_len, HybridDecode, HybridRunCtx, WorkerDevice,
+        run_hybrid_double_buffer, worker_prefix_len, HybridDecode, HybridRunCtx, LdpcWorkerState,
         BATCH_FRAMES,
     };
     use crate::executor::point_chunk;
     use crate::parallel::WorkerCounters;
     use crate::snr_checkpoint::{loaded_counters, run_checkpointed_chunks};
-    use gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch;
-    use gf2_kernels_hip::GpuLdpcBp as KernelGpuLdpcBp;
     use rayon::prelude::*;
 
     /// Validates resume progress against the worker's batches in this chunk.
@@ -490,17 +488,6 @@ mod hybrid_checkpoint {
             }
         }
         Ok(())
-    }
-
-    /// Per-worker device state persisted across heartbeat rounds within one
-    /// SNR point: the worker's own frame-kernel clone (own BCH decode-tail),
-    /// its device LDPC decoder sized for one [`BATCH_FRAMES`] batch, and its
-    /// pinned staging. All `Send`-only, owned per worker, never shared by `&`
-    /// (the HIP host concurrency model).
-    struct WorkerGpuState {
-        sim: DvbT2BicmFrameSim,
-        device: KernelGpuLdpcBp,
-        scratch: LdpcStreamScratch,
     }
 
     impl Scheduler {
@@ -581,7 +568,10 @@ mod hybrid_checkpoint {
                 )?;
             }
 
-            let mut states: Vec<Option<WorkerGpuState>> = (0..num_workers).map(|_| None).collect();
+            // Persisted across the heartbeat rounds of the point.
+            let mut states: Vec<_> = (0..num_workers)
+                .map(|_| LdpcWorkerState::new(BATCH_FRAMES))
+                .collect();
             let tally = StreamInFlight::new(num_workers);
             let dump_dir = config
                 .diagnostic_dump_dir
@@ -612,11 +602,11 @@ mod hybrid_checkpoint {
                         states
                             .par_iter_mut()
                             .enumerate()
-                            .map(|(worker_idx, slot)| {
+                            .map(|(worker_idx, ldpc)| {
                                 self.worker_round_hybrid(
                                     template,
                                     &decode,
-                                    slot,
+                                    ldpc,
                                     worker_idx,
                                     snr_idx,
                                     done[worker_idx] as usize,
@@ -648,9 +638,7 @@ mod hybrid_checkpoint {
         ///
         /// A thin wrapper over
         /// [`run_hybrid_double_buffer`](crate::executor::hybrid_core::run_hybrid_double_buffer):
-        /// it computes the worker's remaining round partition, lazily builds
-        /// the persisted per-worker device state, supplies
-        /// [`HybridDecode`], and wires the campaign `frame_observer`
+        /// it computes the worker's remaining round partition and wires the campaign `frame_observer`
         /// through the core's per-frame observation hook.
         ///
         /// Returns the worker's round counters and the number of frames it
@@ -660,7 +648,7 @@ mod hybrid_checkpoint {
             &self,
             template: &DvbT2BicmFrameSim,
             decode: &HybridDecode<'_>,
-            slot: &mut Option<WorkerGpuState>,
+            ldpc: &mut LdpcWorkerState,
             worker_idx: usize,
             snr_idx: usize,
             done_in_worker: usize,
@@ -678,28 +666,11 @@ mod hybrid_checkpoint {
                 .worker_stream(worker_idx)
                 .expect("hybrid checkpointed runner requires an active stream pool");
 
-            if slot.is_none() {
-                let sim = template.clone();
-                let device = decode.gpu_stage.build_decoder(BATCH_FRAMES)?;
-                let scratch = decode.gpu_stage.build_stream_scratch(&device)?;
-                *slot = Some(WorkerGpuState {
-                    sim,
-                    device,
-                    scratch,
-                });
-            }
-            let WorkerGpuState {
-                sim,
-                device,
-                scratch,
-            } = slot.as_mut().expect("worker state just initialised");
-
             // Resume on the worker's next batch within the current chunk.
             let my_frames: Vec<usize> = (done_in_worker..part_end)
                 .map(|j| worker_idx + j * num_workers)
                 .collect();
 
-            let mut worker_device = WorkerDevice { device, scratch };
             let run_ctx = HybridRunCtx {
                 worker_idx,
                 stream_id,
@@ -708,15 +679,9 @@ mod hybrid_checkpoint {
             };
             // The campaign observer is `(snr_idx, global_frame)`; the core's
             // per-frame hook is keyed on the global frame only, so bind snr_idx.
-            run_hybrid_double_buffer(
-                sim,
-                &mut worker_device,
-                stream,
-                &run_ctx,
-                &my_frames,
-                decode,
-                &|g| frame_observer(snr_idx, g),
-            )
+            run_hybrid_double_buffer(template, ldpc, stream, &run_ctx, &my_frames, decode, &|g| {
+                frame_observer(snr_idx, g)
+            })
         }
     }
 }

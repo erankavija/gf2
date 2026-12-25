@@ -113,7 +113,7 @@ filter = '''
         binary(gpu_cpu_crosscheck) or binary(gpu_gray_qam_demapper) or binary(gpu_ldpc_min_sum)
         or binary(throughput_bench)
     ))
-    or (package(gf2-sim) and kind(lib) and test(/^gpu::/))
+    or (package(gf2-sim) and kind(lib) and test(/(^|::)gpu::/))
     or (package(gf2-sim) and binary(dag_topology) and test(/^gpu::/))
     or (package(gf2-coding) and kind(lib) and test(/::gpu::/))
     or (package(permanent-statistics) and (

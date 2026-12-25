@@ -387,7 +387,7 @@ pub(crate) use hybrid::find_gpu_ldpc_stage;
 mod hybrid {
     use super::*;
     use crate::executor::hybrid_core::{
-        run_hybrid_double_buffer, worker_prefix_len, HybridDecode, HybridRunCtx, WorkerDevice,
+        run_hybrid_double_buffer, worker_prefix_len, HybridDecode, HybridRunCtx, LdpcWorkerState,
         BATCH_FRAMES,
     };
     use crate::stage::ExecutionClass;
@@ -492,8 +492,8 @@ mod hybrid {
         ///
         /// A thin wrapper over
         /// [`run_hybrid_double_buffer`](crate::executor::hybrid_core::run_hybrid_double_buffer):
-        /// it computes the worker's strided partition, builds the per-worker
-        /// device decoder and pinned staging, and configures batch fallback.
+        /// it computes the worker's strided partition and configures batch
+        /// fallback.
         #[allow(clippy::too_many_arguments)]
         fn worker_partition_hybrid(
             &self,
@@ -517,14 +517,6 @@ mod hybrid {
                 return Ok(WorkerCounters::default());
             }
 
-            let sim = template.clone();
-            let decoder = gpu_stage.build_decoder(BATCH_FRAMES)?;
-            let mut scratch = gpu_stage.build_stream_scratch(&decoder)?;
-            let mut device = WorkerDevice {
-                device: &decoder,
-                scratch: &mut scratch,
-            };
-
             let run_ctx = HybridRunCtx {
                 worker_idx,
                 stream_id,
@@ -545,8 +537,8 @@ mod hybrid {
             // The uncheckpointed scheduler runs every batch (no SIGINT stop) and
             // does not observe per-frame (the checkpointed runner does both).
             let (counters, _frames_done) = run_hybrid_double_buffer(
-                &sim,
-                &mut device,
+                template,
+                &mut LdpcWorkerState::new(BATCH_FRAMES),
                 stream,
                 &run_ctx,
                 &my_frames,

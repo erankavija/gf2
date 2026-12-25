@@ -11,6 +11,8 @@ use crate::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
 use crate::channels::awgn::ChannelScratch;
 use crate::error::{exec_err, BuildError, FatalError, StageError};
 use crate::executor::failure::FailurePolicy;
+#[cfg(feature = "hip")]
+use crate::executor::hybrid_core::LdpcWorkerState;
 use crate::executor::Scheduler;
 use crate::parallel::{WorkerCounters, WorkerCtx};
 use crate::pipeline::{BatchHandle, Pipeline};
@@ -128,24 +130,9 @@ impl DagOutputs {
     }
 }
 
-/// A sweep worker's device LDPC decoder and its pinned stream scratch, reused
-/// across the worker's frames.
-#[cfg_attr(not(feature = "hip"), allow(dead_code))]
-struct LdpcWorkerState {
-    #[cfg(feature = "hip")]
-    decoder: gf2_kernels_hip::GpuLdpcBp,
-    #[cfg(feature = "hip")]
-    scratch: gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch,
-}
-
-#[cfg(feature = "hip")]
-impl LdpcWorkerState {
-    fn new(gpu_bp: &crate::gpu::ldpc_bp::GpuLdpcBp, max_batch: usize) -> Result<Self, StageError> {
-        let decoder = gpu_bp.build_decoder(max_batch)?;
-        let scratch = gpu_bp.build_stream_scratch(&decoder)?;
-        Ok(Self { decoder, scratch })
-    }
-}
+/// No worker holds a device decoder without the `hip` feature.
+#[cfg(not(feature = "hip"))]
+type LdpcWorkerState = ();
 
 /// The `stream_id` to record on a stage span for `worker_idx`: the worker's
 /// owned HIP stream id when one exists, else [`NO_STREAM`].
@@ -333,20 +320,10 @@ fn decode_ldpc_on_stream(
             StageIters::Gpu(Vec::new()),
         ));
     }
-    let mut transient;
-    let state = match state {
-        Some(state) => state,
-        None => {
-            transient = LdpcWorkerState::new(gpu_bp, llrs.frames.len())?;
-            &mut transient
-        }
-    };
-    let (hard, iters) = gpu_bp.decode_batch_with_iters_on_stream(
-        llrs,
-        &state.decoder,
-        stream,
-        &mut state.scratch,
-    )?;
+    let mut transient = LdpcWorkerState::new(llrs.frames.len());
+    let (hard, iters) = state
+        .unwrap_or(&mut transient)
+        .decode(gpu_bp, llrs, stream)?;
     Ok((Box::new(hard), StageIters::Gpu(iters)))
 }
 
@@ -954,19 +931,9 @@ impl TopologyExecutor {
                         let mut scratches: Vec<Box<dyn AnyScratch>> =
                             stages.iter().map(|s| s.default_scratch()).collect();
 
-                        // Persistent per-worker GPU LDPC state (hip + active
-                        // GPU + a GPU LDPC stage in the chain).
+                        // Each dispatch of the sweep holds one frame.
                         #[cfg(feature = "hip")]
-                        let mut ldpc = match (gpu_bp_pos, scheduler.worker_stream(worker_idx)) {
-                            (Some(pos), Some(_)) => {
-                                let gpu_bp = stages[pos]
-                                    .stage_as_any()
-                                    .and_then(|a| a.downcast_ref())
-                                    .ok_or_else(|| exec_err("internal: GPU LDPC position lost"))?;
-                                Some(LdpcWorkerState::new(gpu_bp, 1)?)
-                            }
-                            _ => None,
-                        };
+                        let mut ldpc = Some(LdpcWorkerState::new(1));
                         #[cfg(not(feature = "hip"))]
                         let mut ldpc = None;
 
