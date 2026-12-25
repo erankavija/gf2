@@ -1428,6 +1428,7 @@ max_frames = 1
         let on = |curve: &str, channel: String| format!("{channel}{curve}");
         let (nms, ebch) = ("algorithm = \"nms\"", "component = \"ebch_16_11\"");
         let scaled_nms = "algorithm = \"nms\"\nscale = 0.75";
+        let sample_product = format!("{ebch}\n{turbo}");
         let cases: Vec<(usize, &str, String, &str)> = vec![
             (
                 LDPC,
@@ -1500,6 +1501,12 @@ max_frames = 1
                 turbo,
                 format!("{turbo} extrinsic_clamp = -1.0,"),
                 "extrinsic_clamp",
+            ),
+            (
+                PRODUCT,
+                &sample_product,
+                format!("component = \"ebch_64_57\"\n{turbo} chase_pyndiah = {{ p = 64 }},"),
+                "p = 64",
             ),
             (GLDPC, variant, sogrand("list_size = 0"), "list_size"),
             (
