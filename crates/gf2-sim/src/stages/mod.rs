@@ -54,14 +54,35 @@ impl std::fmt::Debug for GrayQamMapCore {
     }
 }
 
+/// The Gray square-QAM preset of `2^bits_per_symbol` points.
+///
+/// # Errors
+///
+/// Returns [`BuildError::InvalidNr5gParams`] if there is none.
+fn gray_qam_preset(bits_per_symbol: usize) -> Result<ModemSpec<f32>, BuildError> {
+    u32::try_from(bits_per_symbol)
+        .ok()
+        .and_then(|bits| 1usize.checked_shl(bits))
+        .ok_or_else(|| "no constellation of that size".to_string())
+        .and_then(|order| ModemSpec::gray_square_qam(order).map_err(|e| e.to_string()))
+        .map_err(|reason| BuildError::InvalidNr5gParams {
+            reason: format!("modulation order Q_m = {bits_per_symbol}: {reason}"),
+        })
+}
+
 impl GrayQamMapCore {
     /// Builds the map core for a Gray square-QAM constellation of
     /// `2^bits_per_symbol` points.
-    pub(crate) fn new(bits_per_symbol: usize) -> Self {
-        Self {
-            mapper: GrayQamMapper::from_preset_order(1usize << bits_per_symbol),
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidNr5gParams`] if no preset has them.
+    pub(crate) fn new(bits_per_symbol: usize) -> Result<Self, BuildError> {
+        let spec = gray_qam_preset(bits_per_symbol)?;
+        Ok(Self {
+            mapper: GrayQamMapper::from_spec(spec).expect("a preset order gives a preset spec"),
             bits_per_symbol,
-        }
+        })
     }
 
     /// Each input frame's bit count must be a multiple of `bits_per_symbol`;
@@ -110,6 +131,10 @@ impl GrayQamDemapCore {
     ///
     /// `stage_name` prefixes the panic message.
     ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidNr5gParams`] if no preset has them.
+    ///
     /// # Panics
     ///
     /// Panics if `noise_var` is not strictly positive and finite.
@@ -118,18 +143,18 @@ impl GrayQamDemapCore {
         method: DemapMethod,
         noise_var: f32,
         stage_name: &'static str,
-    ) -> Self {
+    ) -> Result<Self, BuildError> {
         assert!(
             noise_var.is_finite() && noise_var > 0.0,
             "{stage_name}: noise_var must be finite and > 0, got {noise_var}"
         );
-        let spec = ModemSpec::<f32>::gray_square_qam(1usize << bits_per_symbol);
-        Self {
+        let spec = gray_qam_preset(bits_per_symbol)?;
+        Ok(Self {
             demapper: FastGrayQamDemapper::new(spec).expect("a preset order gives a preset spec"),
             method,
             bits_per_symbol,
             noise_var,
-        }
+        })
     }
 
     /// The per-symbol total complex AWGN noise variance (`N0 = 2 sigma^2`).

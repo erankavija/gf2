@@ -290,7 +290,7 @@ mod tests {
         if order == 2 {
             ModemSpec::<f32>::bpsk()
         } else {
-            ModemSpec::<f32>::gray_square_qam(order)
+            ModemSpec::<f32>::gray_square_qam(order).unwrap()
         }
     }
 
@@ -298,7 +298,7 @@ mod tests {
         if order == 2 {
             ModemSpec::<f64>::bpsk_with_scalar()
         } else {
-            ModemSpec::<f64>::gray_square_qam_with_scalar(order)
+            ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap()
         }
     }
 
@@ -575,7 +575,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "rx_i.len()")]
     fn test_length_mismatch_rx_q_panics() {
-        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4)).unwrap();
+        let demapper =
+            FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap()).unwrap();
         let rx_i = [0.0_f32, 0.0];
         let rx_q = [0.0_f32];
         let nv = [0.5_f32, 0.5];
@@ -594,7 +595,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "out_llrs.len()")]
     fn test_length_mismatch_out_panics() {
-        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4)).unwrap();
+        let demapper =
+            FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap()).unwrap();
         let rx_i = [0.0_f32];
         let rx_q = [0.0_f32];
         let nv = [0.5_f32];
@@ -613,7 +615,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "gain_i and gain_q must be both Some or both None")]
     fn test_half_specified_gain_panics() {
-        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4)).unwrap();
+        let demapper =
+            FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap()).unwrap();
         let rx_i = [0.0_f32];
         let rx_q = [0.0_f32];
         let nv = [0.5_f32];
@@ -864,7 +867,7 @@ mod property_tests {
         if order == 2 {
             ModemSpec::<f64>::bpsk_with_scalar()
         } else {
-            ModemSpec::<f64>::gray_square_qam_with_scalar(order)
+            ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap()
         }
     }
 

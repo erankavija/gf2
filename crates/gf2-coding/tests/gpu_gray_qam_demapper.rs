@@ -102,7 +102,7 @@ fn test_gpu_gray_qam_matches_cpu_fast_path_with_fading_gains() {
 
 #[test]
 fn test_gpu_gray_qam_empty_batch() {
-    let spec = ModemSpec::<f32>::gray_square_qam(16);
+    let spec = ModemSpec::<f32>::gray_square_qam(16).unwrap();
     let gpu = GpuGrayQamSoftDemapper::new(spec, 16).unwrap();
     let empty: [f32; 0] = [];
     let input = DemapInput::<f32> {
@@ -123,7 +123,7 @@ fn test_gpu_gray_qam_empty_batch() {
 #[test]
 #[should_panic(expected = "spec does not advertise ExactLogMap support")]
 fn test_gpu_gray_qam_rejects_exact_log_map() {
-    let spec = ModemSpec::<f32>::gray_square_qam(16);
+    let spec = ModemSpec::<f32>::gray_square_qam(16).unwrap();
     let batch = 8usize;
     let (rx_i, rx_q, nv) = gen_batch(16, batch, 0xF00D_u64);
     let input = DemapInput::<f32> {
@@ -141,7 +141,7 @@ fn test_gpu_gray_qam_rejects_exact_log_map() {
 
 #[test]
 fn test_gpu_gray_qam_spec_capabilities_advertise_max_log_only() {
-    let spec = ModemSpec::<f32>::gray_square_qam(16);
+    let spec = ModemSpec::<f32>::gray_square_qam(16).unwrap();
     let gpu = GpuGrayQamSoftDemapper::new(spec, 16).unwrap();
     let caps = gpu.spec().capabilities();
     assert!(

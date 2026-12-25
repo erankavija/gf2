@@ -69,7 +69,8 @@ mod imp {
                     method,
                     noise_var,
                     "CpuGrayQamDemapper",
-                ),
+                )
+                .expect("every DVB-T2 modulation has a Gray square-QAM preset"),
             }
         }
 

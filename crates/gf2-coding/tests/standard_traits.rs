@@ -150,7 +150,7 @@ fn debug_of_schedules_and_constellations_omits_contents() {
     let decoder = ChasePyndiahDecoder::new(ExtendedBchComponent::ebch_16_11()).unwrap();
     assert_bounded(&decoder, Some(16));
 
-    let spec = ModemSpec::<f32>::gray_square_qam(256);
+    let spec = ModemSpec::<f32>::gray_square_qam(256).unwrap();
     let view_text = format!("{:?}", spec.view());
     assert!(view_text.len() < 400, "{view_text}");
     assert!(view_text.contains("256"));
@@ -437,14 +437,14 @@ fn debug_of_modem_types_is_bounded() {
     };
     use std::num::NonZeroUsize;
 
-    let spec = || ModemSpec::<f32>::gray_square_qam(256);
+    let spec = || ModemSpec::<f32>::gray_square_qam(256).unwrap();
     assert_bounded(
         &Histogram::new(-20.0, 20.0, NonZeroUsize::new(4096).unwrap()),
         Some(4096),
     );
     assert_bounded(
         &ModemChannelAdapter::new(
-            GrayQamMapper::from_preset_order(256),
+            GrayQamMapper::from_preset_order(256).unwrap(),
             FastGrayQamDemapper::new(spec()).unwrap(),
             DemapMethod::MaxLog,
         ),
@@ -467,7 +467,10 @@ fn debug_of_modem_types_is_bounded() {
     };
     assert_bounded(&input, Some(4000));
     assert_bounded(&FastGrayQamDemapper::new(spec()).unwrap(), Some(256));
-    assert_bounded(&GrayQamMapper::<f32>::from_preset_order(256), Some(256));
+    assert_bounded(
+        &GrayQamMapper::<f32>::from_preset_order(256).unwrap(),
+        Some(256),
+    );
     assert_bounded(&ReferenceSoftDemapper::new(spec()), Some(256));
     assert_bounded(&ReferenceMapper::new(spec()), Some(256));
     assert_bounded(&spec().capabilities(), None);

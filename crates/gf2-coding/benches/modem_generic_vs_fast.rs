@@ -22,10 +22,10 @@ const BATCH_SIZES: [usize; 2] = [1024, 16384];
 fn bench_mapper_generic_vs_fast(c: &mut Criterion) {
     let mut group = c.benchmark_group("modem/mapper_generic_vs_fast");
     for &order in &QAM_ORDERS {
-        let spec = ModemSpec::<f32>::gray_square_qam(order);
+        let spec = ModemSpec::<f32>::gray_square_qam(order).expect("a preset order");
         let m = spec.bits_per_symbol() as usize;
         let reference = ReferenceMapper::new(spec.clone());
-        let fast = GrayQamMapper::<f32>::from_preset_order(order);
+        let fast = GrayQamMapper::<f32>::from_preset_order(order).expect("a preset order");
         for &batch in &BATCH_SIZES {
             let n_bits = batch * m;
             let bits = deterministic_bits(n_bits);
@@ -75,7 +75,7 @@ fn bench_soft_demapper_generic_vs_fast(c: &mut Criterion) {
             DemapMethod::ExactLogMap => ("reference_exact_log_map", "fast_exact_log_map"),
         };
         for &order in &QAM_ORDERS {
-            let spec = ModemSpec::<f32>::gray_square_qam(order);
+            let spec = ModemSpec::<f32>::gray_square_qam(order).expect("a preset order");
             let m = spec.bits_per_symbol() as usize;
             let reference = ReferenceSoftDemapper::new(spec.clone());
             let fast = FastGrayQamDemapper::new(spec).unwrap();

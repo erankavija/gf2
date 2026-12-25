@@ -38,10 +38,11 @@ impl GrayQamMapper<DefaultScalar> {
     /// Constructs the default-scalar (`f32`) mapper for a supported order;
     /// `order = 2` selects BPSK.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `order` is not one of `2, 4, 16, 64, 256`.
-    pub fn from_preset_order(order: usize) -> Self {
+    /// Returns [`GrayQamSpecError::Order`] if `order` is not one of
+    /// `2, 4, 16, 64, 256`.
+    pub fn from_preset_order(order: usize) -> Result<Self, GrayQamSpecError> {
         Self::from_preset_order_with_scalar(order)
     }
 }
@@ -49,12 +50,12 @@ impl GrayQamMapper<DefaultScalar> {
 impl<S: ModemScalar> GrayQamMapper<S> {
     /// Scalar-generic companion of [`GrayQamMapper::from_preset_order`].
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `order` is not one of `2, 4, 16, 64, 256`.
-    pub fn from_preset_order_with_scalar(order: usize) -> Self {
-        Self::from_spec(ModemSpec::<S>::gray_square_qam_with_scalar(order))
-            .expect("a preset order gives a preset spec")
+    /// Returns [`GrayQamSpecError::Order`] if `order` is not one of
+    /// `2, 4, 16, 64, 256`.
+    pub fn from_preset_order_with_scalar(order: usize) -> Result<Self, GrayQamSpecError> {
+        Self::from_spec(ModemSpec::<S>::gray_square_qam_with_scalar(order)?)
     }
 
     /// Builds a mapper from a caller-supplied [`ModemSpec`], stored verbatim
@@ -151,8 +152,8 @@ mod tests {
     #[test]
     fn test_map_bits_roundtrip_vs_preset_all_orders() {
         for order in all_orders() {
-            let mapper = GrayQamMapper::from_preset_order(order);
-            let spec = ModemSpec::gray_square_qam(order);
+            let mapper = GrayQamMapper::from_preset_order(order).unwrap();
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let view = spec.view();
             let m = view.bits_per_symbol();
             for label in 0u16..(order as u16) {
@@ -203,7 +204,7 @@ mod tests {
 
     #[test]
     fn test_map_bits_qpsk_matches_unit_delta() {
-        let mapper = GrayQamMapper::from_preset_order(4);
+        let mapper = GrayQamMapper::from_preset_order(4).unwrap();
         let delta = (0.5_f64).sqrt() as f32;
         // (bits_MSB_first, expected_I, expected_Q)
         let cases = [
@@ -231,7 +232,7 @@ mod tests {
 
     #[test]
     fn test_map_bits_bpsk_single_axis() {
-        let mapper = GrayQamMapper::from_preset_order(2);
+        let mapper = GrayQamMapper::from_preset_order(2).unwrap();
         let bits = [false, true];
         let mut oi = [0.0_f32; 2];
         let mut oq = [0.0_f32; 2];
@@ -243,15 +244,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "order must be one of 2, 4, 16, 64, 256")]
-    fn test_map_bits_invalid_order_panics() {
-        let _ = GrayQamMapper::<f32>::from_preset_order(8);
+    fn an_order_without_a_preset_is_an_error() {
+        for order in [8, 1024] {
+            let expected = Some(GrayQamSpecError::Order { order });
+            assert_eq!(GrayQamMapper::from_preset_order(order).err(), expected);
+            assert_eq!(
+                GrayQamMapper::<f64>::from_preset_order_with_scalar(order).err(),
+                expected
+            );
+        }
     }
 
     #[test]
     #[should_panic(expected = "is not a multiple of bits_per_symbol")]
     fn test_map_bits_bits_length_mismatch_panics() {
-        let mapper = GrayQamMapper::from_preset_order(16);
+        let mapper = GrayQamMapper::from_preset_order(16).unwrap();
         let bits = vec![false; 5]; // not multiple of 4
         let mut oi = vec![0.0_f32; 1];
         let mut oq = vec![0.0_f32; 1];
@@ -261,7 +268,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "out_i length")]
     fn test_map_bits_out_i_length_mismatch_panics() {
-        let mapper = GrayQamMapper::from_preset_order(16);
+        let mapper = GrayQamMapper::from_preset_order(16).unwrap();
         let bits = vec![false; 8]; // 2 symbols
         let mut oi = vec![0.0_f32; 1];
         let mut oq = vec![0.0_f32; 2];
@@ -271,7 +278,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "out_q length")]
     fn test_map_bits_out_q_length_mismatch_panics() {
-        let mapper = GrayQamMapper::from_preset_order(16);
+        let mapper = GrayQamMapper::from_preset_order(16).unwrap();
         let bits = vec![false; 8]; // 2 symbols
         let mut oi = vec![0.0_f32; 2];
         let mut oq = vec![0.0_f32; 1];
@@ -280,8 +287,9 @@ mod tests {
 
     #[test]
     fn test_map_bits_f64_scalar_generic() {
-        let mapper: GrayQamMapper<f64> = GrayQamMapper::<f64>::from_preset_order_with_scalar(64);
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(64);
+        let mapper: GrayQamMapper<f64> =
+            GrayQamMapper::<f64>::from_preset_order_with_scalar(64).unwrap();
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(64).unwrap();
         let view = spec.view();
         let m = view.bits_per_symbol();
         for label in 0u16..64u16 {
@@ -308,8 +316,8 @@ mod tests {
             seed in any::<u64>(),
         ) {
             let order = all_orders()[order_idx];
-            let mapper = GrayQamMapper::from_preset_order(order);
-            let spec = ModemSpec::gray_square_qam(order);
+            let mapper = GrayQamMapper::from_preset_order(order).unwrap();
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let view = spec.view();
             let m = view.bits_per_symbol() as usize;
 

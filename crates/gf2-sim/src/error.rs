@@ -147,7 +147,9 @@ pub enum BuildError {
     /// An invalid 5G NR LDPC builder parameter combination was requested
     /// (`@/citation/ThreeGpp2017`).
     ///
-    /// Raised by the [`Pipeline::nr_5g`](crate::Pipeline::nr_5g) preset's
+    /// Raised by the constructors of the Gray-QAM stages of
+    /// [`stages::nr_5g`](crate::stages::nr_5g) for a modulation order without a
+    /// constellation, and by the [`Pipeline::nr_5g`](crate::Pipeline::nr_5g) preset's
     /// `build()` for every parameter rejection other than a channel fault,
     /// for example a lifting size `Z` outside Table 5.3.2-1 or a modulation
     /// order whose bits-per-symbol does not divide the rate-matched length

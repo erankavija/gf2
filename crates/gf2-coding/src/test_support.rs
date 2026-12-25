@@ -2043,7 +2043,7 @@ pub fn spec_for_order(order: usize) -> ModemSpec<f32> {
     if order == 2 {
         ModemSpec::<f32>::bpsk()
     } else {
-        ModemSpec::<f32>::gray_square_qam(order)
+        ModemSpec::<f32>::gray_square_qam(order).expect("a preset order")
     }
 }
 

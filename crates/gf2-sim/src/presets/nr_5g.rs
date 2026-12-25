@@ -538,13 +538,13 @@ impl Nr5gRunPlan {
         let ids = [
             chain.add(erase(Nr5gEncode::new(code.clone()))),
             chain.add(erase(Nr5gBitInterleave::new(q_m))),
-            chain.add(erase(NrGrayQamMap::new(q_m))),
+            chain.add(erase(NrGrayQamMap::new(q_m)?)),
             chain.add(channel.into_stage(q_m)),
             chain.add(erase(NrGrayQamDemap::with_noise_var(
                 q_m,
                 self.demap,
                 demap_noise_var,
-            ))),
+            )?)),
             chain.add(erase(Nr5gLlrDeinterleave::new(q_m))),
             chain.add(erase(Nr5gDecode::with_algorithm(
                 code,

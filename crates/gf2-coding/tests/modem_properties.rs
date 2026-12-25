@@ -47,7 +47,7 @@ proptest! {
 
     #[test]
     fn prop_labeling_bijection_reference(order in preset_order()) {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         let m = spec.bits_per_symbol();
         let mapper = ReferenceMapper::new(spec);
         check_full_label_bijection(&mapper, m);
@@ -56,7 +56,7 @@ proptest! {
     #[test]
     fn prop_labeling_bijection_fast(order in preset_order()) {
         let mapper: GrayQamMapper<f64> =
-            GrayQamMapper::<f64>::from_preset_order_with_scalar(order);
+            GrayQamMapper::<f64>::from_preset_order_with_scalar(order).unwrap();
         let m = mapper.spec().bits_per_symbol();
         check_full_label_bijection(&mapper, m);
     }
@@ -87,7 +87,7 @@ proptest! {
         seed in any::<u64>(),
         method_idx in 0usize..2,
     ) {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         let m = spec.bits_per_symbol() as usize;
         let method = if method_idx == 0 { DemapMethod::ExactLogMap } else { DemapMethod::MaxLog };
 
@@ -130,7 +130,7 @@ proptest! {
         order in preset_order(),
         seed in any::<u64>(),
     ) {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         let m = spec.bits_per_symbol() as usize;
         // `m_half` bits on I then `m_half` bits on Q for QAM; for BPSK
         // (m == 1) the single bit is the I-axis sign bit.
@@ -203,7 +203,7 @@ proptest! {
         order in preset_order(),
         seed in any::<u64>(),
     ) {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         let m = spec.bits_per_symbol();
         let batch = 32usize;
 

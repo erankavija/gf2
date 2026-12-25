@@ -87,8 +87,8 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
     let mut group = c.benchmark_group("simulation_no_analysis_overhead_qam16");
     group.throughput(Throughput::Elements(BENCH_FRAMES as u64));
 
-    let spec = ModemSpec::<f32>::gray_square_qam(16);
-    let mapper = GrayQamMapper::<f32>::from_preset_order(16);
+    let spec = ModemSpec::<f32>::gray_square_qam(16).expect("a preset order");
+    let mapper = GrayQamMapper::<f32>::from_preset_order(16).expect("a preset order");
     let demapper = FastGrayQamDemapper::<f32>::new(spec).unwrap();
     let channel = ModemChannelAdapter::new(mapper, demapper, DemapMethod::MaxLog);
 

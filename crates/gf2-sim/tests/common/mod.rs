@@ -308,9 +308,9 @@ pub fn nr_graph_with_channel_and_decode(
         vec![
             erase(Nr5gEncode::new(code.clone())),
             erase(Nr5gBitInterleave::new(q_m)),
-            erase(NrGrayQamMap::new(q_m)),
+            erase(NrGrayQamMap::new(q_m).unwrap()),
             channel,
-            erase(NrGrayQamDemap::with_noise_var(q_m, demap, demap_n0)),
+            erase(NrGrayQamDemap::with_noise_var(q_m, demap, demap_n0).unwrap()),
             erase(Nr5gLlrDeinterleave::new(q_m)),
             decode(code),
         ],

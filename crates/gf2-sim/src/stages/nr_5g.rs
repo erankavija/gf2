@@ -16,7 +16,7 @@ use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::tuning::{self, DecodeSelectors};
 
 use crate::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
-use crate::error::StageError;
+use crate::error::{BuildError, StageError};
 use crate::stage::{ExecutionClass, Stage};
 use crate::stages::batch_decode::{BatchDecode, BatchDecodeScratch};
 use crate::stages::{GrayQamDemapCore, GrayQamMapCore, DEFAULT_DEMAP_NOISE_VAR};
@@ -89,8 +89,8 @@ impl Stage<BitPackedBatch, BitPackedBatch> for Nr5gEncode {
 
 /// 5G NR bit-interleave stage: rate-matched bits → interleaved bits.
 ///
-/// Wraps [`interleave_bits`] at modulation order `q_m`. Each frame length must
-/// be a multiple of `q_m`.
+/// Wraps [`interleave_bits`] at modulation order `q_m`; `process` panics unless
+/// `q_m` is positive and divides each frame length.
 #[derive(Debug)]
 pub struct Nr5gBitInterleave {
     q_m: usize,
@@ -129,7 +129,8 @@ impl Stage<BitPackedBatch, BitPackedBatch> for Nr5gBitInterleave {
 ///
 /// Wraps [`deinterleave_llrs`],
 /// the receive-path inverse of [`Nr5gBitInterleave`] operating in the LLR
-/// domain. Each frame length must be a multiple of `q_m`.
+/// domain. `process` panics unless `q_m` is positive and divides each frame
+/// length.
 #[derive(Debug)]
 pub struct Nr5gLlrDeinterleave {
     q_m: usize,
@@ -180,13 +181,14 @@ impl std::fmt::Debug for NrGrayQamMap {
 impl NrGrayQamMap {
     /// Builds a Gray-QAM map stage for `q_m` bits per QAM symbol.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `q_m` is not one of 1, 2, 4, 6 and 8.
-    pub fn new(q_m: usize) -> Self {
-        Self {
-            core: GrayQamMapCore::new(q_m),
-        }
+    /// Returns [`BuildError::InvalidNr5gParams`] if `q_m` is not one of 1, 2, 4,
+    /// 6 and 8.
+    pub fn new(q_m: usize) -> Result<Self, BuildError> {
+        Ok(Self {
+            core: GrayQamMapCore::new(q_m)?,
+        })
     }
 }
 
@@ -229,24 +231,33 @@ impl std::fmt::Debug for NrGrayQamDemap {
 impl NrGrayQamDemap {
     /// Builds an NR Gray-QAM demap stage with [`DEFAULT_DEMAP_NOISE_VAR`].
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `q_m` is not one of 1, 2, 4, 6 and 8.
-    pub fn new(q_m: usize, method: DemapMethod) -> Self {
+    /// Returns [`BuildError::InvalidNr5gParams`] if `q_m` is not one of 1, 2, 4,
+    /// 6 and 8.
+    pub fn new(q_m: usize, method: DemapMethod) -> Result<Self, BuildError> {
         Self::with_noise_var(q_m, method, DEFAULT_DEMAP_NOISE_VAR)
     }
 
     /// Builds an NR Gray-QAM demap stage with the per-symbol total complex
     /// AWGN noise variance `noise_var` (`N0 = 2 sigma^2`).
     ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidNr5gParams`] if `q_m` is not one of 1, 2, 4,
+    /// 6 and 8.
+    ///
     /// # Panics
     ///
-    /// Panics if `q_m` is not one of 1, 2, 4, 6 and 8, or if `noise_var` is not
-    /// strictly positive and finite.
-    pub fn with_noise_var(q_m: usize, method: DemapMethod, noise_var: f32) -> Self {
-        Self {
-            core: GrayQamDemapCore::new(q_m, method, noise_var, "NrGrayQamDemap"),
-        }
+    /// Panics if `noise_var` is not strictly positive and finite.
+    pub fn with_noise_var(
+        q_m: usize,
+        method: DemapMethod,
+        noise_var: f32,
+    ) -> Result<Self, BuildError> {
+        Ok(Self {
+            core: GrayQamDemapCore::new(q_m, method, noise_var, "NrGrayQamDemap")?,
+        })
     }
 
     /// The per-symbol noise variance (`N0 = 2 sigma^2`) this demapper assumes.
@@ -433,6 +444,24 @@ mod tests {
     use gf2_coding::traits::IterativeSoftDecoder;
     use gf2_coding::Llr;
     use gf2_core::BitVec;
+
+    #[test]
+    fn a_modulation_order_without_a_constellation_is_an_error() {
+        let refused = |error: Option<BuildError>, q_m: usize| match error {
+            Some(BuildError::InvalidNr5gParams { reason }) => {
+                assert!(reason.contains(&format!("Q_m = {q_m}")), "{reason}");
+            }
+            other => panic!("Q_m = {q_m}: {other:?}"),
+        };
+        for q_m in [0, 3, 10, 64, usize::MAX] {
+            refused(NrGrayQamMap::new(q_m).err(), q_m);
+            refused(NrGrayQamDemap::new(q_m, DemapMethod::MaxLog).err(), q_m);
+        }
+        for q_m in [1, 2, 4, 6, 8] {
+            assert!(NrGrayQamMap::new(q_m).is_ok());
+            assert!(NrGrayQamDemap::new(q_m, DemapMethod::MaxLog).is_ok());
+        }
+    }
 
     /// Noise amplitudes of consecutive frames, from clean to undecodable, so
     /// a wave holds frames that converge early, late and not at all.

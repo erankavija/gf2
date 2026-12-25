@@ -193,13 +193,13 @@ fn test_round_trip_preset_bpsk_recovers_bits() {
 
 #[test]
 fn test_round_trip_preset_qpsk_recovers_bits() {
-    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(4);
+    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(4).unwrap();
     check_round_trip_f64(spec, 0xC0FFEE, 256);
 }
 
 #[test]
 fn test_round_trip_preset_qam16_recovers_bits() {
-    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(16);
+    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(16).unwrap();
     check_round_trip_f64(spec, 0xFEED, 256);
 }
 
@@ -239,14 +239,14 @@ fn test_oracle_preset_bpsk_matches_brute_force() {
 #[test]
 fn test_oracle_preset_qpsk_matches_brute_force() {
     let (rx_i, rx_q, nv) = oracle_rx_samples();
-    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(4);
+    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(4).unwrap();
     check_oracle_f64(spec, &rx_i, &rx_q, &nv, 1e-3);
 }
 
 #[test]
 fn test_oracle_preset_qam16_matches_brute_force() {
     let (rx_i, rx_q, nv) = oracle_rx_samples();
-    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(16);
+    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(16).unwrap();
     check_oracle_f64(spec, &rx_i, &rx_q, &nv, 1e-3);
 }
 

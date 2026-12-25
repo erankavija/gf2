@@ -648,7 +648,7 @@ impl ChannelModel for QpskRicianChannelModel {
         let interleaver = BitInterleaver::new(n, 0xFADE);
         let interleaved = interleaver.interleave(&bit_vec);
 
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
         let num_symbols = n / 2;
         let mut tx_i = vec![0.0_f32; num_symbols];
         let mut tx_q = vec![0.0_f32; num_symbols];
@@ -675,7 +675,7 @@ impl ChannelModel for QpskRicianChannelModel {
             gain_q[k] = h.im as f32;
         }
 
-        let demapper = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let demapper = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let noise_var = vec![sigma_squared as f32; num_symbols];
         let input = DemapInput::<f32> {
             rx_i: &rx_i,

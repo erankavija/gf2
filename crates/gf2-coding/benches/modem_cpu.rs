@@ -22,7 +22,7 @@ const BATCH_SIZES: [usize; 3] = [256, 4096, 16384];
 fn bench_gray_qam_mapper(c: &mut Criterion) {
     let mut group = c.benchmark_group("modem/gray_qam_mapper_map_bits");
     for &order in &QAM_ORDERS {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(order);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(order).expect("a preset order");
         let m = mapper.spec().bits_per_symbol() as usize;
         for &batch in &BATCH_SIZES {
             let n_bits = batch * m;
@@ -51,7 +51,7 @@ fn bench_gray_qam_mapper(c: &mut Criterion) {
 fn bench_preferred_mapper(c: &mut Criterion) {
     let mut group = c.benchmark_group("modem/preferred_mapper_map_bits");
     for &order in &[16usize, 64] {
-        let spec = ModemSpec::<f32>::gray_square_qam(order);
+        let spec = ModemSpec::<f32>::gray_square_qam(order).expect("a preset order");
         let mapper = spec.preferred_mapper();
         let m = mapper.spec().bits_per_symbol() as usize;
         for &batch in &[4096usize, 16384] {
@@ -86,7 +86,7 @@ fn bench_fast_gray_qam_demapper(c: &mut Criterion) {
         };
         let mut group = c.benchmark_group(format!("modem/fast_gray_qam_demapper_{tag}"));
         for &order in &QAM_ORDERS {
-            let spec = ModemSpec::<f32>::gray_square_qam(order);
+            let spec = ModemSpec::<f32>::gray_square_qam(order).expect("a preset order");
             let m = spec.bits_per_symbol() as usize;
             let demapper = FastGrayQamDemapper::new(spec).unwrap();
             for &batch in &BATCH_SIZES {
@@ -119,7 +119,7 @@ fn bench_fast_gray_qam_demapper(c: &mut Criterion) {
 fn bench_preferred_soft_demapper(c: &mut Criterion) {
     let mut group = c.benchmark_group("modem/preferred_soft_demapper_demap_llrs");
     for &order in &[16usize, 64] {
-        let spec = ModemSpec::<f32>::gray_square_qam(order);
+        let spec = ModemSpec::<f32>::gray_square_qam(order).expect("a preset order");
         let demapper = spec.preferred_soft_demapper();
         let m = demapper.spec().bits_per_symbol() as usize;
         for &batch in &[4096usize, 16384] {
@@ -152,7 +152,7 @@ fn bench_reference_mapper_and_demapper(c: &mut Criterion) {
     let mut group = c.benchmark_group("modem/reference_baseline");
     let batch = 4096usize;
     for &order in &[4usize, 16] {
-        let spec = ModemSpec::<f32>::gray_square_qam(order);
+        let spec = ModemSpec::<f32>::gray_square_qam(order).expect("a preset order");
         let m = spec.bits_per_symbol() as usize;
         let mapper = ReferenceMapper::new(spec.clone());
         let demapper = ReferenceSoftDemapper::new(spec);

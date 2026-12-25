@@ -143,7 +143,8 @@ pub(crate) fn gray_pam_levels<S: ModemScalar>(bits_per_symbol: u8) -> Vec<S> {
         .collect()
 }
 
-/// Why a [`ModemSpec`] is not one of the BPSK / Gray square-QAM presets that
+/// Why an order or a [`ModemSpec`] is not one of the BPSK / Gray square-QAM
+/// presets that
 /// [`GrayQamMapper`](super::GrayQamMapper) and
 /// [`FastGrayQamDemapper`](super::FastGrayQamDemapper) serve.
 ///
@@ -152,6 +153,11 @@ pub(crate) fn gray_pam_levels<S: ModemScalar>(bits_per_symbol: u8) -> Vec<S> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum GrayQamSpecError {
+    /// No preset has this constellation order; they have 2, 4, 16, 64 or 256.
+    Order {
+        /// Requested number of constellation points.
+        order: usize,
+    },
     /// No preset has this many bits per symbol; they have 1, 2, 4, 6 or 8.
     BitsPerSymbol {
         /// Bits per symbol of the spec.
@@ -192,6 +198,9 @@ impl std::fmt::Display for GrayQamSpecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("not a Gray square-QAM preset: ")?;
         match self {
+            Self::Order { order } => {
+                write!(f, "order {order}, expected 2, 4, 16, 64 or 256")
+            }
             Self::BitsPerSymbol { bits_per_symbol } => {
                 write!(
                     f,
@@ -301,15 +310,13 @@ pub(super) fn check_gray_square_qam_spec<S: ModemScalar>(
 }
 
 /// Core builder for a Gray-coded square-QAM preset over any [`ModemScalar`].
-fn build_gray_square_qam<S: ModemScalar>(order: usize) -> ModemSpec<S> {
+fn build_gray_square_qam<S: ModemScalar>(order: usize) -> Result<ModemSpec<S>, GrayQamSpecError> {
     if order == 2 {
-        return build_bpsk::<S>();
+        return Ok(build_bpsk::<S>());
     }
-
-    assert!(
-        matches!(order, 4 | 16 | 64 | 256),
-        "gray_square_qam: order must be one of 2, 4, 16, 64, 256 (got {order})"
-    );
+    if !matches!(order, 4 | 16 | 64 | 256) {
+        return Err(GrayQamSpecError::Order { order });
+    }
 
     let m_total = order.trailing_zeros() as u8; // log2(order)
     debug_assert!(m_total == 2 || m_total == 4 || m_total == 6 || m_total == 8);
@@ -358,7 +365,7 @@ fn build_gray_square_qam<S: ModemScalar>(order: usize) -> ModemSpec<S> {
             analysis: preset_analysis(m_total),
         },
     };
-    ModemSpec::from_parts_checked(parts)
+    Ok(ModemSpec::from_parts_checked(parts))
 }
 
 /// Core builder for the BPSK preset over any [`ModemScalar`].
@@ -403,10 +410,11 @@ impl ModemSpec<DefaultScalar> {
     /// the binary-reflected Gray label of `k` selects the `k`-th level
     /// counted from the most positive.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `order` is not one of `2, 4, 16, 64, 256`.
-    pub fn gray_square_qam(order: usize) -> Self {
+    /// Returns [`GrayQamSpecError::Order`] if `order` is not one of
+    /// `2, 4, 16, 64, 256`.
+    pub fn gray_square_qam(order: usize) -> Result<Self, GrayQamSpecError> {
         build_gray_square_qam::<DefaultScalar>(order)
     }
 }
@@ -419,10 +427,11 @@ impl<S: ModemScalar> ModemSpec<S> {
 
     /// Scalar-generic companion of [`ModemSpec::gray_square_qam`].
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `order` is not one of `2, 4, 16, 64, 256`.
-    pub fn gray_square_qam_with_scalar(order: usize) -> Self {
+    /// Returns [`GrayQamSpecError::Order`] if `order` is not one of
+    /// `2, 4, 16, 64, 256`.
+    pub fn gray_square_qam_with_scalar(order: usize) -> Result<Self, GrayQamSpecError> {
         build_gray_square_qam::<S>(order)
     }
 }
@@ -477,7 +486,7 @@ mod tests {
     #[test]
     fn test_preset_gray_square_qam_counts() {
         for order in all_orders() {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             assert_eq!(spec.num_symbols(), order, "num_symbols for order {order}");
             let m = order.trailing_zeros() as u8;
             assert_eq!(
@@ -493,7 +502,7 @@ mod tests {
     #[test]
     fn test_preset_labels_are_bijection() {
         for order in all_orders() {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let m = spec.bits_per_symbol();
             let mut seen = vec![false; order];
             for l in spec.view().labels() {
@@ -508,7 +517,7 @@ mod tests {
     #[test]
     fn test_preset_unit_average_symbol_energy_f32() {
         for order in all_orders() {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let mut acc = 0.0_f64;
             for p in spec.view().points() {
                 acc += (p.i as f64).powi(2) + (p.q as f64).powi(2);
@@ -524,7 +533,8 @@ mod tests {
     #[test]
     fn test_preset_unit_average_symbol_energy_f64() {
         for order in all_orders() {
-            let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+            let spec: ModemSpec<f64> =
+                ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
             let mut acc = 0.0_f64;
             for p in spec.view().points() {
                 acc += p.i * p.i + p.q * p.q;
@@ -540,7 +550,7 @@ mod tests {
     #[test]
     fn test_preset_gray_axis_adjacency() {
         for order in [4usize, 16, 64, 256] {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let m = spec.bits_per_symbol();
             let m_half = m / 2;
             let mask_half = (1u16 << m_half) - 1;
@@ -585,7 +595,7 @@ mod tests {
 
     #[test]
     fn test_preset_qpsk_matches_label_layout() {
-        let spec = ModemSpec::gray_square_qam(4);
+        let spec = ModemSpec::gray_square_qam(4).unwrap();
         let delta = (0.5_f64).sqrt();
         // Label layout (MSB = I-bit, LSB = Q-bit):
         //   bit I = 0 -> I = +delta;  bit I = 1 -> I = -delta
@@ -621,7 +631,7 @@ mod tests {
 
     #[test]
     fn test_preset_bit_channel_semantics_layout() {
-        let spec = ModemSpec::gray_square_qam(16);
+        let spec = ModemSpec::gray_square_qam(16).unwrap();
         let bc = spec.view().bit_channels();
         assert_eq!(bc[0], BitChannelSemantics::IAxisPam(0));
         assert_eq!(bc[1], BitChannelSemantics::IAxisPam(1));
@@ -630,9 +640,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "order must be one of 2, 4, 16, 64, 256")]
-    fn test_preset_invalid_order_panics() {
-        let _ = ModemSpec::gray_square_qam(8);
+    fn an_order_without_a_preset_is_an_error() {
+        for order in [0, 1, 8, 32, 1024, usize::MAX] {
+            let expected = GrayQamSpecError::Order { order };
+            assert_eq!(
+                ModemSpec::gray_square_qam(order).err(),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                ModemSpec::<f64>::gray_square_qam_with_scalar(order).err(),
+                Some(expected.clone())
+            );
+            assert!(expected.to_string().contains(&format!("order {order},")));
+        }
     }
 
     #[test]
@@ -651,7 +671,7 @@ mod tests {
     fn test_preset_qpsk_bit_channel_analysis_all_flags_true() {
         // QPSK places exactly one bit per axis, so each bit is
         // conditionally independent of every other bit in the symbol.
-        let spec = ModemSpec::gray_square_qam(4);
+        let spec = ModemSpec::gray_square_qam(4).unwrap();
         let caps = spec.capabilities();
         assert_eq!(caps.analysis.len(), 2);
         for (k, a) in caps.analysis.iter().enumerate() {
@@ -669,7 +689,7 @@ mod tests {
         // except at y=0), so the flag must be advertised as `false`.
         // Symmetry and closed-form availability still hold.
         for order in [16usize, 64, 256] {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let caps = spec.capabilities();
             assert_eq!(
                 caps.analysis.len(),
