@@ -12,12 +12,6 @@ use crate::pipeline::Pipeline;
 use crate::stage::{AnyStage, ExecutionClass};
 use crate::PipelineConfig;
 
-/// The default per-edge batch size recorded on [`Edge`]s minted by
-/// [`Chain::connect`].
-///
-/// The graph API joins stages by identity, not by negotiated buffer size.
-const DEFAULT_EDGE_BATCH_SIZE: usize = 1;
-
 /// A mutable builder for a stage graph that compiles into a [`Pipeline`].
 ///
 /// # Examples
@@ -118,14 +112,14 @@ impl Chain {
     ///
     /// * [`BuildError::TypeMismatch`] if the producer output type and consumer
     ///   input type differ.
-    /// * [`BuildError::Disconnected`] if either id refers to no added stage.
+    /// * [`BuildError::UnknownStage`] if either id refers to no added stage.
     pub fn connect(&mut self, from: StageId, to: StageId) -> Result<(), BuildError> {
         let from_stage = self
             .stage(from)
-            .ok_or_else(|| BuildError::Disconnected { stages: vec![from] })?;
+            .ok_or(BuildError::UnknownStage { stage: from })?;
         let to_stage = self
             .stage(to)
-            .ok_or_else(|| BuildError::Disconnected { stages: vec![to] })?;
+            .ok_or(BuildError::UnknownStage { stage: to })?;
 
         let from_type = from_stage.output_type();
         let to_type = to_stage.input_type();
@@ -142,7 +136,6 @@ impl Chain {
             from,
             to,
             element_type: from_type,
-            batch_size: DEFAULT_EDGE_BATCH_SIZE,
         });
         Ok(())
     }
@@ -381,12 +374,14 @@ mod tests {
     }
 
     #[test]
-    fn test_connect_unknown_id_is_disconnected() {
+    fn test_connect_unknown_id_is_unknown_stage() {
         let mut chain = Chain::new();
         let a = chain.add(erase(BitId));
-        match chain.connect(a, StageId(99)) {
-            Err(BuildError::Disconnected { stages }) => assert_eq!(stages, vec![StageId(99)]),
-            other => panic!("expected Disconnected, got {other:?}"),
+        for (from, to) in [(a, StageId(99)), (StageId(99), a)] {
+            match chain.connect(from, to) {
+                Err(BuildError::UnknownStage { stage }) => assert_eq!(stage, StageId(99)),
+                other => panic!("expected UnknownStage, got {other:?}"),
+            }
         }
     }
 

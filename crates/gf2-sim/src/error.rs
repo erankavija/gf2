@@ -104,6 +104,15 @@ pub enum BuildError {
         /// The disconnected stages.
         stages: Vec<StageId>,
     },
+    /// A connection names a stage id that refers to no added stage.
+    UnknownStage {
+        /// The unknown id.
+        stage: StageId,
+    },
+    /// A run entry point received a pipeline without a
+    /// [`RunPlan`](crate::executor::RunPlan), which the
+    /// [`presets`](crate::presets) attach.
+    MissingRunPlan,
     /// A GPU-only stage has no CPU fallback.
     NoFallback {
         /// The offending GPU stage.
@@ -145,7 +154,7 @@ pub enum BuildError {
     /// Execution-start validation rejected the built pipeline.
     ///
     /// Raised as `StageError::Fatal(FatalError::BuildError(..))` when the
-    /// stage order or connector lineage is inconsistent (an edge that does not
+    /// stage order or edge lineage is inconsistent (an edge that does not
     /// go forward in the stage list, an out-of-range edge endpoint), or when a
     /// stage-driven run entry point does not support the pipeline's shape.
     ExecutionValidation {
@@ -180,6 +189,8 @@ impl std::fmt::Display for BuildError {
                 "incompatible types on edge {from_stage:?} → {to_stage:?}: {from_type:?} → {to_type:?}"
             ),
             Self::Disconnected { stages } => write!(f, "unreachable stages: {stages:?}"),
+            Self::UnknownStage { stage } => write!(f, "unknown stage {stage:?}"),
+            Self::MissingRunPlan => write!(f, "the pipeline carries no run plan"),
             Self::NoFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has no CPU fallback"),
             Self::InvalidModcod { rate, modulation } => write!(f, "unsupported MODCOD: rate {rate}, {modulation}"),
             Self::InvalidNr5gParams { reason } => write!(f, "invalid 5G NR parameters: {reason}"),

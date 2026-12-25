@@ -32,7 +32,7 @@ fn two_worker_sweep_matches_the_one_worker_frame_kernel() {
         StopRule::frames(FRAMES),
         NonZeroUsize::MIN,
         || template.clone(),
-        |g, ctx, sim| sim.simulate_frame(g, ctx),
+        |_, ctx, sim| sim.simulate_frame(ctx),
     );
     assert_eq!((direct.frames, direct.errors), (FRAMES, 1));
 

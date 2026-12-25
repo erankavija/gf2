@@ -50,7 +50,7 @@ fn cpu_only() -> WorkerCounters {
         StopRule::frames(FRAMES),
         WORKERS,
         || template.clone(),
-        |g, ctx, sim| sim.simulate_frame(g, ctx),
+        |_, ctx, sim| sim.simulate_frame(ctx),
     )
 }
 

@@ -1,6 +1,6 @@
-//! `gf2-sim`: CPU and GPU FEC simulation pipeline. [`Pipeline`], [`Stage`] and
-//! [`Connector`] compose the codes, modems and channels of `gf2-coding` into a
-//! parallel, seeded simulation. The typestate [`presets`]
+//! `gf2-sim`: CPU and GPU FEC simulation pipeline. A [`Pipeline`] of [`Stage`]s
+//! composes the codes, modems and channels of `gf2-coding` into a parallel,
+//! seeded simulation. The typestate [`presets`]
 //! ([`Pipeline::dvb_t2`], [`Pipeline::nr_5g`]) build the standard chains with
 //! the builder order checked at compile time; [`graph::Chain`] wires an
 //! arbitrary DAG of [`Stage`]s. [`Pipeline::run`] drives DVB-T2 and 5G NR
@@ -70,7 +70,7 @@ pub use batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
 #[doc(inline)]
 pub use config::PipelineConfig;
 #[doc(inline)]
-pub use connector::{Connector, Edge, StageId};
+pub use connector::{Edge, StageId};
 #[doc(inline)]
 pub use error::{BuildError, FatalError, RecoverableError, StageError};
 #[doc(inline)]

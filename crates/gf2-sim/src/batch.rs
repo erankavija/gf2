@@ -108,7 +108,7 @@ impl BatchSize for LlrBatch {
 
 /// A batch of decoded hard-decision bit frames.
 ///
-/// Distinct from [`BitPackedBatch`] so that the type-erased connector check
+/// Distinct from [`BitPackedBatch`] so that the type-erased edge type check
 /// rejects a decode output wired into an encode input.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HardDecisionBatch {

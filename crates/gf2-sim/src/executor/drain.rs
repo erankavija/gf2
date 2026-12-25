@@ -269,8 +269,9 @@ impl Scheduler {
     ///
     /// [`SweepError::Load`] for an invalid/mismatched checkpoint,
     /// [`SweepError::Io`] for a failed checkpoint write, [`SweepError::Stage`]
-    /// for a fatal GPU fault, a failed CPU fallback or drain, or a missing `checkpoint_dir` /
-    /// [`RunPlan`](crate::executor::RunPlan).
+    /// for a fatal GPU fault, a failed CPU fallback or drain, a missing
+    /// `checkpoint_dir`, or a pipeline without a run plan
+    /// ([`BuildError::MissingRunPlan`]).
     ///
     /// # Complexity
     ///
@@ -283,10 +284,9 @@ impl Scheduler {
         frame_observer: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<CheckpointedSweep, SweepError> {
         let plan = pipeline.run_plan().ok_or_else(|| {
-            SweepError::Stage(execution_validation(
-                "run_sweep_checkpointed requires a preset-built pipeline carrying a RunPlan"
-                    .to_string(),
-            ))
+            SweepError::Stage(StageError::Fatal(FatalError::BuildError(
+                BuildError::MissingRunPlan,
+            )))
         })?;
         let config = pipeline.config();
         let dir = config.checkpoint_dir.clone().ok_or_else(|| {
@@ -439,7 +439,7 @@ impl Scheduler {
                     resume,
                     || template.clone(),
                     |g, ctx, sim| {
-                        let outcome = sim.simulate_frame(g, ctx);
+                        let outcome = sim.simulate_frame(ctx);
                         frame_observer(snr_idx, g);
                         outcome
                     },
@@ -842,17 +842,15 @@ mod tests {
         let err = sched
             .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
             .expect_err("no RunPlan must be an error");
-        match err {
-            SweepError::Stage(StageError::Fatal(FatalError::BuildError(
-                BuildError::ExecutionValidation { reason },
-            ))) => {
-                assert!(
-                    reason.contains("RunPlan"),
-                    "error reason must mention RunPlan: {reason}"
-                );
-            }
-            other => panic!("expected SweepError::Stage(ExecutionValidation), got {other:?}"),
-        }
+        assert!(
+            matches!(
+                err,
+                SweepError::Stage(StageError::Fatal(FatalError::BuildError(
+                    BuildError::MissingRunPlan
+                )))
+            ),
+            "expected SweepError::Stage(MissingRunPlan), got {err:?}"
+        );
     }
 
     #[test]

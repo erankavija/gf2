@@ -481,15 +481,6 @@ fn schema_mismatch(loaded: u32) -> FatalError {
     })
 }
 
-/// CPU counterpart of
-/// [`Scheduler::drain_for_checkpoint`](crate::Scheduler::drain_for_checkpoint);
-/// a no-op.
-///
-/// The rayon join inside [`crate::parallel::run_snr_point_range`] completes every in-flight
-/// frame before it returns, so the CPU path has nothing to synchronise.
-#[inline]
-pub fn drain_for_checkpoint() {}
-
 /// Microseconds-since-epoch for the `drain_committed_since_epoch_us` stamp.
 fn now_us() -> u128 {
     SystemTime::now()

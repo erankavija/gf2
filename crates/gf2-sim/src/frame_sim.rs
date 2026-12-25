@@ -223,8 +223,8 @@ impl DvbT2BicmFrameSim {
     /// # Complexity
     ///
     /// Dominated by one LDPC belief-propagation decode (`O(iters · edges)`).
-    pub fn simulate_frame(&self, global_frame_idx: usize, ctx: &mut WorkerCtx) -> FrameOutcome {
-        let FramePrep { message, llrs } = self.prepare_frame(global_frame_idx, ctx);
+    pub fn simulate_frame(&self, ctx: &mut WorkerCtx) -> FrameOutcome {
+        let FramePrep { message, llrs } = self.prepare_frame(ctx);
         let (decoded, iterations) = {
             let mut scratch = self.decode_scratch.lock().expect("decode scratch poisoned");
             let decoded = self
@@ -248,12 +248,12 @@ impl DvbT2BicmFrameSim {
     /// realisation and returns the transmitted message with the channel LLRs,
     /// omitting the decode of [`simulate_frame`](Self::simulate_frame).
     ///
-    /// All randomness comes from `ctx`'s RNG; `_global_frame_idx` is unused.
+    /// All randomness comes from `ctx`'s RNG.
     ///
     /// # Complexity
     ///
     /// O(`n_ldpc`) encode + interleave + cell map + demap (no BP decode).
-    pub fn prepare_frame(&self, _global_frame_idx: usize, ctx: &mut WorkerCtx) -> FramePrep {
+    pub fn prepare_frame(&self, ctx: &mut WorkerCtx) -> FramePrep {
         let rng = ctx.rng_mut();
         let message = random_bitvec(self.k, rng);
         let codeword = self.codec.encode(&message);
@@ -348,11 +348,11 @@ mod tests {
             DecoderConfig::default(),
             DemapMethod::MaxLog,
         );
-        let outcome = sim.simulate_frame(0, &mut WorkerCtx::new(11, sim.es_n0_db().into()));
+        let outcome = sim.simulate_frame(&mut WorkerCtx::new(11, sim.es_n0_db().into()));
 
         // Replay the same RNG stream through the preparation half and the
         // codec, which reports the failure explicitly.
-        let prep = sim.prepare_frame(0, &mut WorkerCtx::new(11, sim.es_n0_db().into()));
+        let prep = sim.prepare_frame(&mut WorkerCtx::new(11, sim.es_n0_db().into()));
         let Err(ConcatError::LdpcDecodeFailed {
             bbframe,
             iterations,
@@ -404,7 +404,7 @@ mod tests {
             StopRule::frames(1),
             NonZeroUsize::new(1).unwrap(),
             || sim.clone(),
-            |g, ctx, s| s.simulate_frame(g, ctx),
+            |_, ctx, s| s.simulate_frame(ctx),
         );
         assert_eq!(counters.frames, 1);
         assert_eq!(counters.errors, 0, "frame above threshold must decode");
@@ -477,7 +477,7 @@ mod tests {
             DemapMethod::ExactLogMap,
         );
         let mut ctx = crate::parallel::WorkerCtx::new(42, sim.es_n0_db().into());
-        let prep = sim.prepare_frame(0, &mut ctx);
+        let prep = sim.prepare_frame(&mut ctx);
         assert_eq!(prep.message.len(), sim.k(), "message has k bits");
         assert_eq!(prep.llrs.len(), sim.n_ldpc(), "llrs has n_ldpc entries");
 

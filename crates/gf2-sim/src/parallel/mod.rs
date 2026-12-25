@@ -1185,7 +1185,7 @@ mod tests {
         let mut ctx = WorkerCtx::new(1, POINT.into());
         ctx.reseek_to_frame(0);
         let start = ctx.current_word_pos();
-        let _ = sim.simulate_frame(0, &mut ctx);
+        let _ = sim.simulate_frame(&mut ctx);
         ctx.current_word_pos() - start
     }
 

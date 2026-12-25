@@ -52,7 +52,7 @@ fn staged_and_kernel(gpu: bool) -> (WorkerCounters, WorkerCounters) {
         StopRule::frames(FRAMES as u64),
         workers,
         || template.clone(),
-        |g, ctx, sim| sim.simulate_frame(g, ctx),
+        |_, ctx, sim| sim.simulate_frame(ctx),
     );
     assert_eq!((kernel.frames, kernel.errors), (FRAMES as u64, 1));
     (staged, kernel)

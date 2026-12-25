@@ -201,8 +201,9 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// Returns a [`StageError`] if a GPU stage faults fatally (a missing run
-    /// plan is a [`FatalError::BuildError`](crate::FatalError::BuildError)).
+    /// Returns a [`StageError`] if a GPU stage faults fatally, or
+    /// [`BuildError::MissingRunPlan`](crate::BuildError::MissingRunPlan)
+    /// (wrapped fatal) for a pipeline without a run plan.
     ///
     /// # Complexity
     ///
@@ -211,7 +212,7 @@ impl Scheduler {
     pub fn run(&self, pipeline: &Pipeline) -> Result<SimulationResults, StageError> {
         let plan = pipeline.run_plan().ok_or_else(|| {
             StageError::Fatal(crate::error::FatalError::BuildError(
-                crate::error::BuildError::Disconnected { stages: Vec::new() },
+                crate::error::BuildError::MissingRunPlan,
             ))
         })?;
         let cfg = pipeline.config();
@@ -321,7 +322,7 @@ impl Scheduler {
                     frames,
                     self.parallelism,
                     || template.clone(),
-                    |g, ctx, sim| sim.simulate_frame(g, ctx),
+                    |_, ctx, sim| sim.simulate_frame(ctx),
                 )
                 .counters)
             })
@@ -558,5 +559,22 @@ mod tests {
     fn test_scheduler_cpu_only_runs_without_gpu() {
         let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7);
         assert!(!sched.gpu_active());
+    }
+
+    #[test]
+    fn test_run_rejects_missing_run_plan() {
+        let pipeline = crate::graph::Chain::new().build().expect("empty chain");
+        let err = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0)
+            .run(&pipeline)
+            .expect_err("no RunPlan must be an error");
+        assert!(
+            matches!(
+                err,
+                StageError::Fatal(crate::error::FatalError::BuildError(
+                    crate::error::BuildError::MissingRunPlan
+                ))
+            ),
+            "expected MissingRunPlan, got {err:?}"
+        );
     }
 }

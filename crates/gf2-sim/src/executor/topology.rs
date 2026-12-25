@@ -476,7 +476,7 @@ enum WaveInput {
 pub struct TopologyExecutor;
 
 impl TopologyExecutor {
-    /// Defensive execution-start validation of the connector lineage.
+    /// Defensive execution-start validation of the edge lineage.
     ///
     /// Cycles and disconnection are build()-time errors and cannot occur on a
     /// built [`Pipeline`]; this re-checks, panic-free, that the built stage
@@ -1225,7 +1225,6 @@ mod tests {
             from: StageId(from),
             to: StageId(to),
             element_type: std::any::TypeId::of::<BitPackedBatch>(),
-            batch_size: 1,
         }
     }
 
