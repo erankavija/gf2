@@ -18,8 +18,8 @@ pub use compressed_rank::canonical_subspaces_for_test;
 pub use compressed_rank::{
     exact_permanental_rank_deficiency, CanonicalSubspace, CanonicalSubspaceDecodeError,
     CompressedRankState, CompressedStateDecodeError, CompressedTransition,
-    CompressedTransitionTable, SupportedPrimeField, Vector3, CANONICAL_ENCODING_VERSION,
-    CANONICAL_SUBSPACE_HASH_DOMAIN,
+    CompressedTransitionTable, ResidueOutOfField, SupportedPrimeField, Vector3,
+    CANONICAL_ENCODING_VERSION, CANONICAL_SUBSPACE_HASH_DOMAIN,
 };
 pub use exact::{
     determinant_singular_probability, enumerate_permanent_zero_probability,
@@ -61,20 +61,20 @@ pub use crate::gray;
 pub mod parallel_bipedal3;
 
 #[cfg(feature = "parallel")]
-pub use parallel_bipedal3::permanent_bipedal3_parallel;
+pub use parallel_bipedal3::{permanent_bipedal3_parallel, permanent_bipedal3_parallel_with_chunk};
 
 #[cfg(feature = "f5")]
-pub mod bipedal5;
+pub mod packed5;
 
 #[cfg(feature = "f5")]
-pub use bipedal5::permanent_bipedal5;
+pub use packed5::permanent_packed5;
 #[cfg(all(feature = "parallel", feature = "f5"))]
-pub use bipedal5::{permanent_bipedal5_parallel, permanent_bipedal5_parallel_with_chunk};
+pub use packed5::{permanent_packed5_parallel, permanent_packed5_parallel_with_chunk};
 
 #[cfg(feature = "f7")]
-pub mod bipedal7;
+pub mod packed7;
 
 #[cfg(feature = "f7")]
-pub use bipedal7::permanent_bipedal7;
+pub use packed7::permanent_packed7;
 #[cfg(all(feature = "parallel", feature = "f7"))]
-pub use bipedal7::{permanent_bipedal7_parallel, permanent_bipedal7_parallel_with_chunk};
+pub use packed7::{permanent_packed7_parallel, permanent_packed7_parallel_with_chunk};

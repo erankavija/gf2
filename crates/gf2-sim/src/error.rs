@@ -238,11 +238,73 @@ impl From<BuildError> for StageError {
     }
 }
 
+impl std::fmt::Display for RecoverableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutOfMemory {
+                device_id,
+                bytes_requested,
+            } => write!(
+                f,
+                "device {device_id} could not allocate {bytes_requested} bytes"
+            ),
+            Self::Transient(cause) => write!(f, "transient error: {cause}"),
+        }
+    }
+}
+
+impl std::error::Error for RecoverableError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::OutOfMemory { .. } => None,
+            Self::Transient(cause) => Some(cause.as_ref()),
+        }
+    }
+}
+
+impl std::fmt::Display for FatalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutOfMemory {
+                device_id,
+                bytes_requested,
+            } => write!(
+                f,
+                "device {device_id} could not allocate {bytes_requested} bytes"
+            ),
+            Self::KernelLaunch {
+                hip_code,
+                kernel,
+                args,
+            } => write!(
+                f,
+                "launch of kernel {kernel} failed with HIP code {hip_code} ({args})"
+            ),
+            Self::DeviceUnavailable => f.write_str("no usable GPU device"),
+            Self::BuildError(error) => error.fmt(f),
+            Self::CpuFallbackAlsoFailed { original } => {
+                write!(f, "the CPU fallback also failed after: {original}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FatalError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            // `Display` is that of the `BuildError`, so the chain skips it.
+            Self::BuildError(error) => std::error::Error::source(error),
+            Self::CpuFallbackAlsoFailed { original } => Some(original.as_ref()),
+            _ => None,
+        }
+    }
+}
+
 impl std::fmt::Display for StageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StageError::Recoverable(e) => write!(f, "recoverable stage error: {e:?}"),
-            StageError::Fatal(e) => write!(f, "fatal stage error: {e:?}"),
+            StageError::Recoverable(e) => write!(f, "recoverable stage error: {e}"),
+            StageError::Fatal(e) => write!(f, "fatal stage error: {e}"),
             StageError::TypeMismatch { expected, actual } => write!(
                 f,
                 "type-erased downcast failed: expected {expected:?}, got {actual:?}"
@@ -251,7 +313,15 @@ impl std::fmt::Display for StageError {
     }
 }
 
-impl std::error::Error for StageError {}
+impl std::error::Error for StageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Recoverable(error) => Some(error),
+            Self::Fatal(error) => Some(error),
+            Self::TypeMismatch { .. } => None,
+        }
+    }
+}
 
 /// A fatal [`BuildError::ExecutionValidation`].
 pub(crate) fn exec_err(reason: impl Into<String>) -> StageError {
@@ -315,5 +385,21 @@ mod tests {
     fn test_stage_error_is_error_trait() {
         let e: &dyn std::error::Error = &StageError::Fatal(FatalError::DeviceUnavailable);
         assert!(!format!("{e}").is_empty());
+    }
+
+    /// Each layer of a failed run is reachable through `source`.
+    #[test]
+    fn stage_error_sources_reach_the_innermost_error() {
+        use std::error::Error as _;
+
+        let error = StageError::Fatal(FatalError::CpuFallbackAlsoFailed {
+            original: Box::new(RecoverableError::Transient("link reset".into())),
+        });
+
+        let fatal = error.source().expect("the fatal error");
+        let recoverable = fatal.source().expect("the recoverable error");
+        let cause = recoverable.source().expect("the wrapped cause");
+        assert_eq!(cause.to_string(), "link reset");
+        assert!(error.to_string().contains("link reset"), "{error}");
     }
 }

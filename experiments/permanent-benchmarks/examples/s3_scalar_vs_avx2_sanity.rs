@@ -65,7 +65,7 @@ fn main() {
             .map(|s| {
                 let seed = SEED_BASE ^ (n as u64) ^ (s as u64);
                 let row_major = random_matrix::<3>(n, seed);
-                Bipedal3Matrix::from_row_major(&row_major, n, n)
+                Bipedal3Matrix::from_row_major(n, n, &row_major)
             })
             .collect();
 

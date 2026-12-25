@@ -1,4 +1,4 @@
-//! `permanent_bipedal7` — Gray-code Ryser permanent over `F_7`, compiled only
+//! `permanent_packed7` — Gray-code Ryser permanent over `F_7`, compiled only
 //! when the `f7` Cargo feature is enabled.
 
 use gf2_core::gfp::Fp;
@@ -31,18 +31,18 @@ use crate::packed::PackedField;
 ///   or sub (8 LUT lookups) plus 1 `Packed7::fold_mul_first_n` (≤ 16
 ///   scalar mul ops).
 /// - Space: `O(n)` extra (the `columns` Vec plus one `Packed7` word).
-pub fn permanent_bipedal7(mat: &Packed7Matrix) -> Fp<7> {
+pub fn permanent_packed7(mat: &Packed7Matrix) -> Fp<7> {
     let n = mat.cols();
     assert_eq!(
         mat.rows(),
         n,
-        "permanent_bipedal7: matrix must be square (rows={}, cols={})",
+        "permanent_packed7: matrix must be square (rows={}, cols={})",
         mat.rows(),
         n
     );
     assert!(
         n <= LANES,
-        "permanent_bipedal7: order must satisfy n <= {LANES}; got n = {n}"
+        "permanent_packed7: order must satisfy n <= {LANES}; got n = {n}"
     );
 
     // The 0×0 matrix has one permutation (the empty one), with product 1.
@@ -50,7 +50,7 @@ pub fn permanent_bipedal7(mat: &Packed7Matrix) -> Fp<7> {
         return Fp::<7>::new(1);
     }
 
-    let columns = super::pack_singleword_columns(n, |j| mat.column(j));
+    let columns = super::pack_singleword_columns(n, |j| mat.col(j));
 
     // Lane i of col_sum holds Σ_{j ∈ S} A[i,j] mod 7; lanes n..15 stay 0.
     let mut col_sum = Packed7::zero();
@@ -86,11 +86,11 @@ pub fn permanent_bipedal7(mat: &Packed7Matrix) -> Fp<7> {
     }
 }
 
-/// Computes the same permanent as [`permanent_bipedal7`] using Rayon Gray-code
+/// Computes the same permanent as [`permanent_packed7`] using Rayon Gray-code
 /// blocks of the configured [`super::parallel_bipedal3::permanent_chunk_len`].
 ///
 /// The conservative chunk length is larger than the entire supported F7
-/// walk. Use [`permanent_bipedal7_parallel_with_chunk`] to choose smaller
+/// walk. Use [`permanent_packed7_parallel_with_chunk`] to choose smaller
 /// chunks without changing process tuning.
 ///
 /// # Panics
@@ -99,8 +99,8 @@ pub fn permanent_bipedal7(mat: &Packed7Matrix) -> Fp<7> {
 /// `O(n^2)` preparation and `O(n · 2^n)` total work, with independent
 /// chunks distributed across the workers.
 #[cfg(feature = "parallel")]
-pub fn permanent_bipedal7_parallel(mat: &Packed7Matrix) -> Fp<7> {
-    permanent_bipedal7_parallel_with_chunk(mat, super::parallel_bipedal3::permanent_chunk_len())
+pub fn permanent_packed7_parallel(mat: &Packed7Matrix) -> Fp<7> {
+    permanent_packed7_parallel_with_chunk(mat, super::parallel_bipedal3::permanent_chunk_len())
 }
 
 /// Computes the parallel permanent using at most `chunk_subsets` consecutive
@@ -110,19 +110,14 @@ pub fn permanent_bipedal7_parallel(mat: &Packed7Matrix) -> Fp<7> {
 /// Panics if the matrix is not square, its order exceeds [`LANES`], or the chunk
 /// length is zero.
 /// # Complexity
-/// As [`permanent_bipedal7_parallel`], with `O(n)` setup per block.
+/// As [`permanent_packed7_parallel`], with `O(n)` setup per block.
 #[cfg(feature = "parallel")]
-pub fn permanent_bipedal7_parallel_with_chunk(mat: &Packed7Matrix, chunk_subsets: usize) -> Fp<7> {
+pub fn permanent_packed7_parallel_with_chunk(mat: &Packed7Matrix, chunk_subsets: usize) -> Fp<7> {
     let n = mat.cols();
     assert_eq!(mat.rows(), n, "matrix must be square");
     assert!(n <= LANES, "order must satisfy n <= {LANES}; got n = {n}");
     assert!(chunk_subsets >= 1, "chunk_subsets must be >= 1");
-    crate::parallel::permanent_blocks(
-        n,
-        chunk_subsets,
-        |j| mat.column(j),
-        Packed7::fold_mul_first_n,
-    )
+    crate::parallel::permanent_blocks(n, chunk_subsets, |j| mat.col(j), Packed7::fold_mul_first_n)
 }
 
 #[cfg(test)]
@@ -134,15 +129,15 @@ mod tests {
     use gf2_core::gfp::Fp;
 
     fn to_packed7_matrix(row_major: &[Fp<7>], n: usize) -> Packed7Matrix {
-        Packed7Matrix::from_row_major(row_major, n, n)
+        Packed7Matrix::from_row_major(n, n, row_major)
     }
 
-    /// `permanent_bipedal7` of the 0×0 matrix is `Fp::<7>::new(1)` (vacuous product).
+    /// `permanent_packed7` of the 0×0 matrix is `Fp::<7>::new(1)` (vacuous product).
     #[test]
-    fn test_permanent_bipedal7_empty_matrix() {
-        let m = Packed7Matrix::from_row_major(&[], 0, 0);
+    fn test_permanent_packed7_empty_matrix() {
+        let m = Packed7Matrix::from_row_major(0, 0, &[]);
         assert_eq!(
-            permanent_bipedal7(&m),
+            permanent_packed7(&m),
             Fp::<7>::new(1),
             "0×0 permanent must be 1"
         );
@@ -150,12 +145,12 @@ mod tests {
 
     /// A 1×1 matrix `[v]` has permanent = `v`.
     #[test]
-    fn test_permanent_bipedal7_1x1() {
+    fn test_permanent_packed7_1x1() {
         for v in 0u64..7 {
             let row = vec![Fp::<7>::new(v)];
-            let m = Packed7Matrix::from_row_major(&row, 1, 1);
+            let m = Packed7Matrix::from_row_major(1, 1, &row);
             assert_eq!(
-                permanent_bipedal7(&m),
+                permanent_packed7(&m),
                 Fp::<7>::new(v),
                 "1×1 permanent of [{v}] must be {v}"
             );
@@ -164,15 +159,15 @@ mod tests {
 
     /// `I_n` has permanent = 1 for `n ∈ {1, 2, 3, 4}`.
     #[test]
-    fn test_permanent_bipedal7_identity_n() {
+    fn test_permanent_packed7_identity_n() {
         for n in 1..=4usize {
             let mut id = vec![Fp::<7>::new(0); n * n];
             for i in 0..n {
                 id[i * n + i] = Fp::<7>::new(1);
             }
-            let m = Packed7Matrix::from_row_major(&id, n, n);
+            let m = Packed7Matrix::from_row_major(n, n, &id);
             assert_eq!(
-                permanent_bipedal7(&m),
+                permanent_packed7(&m),
                 Fp::<7>::new(1),
                 "identity permanent must be 1 for n={n}"
             );
@@ -181,14 +176,14 @@ mod tests {
 
     /// All-ones `n×n` matrix: permanent = `n! mod 7`.
     #[test]
-    fn test_permanent_bipedal7_all_ones_n() {
+    fn test_permanent_packed7_all_ones_n() {
         // n! mod 7: 1, 2, 6, 3, 1, 6, 0
         let expected = [1u64, 2, 6, 3, 1, 6, 0];
         for n in 1..=7usize {
             let ones = vec![Fp::<7>::new(1); n * n];
-            let m = Packed7Matrix::from_row_major(&ones, n, n);
+            let m = Packed7Matrix::from_row_major(n, n, &ones);
             assert_eq!(
-                permanent_bipedal7(&m),
+                permanent_packed7(&m),
                 Fp::<7>::new(expected[n - 1]),
                 "all-ones permanent for n={n} must be {} (= n! mod 7)",
                 expected[n - 1]
@@ -198,31 +193,31 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "matrix must be square")]
-    fn test_permanent_bipedal7_panics_on_non_square() {
+    fn test_permanent_packed7_panics_on_non_square() {
         let data = vec![Fp::<7>::new(0); 3 * 5];
-        let m = Packed7Matrix::from_row_major(&data, 3, 5);
-        let _ = permanent_bipedal7(&m);
+        let m = Packed7Matrix::from_row_major(3, 5, &data);
+        let _ = permanent_packed7(&m);
     }
 
     #[test]
     #[should_panic(expected = "order must satisfy n <=")]
-    fn test_permanent_bipedal7_panics_on_n_exceeding_lanes() {
+    fn test_permanent_packed7_panics_on_n_exceeding_lanes() {
         let n = LANES + 1;
         let data = vec![Fp::<7>::new(0); n * n];
-        let m = Packed7Matrix::from_row_major(&data, n, n);
-        let _ = permanent_bipedal7(&m);
+        let m = Packed7Matrix::from_row_major(n, n, &data);
+        let _ = permanent_packed7(&m);
     }
 
     /// Orders 15 and 16 leave one lane and no lane of the word unused;
     /// `tests/cas_cross_validation.rs` has SageMath values for the even orders
     /// 4 to 12.
     #[test]
-    fn test_permanent_bipedal7_matches_ryser() {
+    fn test_permanent_packed7_matches_ryser() {
         for n in (1..=10).chain([LANES - 1, LANES]) {
             for trial in 0..if n <= 10 { 20 } else { 3 } {
                 let entries = random_matrix::<7>(n, 0xf7b1_9d3e + trial * 1_000_003);
                 assert_eq!(
-                    permanent_bipedal7(&to_packed7_matrix(&entries, n)),
+                    permanent_packed7(&to_packed7_matrix(&entries, n)),
                     permanent_ryser(&entries, n),
                     "n={n}, trial={trial}"
                 );

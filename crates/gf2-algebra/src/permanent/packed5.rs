@@ -1,4 +1,4 @@
-//! `permanent_bipedal5` — Gray-code Ryser permanent over `F_5`, compiled only
+//! `permanent_packed5` — Gray-code Ryser permanent over `F_5`, compiled only
 //! when the `f5` Cargo feature is enabled.
 
 use gf2_core::gfp::Fp;
@@ -37,18 +37,18 @@ use crate::packed::PackedField;
 ///   plus 1 [`Packed5::fold_mul_first_n`] (O(n) lane-decode passes,
 ///   bounded constant at n ≤ 63).
 /// - Space: `O(n)` extra (the `columns` Vec plus one `Packed5` col-sum word).
-pub fn permanent_bipedal5(mat: &Packed5Matrix) -> Fp<5> {
+pub fn permanent_packed5(mat: &Packed5Matrix) -> Fp<5> {
     let n = mat.cols();
     assert_eq!(
         mat.rows(),
         n,
-        "permanent_bipedal5: matrix must be square (rows={}, cols={})",
+        "permanent_packed5: matrix must be square (rows={}, cols={})",
         mat.rows(),
         n
     );
     assert!(
         n <= 63,
-        "permanent_bipedal5: order must satisfy n <= 63; got n = {n}"
+        "permanent_packed5: order must satisfy n <= 63; got n = {n}"
     );
 
     // The 0×0 matrix has one permutation (the empty one), with product 1.
@@ -56,7 +56,7 @@ pub fn permanent_bipedal5(mat: &Packed5Matrix) -> Fp<5> {
         return Fp::<5>::new(1);
     }
 
-    let columns = super::pack_singleword_columns(n, |j| mat.column(j));
+    let columns = super::pack_singleword_columns(n, |j| mat.col(j));
 
     // Lane i of col_sum holds Σ_{j ∈ S} A[i,j] mod 5; lanes n..63 stay 0.
     let mut col_sum = Packed5::zero();
@@ -92,7 +92,7 @@ pub fn permanent_bipedal5(mat: &Packed5Matrix) -> Fp<5> {
     }
 }
 
-/// Computes the same permanent as [`permanent_bipedal5`] using Rayon Gray-code
+/// Computes the same permanent as [`permanent_packed5`] using Rayon Gray-code
 /// blocks of the configured [`super::parallel_bipedal3::permanent_chunk_len`].
 ///
 /// # Panics
@@ -101,8 +101,8 @@ pub fn permanent_bipedal5(mat: &Packed5Matrix) -> Fp<5> {
 /// `O(n^2)` preparation and `O(n · 2^n)` total work, with independent
 /// chunks distributed across the workers.
 #[cfg(feature = "parallel")]
-pub fn permanent_bipedal5_parallel(mat: &Packed5Matrix) -> Fp<5> {
-    permanent_bipedal5_parallel_with_chunk(mat, super::parallel_bipedal3::permanent_chunk_len())
+pub fn permanent_packed5_parallel(mat: &Packed5Matrix) -> Fp<5> {
+    permanent_packed5_parallel_with_chunk(mat, super::parallel_bipedal3::permanent_chunk_len())
 }
 
 /// Computes the parallel permanent using at most `chunk_subsets` consecutive
@@ -111,19 +111,14 @@ pub fn permanent_bipedal5_parallel(mat: &Packed5Matrix) -> Fp<5> {
 /// # Panics
 /// Panics if the matrix is not square, its order exceeds 63, or the chunk length is zero.
 /// # Complexity
-/// As [`permanent_bipedal5_parallel`], with `O(n)` setup per block.
+/// As [`permanent_packed5_parallel`], with `O(n)` setup per block.
 #[cfg(feature = "parallel")]
-pub fn permanent_bipedal5_parallel_with_chunk(mat: &Packed5Matrix, chunk_subsets: usize) -> Fp<5> {
+pub fn permanent_packed5_parallel_with_chunk(mat: &Packed5Matrix, chunk_subsets: usize) -> Fp<5> {
     let n = mat.cols();
     assert_eq!(mat.rows(), n, "matrix must be square");
     assert!(n <= 63, "order must satisfy n <= 63; got n = {n}");
     assert!(chunk_subsets >= 1, "chunk_subsets must be >= 1");
-    crate::parallel::permanent_blocks(
-        n,
-        chunk_subsets,
-        |j| mat.column(j),
-        Packed5::fold_mul_first_n,
-    )
+    crate::parallel::permanent_blocks(n, chunk_subsets, |j| mat.col(j), Packed5::fold_mul_first_n)
 }
 
 #[cfg(test)]
@@ -135,15 +130,15 @@ mod tests {
     use gf2_core::gfp::Fp;
 
     fn to_packed5_matrix(row_major: &[Fp<5>], n: usize) -> Packed5Matrix {
-        Packed5Matrix::from_row_major(row_major, n, n)
+        Packed5Matrix::from_row_major(n, n, row_major)
     }
 
-    /// `permanent_bipedal5` of the 0×0 matrix is `Fp::<5>::new(1)` (vacuous product).
+    /// `permanent_packed5` of the 0×0 matrix is `Fp::<5>::new(1)` (vacuous product).
     #[test]
     fn test_permanent5_empty_matrix() {
-        let m = Packed5Matrix::from_row_major(&[], 0, 0);
+        let m = Packed5Matrix::from_row_major(0, 0, &[]);
         assert_eq!(
-            permanent_bipedal5(&m),
+            permanent_packed5(&m),
             Fp::<5>::new(1),
             "0×0 permanent must be 1"
         );
@@ -154,9 +149,9 @@ mod tests {
     fn test_permanent5_1x1() {
         for v in 0u64..5 {
             let row = vec![Fp::<5>::new(v)];
-            let m = Packed5Matrix::from_row_major(&row, 1, 1);
+            let m = Packed5Matrix::from_row_major(1, 1, &row);
             assert_eq!(
-                permanent_bipedal5(&m),
+                permanent_packed5(&m),
                 Fp::<5>::new(v),
                 "1×1 permanent of [{v}] must be {v}"
             );
@@ -171,9 +166,9 @@ mod tests {
             for i in 0..n {
                 id[i * n + i] = Fp::<5>::new(1);
             }
-            let m = Packed5Matrix::from_row_major(&id, n, n);
+            let m = Packed5Matrix::from_row_major(n, n, &id);
             assert_eq!(
-                permanent_bipedal5(&m),
+                permanent_packed5(&m),
                 Fp::<5>::new(1),
                 "identity permanent must be 1 for n={n}"
             );
@@ -187,9 +182,9 @@ mod tests {
         let expected = [1u64, 2, 1, 4];
         for n in 1..=4usize {
             let ones = vec![Fp::<5>::new(1); n * n];
-            let m = Packed5Matrix::from_row_major(&ones, n, n);
+            let m = Packed5Matrix::from_row_major(n, n, &ones);
             assert_eq!(
-                permanent_bipedal5(&m),
+                permanent_packed5(&m),
                 Fp::<5>::new(expected[n - 1]),
                 "all-ones permanent for n={n} must be {} (= n! mod 5)",
                 expected[n - 1]
@@ -205,25 +200,25 @@ mod tests {
             Fp::<5>::new(3),
             Fp::<5>::new(4),
         ];
-        let m = Packed5Matrix::from_row_major(&data, 2, 2);
+        let m = Packed5Matrix::from_row_major(2, 2, &data);
         // perm = 1*4 + 2*3 = 4 + 6 = 10 mod 5 = 0
-        assert_eq!(permanent_bipedal5(&m), Fp::<5>::new(0));
+        assert_eq!(permanent_packed5(&m), Fp::<5>::new(0));
     }
 
     #[test]
     #[should_panic(expected = "matrix must be square")]
     fn test_permanent5_panics_on_non_square() {
         let data = vec![Fp::<5>::new(0); 3 * 5];
-        let m = Packed5Matrix::from_row_major(&data, 3, 5);
-        let _ = permanent_bipedal5(&m);
+        let m = Packed5Matrix::from_row_major(3, 5, &data);
+        let _ = permanent_packed5(&m);
     }
 
     #[test]
     #[should_panic(expected = "order must satisfy n <=")]
     fn test_permanent5_panics_on_n_64() {
         let data = vec![Fp::<5>::new(0); 64 * 64];
-        let m = Packed5Matrix::from_row_major(&data, 64, 64);
-        let _ = permanent_bipedal5(&m);
+        let m = Packed5Matrix::from_row_major(64, 64, &data);
+        let _ = permanent_packed5(&m);
     }
 
     /// The walk is one loop for every order; `tests/cas_cross_validation.rs`
@@ -234,7 +229,7 @@ mod tests {
             for trial in 0..20 {
                 let entries = random_matrix::<5>(n, 0xc6d5_b4a3 + trial * 1_000_003);
                 assert_eq!(
-                    permanent_bipedal5(&to_packed5_matrix(&entries, n)),
+                    permanent_packed5(&to_packed5_matrix(&entries, n)),
                     permanent_ryser(&entries, n),
                     "n={n}, trial={trial}"
                 );

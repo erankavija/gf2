@@ -61,7 +61,7 @@ pub fn build_matrices(n: usize, m: usize, seed: u64) -> Vec<Bipedal3Matrix> {
     (0..m)
         .map(|_| {
             let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(&mut rng, n);
-            Bipedal3Matrix::from_row_major(&elems, n, n)
+            Bipedal3Matrix::from_row_major(n, n, &elems)
         })
         .collect()
 }

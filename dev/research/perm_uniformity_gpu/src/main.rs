@@ -10,7 +10,7 @@
 //     difference statistic -> CellResult), called verbatim, no re-impl.
 //   * perm_uniformity::png::write_png_file               -- the PNG encoder.
 //   * gf2_core::field::matrix::FieldMatrix::det            -- canonical det.
-//   * gf2_algebra::gpu::permanent_batch_bipedal{3,5,7}   -- GPU permanent.
+//   * gf2_algebra::gpu::permanent_{bipedal3,packed5,packed7}_batch   -- GPU permanent.
 //   * gf2_algebra::test_support::random_matrix_with_rng      -- seed-pinned draws.
 //
 // The ONLY new logic here is the GPU-batched sampling loop: for each cell we
@@ -59,10 +59,10 @@ fn main() {
 #[cfg(feature = "hip")]
 mod harness {
     use gf2_algebra::gpu::{
-        permanent_batch_bipedal3, permanent_batch_bipedal5, permanent_batch_bipedal7,
+        permanent_bipedal3_batch, permanent_packed5_batch, permanent_packed7_batch,
     };
     use gf2_algebra::packed::{Bipedal3Matrix, Packed5Matrix, Packed7Matrix};
-    use gf2_algebra::permanent::{permanent_bipedal3, permanent_bipedal5, permanent_bipedal7};
+    use gf2_algebra::permanent::{permanent_bipedal3, permanent_packed5, permanent_packed7};
     use gf2_algebra::test_support::random_matrix_with_rng;
     use gf2_core::field::matrix::FieldMatrix;
     use gf2_core::gfp::Fp;
@@ -100,7 +100,7 @@ mod harness {
     // GPU watchdog mitigation: bounded-duration sub-batch kernels + cooldown.
     //
     // The gfx1030 driver raises a `GPU Hang` HW exception when a single
-    // `permanent_batch_bipedal{5,7}` launch runs too long (a TDR-style
+    // `permanent_packed{5,7}_batch` launch runs too long (a TDR-style
     // watchdog on sustained F_5/F_7 byte/LUT kernels at large n).
     //
     // The fix is to bound the *per-launch* device time, independent of the
@@ -244,7 +244,7 @@ mod harness {
         }
 
         // -- F_5 ------------------------------------------------------------
-        // 8e4e19a0 capped at n<=14 (CPU permanent_bipedal5 single-word limit).
+        // 8e4e19a0 capped at n<=14 (CPU permanent_packed5 single-word limit).
         // GPU path supports n<=63.  TVD_det(q=5) ~ 0.04, so the Monte-Carlo
         // TVD noise floor sqrt((q-1)/(2*pi*N)) = sqrt(4/(2*pi*N)) must stay
         // comfortably below TVD_det/2 ~ 0.02:
@@ -272,7 +272,7 @@ mod harness {
         }
 
         // -- F_7 ------------------------------------------------------------
-        // 8e4e19a0 capped at n<=14 (CPU permanent_bipedal7 LANES=16 limit).
+        // 8e4e19a0 capped at n<=14 (CPU permanent_packed7 LANES=16 limit).
         // TVD_det(q=7) ~ 0.02 (SMALLER than q=5), so the floor must be even
         // lower -- comfortably below TVD_det/2 ~ 0.01.  q=7 therefore needs
         // LARGER N than q=5 at the same n; we do NOT under-sample q=7 to
@@ -441,7 +441,7 @@ mod harness {
         (0..m)
             .map(|_| {
                 let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(rng, n);
-                Bipedal3Matrix::from_row_major(&elems, n, n)
+                Bipedal3Matrix::from_row_major(n, n, &elems)
             })
             .collect()
     }
@@ -449,7 +449,7 @@ mod harness {
         (0..m)
             .map(|_| {
                 let elems: Vec<Fp<5>> = random_matrix_with_rng::<5>(rng, n);
-                Packed5Matrix::from_row_major(&elems, n, n)
+                Packed5Matrix::from_row_major(n, n, &elems)
             })
             .collect()
     }
@@ -457,7 +457,7 @@ mod harness {
         (0..m)
             .map(|_| {
                 let elems: Vec<Fp<7>> = random_matrix_with_rng::<7>(rng, n);
-                Packed7Matrix::from_row_major(&elems, n, n)
+                Packed7Matrix::from_row_major(n, n, &elems)
             })
             .collect()
     }
@@ -511,7 +511,7 @@ mod harness {
 
     /// Confirm sub-batching does not perturb the sampled permanent stream:
     /// generate one seeded set of `m` matrices, evaluate them (a) in a single
-    /// `permanent_batch_bipedal*` launch and (b) split into small sub-batches
+    /// `permanent_*_batch` launch and (b) split into small sub-batches
     /// exactly as `run_cell_gpu` does, and assert the resulting `u8` value
     /// vectors are identical element-for-element.  Done for F_5 and F_7 (the
     /// kernels whose long launches the chunking exists to bound).
@@ -523,10 +523,10 @@ mod harness {
             let mut rng = Lcg::new(0x5eed_0005_c0c0_0001);
             let mats: Vec<Packed5Matrix> = (0..m)
                 .map(|_| {
-                    Packed5Matrix::from_row_major(&random_matrix_with_rng::<5>(&mut rng, n), n, n)
+                    Packed5Matrix::from_row_major(n, n, &random_matrix_with_rng::<5>(&mut rng, n))
                 })
                 .collect();
-            let whole: Vec<u8> = permanent_batch_bipedal5(&mats)
+            let whole: Vec<u8> = permanent_packed5_batch(&mats)
                 .expect("GPU permanent batch")
                 .into_iter()
                 .map(|x| x.value() as u8)
@@ -534,7 +534,7 @@ mod harness {
             let mut chunked: Vec<u8> = Vec::with_capacity(m);
             for c in mats.chunks(37) {
                 chunked.extend(
-                    permanent_batch_bipedal5(c)
+                    permanent_packed5_batch(c)
                         .expect("GPU permanent batch")
                         .into_iter()
                         .map(|x| x.value() as u8),
@@ -552,10 +552,10 @@ mod harness {
             let mut rng = Lcg::new(0x5eed_0007_c0c0_0001);
             let mats: Vec<Packed7Matrix> = (0..m)
                 .map(|_| {
-                    Packed7Matrix::from_row_major(&random_matrix_with_rng::<7>(&mut rng, n), n, n)
+                    Packed7Matrix::from_row_major(n, n, &random_matrix_with_rng::<7>(&mut rng, n))
                 })
                 .collect();
-            let whole: Vec<u8> = permanent_batch_bipedal7(&mats)
+            let whole: Vec<u8> = permanent_packed7_batch(&mats)
                 .expect("GPU permanent batch")
                 .into_iter()
                 .map(|x| x.value() as u8)
@@ -563,7 +563,7 @@ mod harness {
             let mut chunked: Vec<u8> = Vec::with_capacity(m);
             for c in mats.chunks(37) {
                 chunked.extend(
-                    permanent_batch_bipedal7(c)
+                    permanent_packed7_batch(c)
                         .expect("GPU permanent batch")
                         .into_iter()
                         .map(|x| x.value() as u8),
@@ -582,10 +582,10 @@ mod harness {
         let mut rng = Lcg::new(0x5eed_0003_0000_0001);
         let mats: Vec<Bipedal3Matrix> = (0..m)
             .map(|_| {
-                Bipedal3Matrix::from_row_major(&random_matrix_with_rng::<3>(&mut rng, n), n, n)
+                Bipedal3Matrix::from_row_major(n, n, &random_matrix_with_rng::<3>(&mut rng, n))
             })
             .collect();
-        let gpu = permanent_batch_bipedal3(&mats).expect("GPU permanent batch");
+        let gpu = permanent_bipedal3_batch(&mats).expect("GPU permanent batch");
         for (i, mat) in mats.iter().enumerate() {
             let cpu = permanent_bipedal3(mat);
             assert_eq!(
@@ -602,11 +602,11 @@ mod harness {
         let m = 64usize;
         let mut rng = Lcg::new(0x5eed_0005_0000_0001);
         let mats: Vec<Packed5Matrix> = (0..m)
-            .map(|_| Packed5Matrix::from_row_major(&random_matrix_with_rng::<5>(&mut rng, n), n, n))
+            .map(|_| Packed5Matrix::from_row_major(n, n, &random_matrix_with_rng::<5>(&mut rng, n)))
             .collect();
-        let gpu = permanent_batch_bipedal5(&mats).expect("GPU permanent batch");
+        let gpu = permanent_packed5_batch(&mats).expect("GPU permanent batch");
         for (i, mat) in mats.iter().enumerate() {
-            let cpu = permanent_bipedal5(mat);
+            let cpu = permanent_packed5(mat);
             assert_eq!(
                 gpu[i], cpu,
                 "F_5 GPU/CPU permanent mismatch at i={i}: gpu={:?} cpu={:?}",
@@ -617,16 +617,16 @@ mod harness {
     }
 
     fn validate_f7() {
-        // CPU permanent_bipedal7 is limited to n <= 16 = Packed7::LANES.
+        // CPU permanent_packed7 is limited to n <= 16 = Packed7::LANES.
         let n = 12usize;
         let m = 64usize;
         let mut rng = Lcg::new(0x5eed_0007_0000_0001);
         let mats: Vec<Packed7Matrix> = (0..m)
-            .map(|_| Packed7Matrix::from_row_major(&random_matrix_with_rng::<7>(&mut rng, n), n, n))
+            .map(|_| Packed7Matrix::from_row_major(n, n, &random_matrix_with_rng::<7>(&mut rng, n)))
             .collect();
-        let gpu = permanent_batch_bipedal7(&mats).expect("GPU permanent batch");
+        let gpu = permanent_packed7_batch(&mats).expect("GPU permanent batch");
         for (i, mat) in mats.iter().enumerate() {
-            let cpu = permanent_bipedal7(mat);
+            let cpu = permanent_packed7(mat);
             assert_eq!(
                 gpu[i], cpu,
                 "F_7 GPU/CPU permanent mismatch at i={i}: gpu={:?} cpu={:?}",
@@ -905,7 +905,7 @@ mod harness {
                     spec.n_samples,
                     gen_mats_f3,
                     |c| {
-                        permanent_batch_bipedal3(c)
+                        permanent_bipedal3_batch(c)
                             .expect("GPU permanent batch")
                             .into_iter()
                             .map(|x| x.value() as u8)
@@ -919,7 +919,7 @@ mod harness {
                     spec.n_samples,
                     gen_mats_f5,
                     |c| {
-                        permanent_batch_bipedal5(c)
+                        permanent_packed5_batch(c)
                             .expect("GPU permanent batch")
                             .into_iter()
                             .map(|x| x.value() as u8)
@@ -933,7 +933,7 @@ mod harness {
                     spec.n_samples,
                     gen_mats_f7,
                     |c| {
-                        permanent_batch_bipedal7(c)
+                        permanent_packed7_batch(c)
                             .expect("GPU permanent batch")
                             .into_iter()
                             .map(|x| x.value() as u8)

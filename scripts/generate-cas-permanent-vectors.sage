@@ -2,7 +2,7 @@
 # scripts/generate-cas-permanent-vectors.sage
 #
 # Generates CAS cross-validation test vectors for the F_5 and F_7 matrix
-# permanent functions (`permanent_bipedal5`, `permanent_bipedal7`) in
+# permanent functions (`permanent_packed5`, `permanent_packed7`) in
 # `crates/gf2-algebra`.
 #
 # The output CSV is committed to

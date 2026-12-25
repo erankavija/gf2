@@ -87,7 +87,7 @@ pub fn permanent_bipedal3(mat: &Bipedal3Matrix) -> Fp<3> {
         return Fp::<3>::new(0);
     }
 
-    let columns = pack_singleword_columns(n, |j| mat.column(j));
+    let columns = pack_singleword_columns(n, |j| mat.col(j));
 
     // Lane i of col_sum holds sum_{j ∈ S} A[i,j] mod 3; lanes n..63 stay 0.
     let mut col_sum = Bipedal3::zero();
@@ -127,10 +127,13 @@ pub fn permanent_bipedal3(mat: &Bipedal3Matrix) -> Fp<3> {
 ///
 /// On AVX2 hosts with the `simd` feature enabled, the four matrix words are
 /// packed into the 64-bit lanes of one YMM register and evaluated together by
-/// the [`gf2_kernels_simd::bipedal::Bipedal3x4`] Gray-walk kernel. Missing
+/// the `gf2_kernels_simd::bipedal::Bipedal3x4` Gray-walk kernel. Missing
 /// lanes in a partial batch are zero-padded and omitted from the returned
 /// vector. On other hosts the function safely evaluates each matrix with
 /// [`permanent_bipedal3`].
+///
+/// The `hip` feature's `gpu::permanent_bipedal3_batch` evaluates a batch of any
+/// length on the GPU and returns a `Result`.
 ///
 /// All matrices must be square and have the same dimension `n <= 63`. The
 /// `0 x 0` permanent is supported and equals one for every matrix in the
@@ -214,7 +217,7 @@ fn permanent_bipedal3_batch_with_kernel(
 
     let packed: Vec<_> = active
         .iter()
-        .map(|(_, matrix)| pack_singleword_columns(n, |j| matrix.column(j)))
+        .map(|(_, matrix)| pack_singleword_columns(n, |j| matrix.col(j)))
         .collect();
     let mut columns_mag = vec![[0u64; 4]; n];
     let mut columns_sgn = vec![[0u64; 4]; n];
@@ -265,7 +268,7 @@ fn has_zero_row(mat: &Bipedal3Matrix) -> bool {
 ///         Fp::<3>::new(1), Fp::<3>::new(0),
 ///         Fp::<3>::new(0), Fp::<3>::new(1),
 ///     ];
-///     let m = Bipedal3Matrix::from_row_major(&id, 2, 2);
+///     let m = Bipedal3Matrix::from_row_major(2, 2, &id);
 ///     assert_eq!(permanent_bipedal3_singleword_simd(&m, &fns), Fp::<3>::new(1));
 /// }
 /// # }
@@ -300,7 +303,7 @@ pub fn permanent_bipedal3_singleword_simd(
         return Fp::<3>::new(0);
     }
 
-    let columns = pack_singleword_columns(n, |j| mat.column(j));
+    let columns = pack_singleword_columns(n, |j| mat.col(j));
 
     let mut col_sum = Bipedal3::zero();
 
@@ -371,7 +374,7 @@ mod tests {
     use gf2_core::kernels::backend::contract::{assert_each, Implementation};
 
     fn to_bipedal3_matrix(row_major: &[Fp<3>], n: usize) -> Bipedal3Matrix {
-        Bipedal3Matrix::from_row_major(row_major, n, n)
+        Bipedal3Matrix::from_row_major(n, n, row_major)
     }
 
     type BatchBackend = fn(&[Bipedal3Matrix]) -> Vec<Fp<3>>;
@@ -390,8 +393,8 @@ mod tests {
     #[test]
     fn packed_columns_keep_row_order_and_zero_padding() {
         // A permanent is invariant under transpose, so it cannot check layout.
-        let mat = Bipedal3Matrix::from_row_major(&[0, 1, 2, 0].map(Fp::new), 2, 2);
-        let columns = pack_singleword_columns(2, |j| mat.column(j));
+        let mat = Bipedal3Matrix::from_row_major(2, 2, &[0, 1, 2, 0].map(Fp::new));
+        let columns = pack_singleword_columns(2, |j| mat.col(j));
         let words: Vec<_> = columns.iter().map(|col| col.to_raw()).collect();
         assert_eq!(words, [(0b10, 0b10), (0b01, 0)]);
     }
@@ -401,7 +404,7 @@ mod tests {
     #[test]
     fn test_single_matrix_permanent_does_not_probe_avx2() {
         let entries = vec![Fp::<3>::new(1); 4];
-        let matrix = Bipedal3Matrix::from_row_major(&entries, 2, 2);
+        let matrix = Bipedal3Matrix::from_row_major(2, 2, &entries);
         let (actual, avx2_probes) = avx2_detection_probes_during(|| permanent_bipedal3(&matrix));
 
         assert_eq!(actual, Fp::<3>::new(2));
@@ -458,14 +461,14 @@ mod tests {
 
     fn shared_permanent_behavioral_suite(name: &str, backend: BatchBackend) {
         let empty = vec![
-            Bipedal3Matrix::from_row_major(&[], 0, 0),
-            Bipedal3Matrix::from_row_major(&[], 0, 0),
+            Bipedal3Matrix::from_row_major(0, 0, &[]),
+            Bipedal3Matrix::from_row_major(0, 0, &[]),
         ];
         assert_eq!(backend(&empty), vec![Fp::<3>::new(1); 2], "{name}: 0x0");
 
         let one_by_one: Vec<_> = [0, 1, 2, 2]
             .into_iter()
-            .map(|value| Bipedal3Matrix::from_row_major(&[Fp::<3>::new(value)], 1, 1))
+            .map(|value| Bipedal3Matrix::from_row_major(1, 1, &[Fp::<3>::new(value)]))
             .collect();
         assert_eq!(
             backend(&one_by_one),
@@ -488,7 +491,7 @@ mod tests {
             .iter()
             .map(|(entries, _)| {
                 let entries: Vec<_> = entries.iter().copied().map(Fp::<3>::new).collect();
-                Bipedal3Matrix::from_row_major(&entries, 2, 2)
+                Bipedal3Matrix::from_row_major(2, 2, &entries)
             })
             .collect();
         let expected: Vec<_> = cases
@@ -668,7 +671,7 @@ mod tests {
 
     #[test]
     fn test_permanent_empty_matrix() {
-        let m = Bipedal3Matrix::from_row_major(&[], 0, 0);
+        let m = Bipedal3Matrix::from_row_major(0, 0, &[]);
         assert_eq!(
             permanent_bipedal3(&m),
             Fp::<3>::new(1),
@@ -680,7 +683,7 @@ mod tests {
     fn test_permanent_1x1() {
         for v in 0u64..3 {
             let row = vec![Fp::<3>::new(v)];
-            let m = Bipedal3Matrix::from_row_major(&row, 1, 1);
+            let m = Bipedal3Matrix::from_row_major(1, 1, &row);
             assert_eq!(
                 permanent_bipedal3(&m),
                 Fp::<3>::new(v),
@@ -696,7 +699,7 @@ mod tests {
             for i in 0..n {
                 id[i * n + i] = Fp::<3>::new(1);
             }
-            let m = Bipedal3Matrix::from_row_major(&id, n, n);
+            let m = Bipedal3Matrix::from_row_major(n, n, &id);
             assert_eq!(
                 permanent_bipedal3(&m),
                 Fp::<3>::new(1),
@@ -711,7 +714,7 @@ mod tests {
         let expected = [1u64, 2, 0, 0];
         for n in 1..=4usize {
             let ones = vec![Fp::<3>::new(1); n * n];
-            let m = Bipedal3Matrix::from_row_major(&ones, n, n);
+            let m = Bipedal3Matrix::from_row_major(n, n, &ones);
             assert_eq!(
                 permanent_bipedal3(&m),
                 Fp::<3>::new(expected[n - 1]),
@@ -725,7 +728,7 @@ mod tests {
     #[should_panic(expected = "matrix must be square")]
     fn test_permanent_bipedal3_panics_on_non_square() {
         let data = vec![Fp::<3>::new(0); 3 * 5];
-        let m = Bipedal3Matrix::from_row_major(&data, 3, 5);
+        let m = Bipedal3Matrix::from_row_major(3, 5, &data);
         let _ = permanent_bipedal3(&m);
     }
 
@@ -733,12 +736,12 @@ mod tests {
     #[test]
     #[should_panic(expected = "permanent_bipedal3_singleword_simd: matrix must be square")]
     fn test_permanent_bipedal3_singleword_simd_panics_on_non_square() {
-        let m = Bipedal3Matrix::from_row_major(&[Fp::<3>::new(0); 3 * 5], 3, 5);
+        let m = Bipedal3Matrix::from_row_major(3, 5, &[Fp::<3>::new(0); 3 * 5]);
         let _ = permanent_bipedal3_singleword_simd(&m, &required_bipedal_avx2());
     }
 
     fn square_zero_matrix(n: usize) -> Bipedal3Matrix {
-        Bipedal3Matrix::from_row_major(&vec![Fp::<3>::new(0); n * n], n, n)
+        Bipedal3Matrix::from_row_major(n, n, &vec![Fp::<3>::new(0); n * n])
     }
 
     #[test]
@@ -760,7 +763,7 @@ mod tests {
         let data = vec![Fp::<3>::new(0); 3 * 5];
         let matrices = [
             square_zero_matrix(5),
-            Bipedal3Matrix::from_row_major(&data, 3, 5),
+            Bipedal3Matrix::from_row_major(3, 5, &data),
         ];
         let _ = permanent_bipedal3_batch(&matrices);
     }
@@ -803,7 +806,7 @@ mod tests {
         );
         #[cfg(feature = "hip")]
         assert_eq!(
-            refusal(|| crate::gpu::permanent_batch_bipedal3(&matrices)),
+            refusal(|| crate::gpu::permanent_bipedal3_batch(&matrices)),
             "GPU permanent order must be in 1..=63, got 64"
         );
     }

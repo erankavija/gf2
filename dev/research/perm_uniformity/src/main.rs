@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use gf2_algebra::packed::{Bipedal3Matrix, Packed5Matrix, Packed7Matrix};
 use gf2_algebra::permanent::permanent_bipedal3_parallel;
-use gf2_algebra::permanent::{permanent_bipedal3, permanent_bipedal5, permanent_bipedal7};
+use gf2_algebra::permanent::{permanent_bipedal3, permanent_packed5, permanent_packed7};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::gfp::Fp;
 
@@ -139,7 +139,7 @@ fn run_cell_f3(n: usize, n_samples: usize, use_parallel: bool) -> CellResult {
             let flat: Vec<Fp<3>> = (0..size * size)
                 .map(|_| Fp::<3>::new(rng.next_u64() % 3))
                 .collect();
-            let mat = Bipedal3Matrix::from_row_major(&flat, size, size);
+            let mat = Bipedal3Matrix::from_row_major(size, size, &flat);
             let p = if use_parallel {
                 permanent_bipedal3_parallel(&mat)
             } else {
@@ -175,8 +175,8 @@ fn run_cell_f5(n: usize, n_samples: usize) -> CellResult {
             let flat: Vec<Fp<5>> = (0..size * size)
                 .map(|_| Fp::<5>::new(rng.next_u64() % 5))
                 .collect();
-            let mat = Packed5Matrix::from_row_major(&flat, size, size);
-            permanent_bipedal5(&mat).value() as u8
+            let mat = Packed5Matrix::from_row_major(size, size, &flat);
+            permanent_packed5(&mat).value() as u8
         },
         |rng, size| {
             let mut mat = FieldMatrix::<Fp<5>>::zeros(size, size);
@@ -206,8 +206,8 @@ fn run_cell_f7(n: usize, n_samples: usize) -> CellResult {
             let flat: Vec<Fp<7>> = (0..size * size)
                 .map(|_| Fp::<7>::new(rng.next_u64() % 7))
                 .collect();
-            let mat = Packed7Matrix::from_row_major(&flat, size, size);
-            permanent_bipedal7(&mat).value() as u8
+            let mat = Packed7Matrix::from_row_major(size, size, &flat);
+            permanent_packed7(&mat).value() as u8
         },
         |rng, size| {
             let mut mat = FieldMatrix::<Fp<7>>::zeros(size, size);

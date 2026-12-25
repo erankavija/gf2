@@ -17,7 +17,7 @@ high-N GPU data.
   path dependency on the existing `perm_uniformity` crate.
 - `perm_uniformity::png::write_png_file` — the deterministic PNG encoder.
 - `gf2_core::field::matrix::FieldMatrix::det` — the project's canonical determinant.
-- `gf2_algebra::gpu::permanent_batch_bipedal{3,5,7}` (`--features hip`) — the
+- `gf2_algebra::gpu::permanent_{bipedal3,packed5,packed7}_batch` (`--features hip`) — the
   epic's GPU batch permanent.
 - `gf2_algebra::test_support::random_matrix_with_rng` — the seed-pinned LCG draw.
 

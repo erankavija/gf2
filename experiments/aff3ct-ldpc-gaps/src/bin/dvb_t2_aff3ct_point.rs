@@ -1,4 +1,4 @@
-use gf2_stats::intervals::{wilson_interval, Z_95};
+use gf2_stats::intervals::{wilson_interval, CriticalValue};
 use std::io::{self, Read};
 
 fn annotate(row: &str) -> Result<String, String> {
@@ -20,7 +20,7 @@ fn annotate(row: &str) -> Result<String, String> {
     if trials == 0 || errors > trials {
         return Err(format!("invalid AFF3CT counts: {errors}/{trials}"));
     }
-    let (lower, upper) = wilson_interval(errors, trials, Z_95);
+    let (lower, upper) = wilson_interval(errors, trials, CriticalValue::Z_95);
     Ok(format!("{row} fer_wilson95=[{lower:.3e},{upper:.3e}]"))
 }
 
@@ -50,13 +50,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{annotate, annotate_lines};
-    use gf2_stats::intervals::{wilson_interval, Z_95};
+    use gf2_stats::intervals::{wilson_interval, CriticalValue};
 
     #[test]
     fn annotates_aff3ct_counts_with_the_shared_interval() {
         let row = "|| 1.2 | 1 | 1 | 0 | 0.00% ||";
         let annotated = annotate(row).unwrap();
-        let (lower, upper) = wilson_interval(0, 1, Z_95);
+        let (lower, upper) = wilson_interval(0, 1, CriticalValue::Z_95);
         assert!(annotated.ends_with(&format!("fer_wilson95=[{lower:.3e},{upper:.3e}]")));
     }
 

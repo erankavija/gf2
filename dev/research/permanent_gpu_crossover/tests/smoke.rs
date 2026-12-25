@@ -10,7 +10,7 @@
 
 #![cfg(feature = "hip")]
 
-use gf2_algebra::gpu::permanent_batch_bipedal3;
+use gf2_algebra::gpu::permanent_bipedal3_batch;
 use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
 use gf2_algebra::permanent::permanent_bipedal3;
 use gf2_algebra::test_support::random_matrix_with_rng;
@@ -33,7 +33,7 @@ fn test_crossover_sim_runs_one_cell() {
     let matrices: Vec<Bipedal3Matrix> = (0..m)
         .map(|_| {
             let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(&mut rng, n);
-            Bipedal3Matrix::from_row_major(&elems, n, n)
+            Bipedal3Matrix::from_row_major(n, n, &elems)
         })
         .collect();
 
@@ -44,7 +44,7 @@ fn test_crossover_sim_runs_one_cell() {
 
     // GPU batch path.
     let t_gpu = Instant::now();
-    let gpu_results = permanent_batch_bipedal3(&matrices).expect("GPU permanent batch");
+    let gpu_results = permanent_bipedal3_batch(&matrices).expect("GPU permanent batch");
     let gpu_elapsed = t_gpu.elapsed().as_secs_f64();
 
     // Correctness: both paths must agree on every matrix.

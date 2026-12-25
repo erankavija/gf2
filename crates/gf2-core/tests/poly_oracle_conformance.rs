@@ -20,8 +20,8 @@ use gf2_core::field::poly::{
     build_subproduct_tree, div_rem_auto_route, mul_route, mul_two_adic, mul_two_adic_route,
 };
 use gf2_core::field::poly_interpolate::{
-    interpolate, interpolate_auto, interpolate_auto_two_adic, interpolate_fast,
-    interpolate_fast_two_adic, interpolate_route, InterpolationError,
+    interpolate, interpolate_barycentric, interpolate_fast, interpolate_fast_two_adic,
+    interpolate_route, interpolate_two_adic, InterpolationError,
 };
 use gf2_core::field::two_adic::{BABYBEAR_P, KOALABEAR_P};
 use gf2_core::field::{ntt_inplace, FieldPoly, FiniteField, TwoAdicField};
@@ -470,9 +470,9 @@ macro_rules! generic_suite {
                 super::interpolations::<F>(
                     &cases::interpolations(F::SPEC),
                     &[
-                        ("interpolate", interpolate),
+                        ("interpolate_barycentric", interpolate_barycentric),
                         ("interpolate_fast", interpolate_fast),
-                        ("interpolate_auto", interpolate_auto),
+                        ("interpolate", interpolate),
                     ],
                 );
             }
@@ -515,7 +515,7 @@ macro_rules! two_adic_suite {
                     &cases::interpolations(F::SPEC),
                     &[
                         ("interpolate_fast_two_adic", interpolate_fast_two_adic),
-                        ("interpolate_auto_two_adic", interpolate_auto_two_adic),
+                        ("interpolate_two_adic", interpolate_two_adic),
                     ],
                 );
             }

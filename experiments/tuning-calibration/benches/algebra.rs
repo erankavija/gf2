@@ -667,7 +667,7 @@ fn fixture_banks(shape_index: usize, dimension: usize) -> Vec<FixtureBank> {
         .map(|bank| {
             let values = bank_values(shape_index, dimension, bank);
             let input_sha256 = fixture_input_digest(dimension, bank, &values);
-            let matrix = Bipedal3Matrix::from_row_major(&values, dimension, dimension);
+            let matrix = Bipedal3Matrix::from_row_major(dimension, dimension, &values);
             let serial = permanent_bipedal3(&matrix);
             FixtureBank {
                 matrix,
