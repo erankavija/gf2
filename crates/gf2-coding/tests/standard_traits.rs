@@ -262,7 +262,7 @@ fn debug_of_ldpc_types_is_bounded() {
     use gf2_coding::ldpc::density_evolution::{
         DeConfig, DeEvolution, DeOptimum, DeThreshold, Ensemble,
     };
-    use gf2_coding::ldpc::encoding::{EncodingCache, RuEncodingMatrices};
+    use gf2_coding::ldpc::encoding::RuEncodingMatrices;
     use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedDecoder};
     use gf2_coding::ldpc::{
         DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LdpcBatchDecoder, QcCirculant,
@@ -296,9 +296,6 @@ fn debug_of_ldpc_types_is_bounded() {
     assert_bounded(&nr.encode_workspace().unwrap(), Some(n));
     let dvb = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     assert_bounded(&dvb.encode_workspace().unwrap(), Some(dvb.m()));
-    let cache = EncodingCache::new();
-    cache.get_or_compute(nr.tanner_matrix()).unwrap();
-    assert_bounded(&cache, None);
     let ru = RuEncodingMatrices::preprocess(nr.tanner_matrix()).unwrap();
     assert_bounded(&ru, Some(n));
     assert_bounded(&ru.encode_workspace().unwrap(), Some(n));

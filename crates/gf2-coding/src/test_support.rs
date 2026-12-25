@@ -566,13 +566,6 @@ pub fn dvb_stream_paths<const N: usize>(stream: &str, tps: [&str; N]) -> [PathBu
     })
 }
 
-/// The uncommitted DVB-T2 generator cache directory that
-/// `generate_ldpc_cache` writes, or `None` when it is absent.
-pub fn dvb_t2_generator_cache_dir() -> Option<PathBuf> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ldpc/dvb_t2");
-    path.is_dir().then_some(path)
-}
-
 /// The message seed the evidence protocol predeclares for the conformance
 /// corpus.
 pub const BCH_CORPUS_SEED: u64 = 0xAE03_BCD0;
