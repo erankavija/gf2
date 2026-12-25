@@ -48,7 +48,10 @@ fn main() {
     assert_eq!(sum_check_deg, e, "row degrees must sum to E");
     assert_eq!(sum_var_deg, e, "col degrees must sum to E");
 
-    println!("# Roofline byte-count probe — BG{} i_LS=1 Z=384 r1/2 (canonical)", BG.number());
+    println!(
+        "# Roofline byte-count probe — BG{} i_LS=1 Z=384 r1/2 (canonical)",
+        BG.number()
+    );
     println!("variable nodes  n (full_n) = {n}");
     println!("check nodes     m          = {m}");
     println!("Tanner edges    E (nnz H)  = {e}");

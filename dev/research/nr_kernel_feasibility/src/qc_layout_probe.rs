@@ -92,7 +92,10 @@ fn main() {
     let m = h.rows();
     let e = h.nnz();
 
-    println!("# QC-layout memory-traffic probe — BG{} i_LS=1 Z={Z} r1/2", BG.number());
+    println!(
+        "# QC-layout memory-traffic probe — BG{} i_LS=1 Z={Z} r1/2",
+        BG.number()
+    );
     println!(
         "m={m} E={e} wavefront={WAVEFRONT} line={LINE_BYTES}B f32-per-line={}",
         LINE_BYTES / F32

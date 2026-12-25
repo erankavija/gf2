@@ -256,7 +256,10 @@ fn main() {
     let h = mother.tanner_matrix().clone();
     let layered = LayeredDecoder::new(&h, NMS_ALPHA);
 
-    println!("# Layered vs flooding convergence — BG{} i_LS=1 Z={Z} r1/2", BG.number());
+    println!(
+        "# Layered vs flooding convergence — BG{} i_LS=1 Z={Z} r1/2",
+        BG.number()
+    );
     println!(
         "blocks={blocks} esn0_db={esn0_db} sigma={sigma:.5} max_iters={max_iters} seed={seed:#x}"
     );
