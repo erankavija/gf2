@@ -515,11 +515,18 @@ impl SpBitMatrixBlockCsr {
 
 impl SpBitMatrix {
     /// Creates an all-zero sparse matrix with given shape.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows + 1` overflows `usize`.
     pub fn zeros(rows: usize, cols: usize) -> Self {
+        let offsets = rows
+            .checked_add(1)
+            .expect("SpBitMatrix::zeros: rows + 1 overflows usize");
         Self {
             rows,
             cols,
-            indptr: vec![0; rows + 1],
+            indptr: vec![0; offsets],
             indices: Vec::new(),
         }
     }
@@ -1544,6 +1551,12 @@ mod tests {
         let x_rcm = permutation.apply_cols(x);
         let y_rcm = reordered.matvec(&x_rcm);
         assert_eq!(permutation.unapply_rows(&y_rcm), y);
+    }
+
+    #[test]
+    #[should_panic(expected = "rows + 1 overflows usize")]
+    fn zeros_rejects_an_overflowing_row_count() {
+        SpBitMatrix::zeros(usize::MAX, 1);
     }
 
     #[test]

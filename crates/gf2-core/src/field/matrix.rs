@@ -202,10 +202,17 @@ pub struct FieldMatrix<F: FiniteField> {
 
 impl<F: FiniteField> FieldMatrix<F> {
     /// Creates an `rows × cols` matrix with every entry equal to `fill`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows * cols` overflows `usize`.
     pub fn new(rows: usize, cols: usize, fill: F) -> Self {
         #[cfg(test)]
         FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
-        let data: FieldVec<F> = (0..rows * cols).map(|_| fill.clone()).collect();
+        let len = rows
+            .checked_mul(cols)
+            .expect("FieldMatrix::new: rows * cols overflows usize");
+        let data: FieldVec<F> = (0..len).map(|_| fill.clone()).collect();
         Self { rows, cols, data }
     }
 
@@ -419,11 +426,19 @@ impl<F: ConstField> FieldMatrix<F> {
     }
 
     /// Returns a `rows × cols` matrix filled with the multiplicative identity.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows * cols` overflows `usize`.
     pub fn ones(rows: usize, cols: usize) -> Self {
         Self::new(rows, cols, F::one())
     }
 
     /// Returns the `n × n` identity matrix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n * n` overflows `usize`.
     pub fn identity(n: usize) -> Self {
         let mut m = Self::zeros(n, n);
         for i in 0..n {
@@ -451,13 +466,24 @@ where
 {
     /// Returns a `rows × cols` matrix populated from `rng` via
     /// [`rand::distributions::Standard`] (uniform over the storage type).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows * cols` overflows `usize`.
     pub fn random<R: rand::Rng + ?Sized>(rows: usize, cols: usize, rng: &mut R) -> Self {
-        let data: FieldVec<F> = (0..rows * cols).map(|_| rng.gen::<F>()).collect();
+        let len = rows
+            .checked_mul(cols)
+            .expect("FieldMatrix::random: rows * cols overflows usize");
+        let data: FieldVec<F> = (0..len).map(|_| rng.gen::<F>()).collect();
         Self { rows, cols, data }
     }
 
     /// Returns a `rows × cols` matrix drawn from a `StdRng` seeded with
     /// `seed`.
+    ///
+    /// # Panics
+    ///
+    /// As [`random`](Self::random).
     pub fn random_seeded(rows: usize, cols: usize, seed: u64) -> Self {
         use rand::SeedableRng;
         let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -3946,6 +3972,25 @@ pub(crate) mod tests {
                 sibling,
             );
         });
+    }
+
+    #[test]
+    #[should_panic(expected = "FieldMatrix::new: rows * cols overflows usize")]
+    fn new_rejects_an_overflowing_shape() {
+        FieldMatrix::new(usize::MAX, 2, Fp::<7>::new(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "rows * cols overflows usize")]
+    fn ones_rejects_an_overflowing_shape() {
+        FieldMatrix::<Fp<7>>::ones(1 << 32, 1 << 32);
+    }
+
+    #[cfg(feature = "rand")]
+    #[test]
+    #[should_panic(expected = "FieldMatrix::random: rows * cols overflows usize")]
+    fn random_rejects_an_overflowing_shape() {
+        FieldMatrix::<Fp<7>>::random_seeded(1 << 32, 1 << 32, 1);
     }
 
     #[test]
