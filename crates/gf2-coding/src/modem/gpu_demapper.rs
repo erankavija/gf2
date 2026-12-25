@@ -6,11 +6,51 @@
 use crate::llr::Llr;
 
 use super::{
-    BatchSoftDemapper, DemapInput, FastGrayQamDemapper, ModemCapabilities, ModemSpec,
-    ModemSpecBuilder, ModemView,
+    BatchSoftDemapper, DemapInput, FastGrayQamDemapper, GrayQamSpecError, ModemCapabilities,
+    ModemSpec, ModemSpecBuilder, ModemView,
 };
 
 use gf2_kernels_hip::{GpuGrayQamDemapper, HipError};
+
+/// Why a [`GpuGrayQamSoftDemapper`] cannot be built.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum GpuDemapperError {
+    /// The spec is not a preset the device kernel serves.
+    Spec(GrayQamSpecError),
+    /// A device allocation or upload failed.
+    Device(HipError),
+}
+
+impl std::fmt::Display for GpuDemapperError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spec(error) => error.fmt(f),
+            Self::Device(error) => write!(f, "GPU demapper: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for GpuDemapperError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Spec(error) => Some(error),
+            Self::Device(error) => Some(error),
+        }
+    }
+}
+
+impl From<GrayQamSpecError> for GpuDemapperError {
+    fn from(error: GrayQamSpecError) -> Self {
+        Self::Spec(error)
+    }
+}
+
+impl From<HipError> for GpuDemapperError {
+    fn from(error: HipError) -> Self {
+        Self::Device(error)
+    }
+}
 
 /// HIP/ROCm GPU soft demapper for Gray square-QAM and BPSK presets.
 ///
@@ -39,14 +79,15 @@ impl GpuGrayQamSoftDemapper {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError`] on any device allocation / upload failure.
+    /// Returns [`GpuDemapperError::Spec`] for a spec that
+    /// [`FastGrayQamDemapper::new`] refuses, and
+    /// [`GpuDemapperError::Device`] on a device allocation or upload failure.
     ///
     /// # Panics
     ///
-    /// Panics with the diagnostic from [`FastGrayQamDemapper::new`] when
-    /// the spec is not a supported preset.
-    pub fn new(spec: ModemSpec<f32>, max_batch: usize) -> Result<Self, HipError> {
-        let cpu = FastGrayQamDemapper::<f32>::new(spec);
+    /// Panics if `max_batch` exceeds `i32::MAX`.
+    pub fn new(spec: ModemSpec<f32>, max_batch: usize) -> Result<Self, GpuDemapperError> {
+        let cpu = FastGrayQamDemapper::<f32>::new(spec)?;
         let m = cpu.spec().bits_per_symbol();
         let is_bpsk = m == 1;
         // The CPU fast path holds the levels in f64; the device kernel takes f32.

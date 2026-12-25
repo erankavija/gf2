@@ -85,7 +85,7 @@ fn bench_fast_gray_qam_demapper(c: &mut Criterion) {
         for &order in &QAM_ORDERS {
             let spec = ModemSpec::<f32>::gray_square_qam(order);
             let m = spec.bits_per_symbol() as usize;
-            let demapper = FastGrayQamDemapper::new(spec);
+            let demapper = FastGrayQamDemapper::new(spec).unwrap();
             for &batch in &BATCH_SIZES {
                 let (rx_i, rx_q, noise_var) = deterministic_rx(batch);
                 let mut out = vec![Llr::new(0.0); batch * m];

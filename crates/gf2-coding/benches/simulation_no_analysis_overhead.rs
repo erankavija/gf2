@@ -86,7 +86,7 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
 
     let spec = ModemSpec::<f32>::gray_square_qam(16);
     let mapper = GrayQamMapper::<f32>::from_preset_order(16);
-    let demapper = FastGrayQamDemapper::<f32>::new(spec);
+    let demapper = FastGrayQamDemapper::<f32>::new(spec).unwrap();
     let channel = ModemChannelAdapter::new(mapper, demapper, DemapMethod::MaxLog);
 
     group.bench_function("baseline_run_uncoded_ber_with_channel", |b| {

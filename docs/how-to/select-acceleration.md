@@ -365,7 +365,7 @@ GPU paths run only where the caller selects them:
 The consumers handle HIP failures differently
 ([HIP backend](../concepts/acceleration-architecture.md#hip-backend)).
 `GpuGrayQamSoftDemapper::new` returns the `HipError` of a failed allocation or
-upload, and a failed demap launch panics. In `gf2-sim`, `strict_gpu` on the
+upload as `GpuDemapperError::Device`, and a failed demap launch panics. In `gf2-sim`, `strict_gpu` on the
 pipeline configuration, or `--strict-gpu`, makes device memory exhaustion
 fatal.
 

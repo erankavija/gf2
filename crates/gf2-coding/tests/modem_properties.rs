@@ -109,7 +109,7 @@ proptest! {
             prop_assert!(l.value().is_finite(), "reference path emitted non-finite LLR");
         }
 
-        let fast = FastGrayQamDemapper::new(spec);
+        let fast = FastGrayQamDemapper::new(spec).unwrap();
         let mut out_fast = vec![Llr::new(0.0); batch * m];
         fast.demap_llrs(input, &mut out_fast);
         prop_assert_eq!(out_fast.len(), batch * m);

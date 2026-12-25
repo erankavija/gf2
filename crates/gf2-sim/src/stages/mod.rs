@@ -106,7 +106,7 @@ impl GrayQamDemapCore {
         );
         let spec = ModemSpec::<f32>::gray_square_qam(1usize << bits_per_symbol);
         Self {
-            demapper: FastGrayQamDemapper::new(spec),
+            demapper: FastGrayQamDemapper::new(spec).expect("a preset order gives a preset spec"),
             method,
             bits_per_symbol,
             noise_var,

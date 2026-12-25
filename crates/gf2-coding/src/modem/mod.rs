@@ -34,6 +34,7 @@ pub use demapper::{BatchHardDemapper, BatchSoftDemapper, DemapInput};
 pub use fast_gray_qam_demapper::FastGrayQamDemapper;
 pub use gray_qam_mapper::GrayQamMapper;
 pub use mapper::BatchMapper;
+pub use presets::GrayQamSpecError;
 pub use ref_demapper::ReferenceSoftDemapper;
 pub use ref_mapper::ReferenceMapper;
 pub use scalar::{DefaultScalar, ModemScalar};
@@ -47,4 +48,4 @@ pub use view::ModemView;
 #[cfg(feature = "hip")]
 pub mod gpu_demapper;
 #[cfg(feature = "hip")]
-pub use gpu_demapper::GpuGrayQamSoftDemapper;
+pub use gpu_demapper::{GpuDemapperError, GpuGrayQamSoftDemapper};

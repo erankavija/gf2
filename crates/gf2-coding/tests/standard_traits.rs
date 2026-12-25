@@ -444,7 +444,7 @@ fn debug_of_modem_types_is_bounded() {
     assert_bounded(
         &ModemChannelAdapter::new(
             GrayQamMapper::from_preset_order(256),
-            FastGrayQamDemapper::new(spec()),
+            FastGrayQamDemapper::new(spec()).unwrap(),
             DemapMethod::MaxLog,
         ),
         Some(256),
@@ -465,7 +465,7 @@ fn debug_of_modem_types_is_bounded() {
         method: DemapMethod::MaxLog,
     };
     assert_bounded(&input, Some(4000));
-    assert_bounded(&FastGrayQamDemapper::new(spec()), Some(256));
+    assert_bounded(&FastGrayQamDemapper::new(spec()).unwrap(), Some(256));
     assert_bounded(&GrayQamMapper::<f32>::from_preset_order(256), Some(256));
     assert_bounded(&ReferenceSoftDemapper::new(spec()), Some(256));
     assert_bounded(&ReferenceMapper::new(spec()), Some(256));

@@ -4,7 +4,9 @@
 
 use crate::llr::Llr;
 
-use super::{BatchSoftDemapper, DemapInput, DemapMethod, ModemScalar, ModemSpec, ModemView};
+use super::{
+    BatchSoftDemapper, DemapInput, DemapMethod, GrayQamSpecError, ModemScalar, ModemSpec, ModemView,
+};
 
 use gf2_kernels_simd::modem::{self, GrayPamDistanceFnsF64};
 use std::sync::OnceLock;
@@ -49,9 +51,10 @@ impl<S: ModemScalar> std::fmt::Debug for FastGrayQamDemapper<S> {
 impl<S: ModemScalar> FastGrayQamDemapper<S> {
     /// Constructs the demapper with the runtime-detected distance kernel.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics unless `spec` has the BPSK / Gray square-QAM preset layout:
+    /// Returns a [`GrayQamSpecError`] unless `spec` has the BPSK / Gray
+    /// square-QAM preset layout:
     ///
     /// - `bits_per_symbol` is one of `1, 2, 4, 6, 8`;
     /// - bit channels are `SingleAxisPam(0)` (BPSK) or `m/2` `IAxisPam`
@@ -61,22 +64,25 @@ impl<S: ModemScalar> FastGrayQamDemapper<S> {
     ///   half-labels within `1e-6`;
     /// - (BPSK) label `k` is stored at index `k` and both points share one
     ///   Q coordinate.
-    pub fn new(spec: ModemSpec<S>) -> Self {
+    pub fn new(spec: ModemSpec<S>) -> Result<Self, GrayQamSpecError> {
         Self::new_with_kernel(spec, kernel_fns_f64())
     }
 
     /// [`Self::new`] pinned to the scalar distance kernel, for measuring the
     /// scalar path independently of the host's detected kernel.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Same conditions as [`Self::new`].
-    pub fn new_with_scalar_kernel(spec: ModemSpec<S>) -> Self {
+    /// As [`Self::new`].
+    pub fn new_with_scalar_kernel(spec: ModemSpec<S>) -> Result<Self, GrayQamSpecError> {
         Self::new_with_kernel(spec, &SCALAR_FNS)
     }
 
-    fn new_with_kernel(spec: ModemSpec<S>, kernel_fns: &'static GrayPamDistanceFnsF64) -> Self {
-        super::presets::assert_valid_gray_square_qam_spec(&spec.view());
+    fn new_with_kernel(
+        spec: ModemSpec<S>,
+        kernel_fns: &'static GrayPamDistanceFnsF64,
+    ) -> Result<Self, GrayQamSpecError> {
+        super::presets::check_gray_square_qam_spec(&spec.view())?;
 
         let m_total = spec.bits_per_symbol();
         let is_bpsk = m_total == 1;
@@ -85,14 +91,14 @@ impl<S: ModemScalar> FastGrayQamDemapper<S> {
         // The validation above pins the spec's points to this table.
         let pam_levels: Vec<f64> = super::presets::gray_pam_levels::<f64>(m_total);
 
-        Self {
+        Ok(Self {
             spec,
             m_total,
             m_half,
             is_bpsk,
             kernel_fns,
             pam_levels,
-        }
+        })
     }
 
     /// Post-normalization Gray-PAM level table shared by the I and Q axes,
@@ -267,7 +273,7 @@ mod tests {
         BatchSoftDemapper, DemapInput, DemapMethod, ModemSpec, ModemSpecBuilder, Normalization,
         ReferenceSoftDemapper, SymbolPoint,
     };
-    use super::FastGrayQamDemapper;
+    use super::{FastGrayQamDemapper, GrayQamSpecError};
     use crate::llr::Llr;
     use crate::modem::LabelWord;
 
@@ -318,7 +324,7 @@ mod tests {
             for method in methods {
                 let spec = spec_for_order_f32(order);
                 let m = spec.bits_per_symbol() as usize;
-                let fast = FastGrayQamDemapper::new(spec.clone());
+                let fast = FastGrayQamDemapper::new(spec.clone()).unwrap();
                 let reference = ReferenceSoftDemapper::new(spec);
 
                 let mut rng = Lcg::new(0xDEADBEEF ^ (order as u64) ^ method_seed(method));
@@ -361,7 +367,7 @@ mod tests {
             for method in methods {
                 let spec = spec_for_order_f64(order);
                 let m = spec.bits_per_symbol() as usize;
-                let fast = FastGrayQamDemapper::new(spec.clone());
+                let fast = FastGrayQamDemapper::new(spec.clone()).unwrap();
                 let reference = ReferenceSoftDemapper::new(spec);
 
                 let mut rng = Lcg::new(0xC0FFEE ^ (order as u64) ^ method_seed(method));
@@ -406,7 +412,7 @@ mod tests {
             for method in methods {
                 let spec = spec_for_order_f64(order);
                 let m = spec.bits_per_symbol() as usize;
-                let fast = FastGrayQamDemapper::new(spec.clone());
+                let fast = FastGrayQamDemapper::new(spec.clone()).unwrap();
                 let reference = ReferenceSoftDemapper::new(spec);
 
                 let mut rng = Lcg::new(0xFADED ^ (order as u64) ^ method_seed(method));
@@ -464,7 +470,7 @@ mod tests {
                 for &n in &sizes {
                     let spec = spec_for_order_f32(order);
                     let m = spec.bits_per_symbol() as usize;
-                    let fast = FastGrayQamDemapper::new(spec.clone());
+                    let fast = FastGrayQamDemapper::new(spec.clone()).unwrap();
                     let reference = ReferenceSoftDemapper::new(spec);
 
                     let mut rng =
@@ -510,7 +516,7 @@ mod tests {
         for &order in &PRESET_ORDERS {
             let spec = spec_for_order_f64(order);
             let m = spec.bits_per_symbol() as usize;
-            let fast = FastGrayQamDemapper::new(spec);
+            let fast = FastGrayQamDemapper::new(spec).unwrap();
             let rx_i = [0.4_f64];
             let rx_q = [-0.3_f64];
             let gi = [0.0_f64];
@@ -544,7 +550,7 @@ mod tests {
     #[test]
     fn test_bpsk_closed_form_high_snr() {
         // BPSK closed form at unit gain: L = 4*y / N0.
-        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::bpsk());
+        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::bpsk()).unwrap();
         let rx_i = [0.8_f32];
         let rx_q = [0.0_f32];
         let nv = [0.5_f32];
@@ -569,7 +575,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "rx_i.len()")]
     fn test_length_mismatch_rx_q_panics() {
-        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4)).unwrap();
         let rx_i = [0.0_f32, 0.0];
         let rx_q = [0.0_f32];
         let nv = [0.5_f32, 0.5];
@@ -588,7 +594,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "out_llrs.len()")]
     fn test_length_mismatch_out_panics() {
-        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4)).unwrap();
         let rx_i = [0.0_f32];
         let rx_q = [0.0_f32];
         let nv = [0.5_f32];
@@ -607,7 +613,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "gain_i and gain_q must be both Some or both None")]
     fn test_half_specified_gain_panics() {
-        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let demapper = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(4)).unwrap();
         let rx_i = [0.0_f32];
         let rx_q = [0.0_f32];
         let nv = [0.5_f32];
@@ -625,8 +631,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bits_per_symbol 3 is not one of")]
-    fn test_unsupported_bits_per_symbol_panics() {
+    fn test_unsupported_bits_per_symbol_rejected() {
         let points: Vec<SymbolPoint<f32>> = (0..8)
             .map(|k| {
                 let theta = (k as f32) * std::f32::consts::PI / 4.0;
@@ -640,11 +645,13 @@ mod tests {
             .labels(labels)
             .normalization(Normalization::UnitAverageSymbolEnergy)
             .build();
-        let _ = FastGrayQamDemapper::new(spec);
+        assert_eq!(
+            FastGrayQamDemapper::new(spec).err(),
+            Some(GrayQamSpecError::BitsPerSymbol { bits_per_symbol: 3 })
+        );
     }
 
     #[test]
-    #[should_panic(expected = "BPSK spec must store label 0 at index 0")]
     fn test_permuted_bpsk_label_order_rejected() {
         // Custom BPSK spec with labels stored in reversed order:
         // index 0 => label 1, index 1 => label 0. The fast kernel
@@ -664,11 +671,13 @@ mod tests {
             })
             .normalization(Normalization::UnitAverageSymbolEnergy)
             .build();
-        let _ = FastGrayQamDemapper::new(spec);
+        assert_eq!(
+            FastGrayQamDemapper::new(spec).err(),
+            Some(GrayQamSpecError::BpskLabelOrder)
+        );
     }
 
     #[test]
-    #[should_panic(expected = "common Q coordinate")]
     fn test_bpsk_non_common_q_coordinate_rejected() {
         // Custom BPSK spec where the two points have different Q
         // coordinates. The fast kernel drops Q as a common additive
@@ -688,11 +697,15 @@ mod tests {
             })
             .normalization(Normalization::ExplicitEs(1.09))
             .build();
-        let _ = FastGrayQamDemapper::new(spec);
+        assert_eq!(
+            FastGrayQamDemapper::new(spec).err(),
+            Some(GrayQamSpecError::BpskQuadrature {
+                q: [f64::from(0.3_f32), f64::from(-0.3_f32)]
+            })
+        );
     }
 
     #[test]
-    #[should_panic(expected = "expected canonical Gray-PAM level")]
     fn test_permuted_q_label_mapping_rejected() {
         // A 4-QAM spec with valid I/Q factorisation, matching level
         // sets ({+1, -1} on both axes), but a Q-label permutation that
@@ -727,11 +740,13 @@ mod tests {
             })
             .normalization(Normalization::ExplicitEs(2.0))
             .build();
-        let _ = FastGrayQamDemapper::new(spec);
+        assert!(matches!(
+            FastGrayQamDemapper::new(spec),
+            Err(GrayQamSpecError::PointOffLevel { .. })
+        ));
     }
 
     #[test]
-    #[should_panic(expected = "expected canonical Gray-PAM level")]
     fn test_spoofed_qaxispam_metadata_with_non_preset_geometry_rejected() {
         // Symmetric of the I-axis case: valid IAxisPam/QAxisPam metadata
         // with I coordinates that pass factorisation but Q coordinates
@@ -761,11 +776,13 @@ mod tests {
             })
             .normalization(Normalization::ExplicitEs(1.875))
             .build();
-        let _ = FastGrayQamDemapper::new(spec);
+        assert!(matches!(
+            FastGrayQamDemapper::new(spec),
+            Err(GrayQamSpecError::PointOffLevel { .. })
+        ));
     }
 
     #[test]
-    #[should_panic(expected = "expected canonical Gray-PAM level")]
     fn test_spoofed_iaxispam_metadata_with_non_preset_geometry_rejected() {
         // IAxisPam/QAxisPam metadata (so the bit-channel check accepts it)
         // with asymmetric geometry that breaks the I/Q factorisation the
@@ -795,12 +812,14 @@ mod tests {
             })
             .normalization(Normalization::ExplicitEs(2.5))
             .build();
-        let _ = FastGrayQamDemapper::new(spec);
+        assert!(matches!(
+            FastGrayQamDemapper::new(spec),
+            Err(GrayQamSpecError::PointOffLevel { .. })
+        ));
     }
 
     #[test]
-    #[should_panic(expected = "for Gray square-QAM preset")]
-    fn test_non_preset_layout_panics() {
+    fn test_non_preset_layout_rejected() {
         use crate::modem::BitChannelSemantics;
         let points: Vec<SymbolPoint<f32>> = vec![
             SymbolPoint::new(1.0, 0.0),
@@ -819,7 +838,14 @@ mod tests {
             ])
             .normalization(Normalization::UnitAverageSymbolEnergy)
             .build();
-        let _ = FastGrayQamDemapper::new(spec);
+        assert_eq!(
+            FastGrayQamDemapper::new(spec).err(),
+            Some(GrayQamSpecError::BitChannel {
+                bit: 0,
+                expected: BitChannelSemantics::IAxisPam(0),
+                actual: BitChannelSemantics::Opaque(0),
+            })
+        );
     }
 }
 
@@ -859,7 +885,7 @@ mod property_tests {
             };
             let spec = spec_for_order(order);
             let m = spec.bits_per_symbol() as usize;
-            let fast = FastGrayQamDemapper::new(spec.clone());
+            let fast = FastGrayQamDemapper::new(spec.clone()).unwrap();
             let reference = ReferenceSoftDemapper::new(spec);
 
             let mut rng = super::super::test_oracle::Lcg::new(y_seed | 1);

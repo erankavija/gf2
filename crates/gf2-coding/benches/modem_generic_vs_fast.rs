@@ -75,7 +75,7 @@ fn bench_soft_demapper_generic_vs_fast(c: &mut Criterion) {
             let spec = ModemSpec::<f32>::gray_square_qam(order);
             let m = spec.bits_per_symbol() as usize;
             let reference = ReferenceSoftDemapper::new(spec.clone());
-            let fast = FastGrayQamDemapper::new(spec);
+            let fast = FastGrayQamDemapper::new(spec).unwrap();
             for &batch in &BATCH_SIZES {
                 let (rx_i, rx_q, noise_var) = deterministic_rx(batch);
                 let mut out_ref = vec![Llr::new(0.0); batch * m];

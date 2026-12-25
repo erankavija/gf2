@@ -232,7 +232,8 @@ impl DvbT2CellMapper {
             demux,
             label_src,
             mapper: GrayQamMapper::from_preset_order(order),
-            demapper: FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(order)),
+            demapper: FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(order))
+                .expect("a preset order gives a preset spec"),
         }
     }
 

@@ -1,6 +1,6 @@
 //! Gray square-QAM bit-to-symbol mapper.
 
-use super::{BatchMapper, DefaultScalar, ModemScalar, ModemSpec, ModemView};
+use super::{BatchMapper, DefaultScalar, GrayQamSpecError, ModemScalar, ModemSpec, ModemView};
 
 /// Bit-to-symbol mapper for BPSK and Gray square-QAM of orders 4, 16, 64
 /// and 256.
@@ -54,18 +54,21 @@ impl<S: ModemScalar> GrayQamMapper<S> {
     /// Panics if `order` is not one of `2, 4, 16, 64, 256`.
     pub fn from_preset_order_with_scalar(order: usize) -> Self {
         Self::from_spec(ModemSpec::<S>::gray_square_qam_with_scalar(order))
+            .expect("a preset order gives a preset spec")
     }
 
     /// Builds a mapper from a caller-supplied [`ModemSpec`], stored verbatim
     /// so its normalization and analysis metadata reach
     /// [`BatchMapper::spec`].
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `spec` does not match the BPSK / Gray square-QAM preset
-    /// layout: `bits_per_symbol` outside `{1, 2, 4, 6, 8}`, non-preset bit
-    /// channels or capabilities, or a point off its Gray-PAM level.
-    pub fn from_spec(spec: ModemSpec<S>) -> Self {
+    /// Returns a [`GrayQamSpecError`] if `spec` does not match the BPSK / Gray
+    /// square-QAM preset layout: `bits_per_symbol` outside `{1, 2, 4, 6, 8}`,
+    /// non-preset bit channels or capabilities, or a point off its Gray-PAM
+    /// level.
+    pub fn from_spec(spec: ModemSpec<S>) -> Result<Self, GrayQamSpecError> {
+        super::presets::check_gray_square_qam_spec(&spec.view())?;
         let m_total = spec.bits_per_symbol();
         let is_bpsk = m_total == 1;
         let (m_half, mask_half) = if is_bpsk {
@@ -75,17 +78,16 @@ impl<S: ModemScalar> GrayQamMapper<S> {
             (m_half, (1u16 << m_half) - 1)
         };
 
-        super::presets::assert_valid_gray_square_qam_spec(&spec.view());
         let pam_levels: Vec<S> = super::presets::gray_pam_levels::<S>(m_total);
 
-        Self {
+        Ok(Self {
             spec,
             pam_levels,
             m_total,
             m_half,
             mask_half,
             is_bpsk,
-        }
+        })
     }
 
     /// Post-normalization Gray-PAM level table shared by the I and Q axes,
@@ -178,6 +180,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_spec_outside_the_presets_is_rejected() {
+        use crate::modem::{LabelWord, ModemSpecBuilder, Normalization, SymbolPoint};
+        let ring = (0..8u8).map(|k| {
+            let theta = f32::from(k) * std::f32::consts::FRAC_PI_4;
+            SymbolPoint::new(theta.cos(), theta.sin())
+        });
+        let psk8 = ModemSpecBuilder::<f32>::new()
+            .bits_per_symbol(3)
+            .points(ring.collect())
+            .labels((0..8).map(|bits| LabelWord::new(bits, 3)).collect())
+            .normalization(Normalization::UnitAverageSymbolEnergy)
+            .build();
+        assert_eq!(
+            GrayQamMapper::from_spec(psk8).err(),
+            Some(GrayQamSpecError::BitsPerSymbol { bits_per_symbol: 3 })
+        );
     }
 
     #[test]

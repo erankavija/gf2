@@ -5,8 +5,9 @@
 
 use gf2_coding::llr::Llr;
 use gf2_coding::modem::{
-    BatchSoftDemapper, DemapInput, DemapMethod, FastGrayQamDemapper, GpuGrayQamSoftDemapper,
-    ModemSpec,
+    BatchSoftDemapper, DemapInput, DemapMethod, FastGrayQamDemapper, GpuDemapperError,
+    GpuGrayQamSoftDemapper, GrayQamSpecError, LabelWord, ModemSpec, ModemSpecBuilder,
+    Normalization, SymbolPoint,
 };
 use gf2_core::rng::Lcg;
 
@@ -44,7 +45,7 @@ fn test_gpu_gray_qam_matches_cpu_fast_path_max_log_awgn() {
         };
 
         let gpu = GpuGrayQamSoftDemapper::new(spec.clone(), batch).unwrap();
-        let cpu = FastGrayQamDemapper::<f32>::new(spec);
+        let cpu = FastGrayQamDemapper::<f32>::new(spec).unwrap();
 
         let mut out_gpu = vec![Llr::new(0.0); batch * m];
         let mut out_cpu = vec![Llr::new(0.0); batch * m];
@@ -86,7 +87,7 @@ fn test_gpu_gray_qam_matches_cpu_fast_path_with_fading_gains() {
     };
 
     let gpu = GpuGrayQamSoftDemapper::new(spec.clone(), batch).unwrap();
-    let cpu = FastGrayQamDemapper::<f32>::new(spec);
+    let cpu = FastGrayQamDemapper::<f32>::new(spec).unwrap();
     let mut out_gpu = vec![Llr::new(0.0); batch * m];
     let mut out_cpu = vec![Llr::new(0.0); batch * m];
     gpu.demap_llrs(input, &mut out_gpu);
@@ -148,4 +149,22 @@ fn test_gpu_gray_qam_spec_capabilities_advertise_max_log_only() {
         "GPU adapter must not advertise ExactLogMap"
     );
     assert!(caps.supports_max_log, "GPU adapter must advertise MaxLog");
+}
+
+#[test]
+fn test_gpu_gray_qam_rejects_a_spec_outside_the_presets() {
+    let points = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    let spec = ModemSpecBuilder::<f32>::new()
+        .bits_per_symbol(2)
+        .points(points.map(|(i, q)| SymbolPoint::new(i, q)).to_vec())
+        .labels((0..4).map(|bits| LabelWord::new(bits, 2)).collect())
+        .normalization(Normalization::UnitAverageSymbolEnergy)
+        .build();
+    assert!(matches!(
+        GpuGrayQamSoftDemapper::new(spec, 16),
+        Err(GpuDemapperError::Spec(GrayQamSpecError::BitChannel {
+            bit: 0,
+            ..
+        }))
+    ));
 }
