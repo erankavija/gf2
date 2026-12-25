@@ -1500,7 +1500,7 @@ taps = 4
         let reference = frame_parallel_points(1, None);
         assert!(reference.points.iter().all(|p| p.num_frame_errors >= 5));
         let reference_json = reference.to_json();
-        for (threads, chunk) in [(2, None), (4, Some(7)), (8, Some(1))] {
+        for (threads, chunk) in [(1, Some(7)), (2, None), (4, Some(7)), (8, Some(1))] {
             let results = frame_parallel_points(threads, chunk.and_then(NonZeroUsize::new));
             assert_eq!(
                 reference_json,

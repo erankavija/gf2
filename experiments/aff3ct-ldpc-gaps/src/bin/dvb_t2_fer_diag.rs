@@ -3,11 +3,9 @@
 //! (`@/citation/Etsi2015`) over BPSK AWGN, for the AFF3CT
 //! (`@/citation/Cassagne2019`) comparison of @/issue/d5cd53e0.
 //!
-//! Frames are those of `experiments/aff3ct-ldpc-gaps/src/bin/layered_fer.rs`: random
-//! messages, `LdpcEncoder` codewords, bit 0 sent as +1, noise variance
-//! `1 / (2 R Eb/N0)` with `R = k / n`, channel LLRs `2y/σ²`, and chunk `c` of
-//! 64 frames drawn from `StdRng::seed_from_u64(seed ^ (c << 20))`. A frame
-//! error is a wrong decision among the first k positions.
+//! Frames are those of [`chunk_frames`] at the variance of [`noise_variance`]
+//! with rate `k / n`. A frame error is a wrong decision among the first k
+//! positions.
 //!
 //! ```text
 //! dvb_t2_fer_diag --ebn0 1.5,2.0 --frames 20000 --seed 0 --workers 4 \
@@ -36,20 +34,16 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use gf2_coding::channel::AwgnChannel;
+use aff3ct_ldpc_gaps::frames::{chunk_frames, noise_variance, CHUNK};
 use gf2_coding::ldpc::{
     DecoderAlgorithm, DecoderConfig, LayeredConfig, LayeredDecoder, LayeredRule, LdpcCode,
     LdpcDecoder, LdpcEncoder,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 use gf2_stats::intervals::{wilson_interval, Z_95};
-use rand::{rngs::StdRng, SeedableRng};
 use sha2::{Digest, Sha256};
-
-const CHUNK: usize = 64;
 
 /// A decoder under test, in the vocabulary of `--decoder`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -473,7 +467,7 @@ fn main() {
     let rate = encoder.rate();
     let chunks = args.frames.div_ceil(CHUNK);
     for &ebn0 in &args.ebn0 {
-        let variance = 1.0 / (2.0 * rate * 10f64.powf(ebn0 / 10.0));
+        let variance = noise_variance(rate, ebn0);
         let next = AtomicUsize::new(0);
         let tallies = Mutex::new(vec![Tally::default(); args.decoders.len()]);
         let failures = Mutex::new(Vec::<(usize, String)>::new());
@@ -487,25 +481,15 @@ fn main() {
                         .map(|&s| Decoder::new(&code, s))
                         .collect();
                     let mut watched = args.failures.map(|s| (s, Decoder::new(&code, s)));
-                    let channel = AwgnChannel::from_variance(variance);
                     let mut local = vec![Tally::default(); decoders.len()];
                     loop {
                         let chunk = next.fetch_add(1, Ordering::Relaxed);
                         if chunk >= chunks {
                             break;
                         }
-                        let mut rng = StdRng::seed_from_u64(args.seed ^ ((chunk as u64) << 20));
-                        for offset in 0..CHUNK {
+                        let frames = chunk_frames(&encoder, variance, args.seed, chunk);
+                        for (offset, (codeword, llrs)) in frames.enumerate() {
                             let frame = chunk * CHUNK + offset;
-                            let message = BitVec::random(k, &mut rng);
-                            let codeword = encoder.encode(&message).unwrap();
-                            let llrs: Vec<Llr> = (0..codeword.len())
-                                .map(|i| {
-                                    let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-                                    let y = channel.transmit(symbol, &mut rng);
-                                    Llr::new((2.0 * y / variance) as f32)
-                                })
-                                .collect();
                             if frame >= args.frames {
                                 continue;
                             }

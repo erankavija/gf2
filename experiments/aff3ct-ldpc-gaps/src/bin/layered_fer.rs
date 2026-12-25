@@ -14,23 +14,19 @@
 //! Usage: `layered_fer <nr-bg1-z384|dvb-t2-normal-r12>`. A full curve takes
 //! hours.
 
-use gf2_coding::channel::AwgnChannel;
+use aff3ct_ldpc_gaps::frames::{chunk_frames, noise_variance, CHUNK};
 use gf2_coding::ldpc::{
     DecoderAlgorithm, DecoderConfig, LayeredConfig, LayeredDecoder, LayeredRule, LdpcCode,
     LdpcDecoder, LdpcEncoder,
 };
-use gf2_coding::llr::Llr;
-use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
-use rand::{rngs::StdRng, SeedableRng};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TARGET_FER: f64 = 1e-3;
 const FLOODING_CAP: usize = 50;
 const LAYERED_CAP: usize = 25;
 const MARGIN_DB: f64 = 0.1;
-const CHUNK: usize = 64;
 /// Chunks per round; the stopping rule reads counts only between rounds, so
 /// every count is independent of the worker count and scheduling.
 const ROUND: usize = 48;
@@ -69,7 +65,7 @@ fn point(
     let algorithm = flooding_algorithm(&layered);
     let k = gf2_coding::traits::block::BlockCode::k(encoder);
     let rate = encoder.rate();
-    let variance = 1.0 / (2.0 * rate * 10f64.powf(ebn0_db / 10.0));
+    let variance = noise_variance(rate, ebn0_db);
     let errors = [AtomicUsize::new(0), AtomicUsize::new(0)];
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut frames = 0;
@@ -87,28 +83,14 @@ fn point(
                     let config = DecoderConfig::new(algorithm, true);
                     let mut flooding = LdpcDecoder::with_config(code.clone(), config);
                     let mut layered = LayeredDecoder::new(code, layered).unwrap();
-                    let channel = AwgnChannel::from_variance(variance);
                     let mut word = BitVec::new();
                     loop {
                         let chunk = next.fetch_add(1, Ordering::Relaxed);
                         if chunk >= round {
                             break;
                         }
-                        let stream = ((first + chunk) as u64) << 20;
-                        let mut rng = StdRng::seed_from_u64(seed ^ stream);
-                        for _ in 0..CHUNK {
-                            let message = BitVec::random(
-                                gf2_coding::traits::block::BlockCode::k(encoder),
-                                &mut rng,
-                            );
-                            let codeword = encoder.encode(&message).unwrap();
-                            let llrs: Vec<Llr> = (0..codeword.len())
-                                .map(|i| {
-                                    let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-                                    let y = channel.transmit(symbol, &mut rng);
-                                    Llr::new((2.0 * y / variance) as f32)
-                                })
-                                .collect();
+                        for (codeword, llrs) in chunk_frames(encoder, variance, seed, first + chunk)
+                        {
                             let wrong =
                                 |word: &BitVec| (0..k).any(|i| word.get(i) != codeword.get(i));
                             flooding.decode_codeword_into(&llrs, FLOODING_CAP, &mut word);
