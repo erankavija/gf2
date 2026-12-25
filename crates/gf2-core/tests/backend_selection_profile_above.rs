@@ -1,3 +1,5 @@
+//! Backend selection above the installed profile threshold.
+
 #[path = "support/core_tuning.rs"]
 mod support;
 

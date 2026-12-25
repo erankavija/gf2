@@ -6728,20 +6728,19 @@ mod tests {
     /// with the bit-sliced family left excluded so the table arm is the
     /// subject.
     fn admitting(redundancy: usize, batch: usize) -> EncodeSelectors {
-        EncodeSelectors::try_new(redundancy, batch, CLOSED, CLOSED)
-            .expect("every bound is admissible")
+        EncodeSelectors::new(redundancy, batch, CLOSED, CLOSED)
     }
 
     /// Selectors admitting the bit-sliced family from `batch` up, with the
     /// table family left excluded so the bit-sliced arm is the subject.
     fn admitting_bitslice(batch: usize) -> EncodeSelectors {
-        EncodeSelectors::try_new(CLOSED, CLOSED, batch, CLOSED).expect("every bound is admissible")
+        EncodeSelectors::new(CLOSED, CLOSED, batch, CLOSED)
     }
 
     /// Selectors admitting the fold family from `batch` up, with the others
     /// left excluded so the fold arm is the subject.
     fn admitting_clmul(batch: usize) -> EncodeSelectors {
-        EncodeSelectors::try_new(CLOSED, CLOSED, CLOSED, batch).expect("every bound is admissible")
+        EncodeSelectors::new(CLOSED, CLOSED, CLOSED, batch)
     }
 
     fn everything_available(_: EncodeFamily) -> bool {
@@ -6840,8 +6839,7 @@ mod tests {
     fn the_preference_order_decides_among_families_a_profile_admits() {
         // Every bound open at once: the walk takes the first preferred
         // family, and the codewords are the same bytes whichever it reaches.
-        let selectors =
-            EncodeSelectors::try_new(32, 16, 16, 16).expect("every bound is admissible");
+        let selectors = EncodeSelectors::new(32, 16, 16, 16);
         let not = |excluded: &'static [EncodeFamily]| move |family| !excluded.contains(&family);
         for (accelerated, excluded, expected) in [
             (true, &[][..], EncodeFamily::ClmulFold),

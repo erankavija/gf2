@@ -60,7 +60,7 @@ fn assert_arithmetic_allocates_nothing<const N: usize, Cfg: Gf2mWideConfig<N>>(l
     let ((), counts) = count(|| {
         let mut acc = a * b;
         acc *= &b;
-        acc *= a;
+        acc *= &a;
         acc = &acc * &a;
         acc += &a;
         acc = -acc;
@@ -108,7 +108,7 @@ fn portable_products_allocate_nothing() {
 #[test]
 fn inversion_allocates_nothing() {
     let (a, _) = operands::<4, Deg256>();
-    let (inverse, counts) = count(|| a.inverse());
+    let (inverse, counts) = count(|| a.inv());
     assert!(counts.is_zero(), "{counts:?}");
     assert!(inverse.is_some());
 }
@@ -118,7 +118,7 @@ fn byte_degree_preparation_and_inversion_allocate_nothing() {
     fn check<R: ResourceMarker>() {
         let x = Gf2mWide::<1, Deg8, R>::from_u64(2);
         let ((cold, warm), counts) = count(|| {
-            let cold = x.inverse();
+            let cold = x.inv();
             x.prepare_resources();
             (cold, x.inv())
         });

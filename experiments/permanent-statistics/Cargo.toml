@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "Resumable permanent sampling, validation, and exact statistical decisions"
 
+[lints]
+
 [features]
 hip = ["gf2-algebra/hip"]
 

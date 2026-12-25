@@ -3,6 +3,7 @@
 //! single-parity-check constraints, and circulant permutation matrices build
 //! the adjacency matrix.
 
+use crate::bch::error::BchError;
 use crate::grand::{OrbGrand, OrbGrandConfig, SoGrand};
 use crate::llr::Llr;
 use crate::traits::block::{
@@ -43,11 +44,17 @@ impl BchComponentCode {
     /// Creates a BCH component code with parameters `(n, k, t)`: the
     /// narrow-sense primitive BCH code of designed distance `2t + 1`.
     ///
+    /// # Errors
+    ///
+    /// Returns [`BchError::LengthNotPrimitive`] unless `n = 2^m - 1` with
+    /// `m >= 2`, [`BchError::DimensionMismatch`] if the code does not have
+    /// dimension `k`, and the error of the BCH construction if it refuses `m`
+    /// or the designed distance.
+    ///
     /// # Panics
     ///
-    /// Panics unless `n = 2^m - 1 > k`, `t > 0`, and that code has dimension
-    /// `k`.
-    pub fn new(n: usize, k: usize, t: usize) -> Self {
+    /// Panics if `n <= k` or `t` is zero.
+    pub fn new(n: usize, k: usize, t: usize) -> Result<Self, BchError> {
         use crate::bch::spec::{BinaryBchCode, DesignedDistance};
         use crate::traits::block::{
             BlockCode as CanonicalBlockCode,
@@ -57,33 +64,30 @@ impl BchComponentCode {
         assert!(n > k, "Codeword length must exceed message length");
         assert!(t > 0, "Error correction capability must be positive");
 
-        let m = (2usize..)
-            .find(|&m| (1usize << m) > n)
-            .expect("Could not find suitable extension field degree");
-        assert_eq!(
-            n,
-            (1usize << m) - 1,
-            "BCH component length must be the primitive length 2^m - 1"
-        );
+        let m = n.trailing_ones();
+        if m < 2 || n.checked_shr(m).unwrap_or(0) != 0 {
+            return Err(BchError::LengthNotPrimitive { length: n as u64 });
+        }
+        let m = m as usize;
 
         // The narrow-sense primitive BCH code over the auto-selected GF(2^m)
         // uses the standard primitive polynomial, and its designed distance
         // 2t + 1 gives the consecutive-root generator (LCM of the minimal
         // polynomials of alpha^1..alpha^(2t)).
         let designed_distance =
-            DesignedDistance::try_from(2 * t as u64 + 1).expect("a positive BCH designed distance");
-        let bch = BinaryBchCode::<u64>::primitive_narrow_sense_auto(m, designed_distance)
-            .expect("a valid binary BCH construction");
-        assert_eq!(
-            CanonicalBlockCode::k(&bch),
-            k,
-            "BCH component dimension must match the requested k"
-        );
+            DesignedDistance::try_from((t as u64).saturating_mul(2).saturating_add(1))?;
+        let bch = BinaryBchCode::<u64>::primitive_narrow_sense_auto(m, designed_distance)?;
+        let actual = CanonicalBlockCode::k(&bch);
+        if actual != k {
+            return Err(BchError::DimensionMismatch {
+                requested: k,
+                actual,
+            });
+        }
 
         // Compute generator matrix G (k x n); canonical BCH uses the
         // systematic user layout G = [I_k | P], so H = [P^T | I_r] over GF(2).
-        let g =
-            CanonicalGeneratorMatrixAccess::generator_matrix(&bch).expect("BCH generator matrix");
+        let g = CanonicalGeneratorMatrixAccess::generator_matrix(&bch)?;
         let r = n - k;
 
         // H row i has 1s at the columns j with G[j][k+i] = 1, plus column k+i.
@@ -99,13 +103,13 @@ impl BchComponentCode {
             h_rows.push(row_ones);
         }
 
-        Self {
+        Ok(Self {
             n_c: n,
             k_c: k,
             t,
             h_rows,
             num_checks: r,
-        }
+        })
     }
 
     /// Returns the component codeword length.
@@ -168,15 +172,23 @@ impl BchComponentCode {
 ///
 /// The extension adds one row to H: the all-ones row (overall even parity).
 ///
+/// # Errors
+///
+/// As [`BchComponentCode::new`].
+///
 /// # Panics
 ///
-/// Panics under the conditions of [`BchComponentCode::new`].
-pub fn extended_bch_component(n_bch: usize, k_bch: usize, t_bch: usize) -> BchComponentCode {
-    let mut component = BchComponentCode::new(n_bch, k_bch, t_bch);
+/// As [`BchComponentCode::new`].
+pub fn extended_bch_component(
+    n_bch: usize,
+    k_bch: usize,
+    t_bch: usize,
+) -> Result<BchComponentCode, BchError> {
+    let mut component = BchComponentCode::new(n_bch, k_bch, t_bch)?;
     component.n_c += 1;
     component.num_checks += 1;
     component.h_rows.push((0..component.n_c).collect());
-    component
+    Ok(component)
 }
 
 /// A quasi-cyclic Generalized LDPC code.
@@ -237,12 +249,15 @@ impl QcGldpcCode {
     /// Builds a GLDPC code with length `n_c^2` from a BCH
     /// component code with parameters `(n_c, k_c, t)`.
     ///
+    /// # Errors
+    ///
+    /// As [`BchComponentCode::new`].
+    ///
     /// # Panics
     ///
-    /// Panics under the conditions of [`BchComponentCode::new`].
-    pub fn lentmaier(n_c: usize, k_c: usize, t: usize) -> Self {
-        let component = BchComponentCode::new(n_c, k_c, t);
-        Self::from_component(component)
+    /// As [`BchComponentCode::new`].
+    pub fn lentmaier(n_c: usize, k_c: usize, t: usize) -> Result<Self, BchError> {
+        BchComponentCode::new(n_c, k_c, t).map(Self::from_component)
     }
 
     /// Creates a (1024, 646) QC-GLDPC code using eBCH(32, 26) as the component code.
@@ -255,7 +270,7 @@ impl QcGldpcCode {
     /// circulant adjacency structure leaves 6 linearly dependent rows in H,
     /// so rank(H) = 378 and k = 1024 − 378 = 646.
     pub fn lentmaier_1024() -> Self {
-        let component = extended_bch_component(31, 26, 1);
+        let component = extended_bch_component(31, 26, 1).expect("BCH(31, 26) corrects one error");
         Self::from_component(component)
     }
 
@@ -556,6 +571,8 @@ impl ParityCheckMatrixAccess for QcGldpcCode {
 /// Configuration for the GLDPC BP decoder.
 #[derive(Debug, Clone)]
 pub struct GldpcDecoderConfig {
+    /// ORBGRAND configuration of the component SOGRAND check nodes.
+    pub component: OrbGrandConfig,
     /// Extrinsic information scaling factor (damping).
     /// Applied to check-to-variable messages: `ext *= alpha`.
     pub alpha: f32,
@@ -564,9 +581,25 @@ pub struct GldpcDecoderConfig {
     pub llr_saturation: f32,
 }
 
-impl Default for GldpcDecoderConfig {
-    fn default() -> Self {
+impl GldpcDecoderConfig {
+    /// The default configuration of `code`: `alpha` 0.7, saturation 25, and
+    /// check nodes with a list of 4 and 100 000 queries, in even-code mode
+    /// when the component has an all-ones parity check.
+    #[must_use]
+    pub fn for_code(code: &QcGldpcCode) -> Self {
+        let n_c = code.component().n();
+        let even_code = code
+            .component()
+            .h_rows
+            .iter()
+            .any(|row| row.len() == n_c && (0..n_c).all(|i| row.contains(&i)));
         Self {
+            component: OrbGrandConfig {
+                list_size: 4,
+                even_code,
+                max_queries: 100_000,
+                ..OrbGrandConfig::default()
+            },
             alpha: 0.7,
             llr_saturation: 25.0,
         }
@@ -586,9 +619,6 @@ pub const SOFT_DECODE_MAX_ITERATIONS: usize = 50;
 pub struct GldpcDecoder {
     code: QcGldpcCode,
     config: GldpcDecoderConfig,
-    /// Configuration of `component_sogrand`, from which `decode_soft` builds
-    /// its own decoder.
-    orbgrand_config: OrbGrandConfig,
     /// Current posterior beliefs for each variable node.
     beliefs: Vec<Llr>,
     /// Check-to-variable messages: check_to_var[check][position] -> Llr.
@@ -615,46 +645,22 @@ impl std::fmt::Debug for GldpcDecoder {
 
 impl GldpcDecoder {
     /// Creates a GLDPC decoder for the given code, with SOGRAND check nodes
-    /// and the default [`GldpcDecoderConfig`].
+    /// and the configuration [`GldpcDecoderConfig::for_code`] derives.
     pub fn new(code: QcGldpcCode) -> Self {
-        // An all-ones parity-check row makes the component an even code.
-        let n_c = code.component().n();
-        let is_even = code
-            .component()
-            .h_rows
-            .iter()
-            .any(|row| row.len() == n_c && (0..n_c).all(|i| row.contains(&i)));
-
-        let orbgrand_config = OrbGrandConfig {
-            list_size: 4,
-            even_code: is_even,
-            max_queries: 100_000,
-            ..OrbGrandConfig::default()
-        };
-        Self::with_config(code, orbgrand_config, GldpcDecoderConfig::default())
+        let config = GldpcDecoderConfig::for_code(&code);
+        Self::with_config(code, config)
     }
 
-    /// Creates a GLDPC decoder with a custom ORBGRAND configuration for the
-    /// component SOGRAND check node decoder and the default
-    /// [`GldpcDecoderConfig`].
-    pub fn with_sogrand_config(code: QcGldpcCode, orbgrand_config: OrbGrandConfig) -> Self {
-        Self::with_config(code, orbgrand_config, GldpcDecoderConfig::default())
-    }
-
-    /// Creates a GLDPC decoder with custom ORBGRAND and decoder configurations.
+    /// Creates a GLDPC decoder with the given configuration.
     ///
     /// # Panics
     ///
-    /// Panics if `orbgrand_config.list_size` is zero.
-    pub fn with_config(
-        code: QcGldpcCode,
-        orbgrand_config: OrbGrandConfig,
-        decoder_config: GldpcDecoderConfig,
-    ) -> Self {
+    /// Panics if `config.component.list_size` is zero.
+    pub fn with_config(code: QcGldpcCode, config: GldpcDecoderConfig) -> Self {
         let n = code.n();
 
         let h_matrix = code.component().h_matrix();
-        let orbgrand = OrbGrand::new(h_matrix, orbgrand_config.clone());
+        let orbgrand = OrbGrand::with_config(&h_matrix, config.component.clone());
         let component_sogrand = SoGrand::new(orbgrand);
 
         let check_to_var: Vec<Vec<Llr>> = code
@@ -683,8 +689,7 @@ impl GldpcDecoder {
 
         Self {
             code,
-            config: decoder_config,
-            orbgrand_config,
+            config,
             beliefs: vec![Llr::zero(); n],
             check_to_var,
             var_to_check,
@@ -769,12 +774,8 @@ impl SoftDecoder for GldpcDecoder {
     ///
     /// Panics as [`Self::decode_iterative`] does.
     fn decode_soft_with_result(&self, llrs: &[Llr]) -> DecoderResult {
-        Self::with_config(
-            self.code.clone(),
-            self.orbgrand_config.clone(),
-            self.config.clone(),
-        )
-        .decode_iterative(llrs, SOFT_DECODE_MAX_ITERATIONS)
+        Self::with_config(self.code.clone(), self.config.clone())
+            .decode_iterative(llrs, SOFT_DECODE_MAX_ITERATIONS)
     }
 }
 
@@ -865,8 +866,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parameters_that_name_no_primitive_bch_code_are_rejected() {
+        for n in [1, 8, 32] {
+            assert_eq!(
+                BchComponentCode::new(n, 0, 1).err(),
+                Some(BchError::LengthNotPrimitive { length: n as u64 })
+            );
+        }
+        let mismatch = BchError::DimensionMismatch {
+            requested: 21,
+            actual: 16,
+        };
+        assert_eq!(
+            BchComponentCode::new(31, 21, 3).err(),
+            Some(mismatch.clone())
+        );
+        assert_eq!(
+            extended_bch_component(31, 21, 3).err(),
+            Some(mismatch.clone())
+        );
+        assert_eq!(QcGldpcCode::lentmaier(31, 21, 3).err(), Some(mismatch));
+        assert!(BchComponentCode::new(7, 1, usize::MAX).is_err());
+    }
+
+    #[test]
     fn projected_component_checks_preserve_the_reduced_basis() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let full = code.parity_check_matrix().unwrap();
         let kept = [48, 2, 15, 0];
         let map = CoordinateMap::from_permutation(49, kept).unwrap();
@@ -881,7 +906,7 @@ mod tests {
 
     #[test]
     fn test_component_code_parameters() {
-        let comp = BchComponentCode::new(7, 4, 1);
+        let comp = BchComponentCode::new(7, 4, 1).unwrap();
         assert_eq!(comp.n(), 7);
         assert_eq!(comp.k(), 4);
         assert_eq!(comp.t(), 1);
@@ -890,7 +915,7 @@ mod tests {
 
     #[test]
     fn test_component_code_zero_is_codeword() {
-        let comp = BchComponentCode::new(7, 4, 1);
+        let comp = BchComponentCode::new(7, 4, 1).unwrap();
         let zero = BitVec::zeros(7);
         assert!(comp.is_valid_codeword(&zero));
     }
@@ -906,7 +931,7 @@ mod tests {
         )
         .expect("a valid binary BCH construction");
 
-        let comp = BchComponentCode::new(7, 4, 1);
+        let comp = BchComponentCode::new(7, 4, 1).unwrap();
 
         for pattern in 0u8..16 {
             let mut msg = BitVec::with_capacity(4);
@@ -932,7 +957,7 @@ mod tests {
             DesignedDistance::try_from(3).expect("a positive BCH designed distance"),
         )
         .expect("a valid binary BCH construction");
-        let comp = BchComponentCode::new(7, 4, 1);
+        let comp = BchComponentCode::new(7, 4, 1).unwrap();
 
         let msg = BitVec::ones(4);
         let cw = CanonicalBlockEncoder::encode(&bch, &msg).expect("valid BCH encode");
@@ -945,7 +970,7 @@ mod tests {
 
     #[test]
     fn test_component_h_matrix_dimensions() {
-        let comp = BchComponentCode::new(7, 4, 1);
+        let comp = BchComponentCode::new(7, 4, 1).unwrap();
         let h = comp.h_matrix();
         assert_eq!(h.rows(), 3); // num_checks = 7 - 4 = 3
         assert_eq!(h.cols(), 7);
@@ -953,9 +978,9 @@ mod tests {
 
     #[test]
     fn test_sogrand_siso_extrinsic_for_valid_codeword() {
-        let comp = BchComponentCode::new(7, 4, 1);
+        let comp = BchComponentCode::new(7, 4, 1).unwrap();
         let h = comp.h_matrix();
-        let orbgrand = OrbGrand::new(h, OrbGrandConfig::default());
+        let orbgrand = OrbGrand::new(&h);
         let sogrand = SoGrand::new(orbgrand);
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); 7];
@@ -972,7 +997,7 @@ mod tests {
 
     #[test]
     fn test_lentmaier_7_4_1_parameters() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         assert_eq!(code.n(), 49);
         assert!(code.k() > 0);
         assert!(code.k() < code.n());
@@ -1030,8 +1055,8 @@ mod tests {
         // n = 49, n = 64 (one full word) and n = 1024 with k = 646, whose
         // message crosses bits 63/64/65 and ends mid-word.
         let codes = [
-            QcGldpcCode::lentmaier(7, 4, 1),
-            QcGldpcCode::from_component(extended_bch_component(7, 4, 1)),
+            QcGldpcCode::lentmaier(7, 4, 1).unwrap(),
+            QcGldpcCode::from_component(extended_bch_component(7, 4, 1).unwrap()),
             QcGldpcCode::lentmaier_1024(),
         ];
         for code in &codes {
@@ -1058,7 +1083,7 @@ mod tests {
 
     #[test]
     fn test_check_node_degree() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         for check in 0..code.num_check_nodes() {
             assert_eq!(
                 code.check_variables(check).len(),
@@ -1071,7 +1096,7 @@ mod tests {
 
     #[test]
     fn test_variable_node_degree() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         for (var, checks) in code.var_check_map[..code.n()].iter().enumerate() {
             assert_eq!(
                 checks.len(),
@@ -1084,7 +1109,7 @@ mod tests {
 
     #[test]
     fn test_check_node_vars_distinct() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         for check in 0..code.num_check_nodes() {
             let vars = code.check_variables(check);
             let mut sorted = vars.to_vec();
@@ -1101,7 +1126,7 @@ mod tests {
 
     #[test]
     fn test_all_variables_covered() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let mut covered = vec![false; code.n()];
         for check in 0..code.num_check_nodes() {
             for &var in code.check_variables(check) {
@@ -1116,7 +1141,7 @@ mod tests {
 
     #[test]
     fn test_encode_zero_message() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let msg = BitVec::zeros(code.k());
         let cw = code.encode(&msg).unwrap();
         assert_eq!(cw.len(), code.n());
@@ -1125,7 +1150,7 @@ mod tests {
 
     #[test]
     fn test_encode_produces_valid_codeword() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
 
         let num_patterns = 1u32 << code.k().min(7);
         for pattern in 0u32..num_patterns {
@@ -1148,7 +1173,7 @@ mod tests {
 
     #[test]
     fn test_encode_all_codewords_valid() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let k = code.k();
         let num_patterns: u32 = if k <= 16 { 1u32 << k } else { 1024 };
         for pattern in 0u32..num_patterns {
@@ -1171,7 +1196,7 @@ mod tests {
 
     #[test]
     fn test_encode_distinct_codewords() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let k = code.k();
         let num_patterns: u32 = if k <= 16 { 1u32 << k } else { 1024 };
         let mut codewords = std::collections::HashSet::new();
@@ -1199,7 +1224,7 @@ mod tests {
 
     #[test]
     fn test_encode_wrong_length() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let msg = BitVec::zeros(3);
         assert!(code.encode(&msg).is_err());
     }
@@ -1207,7 +1232,7 @@ mod tests {
     #[test]
     fn test_generator_matrix_dimensions() {
         use crate::traits::block::GeneratorMatrixAccess;
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let g = code.generator_matrix().unwrap();
         assert_eq!(g.rows(), code.k());
         assert_eq!(g.cols(), code.n());
@@ -1215,7 +1240,7 @@ mod tests {
 
     #[test]
     fn test_decoder_creation() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let decoder = GldpcDecoder::new(code.clone());
         assert_eq!(decoder.k(), code.k());
         assert_eq!(decoder.n(), code.n());
@@ -1223,7 +1248,7 @@ mod tests {
 
     #[test]
     fn test_decode_all_zeros() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let mut decoder = GldpcDecoder::new(code.clone());
 
         let llrs: Vec<Llr> = vec![Llr::new(10.0); code.n()];
@@ -1239,7 +1264,7 @@ mod tests {
 
     #[test]
     fn test_decode_encoded_message() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let mut decoder = GldpcDecoder::new(code.clone());
 
         let mut msg = BitVec::with_capacity(code.k());
@@ -1265,7 +1290,7 @@ mod tests {
 
     #[test]
     fn test_decode_with_noise() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let mut decoder = GldpcDecoder::new(code.clone());
 
         let msg = BitVec::zeros(code.k());
@@ -1293,7 +1318,7 @@ mod tests {
 
     #[test]
     fn test_decoder_reset() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let mut decoder = GldpcDecoder::new(code.clone());
 
         let llrs: Vec<Llr> = vec![Llr::new(10.0); code.n()];
@@ -1307,7 +1332,7 @@ mod tests {
 
     #[test]
     fn test_decoder_max_iterations_respected() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let mut decoder = GldpcDecoder::new(code.clone());
 
         let llrs: Vec<Llr> = vec![Llr::new(0.01); code.n()];
@@ -1318,7 +1343,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "LLR length must equal n")]
     fn test_decode_wrong_llr_length() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let mut decoder = GldpcDecoder::new(code.clone());
         let llrs: Vec<Llr> = vec![Llr::new(1.0); 10];
         decoder.decode_iterative(&llrs, 5);
@@ -1326,7 +1351,7 @@ mod tests {
 
     #[test]
     fn test_row_block_0_is_identity() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let n_c = 7;
 
         for i in 0..n_c {
@@ -1338,7 +1363,7 @@ mod tests {
 
     #[test]
     fn test_row_block_1_has_circulant_shifts() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let n_c = 7;
 
         for i in 0..n_c {
@@ -1351,7 +1376,7 @@ mod tests {
 
     #[test]
     fn test_block_encoder_trait() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         assert_eq!(CanonicalBlockCode::k(&code), code.k());
         assert_eq!(CanonicalBlockCode::n(&code), code.n());
 
@@ -1362,7 +1387,7 @@ mod tests {
 
     #[test]
     fn test_soft_decoder_trait() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let decoder = GldpcDecoder::new(code.clone());
 
         assert_eq!(SoftDecoder::k(&decoder), code.k());
@@ -1371,7 +1396,7 @@ mod tests {
 
     #[test]
     fn test_extended_bch_component_parameters() {
-        let comp = extended_bch_component(31, 26, 1);
+        let comp = extended_bch_component(31, 26, 1).unwrap();
         assert_eq!(comp.n(), 32);
         assert_eq!(comp.k(), 26);
         assert_eq!(comp.num_checks(), 6); // 32 - 26
@@ -1379,14 +1404,14 @@ mod tests {
 
     #[test]
     fn test_extended_bch_zero_is_valid() {
-        let comp = extended_bch_component(31, 26, 1);
+        let comp = extended_bch_component(31, 26, 1).unwrap();
         let zero = BitVec::zeros(32);
         assert!(comp.is_valid_codeword(&zero));
     }
 
     #[test]
     fn test_extended_bch_overall_parity() {
-        let comp = extended_bch_component(31, 26, 1);
+        let comp = extended_bch_component(31, 26, 1).unwrap();
         // The last H row is all-ones (overall even parity).
         let mut odd_weight = BitVec::zeros(32);
         odd_weight.set(0, true); // weight 1 = odd
@@ -1434,7 +1459,7 @@ mod tests {
 
     #[test]
     fn test_roundtrip_encode_decode_small() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let mut decoder = GldpcDecoder::new(code.clone());
         let k = code.k();
 
@@ -1523,7 +1548,7 @@ mod tests {
 
     #[test]
     fn test_systematic_positions_used_consistently() {
-        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
         let k = code.k();
         let sys_pos = code.systematic_positions();
         assert_eq!(sys_pos.len(), k);
@@ -1553,7 +1578,7 @@ mod tests {
         proptest! {
             #[test]
             fn test_linearity_sum_of_codewords(a_pat in 0u32..128, b_pat in 0u32..128) {
-                let code = QcGldpcCode::lentmaier(7, 4, 1);
+                let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
                 let k = code.k();
 
                 let mut msg_a = BitVec::with_capacity(k);
@@ -1577,7 +1602,7 @@ mod tests {
 
             #[test]
             fn test_encoding_preserves_message_bits_structure(pattern in 0u32..128) {
-                let code = QcGldpcCode::lentmaier(7, 4, 1);
+                let code = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
                 let k = code.k();
 
                 let mut msg = BitVec::with_capacity(k);
@@ -1604,7 +1629,7 @@ mod simulation_integration {
     #[test]
     fn test_gldpc_with_simulation_runner() {
         // Use the small BCH(7,4) component for speed
-        let component = BchComponentCode::new(7, 4, 1);
+        let component = BchComponentCode::new(7, 4, 1).unwrap();
         let code = QcGldpcCode::from_component(component.clone());
         let mut decoder = GldpcDecoder::new(code.clone());
 

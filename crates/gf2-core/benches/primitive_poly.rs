@@ -1,6 +1,9 @@
 //! Benchmarks primitive-polynomial verification: the full primitivity test and
 //! the irreducibility test of `@/citation/Rabin1980` alone.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::gf2m::{DvbT2Degree16, Gf2mField, Gf2mWideConfig, Poly11b, Poly11d};
 

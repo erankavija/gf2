@@ -2,6 +2,9 @@
 //! `FastGrayQamDemapper<f32>` against `GpuGrayQamSoftDemapper` across batch
 //! sizes and modulation orders.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 
 use gf2_coding::llr::Llr;
@@ -34,7 +37,7 @@ fn bench_gpu_vs_cpu(c: &mut Criterion) {
                 method: DemapMethod::MaxLog,
             };
 
-            let cpu = FastGrayQamDemapper::<f32>::new(spec.clone());
+            let cpu = FastGrayQamDemapper::<f32>::new(spec.clone()).unwrap();
             let mut out_cpu = vec![Llr::new(0.0); batch * m];
             group.bench_with_input(BenchmarkId::new("cpu", batch), &input, |b, input_ref| {
                 b.iter(|| {

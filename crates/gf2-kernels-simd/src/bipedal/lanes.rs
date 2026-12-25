@@ -75,7 +75,7 @@ pub trait BipedalLogicalLanes: Copy {
 }
 
 /// AVX2 256-bit lane (4 × `u64`) impl of [`BipedalLogicalLanes`].
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 #[cfg(target_arch = "x86_64")]
 pub struct Avx2Lane(pub __m256i);
 

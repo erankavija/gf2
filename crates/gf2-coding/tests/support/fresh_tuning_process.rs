@@ -166,10 +166,12 @@ const CLOSED: usize = usize::MAX;
 
 /// Selectors admitting the table family, with the bit-sliced family closed so the table arm is the one the seam reaches.
 fn selectors_admitting_the_table_family() -> CodingSelectors {
-    with_conservative_decode(
-        EncodeSelectors::try_new(TABLE_REMAINDER_BLOCK_BITS, BATCH, CLOSED, CLOSED)
-            .expect("every selector bound is admissible"),
-    )
+    with_conservative_decode(EncodeSelectors::new(
+        TABLE_REMAINDER_BLOCK_BITS,
+        BATCH,
+        CLOSED,
+        CLOSED,
+    ))
 }
 
 /// The table-family selectors beside [`INSTALLED_DECODE`], so one installed
@@ -177,7 +179,7 @@ fn selectors_admitting_the_table_family() -> CodingSelectors {
 fn selectors_carrying_a_decode_family() -> CodingSelectors {
     let (lane_min_frames, lane_max_edges, granules_per_task) = INSTALLED_DECODE;
     CodingSelectors {
-        decode: DecodeSelectors::try_new(lane_min_frames, lane_max_edges, 1, granules_per_task)
+        decode: DecodeSelectors::new(lane_min_frames, lane_max_edges, 1, granules_per_task)
             .expect("a positive group count"),
         ..selectors_admitting_the_table_family()
     }
@@ -196,19 +198,13 @@ pub fn decode_report(decode: &DecodeSelectors) -> serde_json::Value {
 /// Selectors admitting the bit-sliced interleaved family, with the others
 /// closed.
 fn selectors_admitting_the_bitslice_family() -> CodingSelectors {
-    with_conservative_decode(
-        EncodeSelectors::try_new(CLOSED, CLOSED, BATCH, CLOSED)
-            .expect("every selector bound is admissible"),
-    )
+    with_conservative_decode(EncodeSelectors::new(CLOSED, CLOSED, BATCH, CLOSED))
 }
 
 /// Selectors admitting the carry-less-multiply fold family, with the others
 /// closed.
 fn selectors_admitting_the_clmul_family() -> CodingSelectors {
-    with_conservative_decode(
-        EncodeSelectors::try_new(CLOSED, CLOSED, CLOSED, BATCH)
-            .expect("every selector bound is admissible"),
-    )
+    with_conservative_decode(EncodeSelectors::new(CLOSED, CLOSED, CLOSED, BATCH))
 }
 
 fn compiled_envelope(selectors: CodingSelectors) -> PreparedEnvelope {
@@ -607,13 +603,12 @@ fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Va
 
 fn family_selectors(family: EncodeFamily) -> CodingSelectors {
     let encode = match family {
-        EncodeFamily::REFERENCE => EncodeSelectors::try_new(CLOSED, CLOSED, CLOSED, CLOSED),
-        EncodeFamily::TableRemainder => EncodeSelectors::try_new(0, 0, CLOSED, CLOSED),
-        EncodeFamily::BitsliceInterleaved => EncodeSelectors::try_new(CLOSED, CLOSED, 0, CLOSED),
-        EncodeFamily::ClmulFold => EncodeSelectors::try_new(CLOSED, CLOSED, CLOSED, 0),
+        EncodeFamily::REFERENCE => EncodeSelectors::new(CLOSED, CLOSED, CLOSED, CLOSED),
+        EncodeFamily::TableRemainder => EncodeSelectors::new(0, 0, CLOSED, CLOSED),
+        EncodeFamily::BitsliceInterleaved => EncodeSelectors::new(CLOSED, CLOSED, 0, CLOSED),
+        EncodeFamily::ClmulFold => EncodeSelectors::new(CLOSED, CLOSED, CLOSED, 0),
         _ => unreachable!("registered family"),
-    }
-    .unwrap();
+    };
     with_conservative_decode(encode)
 }
 
@@ -897,11 +892,10 @@ fn execute_tile_capacity_child(
         }
     );
     let encode = match family {
-        EncodeFamily::TableRemainder => EncodeSelectors::try_new(0, 0, threshold, CLOSED),
-        EncodeFamily::ClmulFold => EncodeSelectors::try_new(CLOSED, CLOSED, threshold, 0),
+        EncodeFamily::TableRemainder => EncodeSelectors::new(0, 0, threshold, CLOSED),
+        EncodeFamily::ClmulFold => EncodeSelectors::new(CLOSED, CLOSED, threshold, 0),
         _ => unreachable!("fallback families"),
-    }
-    .unwrap();
+    };
     gf2_core::tuning::install(compiled_envelope(with_conservative_decode(encode))).unwrap();
     let code = dvb_t2_bch_code(FrameSize::Short, CodeRate::Rate1_2).unwrap();
     let mut default = code.encode_workspace().unwrap();

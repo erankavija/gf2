@@ -40,19 +40,19 @@ fn staged_and_kernel(gpu: bool) -> (WorkerCounters, WorkerCounters) {
         .expect("in-scope MODCOD builds");
     // The GPU chain splits the decode into the LDPC stage and the BCH tail.
     assert_eq!(pipeline.stage_count(), if gpu { 8 } else { 7 });
-    let scheduler = Scheduler::from_pipeline(&pipeline);
+    let scheduler = Scheduler::from_pipeline(&pipeline).unwrap();
     assert_eq!(scheduler.gpu_active(), gpu);
     let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, FRAMES)
         .expect("stage-driven sweep runs");
 
-    let template = DvbT2BicmFrameSim::new(rate, modulation, ES_N0, decoder, demap);
+    let template = DvbT2BicmFrameSim::new(rate, modulation, ES_N0, decoder, demap).unwrap();
     let kernel = run_snr_point(
         SEED,
         ES_N0.into(),
         StopRule::frames(FRAMES as u64),
         workers,
         || template.clone(),
-        |g, ctx, sim| sim.simulate_frame(g, ctx),
+        |_, ctx, sim| sim.simulate_frame(ctx),
     );
     assert_eq!((kernel.frames, kernel.errors), (FRAMES as u64, 1));
     (staged, kernel)

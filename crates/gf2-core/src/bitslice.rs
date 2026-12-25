@@ -28,6 +28,14 @@ pub struct BitSlice<'a> {
     pub(crate) len_bits: usize,
 }
 
+impl std::fmt::Debug for BitSlice<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitSlice")
+            .field("len_bits", &self.len_bits)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> BitSlice<'a> {
     /// Length in bits.
     #[inline]
@@ -94,6 +102,14 @@ pub struct BitSliceMut<'a> {
     pub(crate) words: &'a mut [u64],
     pub(crate) offset: usize,
     pub(crate) len_bits: usize,
+}
+
+impl std::fmt::Debug for BitSliceMut<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitSliceMut")
+            .field("len_bits", &self.len_bits)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> BitSliceMut<'a> {

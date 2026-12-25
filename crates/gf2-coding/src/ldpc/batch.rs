@@ -6,10 +6,10 @@
 use super::route::detected_lanes;
 use super::{
     decide_batch_route, BatchRoute, DecoderConfig, EdgeLayout, LaneBackend, LaneCapability,
-    LdpcCode, LdpcDecoder, QcCapability, QcDecoder,
+    LdpcCode, LdpcDecoder, QcCapability, QcDecoder, SOFT_DECODE_MAX_ITERATIONS,
 };
 use crate::llr::Llr;
-use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
 use crate::tuning::{self, DecodeSelectors};
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::{F32x8, LaneMask, LaneMinSumRule, LdpcLaneFns, LANES};
@@ -72,12 +72,12 @@ pub enum DecodedWord {
 ///
 /// ```
 /// use gf2_coding::ldpc::{
-///     BatchRoute, DecodedWord, DecoderConfig, LdpcBatchDecoder, LdpcCode, LdpcEncoder,
+///     BatchRoute, DecoderConfig, LdpcBatchDecoder, LdpcCode, LdpcEncoder,
 ///     QcRouteBounds, QuasiCyclicLdpc,
 /// };
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
-/// use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+/// use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 /// use gf2_coding::tuning::DecodeSelectors;
 /// use std::num::NonZeroUsize;
 /// use gf2_core::BitVec;
@@ -88,7 +88,7 @@ pub enum DecodedWord {
 ///     vec![9, 13, 0, 6, -1, 4],
 /// ];
 /// let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16));
-/// let encoder = LdpcEncoder::new(code.clone());
+/// let encoder = LdpcEncoder::new(code.clone()).unwrap();
 ///
 /// // Eleven frames: one full wave and a final wave of three.
 /// let codewords: Vec<BitVec> = (0..11)
@@ -103,23 +103,18 @@ pub enum DecodedWord {
 ///     })
 ///     .collect();
 ///
-/// let selectors = DecodeSelectors::try_new(1, usize::MAX, 1, 1)
+/// let selectors = DecodeSelectors::new(1, usize::MAX, 1, 1)
 ///     .unwrap()
 ///     .with_qc_route(QcRouteBounds::new(0, NonZeroUsize::MAX, 4, usize::MAX));
-/// let decoder = LdpcBatchDecoder::with_selectors(
-///     code,
-///     DecoderConfig::default(),
-///     20,
-///     DecodedWord::Codeword,
-///     selectors,
-/// );
+/// let decoder = LdpcBatchDecoder::with_selectors(code, DecoderConfig::default(), selectors)
+///     .with_max_iterations(20);
 /// assert!(matches!(decoder.batch_route(frames.len()), BatchRoute::Lane(_)));
 /// assert!(matches!(decoder.batch_route(3), BatchRoute::Qc(_)));
 ///
 /// let mut decoder: Box<dyn BatchSoftDecoder> = Box::new(decoder);
 /// let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 /// let mut decoded = vec![BitVec::new(); views.len()];
-/// let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+/// let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 /// decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 ///
 /// assert_eq!(decoded, codewords);
@@ -177,56 +172,55 @@ fn select_qc(
     if retained.expansion_factor() < min_lifting_size {
         return None;
     }
-    QcDecoder::new(code, config)
+    QcDecoder::with_config(code, config).ok()
 }
 
 impl LdpcBatchDecoder {
-    /// Builds the decoder with the decode selectors of the process-wide
-    /// coding tuning section ([`tuning::active`]), read once here.
+    /// Builds the batch counterpart of [`LdpcDecoder::new`]: the default
+    /// [`DecoderConfig`], the iteration cap [`SOFT_DECODE_MAX_ITERATIONS`] and
+    /// codeword output.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::with_config`].
+    #[must_use]
+    pub fn new(code: LdpcCode) -> Self {
+        Self::with_config(code, DecoderConfig::default())
+    }
+
+    /// Builds the decoder under `config`, with the decode selectors of the
+    /// process-wide coding tuning section ([`tuning::active`]), read once here.
     ///
     /// # Panics
     ///
     /// As [`Self::with_selectors`], and as [`tuning::active`].
     #[must_use]
-    pub fn new(
-        code: LdpcCode,
-        config: DecoderConfig,
-        max_iterations: usize,
-        word: DecodedWord,
-    ) -> Self {
+    pub fn with_config(code: LdpcCode, config: DecoderConfig) -> Self {
         let selectors = tuning::active().section.decode().clone();
-        Self::with_selectors(code, config, max_iterations, word, selectors)
+        Self::with_selectors(code, config, selectors)
     }
 
-    /// Builds the decoder with the given decode selectors.
+    /// Builds the decoder under `config` with the given decode selectors.
     ///
     /// The builder selects a route for equivalence tests and benchmarks; decoded
     /// results and per-frame outcomes are identical on every route
     /// (`docs/reference/ldpc-decoder-numerical-contract.md`).
     ///
-    /// Every frame decodes under `config` with the iteration cap
-    /// `max_iterations`; a cap of zero behaves as in
-    /// [`LdpcDecoder::decode_codeword_into`]. Construction allocates the
-    /// single-frame decoder and the lane workspace, a [`QcDecoder`] when a wave
-    /// can take the QC route, and, for [`DecodedWord::Message`], resolves the
-    /// code's systematic columns.
+    /// The iteration cap is [`SOFT_DECODE_MAX_ITERATIONS`] and the decoded
+    /// words are codewords until [`Self::with_max_iterations`] and
+    /// [`Self::with_decoded_word`] set others. Construction allocates the
+    /// single-frame decoder and the lane workspace, and a [`QcDecoder`] when a
+    /// wave can take the QC route.
     ///
     /// # Panics
     ///
-    /// Panics for [`DecodedWord::Message`] if the parity-check matrix is rank
-    /// deficient, and as [`EdgeLayout::from_parity_check`].
+    /// Panics as [`EdgeLayout::from_parity_check`].
     #[must_use]
     pub fn with_selectors(
         code: LdpcCode,
         config: DecoderConfig,
-        max_iterations: usize,
-        word: DecodedWord,
         selectors: DecodeSelectors,
     ) -> Self {
-        let message_cols = match word {
-            DecodedWord::Codeword => None,
-            DecodedWord::Message => Some(code.systematic_positions().to_vec()),
-        };
         let qc = select_qc(&code, config, &selectors);
         let single = LdpcDecoder::with_config(code, config);
         let layout = single.edge_layout();
@@ -234,13 +228,13 @@ impl LdpcBatchDecoder {
         let (lane_backend, lane_fns) = detected_lanes();
         Self {
             config,
-            max_iterations,
+            max_iterations: SOFT_DECODE_MAX_ITERATIONS,
             selectors,
             lane_backend,
             lane_fns,
             qc,
             last_wave_route: None,
-            message_cols,
+            message_cols: None,
             codeword: BitVec::with_capacity(n),
             channel: vec![F32x8::ZERO; n],
             beliefs: vec![F32x8::ZERO; n],
@@ -249,6 +243,30 @@ impl LdpcBatchDecoder {
             hard: vec![0; n],
             single,
         }
+    }
+
+    /// Sets the iteration cap of every frame; a cap of zero behaves as in
+    /// [`LdpcDecoder::decode_codeword_into`].
+    #[must_use]
+    pub fn with_max_iterations(mut self, max_iterations: usize) -> Self {
+        self.max_iterations = max_iterations;
+        self
+    }
+
+    /// Sets the word written for each frame. [`DecodedWord::Message`] resolves
+    /// the code's systematic columns.
+    ///
+    /// # Panics
+    ///
+    /// Panics for [`DecodedWord::Message`] if the parity-check matrix is rank
+    /// deficient.
+    #[must_use]
+    pub fn with_decoded_word(mut self, word: DecodedWord) -> Self {
+        self.message_cols = match word {
+            DecodedWord::Codeword => None,
+            DecodedWord::Message => Some(self.single.code().systematic_positions().to_vec()),
+        };
+        self
     }
 
     /// Holds the lane and QC routes on [`LaneBackend::Portable`], whatever the
@@ -348,7 +366,7 @@ impl LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         posteriors: &mut [Llr],
     ) {
         self.decode_batch_with_posteriors_and_workers(
@@ -369,7 +387,7 @@ impl LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         posteriors: &mut [Llr],
         workers: NonZeroUsize,
     ) {
@@ -385,7 +403,7 @@ impl LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         mut posteriors: Option<&mut [Llr]>,
         workers: NonZeroUsize,
     ) {
@@ -439,7 +457,7 @@ impl LdpcBatchDecoder {
         on_qc: bool,
         wave: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         mut posteriors: Option<&mut [Llr]>,
     ) {
         let n = self.frame_len();
@@ -478,7 +496,7 @@ impl LdpcBatchDecoder {
         rule: LaneMinSumRule,
         wave: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         mut posteriors: Option<&mut [Llr]>,
     ) {
         let layout = self.single.edge_layout();
@@ -553,7 +571,7 @@ impl LdpcBatchDecoder {
                 }
             }
             let passed = failing >> lane & 1 == 0;
-            outcomes[lane] = DecodeOutcome {
+            outcomes[lane] = DecodeIntoResult {
                 iterations: iterations[lane],
                 converged: passed,
                 syndrome_check_passed: passed,
@@ -605,7 +623,7 @@ impl BatchSoftDecoder for LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
     }
@@ -614,7 +632,7 @@ impl BatchSoftDecoder for LdpcBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         self.decode_waves(frames, decoded, outcomes, None, workers);
@@ -646,7 +664,7 @@ mod tests {
 
     /// [`FRAMES`] random messages and the noiseless LLRs of their codewords.
     fn noiseless_frames() -> (Vec<BitVec>, Vec<Vec<Llr>>) {
-        let encoder = LdpcEncoder::new(code());
+        let encoder = LdpcEncoder::new(code()).unwrap();
         let mut rng = StdRng::seed_from_u64(SEED);
         (0..FRAMES)
             .map(|_| {
@@ -663,7 +681,7 @@ mod tests {
 
     /// Selectors that give every wave the lane route.
     fn lane_selectors() -> DecodeSelectors {
-        DecodeSelectors::try_new(1, usize::MAX, 1, 1)
+        DecodeSelectors::new(1, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED)
     }
@@ -671,7 +689,7 @@ mod tests {
     /// Selectors that give a wave of fewer than four frames the single-frame
     /// route and the lane route otherwise.
     fn mixed_selectors() -> DecodeSelectors {
-        DecodeSelectors::try_new(4, usize::MAX, 1, 1)
+        DecodeSelectors::new(4, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED)
     }
@@ -685,7 +703,9 @@ mod tests {
         word: DecodedWord,
         selectors: DecodeSelectors,
     ) -> LdpcBatchDecoder {
-        let decoder = LdpcBatchDecoder::with_selectors(code(), config, cap, word, selectors);
+        let decoder = LdpcBatchDecoder::with_selectors(code(), config, selectors)
+            .with_max_iterations(cap)
+            .with_decoded_word(word);
         match backend {
             LaneBackend::Portable => decoder.with_portable_lanes(),
             LaneBackend::Avx2 => decoder,
@@ -747,7 +767,7 @@ mod tests {
             );
 
             let mut decoded = vec![BitVec::new(); FRAMES];
-            let mut outcomes = vec![DecodeOutcome::default(); FRAMES];
+            let mut outcomes = vec![DecodeIntoResult::default(); FRAMES];
             decoder.decode_batch(&views(&clean), &mut decoded, &mut outcomes);
             assert_eq!(decoded, messages, "{:?}", decoder.selectors());
         }
@@ -811,7 +831,7 @@ mod tests {
             selectors.clone(),
         );
         let mut decoded = vec![BitVec::new(); frames.len()];
-        let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+        let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
         let mut posteriors = vec![Llr::new(f32::NAN); frames.len() * n];
         decoder.decode_batch_with_posteriors_and_workers(
             &views(frames),
@@ -840,7 +860,7 @@ mod tests {
             for algorithm in MIN_SUM_FAMILY {
                 let config = DecoderConfig::new(algorithm, true);
                 for max_workers in [1, 24] {
-                    let selectors = DecodeSelectors::try_new(4, usize::MAX, max_workers, 1)
+                    let selectors = DecodeSelectors::new(4, usize::MAX, max_workers, 1)
                         .unwrap()
                         .with_qc_route(QcRouteBounds::CLOSED);
                     for workers in [1, 6, 12, 24] {
@@ -996,7 +1016,7 @@ mod tests {
         }
 
         let lanes_to = |max_edges| {
-            DecodeSelectors::try_new(1, max_edges, 1, 1)
+            DecodeSelectors::new(1, max_edges, 1, 1)
                 .unwrap()
                 .with_qc_route(QcRouteBounds::CLOSED)
         };
@@ -1011,8 +1031,7 @@ mod tests {
     #[test]
     fn the_default_constructor_reads_the_active_coding_section() {
         let active = tuning::active().section.decode();
-        let decoder =
-            LdpcBatchDecoder::new(code(), DecoderConfig::default(), CAP, DecodedWord::Codeword);
+        let decoder = LdpcBatchDecoder::new(code()).with_max_iterations(CAP);
         assert_eq!(decoder.selectors(), active);
 
         let explicit = batch_decoder(
@@ -1053,7 +1072,7 @@ mod tests {
         decoder.decode_batch(
             &[&frame, &frame],
             &mut vec![BitVec::new(); words],
-            &mut vec![DecodeOutcome::default(); outcomes],
+            &mut vec![DecodeIntoResult::default(); outcomes],
         );
     }
 
@@ -1088,7 +1107,7 @@ mod tests {
         decoder.decode_batch_with_posteriors(
             &[&frame],
             &mut [BitVec::new()],
-            &mut [DecodeOutcome::default()],
+            &mut [DecodeIntoResult::default()],
             &mut vec![Llr::zero(); code().n() - 1],
         );
     }

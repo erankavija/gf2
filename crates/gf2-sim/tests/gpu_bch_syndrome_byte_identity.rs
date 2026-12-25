@@ -107,7 +107,7 @@ fn in_no_device_child(test: &str) -> bool {
 fn device_syndromes(words: &[BitVec], root: &Gf2mElement, count: usize) -> Vec<Vec<u64>> {
     let field = root.field();
     let tables = BchFieldTables::new(
-        field.degree(),
+        field.extension_degree(),
         field.exp_table().expect("a tabled field").to_vec(),
         field.log_table().expect("a tabled field").to_vec(),
     );

@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "Reproducible experiment programs for the gf2-algebra permanent campaigns"
 
+[lints]
+
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core" }
 gf2-algebra = { path = "../../crates/gf2-algebra", default-features = false }

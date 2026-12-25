@@ -43,7 +43,7 @@ const CASES_PER_EXTENSION_LAW: u32 = 128;
 /// Strategy that generates uniformly random `Gf2mElement` values (including zero).
 fn gf2m_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
     let field = field.clone();
-    let max_val = (1u64 << field.degree()) - 1;
+    let max_val = (1u64 << field.extension_degree()) - 1;
     (0..=max_val).prop_map(move |v| field.element(v)).boxed()
 }
 
@@ -51,7 +51,7 @@ fn gf2m_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
 /// (including zero) for fields with extension degree up to 128.
 fn gf2m_u128_strategy(field: &Gf2mField_<u128>) -> BoxedStrategy<Gf2mElement_<u128>> {
     let field_clone = field.clone();
-    let m = field.degree();
+    let m = field.extension_degree();
     (any::<u64>(), any::<u64>())
         .prop_map(move |(hi, lo)| {
             let v = ((hi as u128) << 64) | (lo as u128);
@@ -604,7 +604,7 @@ fn check_product_sums<F: FiniteField + Debug>(
     strategy: &BoxedStrategy<F>,
 ) {
     use crate::field::matrix::FieldMatrix;
-    use crate::field::sparse_matrix::SparseFieldMatrix;
+    use crate::field::sparse_matrix::SpFieldMatrix;
     use crate::field::FieldVec;
 
     const LEN: usize = 65;
@@ -644,7 +644,7 @@ fn check_product_sums<F: FiniteField + Debug>(
                     }
                 } else {
                     let (x, y) = (FieldVec::from(a[..n].to_vec()), b[..n].to_vec());
-                    prop_assert_eq!(&x.dot_product(&FieldVec::from(y.clone())), &expected);
+                    prop_assert_eq!(&x.dot(&FieldVec::from(y.clone())), &expected);
                     let dense = FieldMatrix::from_row_major(1, n, x).matvec(&FieldVec::from(y));
                     prop_assert_eq!(
                         dense.as_slice(),
@@ -654,7 +654,7 @@ fn check_product_sums<F: FiniteField + Debug>(
                     );
                 }
                 // Rows 0 and 2 are empty; row 1 holds a[..n].
-                let sparse = SparseFieldMatrix::from_triplets(
+                let sparse = SpFieldMatrix::from_coo(
                     3,
                     LEN,
                     a[..n].iter().cloned().enumerate().map(|(i, v)| (1, i, v)),
@@ -758,7 +758,7 @@ fn check_freshman_dream<F: FiniteField + Debug>(
 #[cfg(test)]
 fn gf2m_two_descriptor_strategy(left: &Gf2mField, right: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
     let (left, right) = (left.clone(), right.clone());
-    let max_val = (1u64 << left.degree()) - 1;
+    let max_val = (1u64 << left.extension_degree()) - 1;
     (any::<bool>(), 0..=max_val)
         .prop_map(move |(use_right, v)| {
             if use_right {

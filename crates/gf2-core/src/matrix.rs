@@ -372,6 +372,10 @@ impl BitMatrix {
     }
 
     /// Creates an n×n identity matrix.
+    ///
+    /// # Panics
+    ///
+    /// As [`zeros`](Self::zeros).
     pub fn identity(n: usize) -> Self {
         let mut m = Self::zeros(n, n);
         for i in 0..n {
@@ -423,6 +427,10 @@ impl BitMatrix {
     ///
     /// Each bit has probability 0.5 of being set. For custom probabilities,
     /// use [`BitMatrix::random_with_probability`].
+    ///
+    /// # Panics
+    ///
+    /// As [`zeros`](Self::zeros).
     #[cfg(feature = "rand")]
     pub fn random<R: rand::Rng>(rows: usize, cols: usize, rng: &mut R) -> Self {
         let mut m = Self::zeros(rows, cols);
@@ -436,6 +444,10 @@ impl BitMatrix {
     /// Creates a `BitMatrix` with random bits from an RNG seeded with `seed`;
     /// equal seeds give equal matrices
     /// (`test_bitmatrix_random_seeded_deterministic`).
+    ///
+    /// # Panics
+    ///
+    /// As [`zeros`](Self::zeros).
     #[cfg(feature = "rand")]
     pub fn random_seeded(rows: usize, cols: usize, seed: u64) -> Self {
         use rand::rngs::StdRng;
@@ -449,7 +461,8 @@ impl BitMatrix {
     ///
     /// # Panics
     ///
-    /// Panics if `p` is not in the range [0.0, 1.0].
+    /// Panics if `p` is not in the range [0.0, 1.0], and as
+    /// [`zeros`](Self::zeros).
     #[cfg(feature = "rand")]
     pub fn random_with_probability<R: rand::Rng>(
         rows: usize,
@@ -1570,11 +1583,9 @@ impl BitMatrix {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be created or PNG encoding fails.
-    pub fn save_image(
-        &self,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    /// Returns [`image::ImageError`] if the file cannot be created or PNG
+    /// encoding fails.
+    pub fn save_image(&self, path: impl AsRef<std::path::Path>) -> Result<(), image::ImageError> {
         use image::{ImageBuffer, Rgb};
 
         const ZERO_COLOR: [u8; 3] = [0, 0, 0];

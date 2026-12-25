@@ -49,7 +49,7 @@ fn test_ru_preprocess_simple_ldpc() {
 
     let code = simple_ldpc_7_4();
 
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     assert_eq!(
         gf2_coding::traits::block::BlockCode::n(&encoder),
@@ -69,7 +69,7 @@ fn test_ru_encoding_produces_valid_codewords() {
     use gf2_coding::traits::block::BlockEncoder;
 
     let code = simple_ldpc_7_4();
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     for message in all_4_bit_messages() {
         let codeword = encoder.encode(&message).unwrap();
@@ -87,7 +87,7 @@ fn test_ru_encoding_is_systematic() {
     use gf2_coding::traits::block::BlockEncoder;
 
     let code = simple_ldpc_7_4();
-    let encoder = LdpcEncoder::new(code);
+    let encoder = LdpcEncoder::new(code).unwrap();
 
     let mut message = BitVec::new();
     message.push_bit(false);
@@ -123,7 +123,7 @@ fn test_dvb_t2_preprocessing_all_configs() {
 
     for rate in &rates {
         let code_short = LdpcCode::dvb_t2_short(*rate);
-        let encoder = LdpcEncoder::new(code_short.clone());
+        let encoder = LdpcEncoder::new(code_short.clone()).unwrap();
         assert!(encoder.is_ira(), "DVB-T2 short should use IRA encoder");
 
         let msg = BitVec::zeros(code_short.k());
@@ -138,7 +138,7 @@ fn test_ldpc_encoder_creation() {
     use gf2_coding::traits::block::BlockEncoder;
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let mut message = BitVec::new();
     for _ in 0..code.k() {
@@ -165,7 +165,7 @@ fn test_dvb_t2_encoded_codewords_valid() {
     use gf2_coding::traits::block::BlockEncoder;
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     for _ in 0..10 {
         let mut message = BitVec::new();
@@ -224,7 +224,7 @@ fn scalar(encoder: &LdpcEncoder) -> impl Fn(&BitVec) -> BitVec + '_ {
 /// workspace of `other`, a different code of equal size.
 fn ldpc_contract(code: &LdpcCode, other: &LdpcCode) {
     assert_eq!((code.m(), code.n()), (other.m(), other.n()));
-    let encoder = LdpcEncoder::try_new(code.clone()).unwrap();
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let k = code.k();
     batch_encoder_contract(
         code,
@@ -262,7 +262,7 @@ fn ru_contract(code: &LdpcCode, other: &LdpcCode) {
 #[test]
 fn batch_contract_on_an_ira_code() {
     let (code, other) = (ira_code(70, 66, false), ira_code(70, 66, true));
-    assert!(LdpcEncoder::new(code.clone()).is_ira());
+    assert!(LdpcEncoder::new(code.clone()).unwrap().is_ira());
     ldpc_contract(&code, &other);
     ru_contract(&code, &other);
 }
@@ -272,7 +272,7 @@ fn batch_contract_on_the_dvb_t2_short_rate_1_2_code() {
     use gf2_coding::bch::CodeRate;
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     let other = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::try_new(code.clone()).unwrap();
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     assert!(encoder.is_ira());
     let k = code.k();
     let foreign = ira_code(code.k(), code.m(), false);
@@ -291,7 +291,7 @@ fn batch_contract_on_the_dvb_t2_short_rate_1_2_code() {
 fn batch_contract_on_a_non_ira_code_with_prefix_message_columns() {
     use gf2_coding::traits::block::GeneratorMatrixAccess;
     let (code, other) = (rref_code(20, 70, 1, false), rref_code(20, 70, 2, false));
-    assert!(!LdpcEncoder::new(code.clone()).is_ira());
+    assert!(!LdpcEncoder::new(code.clone()).unwrap().is_ira());
     assert!(code.is_systematic().unwrap());
     assert!(code.has_canonical_message_order().unwrap());
     ldpc_contract(&code, &other);
@@ -321,10 +321,7 @@ fn preprocessing_errors_surface_as_errors() {
         (square, PreprocessError::InvalidDimensions),
     ] {
         let error = LdpcEncodeError::Preprocess(expected.clone());
-        assert_eq!(
-            LdpcEncoder::try_new(code.clone()).err(),
-            Some(error.clone())
-        );
+        assert_eq!(LdpcEncoder::new(code.clone()).err(), Some(error.clone()));
         assert_eq!(code.encode_workspace().err(), Some(error.clone()));
         assert_eq!(
             code.encode_workspaces(NonZeroUsize::new(3).unwrap()).err(),
@@ -424,7 +421,7 @@ impl gf2_core::compute::ComputeBackend for CountingBackend {
 #[test]
 fn rref_batches_dispatch_one_product_on_the_configured_backend() {
     let code = rref_code(16, 48, 7, true);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
     let messages: Vec<_> = (0..9).map(|i| message(code.k(), i)).collect();
     let expected: Vec<_> = messages.iter().map(scalar(&encoder)).collect();
@@ -466,7 +463,7 @@ fn ira_batch_into_reuse_allocates_nothing() {
         ira_code(70, 66, false),
         LdpcCode::dvb_t2_short(CodeRate::Rate1_2),
     ] {
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
         let expected_for = |messages: &[BitVec]| -> Vec<BitVec> {
             messages.iter().map(scalar(&encoder)).collect()
         };
@@ -547,8 +544,8 @@ fn same_size_ldpc_codes_keep_independent_encoders_and_workspaces() {
             .all(|codeword| code.is_valid_codeword(codeword)));
     };
 
-    let first_encoder = LdpcEncoder::new(first.clone());
-    let encoder = LdpcEncoder::new(second.clone());
+    let first_encoder = LdpcEncoder::new(first.clone()).unwrap();
+    let encoder = LdpcEncoder::new(second.clone()).unwrap();
     let expected: Vec<_> = messages.iter().map(scalar(&encoder)).collect();
     valid(&second, &expected);
     valid(

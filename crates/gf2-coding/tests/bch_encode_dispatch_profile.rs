@@ -60,9 +60,8 @@ fn an_encoded_profile_selects_the_fold_family() {
 #[test]
 fn the_owner_codec_round_trips_its_selectors() {
     let section = CodingTuning::from_selectors(CodingSelectors {
-        encode: EncodeSelectors::try_new(32, 16, 64, 8)
-            .expect("every selector bound is admissible"),
-        decode: DecodeSelectors::try_new(4, 4096, 2, 3).expect("a positive group count"),
+        encode: EncodeSelectors::new(32, 16, 64, 8),
+        decode: DecodeSelectors::new(4, 4096, 2, 3).expect("a positive group count"),
     });
     let body = CodingTuningCodec::encode_body(&section).expect("a complete section encodes");
     let decoded = CodingTuningCodec::decode_body(body).expect("the canonical body decodes");
@@ -242,7 +241,7 @@ fn a_zero_group_count_is_rejected() {
         CodingTuningCodec::decode_body(body(r#"{"decode": {"granules_per_task": 0}}"#)),
         Err(rejected.clone())
     );
-    assert_eq!(DecodeSelectors::try_new(8, 4096, 1, 0), Err(rejected));
+    assert_eq!(DecodeSelectors::new(8, 4096, 1, 0), Err(rejected));
 }
 
 #[test]
@@ -258,10 +257,7 @@ fn a_committed_encode_only_profile_decodes_to_the_same_section() {
         .unwrap()
         .expect("the profile holds the coding section")
         .section;
-    assert_eq!(
-        section.encode(),
-        &EncodeSelectors::try_new(32, 16, 64, 8).unwrap()
-    );
+    assert_eq!(section.encode(), &EncodeSelectors::new(32, 16, 64, 8));
     assert_eq!(section.decode(), &DecodeSelectors::CONSERVATIVE);
 
     // The same bytes come back, so the section states the encode family alone.
@@ -286,7 +282,7 @@ fn an_uninstalled_process_resolves_the_conservative_decode_family() {
 fn an_installed_profile_resolves_both_families_through_one_section() {
     let (lane_min_frames, lane_max_edges, granules_per_task) = fresh::INSTALLED_DECODE;
     let installed = fresh::decode_report(
-        &DecodeSelectors::try_new(lane_min_frames, lane_max_edges, 1, granules_per_task)
+        &DecodeSelectors::new(lane_min_frames, lane_max_edges, 1, granules_per_task)
             .expect("a positive group count"),
     );
     assert_ne!(
@@ -317,10 +313,7 @@ fn zero_lane_worker_limit_is_rejected() {
         field: "lane_max_workers",
         value: 0,
     };
-    assert_eq!(
-        DecodeSelectors::try_new(1, 4096, 0, 1),
-        Err(rejected.clone())
-    );
+    assert_eq!(DecodeSelectors::new(1, 4096, 0, 1), Err(rejected.clone()));
     assert_eq!(
         CodingTuningCodec::decode_body(body(r#"{"decode":{"lane_max_workers":0}}"#)),
         Err(rejected)

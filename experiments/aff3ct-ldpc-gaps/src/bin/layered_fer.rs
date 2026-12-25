@@ -82,7 +82,7 @@ fn point(
                 scope.spawn(|| {
                     let config = DecoderConfig::new(algorithm, true);
                     let mut flooding = LdpcDecoder::with_config(code.clone(), config);
-                    let mut layered = LayeredDecoder::new(code, layered).unwrap();
+                    let mut layered = LayeredDecoder::with_config(code, layered).unwrap();
                     let mut word = BitVec::new();
                     loop {
                         let chunk = next.fetch_add(1, Ordering::Relaxed);
@@ -162,7 +162,7 @@ fn loss_bound(flooding: &[(f64, f64)], layered: &[(f64, f64)]) -> Result<f64, St
 }
 
 fn compare(name: &str, code: &LdpcCode, layered: LayeredConfig, grid: &[f64]) {
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let grid: Vec<f64> = std::env::var("GF2_LAYERED_FER_GRID").map_or_else(
         |_| grid.to_vec(),
         |list| {

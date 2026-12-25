@@ -1,3 +1,4 @@
+//! Image export of sparse matrices.
 #![cfg(feature = "visualization")]
 
 mod matrix_image;

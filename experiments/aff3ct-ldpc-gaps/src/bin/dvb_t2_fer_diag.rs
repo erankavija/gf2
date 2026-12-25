@@ -42,7 +42,7 @@ use gf2_coding::ldpc::{
 use gf2_coding::llr::Llr;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
-use gf2_stats::intervals::{wilson_interval, Z_95};
+use gf2_stats::intervals::{wilson_interval, CriticalValue};
 use sha2::{Digest, Sha256};
 
 /// A decoder under test, in the vocabulary of `--decoder`.
@@ -237,7 +237,7 @@ impl Decoder {
             Spec::Layered { cap, .. } => {
                 let config = spec.layered_config().expect("a layered spec");
                 let decoder =
-                    LayeredDecoder::new(code, config).expect("DVB-T2 retains QC structure");
+                    LayeredDecoder::with_config(code, config).expect("DVB-T2 retains QC structure");
                 Self::Layered(Box::new(decoder), cap)
             }
         }
@@ -461,7 +461,7 @@ fn main() {
         args.render()
     );
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let degrees = column_degrees(&code);
     let k = gf2_coding::traits::block::BlockCode::k(&encoder);
     let rate = encoder.rate();
@@ -541,7 +541,11 @@ fn main() {
                 ));
             }
             let frames = tally.frames as f64;
-            let (low, high) = wilson_interval(tally.errors as u64, tally.frames as u64, Z_95);
+            let (low, high) = wilson_interval(
+                tally.errors as u64,
+                tally.frames as u64,
+                CriticalValue::Z_95,
+            );
             let mut line = format!(
                 "POINT ebn0={ebn0:.2} sigma2={variance:.6} seed={} decoder={} frames={} \
                  errors={} fer={:.3e} fer_wilson95=[{low:.3e},{high:.3e}] undetected={} \

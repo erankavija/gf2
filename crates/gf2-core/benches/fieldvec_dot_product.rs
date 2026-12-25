@@ -1,5 +1,8 @@
-//! Benchmarks `FieldVec::dot_product` over `Fp<P>` at three prime sizes and
+//! Benchmarks `FieldVec::dot` over `Fp<P>` at three prime sizes and
 //! the scalar and SIMD dot products over GF(2^m).
+
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::FieldVec;
@@ -31,7 +34,7 @@ fn bench_dot_fp_65521(c: &mut Criterion) {
         group.throughput(Throughput::Elements(n as u64));
         let (a, b) = make_fp_vecs::<SMALL_PRIME>(n);
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).dot(black_box(&b)));
         });
     }
 
@@ -45,7 +48,7 @@ fn bench_dot_fp_mersenne31(c: &mut Criterion) {
         group.throughput(Throughput::Elements(n as u64));
         let (a, b) = make_fp_vecs::<MERSENNE_31>(n);
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).dot(black_box(&b)));
         });
     }
 
@@ -59,7 +62,7 @@ fn bench_dot_fp_large(c: &mut Criterion) {
         group.throughput(Throughput::Elements(n as u64));
         let (a, b) = make_fp_vecs::<LARGE_PRIME>(n);
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).dot(black_box(&b)));
         });
     }
 
@@ -94,11 +97,11 @@ fn bench_dot_gf2m_4(c: &mut Criterion) {
         let (_field, a, b) = make_gf2m_vecs(4, 0b10011, n);
 
         group.bench_with_input(BenchmarkId::new("scalar", n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).dot(black_box(&b)));
         });
 
         group.bench_with_input(BenchmarkId::new("simd", n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).simd_dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).simd_dot(black_box(&b)));
         });
     }
 
@@ -113,11 +116,11 @@ fn bench_dot_gf2m_8(c: &mut Criterion) {
         let (_field, a, b) = make_gf2m_vecs(8, 0x100 | Poly11b::MODULUS[0], n);
 
         group.bench_with_input(BenchmarkId::new("scalar", n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).dot(black_box(&b)));
         });
 
         group.bench_with_input(BenchmarkId::new("simd", n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).simd_dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).simd_dot(black_box(&b)));
         });
     }
 
@@ -132,11 +135,11 @@ fn bench_dot_gf2m_12(c: &mut Criterion) {
         let (_field, a, b) = make_gf2m_vecs(12, 0b1000001010011, n);
 
         group.bench_with_input(BenchmarkId::new("scalar", n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).dot(black_box(&b)));
         });
 
         group.bench_with_input(BenchmarkId::new("simd", n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).simd_dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).simd_dot(black_box(&b)));
         });
     }
 
@@ -151,11 +154,11 @@ fn bench_dot_gf2m_16(c: &mut Criterion) {
         let (_field, a, b) = make_gf2m_vecs(16, 0b10001000000001011, n);
 
         group.bench_with_input(BenchmarkId::new("scalar", n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).dot(black_box(&b)));
         });
 
         group.bench_with_input(BenchmarkId::new("simd", n), &n, |bench, _| {
-            bench.iter(|| black_box(&a).simd_dot_product(black_box(&b)));
+            bench.iter(|| black_box(&a).simd_dot(black_box(&b)));
         });
     }
 

@@ -83,7 +83,7 @@ fn main() {
     }
     let in_len = frame.len();
 
-    let scheduler = Scheduler::new(NonZeroUsize::new(2).expect("2 is non-zero"), false, 7);
+    let scheduler = Scheduler::new(NonZeroUsize::new(2).expect("2 is non-zero"), false, 7).unwrap();
     let sink = TopologyExecutor::run(
         &pipeline,
         &scheduler,

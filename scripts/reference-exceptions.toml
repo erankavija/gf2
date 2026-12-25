@@ -5,7 +5,7 @@ writer_helpers = { publish_atomic = 0, atomic_replace = 0, write_csv = 1, write_
 
 [[exception]]
 path = "experiments/dvb-t2-awgn/src/bin/dvb_t2_awgn_campaign.rs"
-reason = "<campaign-dir>/tracing.jsonl is written by the tracing subscriber installed through pipeline configuration, beyond local writer-helper flow"
+reason = "<output-dir>/tracing.jsonl is written by the tracing subscriber installed through pipeline configuration, beyond local writer-helper flow"
 
 [[exception]]
 path = ".jit/issues/*"

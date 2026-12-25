@@ -20,6 +20,8 @@ pub struct QcKernels {
     pub(crate) check_row_rotated_fn: CheckRowRotatedFn,
 }
 
+table_debug!(QcKernels);
+
 /// One circulant's check-to-variable messages in a variable accumulation:
 /// `z` messages from `offset` of the message plane, rotated by `shift`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,5 +1,6 @@
 //! Primitive polynomial generation for GF(2^m).
 
+use crate::field::extension::FieldError;
 use crate::primitive_polys::is_primitive_u128;
 
 /// Strategy for generating primitive polynomials.
@@ -21,6 +22,7 @@ pub enum GenerationStrategy {
 }
 
 /// Generator for primitive polynomials of a given degree.
+#[derive(Debug)]
 pub struct PrimitiveGenerator {
     degree: usize,
     strategy: GenerationStrategy,
@@ -33,21 +35,26 @@ impl PrimitiveGenerator {
 
     /// Create a new generator for polynomials of degree m.
     ///
+    /// # Errors
+    ///
+    /// Returns [`FieldError::UnsupportedSize`] if m > [`Self::MAX_DEGREE`].
+    ///
     /// # Panics
     ///
-    /// Panics if m == 0 or m > [`Self::MAX_DEGREE`].
-    pub fn new(degree: usize) -> Self {
+    /// Panics if m == 0.
+    pub fn new(degree: usize) -> Result<Self, FieldError> {
         assert!(degree > 0, "Degree must be positive");
-        assert!(
-            degree <= Self::MAX_DEGREE,
-            "Degree must be at most {}",
-            Self::MAX_DEGREE
-        );
+        if degree > Self::MAX_DEGREE {
+            return Err(FieldError::UnsupportedSize {
+                degree,
+                characteristic: 2,
+            });
+        }
 
-        Self {
+        Ok(Self {
             degree,
             strategy: GenerationStrategy::Exhaustive,
-        }
+        })
     }
 
     /// Set the generation strategy.
@@ -202,21 +209,21 @@ mod tests {
 
     #[test]
     fn test_generate_m2_first() {
-        let gen = PrimitiveGenerator::new(2);
+        let gen = PrimitiveGenerator::new(2).unwrap();
         let poly = gen.find_first();
         assert_eq!(poly, Some(0b111));
     }
 
     #[test]
     fn test_generate_m3_first() {
-        let gen = PrimitiveGenerator::new(3);
+        let gen = PrimitiveGenerator::new(3).unwrap();
         let poly = gen.find_first().unwrap();
         assert!(poly == 0b1011 || poly == 0b1101);
     }
 
     #[test]
     fn test_generate_m4_first() {
-        let gen = PrimitiveGenerator::new(4);
+        let gen = PrimitiveGenerator::new(4).unwrap();
         let poly = gen.find_first().unwrap();
         let field = Gf2mField::new(4, poly);
         assert!(field.verify_primitive());
@@ -224,7 +231,7 @@ mod tests {
 
     #[test]
     fn test_generate_m5_first() {
-        let gen = PrimitiveGenerator::new(5);
+        let gen = PrimitiveGenerator::new(5).unwrap();
         let poly = gen.find_first().unwrap();
         let field = Gf2mField::new(5, poly);
         assert!(field.verify_primitive());
@@ -232,7 +239,9 @@ mod tests {
 
     #[test]
     fn test_generate_m2_all() {
-        let gen = PrimitiveGenerator::new(2).with_strategy(GenerationStrategy::Exhaustive);
+        let gen = PrimitiveGenerator::new(2)
+            .unwrap()
+            .with_strategy(GenerationStrategy::Exhaustive);
         let all = gen.find_all();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0], 0b111);
@@ -240,7 +249,9 @@ mod tests {
 
     #[test]
     fn test_generate_m3_all() {
-        let gen = PrimitiveGenerator::new(3).with_strategy(GenerationStrategy::Exhaustive);
+        let gen = PrimitiveGenerator::new(3)
+            .unwrap()
+            .with_strategy(GenerationStrategy::Exhaustive);
         let all = gen.find_all();
         assert_eq!(all.len(), 2);
         assert!(all.contains(&0b1011));
@@ -249,7 +260,9 @@ mod tests {
 
     #[test]
     fn test_generate_m4_all() {
-        let gen = PrimitiveGenerator::new(4).with_strategy(GenerationStrategy::Exhaustive);
+        let gen = PrimitiveGenerator::new(4)
+            .unwrap()
+            .with_strategy(GenerationStrategy::Exhaustive);
         let all = gen.find_all();
         assert_eq!(all.len(), 2);
         assert!(all.contains(&0b10011));
@@ -258,7 +271,9 @@ mod tests {
 
     #[test]
     fn test_generate_m5_all() {
-        let gen = PrimitiveGenerator::new(5).with_strategy(GenerationStrategy::Exhaustive);
+        let gen = PrimitiveGenerator::new(5)
+            .unwrap()
+            .with_strategy(GenerationStrategy::Exhaustive);
         let all = gen.find_all();
         assert_eq!(all.len(), 6);
 
@@ -274,7 +289,9 @@ mod tests {
 
     #[test]
     fn test_trinomial_search_m3() {
-        let gen = PrimitiveGenerator::new(3).with_strategy(GenerationStrategy::Trinomial);
+        let gen = PrimitiveGenerator::new(3)
+            .unwrap()
+            .with_strategy(GenerationStrategy::Trinomial);
         let poly = gen.find_first().unwrap();
         assert_eq!(poly.count_ones(), 3);
         let field = Gf2mField::new(3, poly);
@@ -283,7 +300,9 @@ mod tests {
 
     #[test]
     fn test_trinomial_search_m5() {
-        let gen = PrimitiveGenerator::new(5).with_strategy(GenerationStrategy::Trinomial);
+        let gen = PrimitiveGenerator::new(5)
+            .unwrap()
+            .with_strategy(GenerationStrategy::Trinomial);
         let poly = gen.find_first().unwrap();
         assert_eq!(poly.count_ones(), 3);
         let field = Gf2mField::new(5, poly);
@@ -292,15 +311,20 @@ mod tests {
 
     #[test]
     fn test_generate_m1() {
-        let gen = PrimitiveGenerator::new(1);
+        let gen = PrimitiveGenerator::new(1).unwrap();
         assert_eq!(gen.find_first(), Some(0b11));
         assert_eq!(gen.find_all(), vec![0b11]);
     }
 
     #[test]
-    #[should_panic(expected = "Degree must be at most 63")]
     fn test_degree_64_is_rejected() {
-        let _ = PrimitiveGenerator::new(64);
+        assert_eq!(
+            PrimitiveGenerator::new(64).err(),
+            Some(FieldError::UnsupportedSize {
+                degree: 64,
+                characteristic: 2
+            })
+        );
     }
 
     #[test]
@@ -311,6 +335,7 @@ mod tests {
             GenerationStrategy::Pentanomial,
         ] {
             let poly = PrimitiveGenerator::new(m)
+                .unwrap()
                 .with_strategy(strategy)
                 .find_first()
                 .unwrap();
@@ -322,10 +347,12 @@ mod tests {
     #[test]
     fn test_parallel_exhaustive_matches_exhaustive_for_every_thread_count() {
         for m in [1usize, 2, 5, 9] {
-            let sequential =
-                PrimitiveGenerator::new(m).with_strategy(GenerationStrategy::Exhaustive);
+            let sequential = PrimitiveGenerator::new(m)
+                .unwrap()
+                .with_strategy(GenerationStrategy::Exhaustive);
             for threads in [0usize, 1, 2, 3, 7] {
                 let parallel = PrimitiveGenerator::new(m)
+                    .unwrap()
                     .with_strategy(GenerationStrategy::ParallelExhaustive { threads });
                 assert_eq!(
                     parallel.find_all(),
@@ -349,6 +376,7 @@ mod tests {
 
         for threads in [1usize, 2, 3] {
             let gen = PrimitiveGenerator::new(8)
+                .unwrap()
                 .with_strategy(GenerationStrategy::ParallelExhaustive { threads });
             let widths = Mutex::new(BTreeSet::new());
             let reject_recording_width = |_candidate: u64| {

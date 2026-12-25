@@ -8,19 +8,19 @@ use crate::field::resources::mixed_witness;
 use crate::field::{FieldPoly, FiniteField, TwoAdicField};
 use std::fmt;
 
-/// The selected arm of the [`interpolate_auto`] / [`interpolate_auto_two_adic`]
+/// The selected arm of the [`interpolate`] / [`interpolate_two_adic`]
 /// point-count dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InterpolateRoute {
-    /// Use the quadratic barycentric [`interpolate`].
+    /// Use the quadratic barycentric [`interpolate_barycentric`].
     Barycentric,
     /// Use the subproduct-tree fast path: [`interpolate_fast`] for
-    /// [`interpolate_auto`], [`interpolate_fast_two_adic`] for
-    /// [`interpolate_auto_two_adic`].
+    /// [`interpolate`], [`interpolate_fast_two_adic`] for
+    /// [`interpolate_two_adic`].
     SubproductTree,
 }
 
-/// Reports the [`interpolate_auto`] / [`interpolate_auto_two_adic`] arm
+/// Reports the [`interpolate`] / [`interpolate_two_adic`] arm
 /// for a point count: the subproduct tree from two points, barycentric below.
 ///
 /// The crossover is the smallest count at which the arms differ: both return
@@ -51,7 +51,12 @@ pub fn interpolate_route(points_len: usize) -> InterpolateRoute {
 }
 
 /// Interpolates through `points`, routed by [`interpolate_route`]:
-/// [`interpolate`] below two points and [`interpolate_fast`] from two.
+/// [`interpolate_barycentric`] below two points and [`interpolate_fast`] from
+/// two.
+///
+/// **Empty input** returns the zero polynomial. **Single point** `(x, y)`
+/// returns the constant polynomial `y`. [`interpolate_two_adic`] is the
+/// [`TwoAdicField`] form.
 ///
 /// # Errors
 ///
@@ -59,20 +64,17 @@ pub fn interpolate_route(points_len: usize) -> InterpolateRoute {
 ///
 /// # Complexity
 ///
-/// `O(n²)` field operations on the [`interpolate`] route and `O(n² log n)` on
-/// the [`interpolate_fast`] route.
-pub fn interpolate_auto<F: FiniteField>(
-    points: &[(F, F)],
-) -> Result<FieldPoly<F>, InterpolationError> {
+/// `O(n²)` field operations.
+pub fn interpolate<F: FiniteField>(points: &[(F, F)]) -> Result<FieldPoly<F>, InterpolationError> {
     match interpolate_route(points.len()) {
-        InterpolateRoute::Barycentric => interpolate(points),
+        InterpolateRoute::Barycentric => interpolate_barycentric(points),
         InterpolateRoute::SubproductTree => interpolate_fast(points),
     }
 }
 
-/// [`TwoAdicField`]-specialised sibling of [`interpolate_auto`].
+/// [`TwoAdicField`]-specialised sibling of [`interpolate`].
 ///
-/// Routes as [`interpolate_auto`], with [`interpolate_fast_two_adic`] as the
+/// Routes as [`interpolate`], with [`interpolate_fast_two_adic`] as the
 /// subproduct-tree arm.
 ///
 /// # Errors
@@ -81,18 +83,17 @@ pub fn interpolate_auto<F: FiniteField>(
 ///
 /// # Complexity
 ///
-/// `O(n²)` field operations on the [`interpolate`] route and `O(n² log n)` on
-/// the [`interpolate_fast_two_adic`] route.
-pub fn interpolate_auto_two_adic<F: TwoAdicField>(
+/// `O(n²)` field operations.
+pub fn interpolate_two_adic<F: TwoAdicField>(
     points: &[(F, F)],
 ) -> Result<FieldPoly<F>, InterpolationError> {
     match interpolate_route(points.len()) {
-        InterpolateRoute::Barycentric => interpolate(points),
+        InterpolateRoute::Barycentric => interpolate_barycentric(points),
         InterpolateRoute::SubproductTree => interpolate_fast_two_adic(points),
     }
 }
 
-/// Error returned by [`interpolate`] and [`interpolate_fast`] when the
+/// Error returned by the interpolation functions of this module when the
 /// input is invalid.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum InterpolationError {
@@ -119,6 +120,8 @@ impl fmt::Display for InterpolationError {
         }
     }
 }
+
+impl std::error::Error for InterpolationError {}
 
 /// Computes the formal derivative `f'(x) = Σ i · a_i · x^{i-1}` of `f`.
 ///
@@ -193,8 +196,11 @@ fn check_no_duplicate_x<F: FiniteField>(points: &[(F, F)]) -> Result<(), Interpo
 ///
 /// # Complexity
 ///
-/// `O(n²)` field operations and one field inversion.
-pub fn interpolate<F: FiniteField>(points: &[(F, F)]) -> Result<FieldPoly<F>, InterpolationError> {
+/// `O(n²)` field operations, including `n²` field divisions from the `n`
+/// exact divisions of `M` by `x − x_i`, and one field inversion.
+pub fn interpolate_barycentric<F: FiniteField>(
+    points: &[(F, F)],
+) -> Result<FieldPoly<F>, InterpolationError> {
     let n = points.len();
 
     if n == 0 {
@@ -278,7 +284,7 @@ pub fn interpolate<F: FiniteField>(points: &[(F, F)]) -> Result<FieldPoly<F>, In
 ///
 /// # Complexity
 ///
-/// `O(n² log n)` field operations.
+/// `O(n²)` field operations.
 pub fn interpolate_fast<F: FiniteField>(
     points: &[(F, F)],
 ) -> Result<FieldPoly<F>, InterpolationError> {
@@ -297,7 +303,7 @@ pub fn interpolate_fast<F: FiniteField>(
 ///
 /// # Complexity
 ///
-/// `O(n² log n)` field operations.
+/// `O(n²)` field operations.
 pub fn interpolate_fast_two_adic<F: TwoAdicField>(
     points: &[(F, F)],
 ) -> Result<FieldPoly<F>, InterpolationError> {
@@ -398,9 +404,9 @@ mod tests {
     }
 
     #[test]
-    fn test_interpolate_empty_returns_zero() {
+    fn test_interpolate_barycentric_empty_returns_zero() {
         let pts: Vec<(FP7, FP7)> = vec![];
-        let p = interpolate(&pts).unwrap();
+        let p = interpolate_barycentric(&pts).unwrap();
         assert!(p.is_zero());
     }
 
@@ -412,9 +418,9 @@ mod tests {
     }
 
     #[test]
-    fn test_interpolate_single_point_constant() {
+    fn test_interpolate_barycentric_single_point_constant() {
         let pts = vec![(fp7(3), fp7(5))];
-        let p = interpolate(&pts).unwrap();
+        let p = interpolate_barycentric(&pts).unwrap();
         assert_eq!(p.degree(), Some(0));
         assert_eq!(p.eval(&fp7(3)), fp7(5));
         assert_eq!(p.eval(&fp7(0)), fp7(5)); // constant polynomial
@@ -429,21 +435,21 @@ mod tests {
     }
 
     #[test]
-    fn test_interpolate_single_point_zero_y() {
+    fn test_interpolate_barycentric_single_point_zero_y() {
         // y = 0 → constant zero polynomial
         let pts = vec![(fp7(4), fp7(0))];
-        let p = interpolate(&pts).unwrap();
+        let p = interpolate_barycentric(&pts).unwrap();
         assert!(p.is_zero());
     }
 
     #[test]
-    fn test_interpolate_duplicate_x_returns_error() {
+    fn test_interpolate_barycentric_duplicate_x_returns_error() {
         let pts = vec![
             (fp7(1), fp7(2)),
             (fp7(3), fp7(4)),
             (fp7(1), fp7(6)), // duplicate x=1
         ];
-        match interpolate(&pts) {
+        match interpolate_barycentric(&pts) {
             Err(InterpolationError::DuplicatePoint { index_a, index_b }) => {
                 assert_eq!(index_a, 0);
                 assert_eq!(index_b, 2);
@@ -480,10 +486,10 @@ mod tests {
     }
 
     #[test]
-    fn test_interpolate_two_points_linear() {
+    fn test_interpolate_barycentric_two_points_linear() {
         // Points: (0, 1), (1, 3). Linear through them: y = 2x + 1.
         let pts = vec![(fp7(0), fp7(1)), (fp7(1), fp7(3))];
-        let p = interpolate(&pts).unwrap();
+        let p = interpolate_barycentric(&pts).unwrap();
         assert_eq!(p.degree(), Some(1));
         assert_eq!(p.eval(&fp7(0)), fp7(1));
         assert_eq!(p.eval(&fp7(1)), fp7(3));
@@ -499,9 +505,9 @@ mod tests {
     }
 
     #[test]
-    fn test_interpolate_round_trip_fp7_three_points() {
+    fn test_interpolate_barycentric_round_trip_fp7_three_points() {
         let pts = vec![(fp7(0), fp7(4)), (fp7(1), fp7(2)), (fp7(3), fp7(5))];
-        let p = interpolate(&pts).unwrap();
+        let p = interpolate_barycentric(&pts).unwrap();
         for (x, y) in &pts {
             assert_eq!(p.eval(x), *y, "eval at {x:?} should be {y:?}");
         }
@@ -517,9 +523,9 @@ mod tests {
     }
 
     #[test]
-    fn test_interpolate_agreement_fp7_three_points() {
+    fn test_interpolate_barycentric_agreement_fp7_three_points() {
         let pts = vec![(fp7(0), fp7(4)), (fp7(1), fp7(2)), (fp7(3), fp7(5))];
-        let naive = interpolate(&pts).unwrap();
+        let naive = interpolate_barycentric(&pts).unwrap();
         let fast = interpolate_fast(&pts).unwrap();
         assert_eq!(naive, fast);
     }
@@ -565,7 +571,7 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(300))]
 
         #[test]
-        fn prop_interpolate_round_trip_fp7(
+        fn prop_interpolate_barycentric_round_trip_fp7(
             x_vals in prop::collection::hash_set(0u64..7, 1..7usize),
             y_vals in prop::collection::vec(0u64..7, 6..=6usize),
         ) {
@@ -574,7 +580,7 @@ mod tests {
             let points: Vec<(FP7, FP7)> = xs.iter().zip(y_vals.iter().take(n))
                 .map(|(&x, &y)| (fp7(x), fp7(y)))
                 .collect();
-            let p = interpolate(&points).unwrap();
+            let p = interpolate_barycentric(&points).unwrap();
             for (x, y) in &points {
                 prop_assert_eq!(p.eval(x), *y);
             }
@@ -597,7 +603,7 @@ mod tests {
         }
 
         #[test]
-        fn prop_interpolate_agreement_fp7(
+        fn prop_interpolate_barycentric_agreement_fp7(
             x_vals in prop::collection::hash_set(0u64..7, 1..7usize),
             y_vals in prop::collection::vec(0u64..7, 6..=6usize),
         ) {
@@ -606,7 +612,7 @@ mod tests {
             let points: Vec<(FP7, FP7)> = xs.iter().zip(y_vals.iter().take(n))
                 .map(|(&x, &y)| (fp7(x), fp7(y)))
                 .collect();
-            let naive = interpolate(&points).unwrap();
+            let naive = interpolate_barycentric(&points).unwrap();
             let fast = interpolate_fast(&points).unwrap();
             prop_assert_eq!(naive, fast);
         }
@@ -616,7 +622,7 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(200))]
 
         #[test]
-        fn prop_interpolate_round_trip_gf16(
+        fn prop_interpolate_barycentric_round_trip_gf16(
             x_vals in prop::collection::hash_set(0u64..16, 1..9usize),
             y_vals in prop::collection::vec(0u64..16, 8..=8usize),
         ) {
@@ -627,7 +633,7 @@ mod tests {
                 .zip(y_vals.iter().take(n))
                 .map(|(&x, &y)| (field.element(x), field.element(y)))
                 .collect();
-            let p = interpolate(&points).unwrap();
+            let p = interpolate_barycentric(&points).unwrap();
             for (x, y) in &points {
                 prop_assert_eq!(p.eval(x), y.clone());
             }
@@ -652,7 +658,7 @@ mod tests {
         }
 
         #[test]
-        fn prop_interpolate_agreement_gf16(
+        fn prop_interpolate_barycentric_agreement_gf16(
             x_vals in prop::collection::hash_set(0u64..16, 1..9usize),
             y_vals in prop::collection::vec(0u64..16, 8..=8usize),
         ) {
@@ -663,7 +669,7 @@ mod tests {
                 .zip(y_vals.iter().take(n))
                 .map(|(&x, &y)| (field.element(x), field.element(y)))
                 .collect();
-            let naive = interpolate(&points).unwrap();
+            let naive = interpolate_barycentric(&points).unwrap();
             let fast = interpolate_fast(&points).unwrap();
             prop_assert_eq!(naive, fast);
         }
@@ -673,7 +679,7 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
         #[test]
-        fn prop_interpolate_agreement_fp65537_n32(
+        fn prop_interpolate_barycentric_agreement_fp65537_n32(
             x_vals in prop::collection::hash_set(1u64..65537, 1..33usize),
             y_vals in prop::collection::vec(0u64..65537, 32..=32usize),
         ) {
@@ -684,7 +690,7 @@ mod tests {
                 .zip(y_vals.iter().take(n))
                 .map(|(&x, &y)| (FP::new(x), FP::new(y)))
                 .collect();
-            let naive = interpolate(&points).unwrap();
+            let naive = interpolate_barycentric(&points).unwrap();
             let fast = interpolate_fast(&points).unwrap();
             prop_assert_eq!(naive, fast);
         }
@@ -707,7 +713,7 @@ mod tests {
         }
 
         #[test]
-        fn prop_interpolate_auto_two_adic_matches_auto_fp65537_n32(
+        fn prop_interpolate_two_adic_matches_default_fp65537_n32(
             x_vals in prop::collection::hash_set(1u64..65537, 1..33usize),
             y_vals in prop::collection::vec(0u64..65537, 32..=32usize),
         ) {
@@ -718,9 +724,67 @@ mod tests {
                 .zip(y_vals.iter().take(n))
                 .map(|(&x, &y)| (FP::new(x), FP::new(y)))
                 .collect();
-            let auto = interpolate_auto(&points).unwrap();
-            let auto_two_adic = interpolate_auto_two_adic(&points).unwrap();
-            prop_assert_eq!(auto, auto_two_adic);
+            let default = interpolate(&points).unwrap();
+            let two_adic = interpolate_two_adic(&points).unwrap();
+            prop_assert_eq!(default, two_adic);
+        }
+    }
+
+    /// Each dispatcher equals the barycentric and tree forms and costs the
+    /// multiplications of the arm [`interpolate_route`] reports.
+    #[test]
+    fn test_interpolate_dispatchers_take_the_reported_route() {
+        use crate::field::batch_ops::{mul_count, reset_counters, OpCount};
+
+        type Form = fn(&[(OpCount, OpCount)]) -> Result<FieldPoly<OpCount>, InterpolationError>;
+        let run = |form: Form, points: &[(OpCount, OpCount)]| {
+            reset_counters();
+            let result = form(points);
+            (result, mul_count())
+        };
+        let dispatchers: [(Form, Form); 2] = [
+            (interpolate, interpolate_fast),
+            (interpolate_two_adic, interpolate_fast_two_adic),
+        ];
+
+        for n in [0u64, 1, 2, 3, 17, 64, 65] {
+            let points: Vec<_> = (0..n)
+                .map(|i| (OpCount::new(i + 1), OpCount::new(7 * i + 1)))
+                .collect();
+            let barycentric = run(interpolate_barycentric, &points);
+            for (dispatcher, tree_form) in dispatchers {
+                let (result, muls) = run(dispatcher, &points);
+                let tree = run(tree_form, &points);
+                assert_eq!(result, barycentric.0, "{n}");
+                assert_eq!(result, tree.0, "{n}");
+
+                let arm = match interpolate_route(points.len()) {
+                    InterpolateRoute::Barycentric => barycentric.1,
+                    InterpolateRoute::SubproductTree => {
+                        assert_ne!(
+                            barycentric.1, tree.1,
+                            "the arms are indistinguishable at {n}"
+                        );
+                        tree.1
+                    }
+                };
+                assert_eq!(muls, arm, "{n}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_interpolate_forms_report_duplicates_alike() {
+        let mut points = vec![(fp7(1), fp7(2)), (fp7(3), fp7(4)), (fp7(1), fp7(6))];
+        for _ in 0..2 {
+            let expected = Err(InterpolationError::DuplicatePoint {
+                index_a: 0,
+                index_b: points.len() - 1,
+            });
+            assert_eq!(interpolate(&points), expected);
+            assert_eq!(interpolate_barycentric(&points), expected);
+            assert_eq!(interpolate_fast(&points), expected);
+            points.remove(1);
         }
     }
 
@@ -734,24 +798,6 @@ mod tests {
                 InterpolateRoute::SubproductTree,
                 "{n}"
             );
-        }
-    }
-
-    #[test]
-    fn test_interpolate_auto_two_adic_routes_through_fast_two_adic_above_threshold() {
-        type FP = Fp<65537>;
-        // Well below SUBPRODUCT_THRESHOLD.
-        let n = 20;
-        let points: Vec<(FP, FP)> = (0..n as u64)
-            .map(|i| (FP::new(i + 1), FP::new(((i * 7) % 65537) + 1)))
-            .collect();
-
-        let via_auto = interpolate_auto_two_adic(&points).unwrap();
-        let via_fast_two_adic = interpolate_fast_two_adic(&points).unwrap();
-        assert_eq!(via_auto, via_fast_two_adic);
-
-        for (x, y) in &points {
-            assert_eq!(via_auto.eval(x), *y);
         }
     }
 }

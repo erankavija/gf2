@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use aff3ct_ldpc_gaps::bler_sweep::slice_errors;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::Llr;
 use gf2_core::BitVec;
 use gf2_sim::EsN0Db;
@@ -31,7 +31,7 @@ impl BatchSoftDecoder for RecordingDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
     }
@@ -40,7 +40,7 @@ impl BatchSoftDecoder for RecordingDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         self.0.lock().unwrap().push(workers.get());
@@ -49,7 +49,7 @@ impl BatchSoftDecoder for RecordingDecoder {
             for llr in *frame {
                 word.push_bit(llr.hard_decision());
             }
-            *outcome = DecodeOutcome::default();
+            *outcome = DecodeIntoResult::default();
         }
     }
 }

@@ -7,9 +7,6 @@
 //! codes and Reed-Muller subcodes; BCJR, GRAND, and ordered-statistics
 //! decoders; modems, channels, and Monte Carlo simulation.
 
-#![deny(unsafe_code)]
-#![deny(missing_debug_implementations)]
-
 pub mod bch;
 pub mod bcjr;
 pub mod channel;
@@ -43,7 +40,7 @@ pub use bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
 pub use bch::CodeRate;
 pub use channel::AwgnChannel;
 pub use convolutional::{ConvolutionalDecoder, ConvolutionalEncoder};
-pub use error::{Capability, CodeCapability, CodeError, RepresentationId};
+pub use error::{CodeCapability, CodeError, RepresentationId};
 pub use fingerprint::CodeFingerprint;
 pub use info_theory::{EbN0Db, EsN0Db};
 pub use ldpc::{
@@ -51,4 +48,4 @@ pub use ldpc::{
 };
 pub use linear::{LinearBlockCode, SyndromeTableDecoder};
 pub use llr::Llr;
-pub use traits::{DecodeOutcome, DecoderResult};
+pub use traits::{DecodeIntoResult, DecoderResult};

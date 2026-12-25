@@ -723,7 +723,7 @@ fn run_campaign(args: &Args) -> Result<(), String> {
     // The checkpointed arm calls `Scheduler::run_sweep_checkpointed` directly
     // so that its frame observer emits `campaign_heartbeat` events.
     let results: SimulationResults = if checkpoint_dir.is_some() {
-        let scheduler = Scheduler::from_pipeline(&pipeline);
+        let scheduler = Scheduler::from_pipeline(&pipeline).map_err(|error| error.to_string())?;
         let heartbeat_every = pipeline.config().heartbeat_every_frames;
 
         let frames_seen: Vec<AtomicU64> = esn0_points.iter().map(|_| AtomicU64::new(0)).collect();

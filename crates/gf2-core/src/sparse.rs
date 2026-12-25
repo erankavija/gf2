@@ -38,9 +38,6 @@ impl fmt::Debug for SpBitMatrix {
     }
 }
 
-/// Descriptive alias for [`SpBitMatrix`].
-pub type SparseBitMatrix = SpBitMatrix;
-
 /// Row and column permutation produced by [`SpBitMatrix::reorder_rcm`].
 ///
 /// The reordered matrix stores rows and columns in Reverse Cuthill-McKee
@@ -518,11 +515,18 @@ impl SpBitMatrixBlockCsr {
 
 impl SpBitMatrix {
     /// Creates an all-zero sparse matrix with given shape.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows + 1` overflows `usize`.
     pub fn zeros(rows: usize, cols: usize) -> Self {
+        let offsets = rows
+            .checked_add(1)
+            .expect("SpBitMatrix::zeros: rows + 1 overflows usize");
         Self {
             rows,
             cols,
-            indptr: vec![0; rows + 1],
+            indptr: vec![0; offsets],
             indices: Vec::new(),
         }
     }
@@ -560,9 +564,9 @@ impl SpBitMatrix {
         }
     }
 
-    /// Builds a CSR matrix from COO coordinates. Duplicates toggle (XOR) semantics.
+    /// Builds a CSR matrix from COO coordinates, summing duplicates over GF(2).
     ///
-    /// In GF(2), duplicate entries at the same (row, col) position cancel each other:
+    /// Duplicate entries at the same (row, col) position cancel each other:
     /// - Even number of duplicates → bit is 0 (cleared)
     /// - Odd number of duplicates → bit is 1 (set)
     ///
@@ -917,6 +921,37 @@ impl SpBitMatrix {
     #[inline]
     pub fn cols(&self) -> usize {
         self.cols
+    }
+
+    /// Returns `(rows, cols)`.
+    #[inline]
+    pub fn shape(&self) -> (usize, usize) {
+        (self.rows, self.cols)
+    }
+
+    /// Returns the bit at `(row, col)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `row >= self.rows()` or `col >= self.cols()`.
+    ///
+    /// # Complexity
+    ///
+    /// `O(log k)` for `k` nonzeros in the row.
+    pub fn get(&self, row: usize, col: usize) -> bool {
+        assert!(
+            row < self.rows,
+            "SpBitMatrix::get: row {row} out of bounds (rows={})",
+            self.rows
+        );
+        assert!(
+            col < self.cols,
+            "SpBitMatrix::get: col {col} out of bounds (cols={})",
+            self.cols
+        );
+        self.indices[self.indptr[row]..self.indptr[row + 1]]
+            .binary_search(&col)
+            .is_ok()
     }
 
     /// Number of nonzeros.
@@ -1452,11 +1487,9 @@ impl SpBitMatrix {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be created or PNG encoding fails.
-    pub fn save_image(
-        &self,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    /// Returns [`image::ImageError`] if the file cannot be created or PNG
+    /// encoding fails.
+    pub fn save_image(&self, path: impl AsRef<std::path::Path>) -> Result<(), image::ImageError> {
         use image::{ImageBuffer, Rgb};
 
         const ZERO_COLOR: [u8; 3] = [0, 0, 0];
@@ -1485,11 +1518,9 @@ impl SpBitMatrixDual {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be created or PNG encoding fails.
-    pub fn save_image(
-        &self,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    /// Returns [`image::ImageError`] if the file cannot be created or PNG
+    /// encoding fails.
+    pub fn save_image(&self, path: impl AsRef<std::path::Path>) -> Result<(), image::ImageError> {
         self.csr.save_image(path)
     }
 }
@@ -1516,6 +1547,12 @@ mod tests {
         let x_rcm = permutation.apply_cols(x);
         let y_rcm = reordered.matvec(&x_rcm);
         assert_eq!(permutation.unapply_rows(&y_rcm), y);
+    }
+
+    #[test]
+    #[should_panic(expected = "rows + 1 overflows usize")]
+    fn zeros_rejects_an_overflowing_row_count() {
+        SpBitMatrix::zeros(usize::MAX, 1);
     }
 
     #[test]

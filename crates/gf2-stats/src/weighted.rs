@@ -156,7 +156,12 @@ pub enum WeightedError {
     /// A weight base smaller than two was requested.
     InvalidBase(u32),
     /// An exponent exceeded the declared closed range.
-    ExponentOutOfRange { exponent: u32, maximum: u32 },
+    ExponentOutOfRange {
+        /// The rejected exponent.
+        exponent: u32,
+        /// The largest declared exponent.
+        maximum: u32,
+    },
     /// A histogram count overflowed `u64`.
     CountOverflow,
     /// No run was supplied, or one supplied run was empty.
@@ -210,6 +215,10 @@ pub struct ExponentHistogram {
 
 impl ExponentHistogram {
     /// Creates an empty closed-range histogram.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WeightedError::InvalidBase`] if `base < 2`.
     pub fn new(base: u32, maximum_exponent: u32) -> Result<Self, WeightedError> {
         if base < 2 {
             return Err(WeightedError::InvalidBase(base));

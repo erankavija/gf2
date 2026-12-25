@@ -111,7 +111,18 @@ pub mod contract {
         /// power-of-two table and a panel of exactly its rows by
         /// construction, and skips the cases that need a free value.
         pub takes_sizes: bool,
+        /// Runs the builder.
         pub build: Build<'a>,
+    }
+
+    impl std::fmt::Debug for Builder<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Builder")
+                .field("label", &self.label)
+                .field("stride_words", &self.stride_words)
+                .field("takes_sizes", &self.takes_sizes)
+                .finish_non_exhaustive()
+        }
     }
 
     /// The portable reference at representative word strides.
@@ -127,6 +138,18 @@ pub mod contract {
             })
             .collect()
     }
+
+    /// The way a builder broke a case of the contract.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ContractViolation(String);
+
+    impl std::fmt::Display for ContractViolation {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for ContractViolation {}
 
     const SENTINEL: u64 = 0xA5A5_5A5A_A5A5_5A5A;
 
@@ -147,7 +170,7 @@ pub mod contract {
         table_size: usize,
         valid_rows: usize,
         expected: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), ContractViolation> {
         let mut buffer = vec![SENTINEL; buffer_words];
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             (builder.build)(
@@ -159,9 +182,9 @@ pub mod contract {
             );
         }));
         let Err(payload) = outcome else {
-            return Err(format!(
+            return Err(ContractViolation(format!(
                 "accepted table_size {table_size}, valid_rows {valid_rows}"
-            ));
+            )));
         };
         let message = payload
             .downcast_ref::<String>()
@@ -173,19 +196,25 @@ pub mod contract {
             })
             .unwrap_or_default();
         if !(message.starts_with(builder.panic_prefix) && message.contains(expected)) {
-            return Err(format!(
+            return Err(ContractViolation(format!(
                 "panicked with {message:?}, expected its own {expected:?}"
-            ));
+            )));
         }
         if buffer.iter().any(|&word| word != SENTINEL) {
-            return Err(format!("stored before panicking with {message:?}"));
+            return Err(ContractViolation(format!(
+                "stored before panicking with {message:?}"
+            )));
         }
         Ok(())
     }
 
     /// Requires entry `g` of a `table_size`-entry table to be the XOR of the
     /// panel rows the bits of `g` select among the first `valid_rows`.
-    fn builds(builder: &Builder<'_>, table_size: usize, valid_rows: usize) -> Result<(), String> {
+    fn builds(
+        builder: &Builder<'_>,
+        table_size: usize,
+        valid_rows: usize,
+    ) -> Result<(), ContractViolation> {
         let stride = builder.stride_words;
         let panel = panel_words(valid_rows, stride);
         let mut buffer = vec![SENTINEL; table_size * stride];
@@ -193,9 +222,9 @@ pub mod contract {
             (builder.build)(&mut buffer, &panel, stride, table_size, valid_rows);
         }));
         if outcome.is_err() {
-            return Err(format!(
+            return Err(ContractViolation(format!(
                 "panicked on table_size {table_size}, valid_rows {valid_rows}"
-            ));
+            )));
         }
         for entry in 0..table_size {
             for word in 0..stride {
@@ -203,9 +232,9 @@ pub mod contract {
                     .filter(|row| entry >> row & 1 == 1)
                     .fold(0u64, |acc, row| acc ^ panel[row * stride + word]);
                 if buffer[entry * stride + word] != expected {
-                    return Err(format!(
+                    return Err(ContractViolation(format!(
                         "entry {entry} word {word} with {valid_rows} rows of {table_size}"
-                    ));
+                    )));
                 }
             }
         }
@@ -223,7 +252,7 @@ pub mod contract {
     /// short; a panel one word short. The remaining cases require the
     /// documented table for a one-entry table and for every row count of a
     /// 32-entry table.
-    pub fn cases(builder: &Builder<'_>) -> Vec<(&'static str, Result<(), String>)> {
+    pub fn cases(builder: &Builder<'_>) -> Vec<(&'static str, Result<(), ContractViolation>)> {
         let stride = builder.stride_words;
         let power = "table_size must be a nonzero power of two";
         let mut outcomes = Vec::new();

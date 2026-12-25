@@ -1,3 +1,5 @@
+//! Diagnostic decoding runs of the 5G NR LDPC codes.
+
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::traits::block::BlockEncoder;
@@ -9,7 +11,7 @@ use rand::SeedableRng;
 #[test]
 fn diag_bler_simulation_mother_code() {
     let code = LdpcCode::nr_5g(2, 13);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let n = code.n();
     let k = code.k();

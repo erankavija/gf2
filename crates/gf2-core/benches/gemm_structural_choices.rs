@@ -1,3 +1,5 @@
+//! Structural choices of the GEMM dispatch.
+
 #[path = "common/seed.rs"]
 mod seed;
 
@@ -55,7 +57,7 @@ fn install_axpy_arm() -> Option<GemmAxpyRoute> {
         GemmAxpyRoute::PerCell => usize::MAX,
     };
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = GemmSelectors::try_new(threshold).unwrap();
+    selectors.gemm = GemmSelectors::new(threshold);
     let id = ProfileId::parse("gemm-structural-choices").unwrap();
     let prepared =
         PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })

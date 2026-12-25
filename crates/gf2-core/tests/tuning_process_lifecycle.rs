@@ -1,3 +1,5 @@
+//! Process-wide installation of tuning.
+
 use gf2_core::tuning::{
     self, ActiveSectionInvariant, BitBackendSelectors, CompiledProfileProvenance, CoreSelectors,
     CoreTuning, PreparedEnvelope, ProfileId, ResolutionCause, SectionId, SectionResolution,
@@ -49,7 +51,7 @@ fn compiled(name: &str) -> CompiledProfileProvenance {
 
 fn prepared_core(value: usize) -> PreparedEnvelope {
     let mut selectors = CoreSelectors::CONSERVATIVE.clone();
-    selectors.bit_backend = BitBackendSelectors::try_new(Some(value)).unwrap();
+    selectors.bit_backend = BitBackendSelectors::new(Some(value));
     PreparedEnvelope::compiled(profile_id("process-test"), compiled("process-test"))
         .insert(CoreTuning::from_selectors(selectors))
         .unwrap()

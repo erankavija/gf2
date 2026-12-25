@@ -6,7 +6,7 @@ S5 (JIT issue `a9e461de`): GPU-vs-CPU-SIMD throughput crossover measurement for
 The harness sweeps `n ∈ {24, 28}` at a **fixed batch size `M = 256`**, with
 3 timed repetitions per cell (median wall-clock reported). It compares sequential
 CPU SIMD (`permanent_bipedal3`) against GPU batch
-(`gf2_algebra::gpu::permanent_batch_bipedal3`) on the same matrices. Larger `n`
+(`gf2_algebra::gpu::permanent_bipedal3_batch`) on the same matrices. Larger `n`
 at `M = 256` is outside the per-cell wall-clock budget, because the CPU SIMD
 repetition cost grows exponentially in `n` and the cell runs it 256 times per repetition.
 

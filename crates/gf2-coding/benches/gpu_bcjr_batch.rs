@@ -1,6 +1,9 @@
 //! CPU/GPU benchmark of BCJR SISO decoding over batches of 64 dRM(32,21)
 //! frames: serial [`BcjrDecoder`] against [`GpuBcjrBatch`].
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
 use gf2_coding::bcjr::BcjrDecoder;
 use gf2_coding::drm::DrmCode;
@@ -26,7 +29,7 @@ fn bench_bcjr_batch(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("bcjr_drm_32_21");
     group.throughput(Throughput::Elements(BATCH as u64));
-    let cpu = BcjrDecoder::new(&h);
+    let cpu = BcjrDecoder::new(&h).unwrap();
     group.bench_function("cpu", |b| {
         b.iter(|| {
             for frame in &llrs {

@@ -248,16 +248,22 @@ impl std::fmt::Debug for OrbGrand {
 }
 
 impl OrbGrand {
+    /// Creates a decoder from the `(n − k) × n` parity-check matrix `h` with the
+    /// default [`OrbGrandConfig`].
+    pub fn new(h: &BitMatrix) -> Self {
+        Self::with_config(h, OrbGrandConfig::default())
+    }
+
     /// Creates a decoder from the `(n − k) × n` parity-check matrix `h`.
     ///
     /// # Panics
     ///
     /// Panics if `config.list_size` is zero.
-    pub fn new(h: BitMatrix, config: OrbGrandConfig) -> Self {
+    pub fn with_config(h: &BitMatrix, config: OrbGrandConfig) -> Self {
         assert!(config.list_size > 0, "list_size must be at least 1");
         let n = h.cols();
         let n_minus_k = h.rows();
-        let h_sparse = SpBitMatrix::from_dense(&h);
+        let h_sparse = SpBitMatrix::from_dense(h);
         Self {
             h_sparse,
             n,
@@ -860,7 +866,7 @@ mod tests {
             one_line_intercept: OneLineIntercept::Basic,
             ..OrbGrandConfig::default()
         };
-        let result = OrbGrand::new(h, config).decode(&llrs);
+        let result = OrbGrand::with_config(&h, config).decode(&llrs);
 
         assert_eq!(result.hard_decision.count_ones(), 2);
         assert!(result.hard_decision.get(0));
@@ -889,7 +895,7 @@ mod tests {
             one_line_intercept: OneLineIntercept::Basic,
             ..OrbGrandConfig::default()
         };
-        let result = OrbGrand::new(h, config).decode(&llrs);
+        let result = OrbGrand::with_config(&h, config).decode(&llrs);
 
         assert!(result.hard_decision.get(0));
         assert!(!result.hard_decision.get(1));
@@ -999,7 +1005,7 @@ mod tests {
     #[test]
     fn test_decode_all_zero_codeword_high_confidence() {
         let h = hamming_7_4_h();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); 7];
         let result = decoder.decode(&llrs);
@@ -1019,7 +1025,7 @@ mod tests {
 
         let code = LinearBlockCode::hamming(3);
         let h = code.parity_check_matrix().unwrap();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let mut msg = BitVec::with_capacity(4);
         msg.push_bit(true);
@@ -1051,7 +1057,7 @@ mod tests {
     #[test]
     fn test_decode_single_error_correction() {
         let h = hamming_7_4_h();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let llrs = vec![
             Llr::new(5.0),
@@ -1076,7 +1082,7 @@ mod tests {
     #[test]
     fn test_decode_query_count_tracked() {
         let h = hamming_7_4_h();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); 7];
         let result = decoder.decode(&llrs);
@@ -1095,7 +1101,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let decoder = OrbGrand::new(h, config);
+        let decoder = OrbGrand::with_config(&h, config);
 
         let llrs = vec![
             Llr::new(-0.1),
@@ -1121,7 +1127,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let decoder = OrbGrand::new(h, config);
+        let decoder = OrbGrand::with_config(&h, config);
 
         let llrs = vec![
             Llr::new(0.5),
@@ -1157,7 +1163,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let decoder = OrbGrand::new(h, config);
+        let decoder = OrbGrand::with_config(&h, config);
 
         let llrs = vec![
             Llr::new(3.0),
@@ -1210,7 +1216,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let decoder_normal = OrbGrand::new(h_ext.clone(), config_normal);
+        let decoder_normal = OrbGrand::with_config(&h_ext, config_normal);
 
         let config_even = OrbGrandConfig {
             max_queries: 1_000_000,
@@ -1220,7 +1226,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let decoder_even = OrbGrand::new(h_ext, config_even);
+        let decoder_even = OrbGrand::with_config(&h_ext, config_even);
 
         let llrs = vec![
             Llr::new(-0.3),
@@ -1257,7 +1263,7 @@ mod tests {
     #[test]
     fn test_noise_log_probability_zero_pattern() {
         let h = hamming_7_4_h();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); 7];
         let result = decoder.decode(&llrs);
@@ -1290,7 +1296,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let decoder = OrbGrand::new(h, config);
+        let decoder = OrbGrand::with_config(&h, config);
 
         let llrs = vec![
             Llr::new(0.5),
@@ -1312,7 +1318,7 @@ mod tests {
     #[test]
     fn test_soft_decoder_trait_decode() {
         let h = hamming_7_4_h();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let soft_decoder: &dyn SoftDecoder = &decoder;
         assert_eq!(soft_decoder.k(), 4);
@@ -1329,7 +1335,7 @@ mod tests {
     #[test]
     fn test_soft_decoder_with_result() {
         let h = hamming_7_4_h();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); 7];
         let result = decoder.decode_soft_with_result(&llrs);
@@ -1343,7 +1349,7 @@ mod tests {
     #[should_panic(expected = "LLR vector length")]
     fn test_decode_wrong_length_panics() {
         let h = hamming_7_4_h();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let llrs: Vec<Llr> = vec![Llr::new(1.0); 5];
         decoder.decode(&llrs);
@@ -1361,13 +1367,13 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        OrbGrand::new(h, config);
+        OrbGrand::with_config(&h, config);
     }
 
     #[test]
     fn test_decode_all_ones_codeword() {
         let h = hamming_7_4_h();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         // All-ones [1,1,1,1,1,1,1] is a valid Hamming(7,4) codeword
         // (sum of all rows of G)
@@ -1389,7 +1395,7 @@ mod tests {
 
         let code = LinearBlockCode::hamming(3);
         let h = code.parity_check_matrix().unwrap();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let mut msg = BitVec::with_capacity(4);
         msg.push_bit(true);
@@ -1460,7 +1466,7 @@ mod tests {
         let code = LinearBlockCode::hamming(3); // Hamming(7,4)
         let h = code.parity_check_matrix().unwrap();
 
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         for msg_val in 0u8..16 {
             let mut msg = BitVec::with_capacity(4);
@@ -1510,7 +1516,7 @@ mod tests {
 
         let code = LinearBlockCode::hamming(3);
         let h = code.parity_check_matrix().unwrap();
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let mut msg = BitVec::with_capacity(4);
         msg.push_bit(true);
@@ -1620,7 +1626,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let decoder = OrbGrand::new(h, config);
+        let decoder = OrbGrand::with_config(&h, config);
 
         let msg = BitVec::zeros(11);
         let codeword = ebch.encode(&msg).unwrap();
@@ -1698,7 +1704,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let baseline = OrbGrand::new(h.clone(), baseline_config).decode(&llrs);
+        let baseline = OrbGrand::with_config(&h, baseline_config).decode(&llrs);
 
         let aligned_config = OrbGrandConfig {
             max_queries: 100_000,
@@ -1708,7 +1714,7 @@ mod tests {
             list_bler_stop_threshold: Some(1e-4),
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let aligned = OrbGrand::new(h, aligned_config).decode(&llrs);
+        let aligned = OrbGrand::with_config(&h, aligned_config).decode(&llrs);
 
         assert!(
             aligned.success(),

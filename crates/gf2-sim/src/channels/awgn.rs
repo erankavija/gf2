@@ -14,6 +14,7 @@ use crate::stage::{ExecutionClass, Stage};
 /// Per-stage scratch of the channel stages: a [`ChaCha20Rng`].
 ///
 /// `Default` seeds the RNG with 0.
+#[derive(Debug)]
 pub struct ChannelScratch {
     /// The worker's noise RNG.
     pub rng: ChaCha20Rng,

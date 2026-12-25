@@ -14,12 +14,12 @@ use std::sync::{Mutex, OnceLock};
 
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::{
-    decide_batch_route, BatchRoute, DecodedWord, DecoderConfig, LaneBackend, LaneCapability,
-    LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcCapability,
+    decide_batch_route, BatchRoute, DecoderConfig, LaneBackend, LaneCapability, LdpcBatchDecoder,
+    LdpcCode, LdpcDecoder, QcCapability,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning::{
     CodingSelectors, CodingTuning, CodingTuningCodec, DecodeSelectors, GRANULES_PER_TASK,
     LANE_MAX_EDGES, LANE_MIN_FRAMES,
@@ -252,13 +252,13 @@ impl Field {
         };
         match self {
             Self::LaneMinFrames => {
-                DecodeSelectors::try_new(candidate, max_edges, 1, GRANULES_PER_TASK.get())
+                DecodeSelectors::new(candidate, max_edges, 1, GRANULES_PER_TASK.get())
             }
             Self::LaneMaxEdges => {
-                DecodeSelectors::try_new(min_frames, candidate, 1, GRANULES_PER_TASK.get())
+                DecodeSelectors::new(min_frames, candidate, 1, GRANULES_PER_TASK.get())
             }
             Self::GranulesPerTask => {
-                DecodeSelectors::try_new(min_frames, max_edges, POOL_THREADS, candidate)
+                DecodeSelectors::new(min_frames, max_edges, POOL_THREADS, candidate)
             }
         }
         .map_err(|error| error.to_string())
@@ -977,7 +977,7 @@ fn operands_digest(bank_digests: &[String]) -> String {
     tuple_digest(b"gf2-coding-decode-operands-v1", bank_digests)
 }
 
-fn results_digest(results: &[(BitVec, DecodeOutcome)]) -> String {
+fn results_digest(results: &[(BitVec, DecodeIntoResult)]) -> String {
     let mut hash = Sha256Hasher::new();
     hash.update(b"gf2-coding-decode-output-v1\0");
     hash.update((results.len() as u64).to_le_bytes());
@@ -1037,7 +1037,7 @@ impl Entry {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         match self {
             Self::Direct(decoder) => decoder.decode_batch(frames, decoded, outcomes),
@@ -1049,7 +1049,7 @@ impl Entry {
 struct Observed {
     schedule: Schedule,
     workspace_bytes: usize,
-    batch: Vec<(BitVec, DecodeOutcome)>,
+    batch: Vec<(BitVec, DecodeIntoResult)>,
     samples: Vec<TimingSample>,
 }
 
@@ -1100,12 +1100,8 @@ fn execute_case(case: CodingCase, case_json: CanonicalJson) -> Result<ChildResul
             return Err("dedicated pool does not have the declared width".to_owned());
         }
         let new_decoder = || {
-            LdpcBatchDecoder::new(
-                built.code.clone(),
-                decoder_config(),
-                MAX_ITERATIONS,
-                DecodedWord::Codeword,
-            )
+            LdpcBatchDecoder::with_config(built.code.clone(), decoder_config())
+                .with_max_iterations(MAX_ITERATIONS)
         };
         let direct = new_decoder();
         if direct.selectors() != &selectors {
@@ -1138,7 +1134,7 @@ fn execute_case(case: CodingCase, case_json: CanonicalJson) -> Result<ChildResul
             .map(|frames| frames.iter().map(Vec::as_slice).collect())
             .collect();
         let mut decoded = vec![BitVec::new(); stratum.frames];
-        let mut outcomes = vec![DecodeOutcome::default(); stratum.frames];
+        let mut outcomes = vec![DecodeIntoResult::default(); stratum.frames];
         let mut batch = Vec::with_capacity(single.len());
         for frames in &views {
             entry.decode(frames, &mut decoded, &mut outcomes);

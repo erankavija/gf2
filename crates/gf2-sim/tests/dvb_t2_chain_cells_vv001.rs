@@ -38,7 +38,8 @@ fn test_forward_chain_reproduces_vv001_tp08a_cells() {
         DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
         DemapMethod::ExactLogMap,
         DEFAULT_DEMAP_NOISE_VAR,
-    );
+    )
+    .unwrap();
     assert_eq!(
         bbframe.len(),
         stages.codec.k_bch(),

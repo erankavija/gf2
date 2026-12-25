@@ -10,7 +10,7 @@
 
 #![cfg(feature = "hip")]
 
-use gf2_algebra::gpu::permanent_batch_bipedal3;
+use gf2_algebra::gpu::permanent_bipedal3_batch;
 use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
 use gf2_algebra::permanent::permanent_bipedal3;
 use gf2_algebra::test_support::random_matrix_with_rng;
@@ -30,13 +30,13 @@ fn test_gpu_matches_simd_at_n36() {
 
     let mut rng = Lcg::new(seed);
     let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(&mut rng, n);
-    let mat = Bipedal3Matrix::from_row_major(&elems, n, n);
+    let mat = Bipedal3Matrix::from_row_major(n, n, &elems);
 
     // CPU SIMD result.
     let cpu_result = permanent_bipedal3(&mat);
 
     // GPU batch result (batch of 1).
-    let gpu_results = permanent_batch_bipedal3(&[mat]).expect("GPU permanent batch");
+    let gpu_results = permanent_bipedal3_batch(&[mat]).expect("GPU permanent batch");
     assert_eq!(gpu_results.len(), 1);
     let gpu_result = gpu_results[0];
 
@@ -60,12 +60,12 @@ fn test_gpu_matches_simd_n8() {
     let matrices: Vec<Bipedal3Matrix> = (0..m)
         .map(|_| {
             let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(&mut rng, n);
-            Bipedal3Matrix::from_row_major(&elems, n, n)
+            Bipedal3Matrix::from_row_major(n, n, &elems)
         })
         .collect();
 
     let cpu_results: Vec<Fp<3>> = matrices.iter().map(permanent_bipedal3).collect();
-    let gpu_results = permanent_batch_bipedal3(&matrices).expect("GPU permanent batch");
+    let gpu_results = permanent_bipedal3_batch(&matrices).expect("GPU permanent batch");
 
     assert_eq!(cpu_results.len(), gpu_results.len());
     for (i, (cpu_r, gpu_r)) in cpu_results.iter().zip(gpu_results.iter()).enumerate() {
@@ -90,11 +90,11 @@ fn test_gpu_liveness_n36_small_batch() {
     let matrices: Vec<Bipedal3Matrix> = (0..m)
         .map(|_| {
             let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(&mut rng, n);
-            Bipedal3Matrix::from_row_major(&elems, n, n)
+            Bipedal3Matrix::from_row_major(n, n, &elems)
         })
         .collect();
 
-    let results = permanent_batch_bipedal3(&matrices).expect("GPU permanent batch");
+    let results = permanent_bipedal3_batch(&matrices).expect("GPU permanent batch");
     assert_eq!(results.len(), m, "result count mismatch");
     println!("liveness n={n} M={m}: GPU returned {m} results without panic");
 }

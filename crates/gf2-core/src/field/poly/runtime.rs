@@ -1,6 +1,6 @@
 use super::*;
 use crate::field::poly_interpolate::{
-    formal_derivative, interpolate, interpolate_auto, interpolate_fast,
+    formal_derivative, interpolate, interpolate_barycentric, interpolate_fast,
 };
 use crate::field::resources::{
     take_table_observations,
@@ -52,8 +52,8 @@ fn arithmetic_resolves_both_operands_before_products_and_division() {
             check_poly(&q, &winner);
             check_poly(&r, &winner);
             assert_eq!(&q * rhs + r, *lhs);
-            check_poly(&Poly::gcd(lhs, rhs), &winner);
-            check_poly(&Poly::lcm(lhs, rhs), &winner);
+            check_poly(&lhs.gcd(rhs), &winner);
+            check_poly(&lhs.lcm(rhs), &winner);
         }
         check_poly(&(-&b), &winner);
         check_poly(&b.mul_scalar(&x), &winner);
@@ -119,7 +119,7 @@ fn interpolation_resolves_abscissas_and_ordinates_before_weights() {
     for last in [(x.clone(), winner.clone()), (winner.clone(), x.clone())] {
         let points = [(field.zero(), field.one()), (field.one(), x.clone()), last];
         for poly in [
-            interpolate(&points).unwrap(),
+            interpolate_barycentric(&points).unwrap(),
             interpolate_fast(&points).unwrap(),
         ] {
             check_poly(&poly, &winner);
@@ -138,14 +138,14 @@ fn automatic_interpolation_resolves_every_small_point_count() {
         let uniform: Vec<_> = (1..=n)
             .map(|i| (field.element(i), field.element(3 * i)))
             .collect();
-        let expected = interpolate_auto(&uniform).unwrap();
+        let expected = interpolate(&uniform).unwrap();
         assert!(take_table_observations()[TableKind::BinaryLogs].local > 0);
         for place in 0..2 * uniform.len() {
             let mut points = uniform.clone();
             let (x, y) = &mut points[place / 2];
             let v = if place % 2 == 0 { x } else { y };
             *v = v.rebind_like(&winner);
-            let poly = interpolate_auto(&points).unwrap();
+            let poly = interpolate(&points).unwrap();
             check_poly(&poly, &winner);
             assert_eq!(poly, expected);
         }

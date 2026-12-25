@@ -1,3 +1,5 @@
+//! Compiles the HIP kernels with `hipcc` and links them.
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;

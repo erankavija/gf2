@@ -9,6 +9,9 @@ keywords = ["finite-field", "permanent", "packed", "gf2", "algebra"]
 categories = ["algorithms", "mathematics"]
 rust-version = "1.95"
 
+[lints]
+workspace = true
+
 [dependencies]
 # Always linked: provides the FiniteField / Fp<P> / BitVec primitives the
 # packed types and permanent algorithms operate over. See D1a §3 for the
@@ -23,8 +26,7 @@ rayon = { workspace = true, optional = true }
 # path-dep is therefore optional. See D1c §5.2.
 gf2-kernels-hip = { path = "../gf2-kernels-hip", optional = true }
 gf2-kernels-simd = { path = "../gf2-kernels-simd", optional = true }
-# Serde Serialize/Deserialize derives on the packed types. Off by default;
-# users who need round-trip serialisation opt in via `--features serde`.
+# Derives of the `tuning-profile` codec.
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
@@ -88,12 +90,6 @@ f5 = []
 # F_7 packed permanent (`packed7::Packed7`, encoding per `@/issue/f10152f6`),
 # default-on. Same opt-out semantics as `f5`.
 f7 = ["dep:gf2-kernels-simd"]
-
-# Serde Serialize/Deserialize for packed types. Off by default because
-# permanent computation does not typically involve serialisation; users
-# who need it (e.g. caching matrices for reproducibility benchmarks) opt
-# in. Pulls in serde with the derive feature.
-serde = ["dep:serde"]
 
 # Strict format-2 owner codec for algebra-owned tuning. The typed selector
 # section and active accessor are always available; only JSON support is gated.

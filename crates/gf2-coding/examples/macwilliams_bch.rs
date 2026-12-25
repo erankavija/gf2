@@ -24,6 +24,7 @@ fn show(name: &str, dist: &[u128]) {
     println!("{name}: {}", terms.join(" "));
 }
 
+/// Runs the walkthrough.
 pub fn main() -> Result<()> {
     for (m, d, enumerate_primal) in [(5, 5usize, true), (6, 7, false)] {
         let code = BinaryBchCode::<u64>::primitive_narrow_sense_auto(

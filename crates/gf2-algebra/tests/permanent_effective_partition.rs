@@ -14,7 +14,7 @@ fn matrix(n: usize) -> Bipedal3Matrix {
     let entries = (0..n * n)
         .map(|index| Fp::<3>::new((index as u64 * 7 + 1) % 3))
         .collect::<Vec<_>>();
-    Bipedal3Matrix::from_row_major(&entries, n, n)
+    Bipedal3Matrix::from_row_major(n, n, &entries)
 }
 
 fn assert_partition(n: usize, chunk_subsets: usize, expected: PermanentPartitionObservation) {
@@ -32,7 +32,7 @@ fn completed_parallel_walk_reports_its_effective_partition() {
     reset_last_effective_partition();
     assert_eq!(last_effective_partition(), None);
 
-    let empty = Bipedal3Matrix::from_row_major(&[], 0, 0);
+    let empty = Bipedal3Matrix::from_row_major(0, 0, &[]);
     assert_eq!(
         permanent_bipedal3_parallel_with_chunk(&empty, 11),
         Fp::<3>::new(1)

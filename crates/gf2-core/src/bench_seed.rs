@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use crate::field::extension::FieldIdentity;
 use crate::field::matrix::FieldMatrix;
-use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::vec::FieldVec;
 use crate::gf2m::{Gf2mWide, Gf2mWideConfig};
 use crate::gfp::Fp;
@@ -209,7 +209,7 @@ pub fn field_sparse_from_seed<F: FieldIdentity>(
     cols: usize,
     nonzeros_per_row: usize,
     seed: u64,
-) -> SparseFieldMatrix<F> {
+) -> SpFieldMatrix<F> {
     assert!(
         nonzeros_per_row <= cols,
         "nonzeros_per_row must not exceed cols"
@@ -244,7 +244,7 @@ pub fn field_sparse_from_seed<F: FieldIdentity>(
         }
     }
 
-    SparseFieldMatrix::from_triplets(rows, cols, triplets)
+    SpFieldMatrix::from_coo(rows, cols, triplets)
 }
 
 /// Derives the row seed of a `(tag, op_idx, size_idx, regime_idx)` cell from
@@ -402,6 +402,7 @@ pub fn bitmatrix_sparse_from_seed(m: usize, n: usize, density: f64, seed: u64) -
 
 /// One data row of the CSV schema in `benchmarks/README.md`, without its
 /// `lib` column.
+#[derive(Debug)]
 pub struct CsvRow<'a> {
     /// Operation tag (`"fgemm"`, `"pluq"`, `"echelon"`, `"invert"`, `"solve"`, `"charpoly"`, `"spmv"`, …).
     pub operation: &'a str,
@@ -432,7 +433,7 @@ pub fn fp_sparse_from_seed<const P: u64>(
     cols: usize,
     density: f64,
     seed_val: u64,
-) -> SparseFieldMatrix<Fp<P>> {
+) -> SpFieldMatrix<Fp<P>> {
     let mut st = seed_val;
     let mut m = FieldMatrix::<Fp<P>>::zeros(rows, cols);
     let threshold = (density * (u64::MAX as f64 + 1.0)) as u64;
@@ -447,7 +448,7 @@ pub fn fp_sparse_from_seed<const P: u64>(
             }
         }
     }
-    SparseFieldMatrix::from_dense(&m)
+    SpFieldMatrix::from_dense(&m)
 }
 
 /// [`fp_sparse_from_seed`] over `Gf2mWide<1, C>`: a cell below the threshold
@@ -457,7 +458,7 @@ pub fn gf2m_wide_1_sparse_from_seed<C: Gf2mWideConfig<1>>(
     cols: usize,
     density: f64,
     seed_val: u64,
-) -> SparseFieldMatrix<Gf2mWide<1, C>> {
+) -> SpFieldMatrix<Gf2mWide<1, C>> {
     let mask: u64 = if C::M >= 64 {
         u64::MAX
     } else {
@@ -476,7 +477,7 @@ pub fn gf2m_wide_1_sparse_from_seed<C: Gf2mWideConfig<1>>(
             }
         }
     }
-    SparseFieldMatrix::from_dense(&m)
+    SpFieldMatrix::from_dense(&m)
 }
 
 /// Op count `n³` of a square `n × n` factorisation.

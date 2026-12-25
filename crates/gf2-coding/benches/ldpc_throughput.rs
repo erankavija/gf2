@@ -1,18 +1,21 @@
 //! Encoding and decoding benchmarks for DVB-T2 LDPC codes.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
 use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
-use gf2_coding::{CodeRate, DecoderConfig};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult, IterativeSoftDecoder};
+use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 
 fn bench_ldpc_encode_single(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
 
@@ -30,7 +33,7 @@ fn bench_ldpc_encode_single(c: &mut Criterion) {
 
 fn bench_ldpc_encode_batch(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let message = BitVec::zeros(code.k());
     let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
@@ -84,12 +87,9 @@ fn bench_ldpc_decode_batch(c: &mut Criterion) {
     let llrs: Vec<Llr> = (0..code.n()).map(|_| Llr::new(10.0f32)).collect();
 
     let mut decoder = PooledBatchDecoder::new(|| {
-        LdpcBatchDecoder::new(
-            code.clone(),
-            DecoderConfig::default(),
-            50,
-            DecodedWord::Message,
-        )
+        LdpcBatchDecoder::new(code.clone())
+            .with_max_iterations(50)
+            .with_decoded_word(DecodedWord::Message)
     });
 
     let mut group = c.benchmark_group("ldpc_decode_batch");
@@ -99,7 +99,7 @@ fn bench_ldpc_decode_batch(c: &mut Criterion) {
 
         let frames: Vec<&[Llr]> = llr_blocks.iter().map(Vec::as_slice).collect();
         let mut decoded = vec![BitVec::new(); *batch_size];
-        let mut outcomes = vec![DecodeOutcome::default(); *batch_size];
+        let mut outcomes = vec![DecodeIntoResult::default(); *batch_size];
 
         group.throughput(Throughput::Bytes((code.k() * batch_size) as u64 / 8));
         group.bench_with_input(
@@ -121,7 +121,7 @@ fn bench_encoder_creation(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
 
     c.bench_function("encoder_creation", |b| {
-        b.iter(|| black_box(LdpcEncoder::new(black_box(code.clone()))));
+        b.iter(|| black_box(LdpcEncoder::new(black_box(code.clone())).unwrap()));
     });
 }
 

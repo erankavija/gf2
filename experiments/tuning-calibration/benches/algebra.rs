@@ -554,7 +554,7 @@ fn fixed_assembly() -> Result<AssemblyProvenance, String> {
 fn forced_profile(candidate: usize) -> Result<(PreparedEnvelope, ProfileEvidence), String> {
     let id = ProfileId::parse(FORCED_PROFILE_ID).map_err(|error| error.to_string())?;
     let section = AlgebraTuning::from_selectors(
-        PermanentSelectors::try_new(candidate).map_err(|error| error.to_string())?,
+        PermanentSelectors::new(candidate).map_err(|error| error.to_string())?,
     );
     let compiled = PreparedEnvelope::compiled(
         id.clone(),
@@ -667,7 +667,7 @@ fn fixture_banks(shape_index: usize, dimension: usize) -> Vec<FixtureBank> {
         .map(|bank| {
             let values = bank_values(shape_index, dimension, bank);
             let input_sha256 = fixture_input_digest(dimension, bank, &values);
-            let matrix = Bipedal3Matrix::from_row_major(&values, dimension, dimension);
+            let matrix = Bipedal3Matrix::from_row_major(dimension, dimension, &values);
             let serial = permanent_bipedal3(&matrix);
             FixtureBank {
                 matrix,
@@ -1126,7 +1126,7 @@ fn measured_owner_document(
 ) -> Result<String, String> {
     let id = ProfileId::parse(profile_id).map_err(|error| error.to_string())?;
     let section = AlgebraTuning::from_selectors(
-        PermanentSelectors::try_new(selected).map_err(|error| error.to_string())?,
+        PermanentSelectors::new(selected).map_err(|error| error.to_string())?,
     );
     let prepared = PreparedEnvelope::compiled(
         id.clone(),

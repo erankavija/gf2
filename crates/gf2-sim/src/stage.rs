@@ -27,13 +27,6 @@ pub trait Stage<I, O>: Send + Sync {
     /// Returns a [`StageError`] if the stage cannot process the batch.
     fn process(&self, input: &I, scratch: &mut Self::Scratch) -> Result<O, StageError>;
 
-    /// Whether this stage prefers a structure-of-arrays input layout.
-    ///
-    /// Defaults to `true`.
-    fn prefers_soa(&self) -> bool {
-        true
-    }
-
     /// The execution class (CPU, GPU, or hybrid) of this stage.
     fn execution_class(&self) -> ExecutionClass;
 
@@ -238,6 +231,12 @@ pub trait AnyStage: Send + Sync {
 pub struct ErasedStage<I, O, S> {
     stage: S,
     _io: PhantomData<fn(I) -> O>,
+}
+
+impl<I, O, S> std::fmt::Debug for ErasedStage<I, O, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedStage").finish_non_exhaustive()
+    }
 }
 
 impl<I, O, S> ErasedStage<I, O, S>
@@ -633,11 +632,6 @@ mod tests {
             Some(&OutBatch(105)),
             "the stateless fallback must process the input"
         );
-    }
-
-    #[test]
-    fn test_prefers_soa_default_returns_true() {
-        assert!(Doubler.prefers_soa());
     }
 
     #[test]

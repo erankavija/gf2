@@ -8,12 +8,10 @@
 //! without the `sim-observability` feature; a rerun with the same directory
 //! resumes.
 
-#![deny(unsafe_code)]
-
 fn main() {
     #[cfg(feature = "sim-observability")]
     {
-        use gf2_coding::grand::{OrbGrand, OrbGrandConfig};
+        use gf2_coding::grand::OrbGrand;
         use gf2_coding::linear::LinearBlockCode;
         use gf2_coding::simulation::{
             BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner,
@@ -93,7 +91,7 @@ fn main() {
         let code = LinearBlockCode::hamming(3);
         let h = gf2_coding::traits::block::ParityCheckMatrixAccess::parity_check_matrix(&code)
             .expect("Hamming code must have H");
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
         let interrupt = Arc::new(AtomicBool::new(false));
         let trigger = interrupt_point.map(|point| {
             let (request, requested) = std::sync::mpsc::channel();

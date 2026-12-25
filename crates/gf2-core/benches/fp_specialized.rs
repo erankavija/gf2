@@ -1,6 +1,9 @@
 //! Benchmarks the Mersenne, Proth and Goldilocks prime-field reductions
 //! against Montgomery baselines of matching magnitude, and packed medium-prime matvec kernels.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use gf2_core::field::two_adic::BABYBEAR_P;
 use gf2_core::field::FieldVec;

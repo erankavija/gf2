@@ -11,8 +11,6 @@
 //! with every lower coefficient nonzero, two irreducible moduli of one degree,
 //! nested towers, quotients over extension bases and relative degree 1.
 
-#![deny(unsafe_code)]
-
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[path = "support/byte_products.rs"]
@@ -1917,7 +1915,7 @@ fn wide_scalar_products_cross_the_accumulator_bound() {
     let values = FieldVec::from(vec![F::new([minus_one; 2]); k]);
     let terms = Base::new(k as u64);
     // (−1 − t)² = −1 + t for t² = −t − 2.
-    assert_eq!(values.dot_product(&values), F::new([-terms, terms]));
+    assert_eq!(values.dot(&values), F::new([-terms, terms]));
 }
 
 /// $x + 4$ over $\mathbb{F}_7$: relative degree 1.

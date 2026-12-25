@@ -13,6 +13,48 @@ use std::sync::OnceLock;
 
 static DRM_32_21_CACHE: OnceLock<LinearBlockCode> = OnceLock::new();
 
+/// Why [`DrmCode::extended_rm`] builds no code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExtendedRmError {
+    /// The codeword length `2^m` exceeds the one word the search represents.
+    TooManyVariables {
+        /// Requested number of variables `m`.
+        variables: usize,
+        /// Largest number of variables the search supports.
+        limit: usize,
+    },
+    /// The search found no further row at the minimum distance it keeps.
+    DistanceUnreached {
+        /// Requested number of rows.
+        requested: usize,
+        /// Number of rows found.
+        found: usize,
+        /// Minimum distance the search keeps.
+        minimum_distance: usize,
+    },
+}
+
+impl std::fmt::Display for ExtendedRmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyVariables { variables, limit } => {
+                write!(f, "{variables} variables exceed the supported {limit}")
+            }
+            Self::DistanceUnreached {
+                requested,
+                found,
+                minimum_distance,
+            } => write!(
+                f,
+                "found {found} of {requested} rows with minimum distance {minimum_distance}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ExtendedRmError {}
+
 /// A decreasing Reed-Muller code, held as a systematic
 /// [`LinearBlockCode`].
 #[derive(Debug, Clone)]
@@ -27,7 +69,7 @@ impl DrmCode {
     ///
     /// # Panics
     ///
-    /// Panics if `k` exceeds 2^m or if `m` is 0.
+    /// Panics if `m` is 0, if `2^m` overflows `usize`, or if `k` exceeds 2^m.
     ///
     /// # Complexity
     ///
@@ -35,7 +77,10 @@ impl DrmCode {
     /// elimination to produce the systematic generator matrix.
     pub fn new(m: usize, k: usize) -> Self {
         assert!(m > 0, "m must be positive");
-        let n = 1usize << m;
+        let n = u32::try_from(m)
+            .ok()
+            .and_then(|m| 1usize.checked_shl(m))
+            .expect("2^m overflows usize");
         assert!(k <= n, "k must not exceed 2^m = {}", n);
 
         let monomials = Self::enumerate_monomials(m, k);
@@ -65,23 +110,36 @@ impl DrmCode {
     /// RNG seeded by `(m, k)` and accepted only if the extended code keeps
     /// the target d\_min.
     ///
+    /// # Errors
+    ///
+    /// Returns [`ExtendedRmError::TooManyVariables`] if `m > 5` (a codeword
+    /// must fit one `u32`), and [`ExtendedRmError::DistanceUnreached`] if the
+    /// greedy search does not find enough extension rows with the required
+    /// d\_min.
+    ///
     /// # Panics
     ///
-    /// Panics if `m` is 0, `k` is 0, `k > 2^m`, `m > 5` (n must fit
-    /// in u32), or if the greedy search fails to find enough extension
-    /// rows with the required d\_min.
+    /// Panics if `m` or `k` is 0, or if `k > 2^m` for a supported `m`.
     ///
     /// # Complexity
     ///
     /// O(2^k) per candidate extension row, for the coset weight check.
-    pub fn extended_rm(m: usize, k: usize) -> Self {
+    pub fn extended_rm(m: usize, k: usize) -> Result<Self, ExtendedRmError> {
+        const LIMIT: usize = u32::BITS.ilog2() as usize;
         assert!(m > 0, "m must be positive");
+        assert!(k > 0, "k must be positive");
+        // `2^m` need not fit a `usize` above the limit.
+        if m > LIMIT {
+            return Err(ExtendedRmError::TooManyVariables {
+                variables: m,
+                limit: LIMIT,
+            });
+        }
         let n = 1usize << m;
-        assert!(k > 0 && k <= n, "k must be in 1..={}", n);
-        assert!(m <= 5, "extended_rm requires m <= 5 (n fits in u32)");
+        assert!(k <= n, "k must be in 1..={n}");
 
-        let inner = Self::build_extended_rm(m, k);
-        Self { inner }
+        let inner = Self::build_extended_rm(m, k)?;
+        Ok(Self { inner })
     }
 
     /// The (32, 21, 6) code of [`extended_rm(5, 21)`](Self::extended_rm),
@@ -90,7 +148,9 @@ impl DrmCode {
     /// d\_min = 6 is the maximum for a binary linear (32, 21) code by the
     /// Hamming sphere-packing bound.
     pub fn drm_32_21() -> Self {
-        let inner = DRM_32_21_CACHE.get_or_init(|| Self::build_extended_rm(5, 21));
+        let inner = DRM_32_21_CACHE.get_or_init(|| {
+            Self::build_extended_rm(5, 21).expect("the seeded search finds the (32, 21, 6) code")
+        });
         Self {
             inner: inner.clone(),
         }
@@ -188,7 +248,7 @@ impl DrmCode {
     }
 
     /// Construction behind [`Self::extended_rm`].
-    fn build_extended_rm(m: usize, k: usize) -> LinearBlockCode {
+    fn build_extended_rm(m: usize, k: usize) -> Result<LinearBlockCode, ExtendedRmError> {
         use rand::rngs::StdRng;
         use rand::{Rng, SeedableRng};
 
@@ -200,7 +260,7 @@ impl DrmCode {
 
         if k_base >= k {
             rows.truncate(k);
-            return Self::rows_to_code(&rows, n);
+            return Ok(Self::rows_to_code(&rows, n));
         }
 
         let target_dmin = Self::compute_target_dmin(m, k, base_dmin);
@@ -213,7 +273,7 @@ impl DrmCode {
         let mut codewords = Self::enumerate_codewords_internal(&rows);
 
         let max_candidates_per_row = 100_000;
-        for _ext in 0..k_ext {
+        for _ in 0..k_ext {
             let mut found_row = false;
             for _ in 0..max_candidates_per_row {
                 let mut candidate = 0u32;
@@ -240,15 +300,16 @@ impl DrmCode {
                     break;
                 }
             }
-            assert!(
-                found_row,
-                "extended_rm({}, {}): failed to find extension row {} \
-                 with d_min >= {} after {} candidates",
-                m, k, _ext, target_dmin, max_candidates_per_row
-            );
+            if !found_row {
+                return Err(ExtendedRmError::DistanceUnreached {
+                    requested: k,
+                    found: rows.len(),
+                    minimum_distance: target_dmin,
+                });
+            }
         }
 
-        Self::rows_to_code(&rows, n)
+        Ok(Self::rows_to_code(&rows, n))
     }
 
     /// Target d\_min for the greedy extension.
@@ -502,6 +563,35 @@ mod tests {
     use super::*;
 
     #[test]
+    #[should_panic(expected = "2^m overflows usize")]
+    fn new_rejects_a_length_above_usize() {
+        DrmCode::new(usize::BITS as usize + 3, 4);
+    }
+
+    #[test]
+    fn extended_rm_reports_why_it_builds_no_code() {
+        assert_eq!(DrmCode::extended_rm(5, 4).unwrap().n(), 32);
+        for variables in [6, 64, 67, usize::MAX] {
+            assert_eq!(
+                DrmCode::extended_rm(variables, 4).err(),
+                Some(ExtendedRmError::TooManyVariables {
+                    variables,
+                    limit: 5
+                })
+            );
+        }
+        // No binary (8, 5) code has minimum distance 4.
+        assert_eq!(
+            DrmCode::extended_rm(3, 5).err(),
+            Some(ExtendedRmError::DistanceUnreached {
+                requested: 5,
+                found: 4,
+                minimum_distance: 4
+            })
+        );
+    }
+
+    #[test]
     fn systematic_form_orders_pivots_then_non_pivots() {
         for n in [7, 63, 64, 65] {
             let mut generator = BitMatrix::zeros(3, n);
@@ -545,7 +635,7 @@ mod tests {
         let generator = code.generator_matrix().unwrap();
         let product = &generator * &code.parity_check_matrix().unwrap().transpose();
         assert_eq!(product, BitMatrix::zeros(21, 11));
-        let rebuilt = DrmCode::extended_rm(5, 21);
+        let rebuilt = DrmCode::extended_rm(5, 21).unwrap();
         assert_eq!(rebuilt.generator_matrix().unwrap(), generator);
     }
 
@@ -613,7 +703,7 @@ mod tests {
     #[test]
     fn test_extended_rm_16_11() {
         // RM(2,4) has C(4,0)+C(4,1)+C(4,2) = 11 rows: no extension rows.
-        let code = DrmCode::extended_rm(4, 11);
+        let code = DrmCode::extended_rm(4, 11).unwrap();
         assert_eq!(code.n(), 16);
         assert_eq!(code.k(), 11);
         let g = code.generator_matrix().unwrap();

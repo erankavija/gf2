@@ -1,6 +1,7 @@
 //! Error type hierarchy for the simulation pipeline.
 
-use crate::connector::StageId;
+use crate::graph::StageId;
+use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 
 /// The top-level error returned by [`Stage::process`](crate::Stage::process)
 /// and the pipeline run entry points.
@@ -71,7 +72,7 @@ pub enum FatalError {
     },
     /// No usable GPU device was found at pipeline construction.
     DeviceUnavailable,
-    /// The pipeline failed to build.
+    /// A [`BuildError`], raised when a pipeline is built, run or resumed.
     BuildError(BuildError),
     /// A recoverable error was retried on a CPU fallback that also failed.
     CpuFallbackAlsoFailed {
@@ -80,7 +81,8 @@ pub enum FatalError {
     },
 }
 
-/// An error raised while building a pipeline from a stage graph.
+/// An error in the construction of a pipeline, in the validation a run applies
+/// to it, or in the checkpoint a run resumes from.
 #[derive(Debug)]
 pub enum BuildError {
     /// The stage graph contains a cycle.
@@ -99,11 +101,20 @@ pub enum BuildError {
         /// The consumer's expected input element type.
         to_type: std::any::TypeId,
     },
-    /// One or more stages are not reachable from the source.
+    /// The stage graph is not one weakly connected component.
     Disconnected {
-        /// The disconnected stages.
+        /// The stages outside the component of the first added stage.
         stages: Vec<StageId>,
     },
+    /// A connection names a stage id that refers to no added stage.
+    UnknownStage {
+        /// The unknown id.
+        stage: StageId,
+    },
+    /// A run entry point received a pipeline without a
+    /// [`RunPlan`](crate::executor::RunPlan), which the
+    /// [`presets`](crate::presets) attach.
+    MissingRunPlan,
     /// A GPU-only stage has no CPU fallback.
     NoFallback {
         /// The offending GPU stage.
@@ -121,10 +132,24 @@ pub enum BuildError {
         /// `"Qpsk"`).
         modulation: String,
     },
+    /// A stage does not implement a modulation.
+    UnsupportedModulation {
+        /// The refused modulation.
+        modulation: DvbT2Modulation,
+    },
+    /// The operating system refused a worker thread.
+    WorkerPool {
+        /// Number of worker threads requested.
+        threads: usize,
+        /// The failure of the thread pool.
+        source: rayon::ThreadPoolBuildError,
+    },
     /// An invalid 5G NR LDPC builder parameter combination was requested
     /// (`@/citation/ThreeGpp2017`).
     ///
-    /// Raised by the [`Pipeline::nr_5g`](crate::Pipeline::nr_5g) preset's
+    /// Raised by the constructors of the Gray-QAM stages of
+    /// [`stages::nr_5g`](crate::stages::nr_5g) for a modulation order without a
+    /// constellation, and by the [`Pipeline::nr_5g`](crate::Pipeline::nr_5g) preset's
     /// `build()` for every parameter rejection other than a channel fault,
     /// for example a lifting size `Z` outside Table 5.3.2-1 or a modulation
     /// order whose bits-per-symbol does not divide the rate-matched length
@@ -142,12 +167,12 @@ pub enum BuildError {
         /// A human-readable explanation of the rejected channel parameter.
         reason: String,
     },
-    /// Execution-start validation rejected the built pipeline.
+    /// A pipeline, its configuration or the state of its run failed a
+    /// validation that has no dedicated variant.
     ///
-    /// Raised as `StageError::Fatal(FatalError::BuildError(..))` when the
-    /// stage order or connector lineage is inconsistent (an edge that does not
-    /// go forward in the stage list, an out-of-range edge endpoint), or when a
-    /// stage-driven run entry point does not support the pipeline's shape.
+    /// Raised by a preset's `build()` and, as
+    /// `StageError::Fatal(FatalError::BuildError(..))`, by the run entry
+    /// points.
     ExecutionValidation {
         /// A human-readable explanation of the inconsistency found.
         reason: String,
@@ -179,9 +204,13 @@ impl std::fmt::Display for BuildError {
                 f,
                 "incompatible types on edge {from_stage:?} → {to_stage:?}: {from_type:?} → {to_type:?}"
             ),
-            Self::Disconnected { stages } => write!(f, "unreachable stages: {stages:?}"),
+            Self::Disconnected { stages } => write!(f, "disconnected stages: {stages:?}"),
+            Self::UnknownStage { stage } => write!(f, "unknown stage {stage:?}"),
+            Self::MissingRunPlan => write!(f, "the pipeline carries no run plan"),
             Self::NoFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has no CPU fallback"),
             Self::InvalidModcod { rate, modulation } => write!(f, "unsupported MODCOD: rate {rate}, {modulation}"),
+            Self::UnsupportedModulation { modulation } => write!(f, "unsupported modulation {modulation:?}"),
+            Self::WorkerPool { threads, source } => write!(f, "cannot start {threads} worker threads: {source}"),
             Self::InvalidNr5gParams { reason } => write!(f, "invalid 5G NR parameters: {reason}"),
             Self::InvalidChannel { reason } => write!(f, "invalid channel: {reason}"),
             Self::ExecutionValidation { reason } => write!(f, "invalid pipeline execution: {reason}"),
@@ -196,13 +225,88 @@ impl std::fmt::Display for BuildError {
     }
 }
 
-impl std::error::Error for BuildError {}
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::WorkerPool { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<BuildError> for StageError {
+    fn from(error: BuildError) -> Self {
+        Self::Fatal(FatalError::BuildError(error))
+    }
+}
+
+impl std::fmt::Display for RecoverableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutOfMemory {
+                device_id,
+                bytes_requested,
+            } => write!(
+                f,
+                "device {device_id} could not allocate {bytes_requested} bytes"
+            ),
+            Self::Transient(cause) => write!(f, "transient error: {cause}"),
+        }
+    }
+}
+
+impl std::error::Error for RecoverableError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::OutOfMemory { .. } => None,
+            Self::Transient(cause) => Some(cause.as_ref()),
+        }
+    }
+}
+
+impl std::fmt::Display for FatalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutOfMemory {
+                device_id,
+                bytes_requested,
+            } => write!(
+                f,
+                "device {device_id} could not allocate {bytes_requested} bytes"
+            ),
+            Self::KernelLaunch {
+                hip_code,
+                kernel,
+                args,
+            } => write!(
+                f,
+                "launch of kernel {kernel} failed with HIP code {hip_code} ({args})"
+            ),
+            Self::DeviceUnavailable => f.write_str("no usable GPU device"),
+            Self::BuildError(error) => error.fmt(f),
+            Self::CpuFallbackAlsoFailed { original } => {
+                write!(f, "the CPU fallback also failed after: {original}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FatalError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            // `Display` is that of the `BuildError`, so the chain skips it.
+            Self::BuildError(error) => std::error::Error::source(error),
+            Self::CpuFallbackAlsoFailed { original } => Some(original.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl std::fmt::Display for StageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StageError::Recoverable(e) => write!(f, "recoverable stage error: {e:?}"),
-            StageError::Fatal(e) => write!(f, "fatal stage error: {e:?}"),
+            StageError::Recoverable(e) => write!(f, "recoverable stage error: {e}"),
+            StageError::Fatal(e) => write!(f, "fatal stage error: {e}"),
             StageError::TypeMismatch { expected, actual } => write!(
                 f,
                 "type-erased downcast failed: expected {expected:?}, got {actual:?}"
@@ -211,19 +315,42 @@ impl std::fmt::Display for StageError {
     }
 }
 
-impl std::error::Error for StageError {}
+impl std::error::Error for StageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Recoverable(error) => Some(error),
+            Self::Fatal(error) => Some(error),
+            Self::TypeMismatch { .. } => None,
+        }
+    }
+}
 
 /// A fatal [`BuildError::ExecutionValidation`].
 pub(crate) fn exec_err(reason: impl Into<String>) -> StageError {
-    StageError::Fatal(FatalError::BuildError(BuildError::ExecutionValidation {
+    BuildError::ExecutionValidation {
         reason: reason.into(),
-    }))
+    }
+    .into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::any::TypeId;
+
+    #[test]
+    fn a_refused_worker_thread_is_the_source_of_the_build_error() {
+        let source = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .spawn_handler(|_| Err(std::io::Error::other("thread limit")))
+            .build()
+            .err()
+            .unwrap();
+        let error = BuildError::WorkerPool { threads: 1, source };
+        let source = std::error::Error::source(&error).unwrap();
+        assert!(source.to_string().contains("thread limit"));
+        assert!(error.to_string().contains("thread limit"));
+    }
 
     #[test]
     fn test_stage_error_display_recoverable() {
@@ -260,5 +387,21 @@ mod tests {
     fn test_stage_error_is_error_trait() {
         let e: &dyn std::error::Error = &StageError::Fatal(FatalError::DeviceUnavailable);
         assert!(!format!("{e}").is_empty());
+    }
+
+    /// Each layer of a failed run is reachable through `source`.
+    #[test]
+    fn stage_error_sources_reach_the_innermost_error() {
+        use std::error::Error as _;
+
+        let error = StageError::Fatal(FatalError::CpuFallbackAlsoFailed {
+            original: Box::new(RecoverableError::Transient("link reset".into())),
+        });
+
+        let fatal = error.source().expect("the fatal error");
+        let recoverable = fatal.source().expect("the recoverable error");
+        let cause = recoverable.source().expect("the wrapped cause");
+        assert_eq!(cause.to_string(), "link reset");
+        assert!(error.to_string().contains("link reset"), "{error}");
     }
 }

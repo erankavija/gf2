@@ -1,10 +1,14 @@
+//! Flooding degree profiles of the standard LDPC codes.
+
 use gf2_coding::ldpc::dvb_t2::{concat::DEFAULT_MAX_LDPC_ITERATIONS, FrameSize};
 use gf2_coding::ldpc::flooding_profile::{
     flooding_default_caps, flooding_profile_universe, ColumnFractions, FloodingProfile,
     FloodingWitness, NrBaseGraph, NrFloodingProfile, ReducedRational as Rational,
     NR_KEY_RESOLUTION,
 };
-use gf2_coding::ldpc::nr_5g::{all_lifting_sizes, kb_for_z_selection, SOFT_DECODE_MAX_ITERATIONS};
+use gf2_coding::ldpc::nr_5g::{
+    all_lifting_sizes, kb_for_z_selection, NrRateMatchError, SOFT_DECODE_MAX_ITERATIONS,
+};
 use gf2_coding::ldpc::{LdpcCode, QuasiCyclicLdpc};
 use gf2_coding::CodeRate;
 use std::collections::BTreeSet;
@@ -56,7 +60,7 @@ fn constructors_attach_profiles_without_inferring_raw_matrices() {
             );
         }
     }
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
     let p = nr(profile(rm.mother_code()));
     assert_eq!(rm.params().lifting_factor, 22);
     assert_eq!(p.filler_start(), r(121, 22));
@@ -69,7 +73,7 @@ fn fractions_match_prepared_llrs_at_bit_granularity() {
     use gf2_coding::ldpc::nr_5g::FILLER_LLR;
     use gf2_coding::llr::Llr;
     for (bg, n, k) in [(2, 256, 121), (1, 100, 40), (1, 128, 44)] {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).unwrap();
         let p = nr(profile(code.mother_code()));
         let z = code.params().lifting_factor;
         let llrs = code.prepare_llrs(&vec![Llr::new(1.0); n]);
@@ -129,8 +133,8 @@ fn boundary_extremes_partition_every_column() {
 #[test]
 fn equal_reduced_boundaries_have_equal_identity_and_fractions() {
     assert_eq!(r(12, 22), r(6, 11));
-    let a = QuasiCyclicLdpc::nr_5g_rate_matched(1, 100, 43);
-    let b = QuasiCyclicLdpc::nr_5g_rate_matched(1, 200, 86);
+    let a = QuasiCyclicLdpc::nr_5g_rate_matched(1, 100, 43).unwrap();
+    let b = QuasiCyclicLdpc::nr_5g_rate_matched(1, 200, 86).unwrap();
     assert_ne!(a.params().lifting_factor, b.params().lifting_factor);
     assert_eq!(profile(a.mother_code()), profile(b.mother_code()));
     for col in 0..NrBaseGraph::Bg1.columns() {
@@ -174,6 +178,7 @@ fn build(witness: FloodingWitness) -> LdpcCode {
         } => LdpcCode::nr_5g(base_graph.number(), lifting_factor),
         FloodingWitness::Nr5gRateMatched { base_graph, n, k } => {
             QuasiCyclicLdpc::nr_5g_rate_matched(base_graph.number(), n, k)
+                .unwrap()
                 .mother_code()
                 .clone()
         }
@@ -181,22 +186,23 @@ fn build(witness: FloodingWitness) -> LdpcCode {
 }
 
 #[test]
-#[should_panic(expected = "target_k must be at least 2 * Z")]
 fn rate_matching_rejects_payload_below_punctured_section() {
-    QuasiCyclicLdpc::nr_5g_rate_matched(1, 10, 1);
-}
-
-#[test]
-#[should_panic(expected = "target_k must be at least 2 * Z")]
-fn bg2_rate_matching_rejects_payload_below_punctured_section() {
-    QuasiCyclicLdpc::nr_5g_rate_matched(2, 10, 1);
+    for bg in [1, 2] {
+        assert_eq!(
+            QuasiCyclicLdpc::nr_5g_rate_matched(bg, 10, 1).err(),
+            Some(NrRateMatchError::MessageTooShort {
+                target_k: 1,
+                lifting_factor: 2
+            })
+        );
+    }
 }
 
 #[test]
 fn rate_matching_accepts_payload_at_punctured_section_boundary() {
     use gf2_coding::llr::Llr;
     for bg in [1, 2] {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, 10, 4);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, 10, 4).unwrap();
         assert_eq!(code.params().lifting_factor, 2);
         let llrs = code.prepare_llrs(&[Llr::new(1.0); 10]);
         assert_eq!(llrs.iter().filter(|&&llr| llr == Llr::new(1.0)).count(), 10);
@@ -230,7 +236,7 @@ fn qc_constructor_provenance_transfers_to_code() {
 
     let mut code = LdpcCode::nr_5g(1, 2);
     assert!(code.attach_quasi_cyclic(&qc));
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
     for code in [&code, rm.mother_code()] {
         let rebuilt = LdpcCode::from_quasi_cyclic(code.quasi_cyclic().unwrap());
         assert_eq!(rebuilt.flooding_profile(), None);
@@ -355,8 +361,7 @@ fn cap_universe_uses_named_decoder_defaults() {
     assert!(caps.contains(&SOFT_DECODE_MAX_ITERATIONS));
     assert!(caps.windows(2).all(|pair| pair[0] < pair[1]));
     let code =
-        gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2)
-            .unwrap();
+        gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     assert_eq!(code.max_ldpc_iterations(), DEFAULT_MAX_LDPC_ITERATIONS);
 }
 

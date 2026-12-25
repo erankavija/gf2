@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// is at most [`Self::order`].  A candidate cap limits the number of patterns
 /// visited; the uncapped bound is still checked when an enumerator is
 /// constructed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OsdConfig {
     /// Maximum Hamming weight of an error pattern.
     pub order: usize,
@@ -430,9 +430,12 @@ impl std::fmt::Debug for PatternEnumerator {
 }
 
 impl PatternEnumerator {
-    /// Creates a streaming source for an information set of `dimension` bits,
-    /// or an error when the uncapped candidate bound overflows `usize`, with
-    /// or without a candidate cap.
+    /// Creates a streaming source for an information set of `dimension` bits.
+    ///
+    /// # Errors
+    ///
+    /// As [`PatternSegmentation::new`], also for a configuration whose
+    /// candidate cap is below the uncapped bound that overflows.
     pub fn new(dimension: usize, config: OsdConfig) -> Result<Self, PatternEnumerationError> {
         let segmentation = PatternSegmentation::new(dimension, config)?;
         let theoretical_candidates = segmentation.theoretical_candidates();

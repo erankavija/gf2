@@ -24,17 +24,27 @@ impl CrcCode {
     /// Creates the (n, k) code whose generator polynomial `poly`, in the full
     /// representation, has degree `n - k`.
     ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::CodewordTooLong`] if `n > 64`: a codeword must fit
+    /// one `u64`.
+    ///
     /// # Panics
     ///
-    /// Panics if `n <= k`, if `n > 64` (a codeword must fit one `u64`), or if
-    /// `poly` does not have degree `n - k`.
+    /// Panics if `n <= k`, or if `poly` does not have degree `n - k`.
     ///
     /// # Complexity
     ///
     /// O(k * n) for constructing the systematic generator matrix.
-    pub fn new(n: usize, k: usize, poly: u64) -> Self {
+    pub fn new(n: usize, k: usize, poly: u64) -> Result<Self, CodeError> {
         assert!(n > k, "n must be greater than k");
-        assert!(n <= 64, "n must be at most 64, got {n}");
+        const LIMIT: usize = u64::BITS as usize;
+        if n > LIMIT {
+            return Err(CodeError::CodewordTooLong {
+                length: n,
+                limit: LIMIT,
+            });
+        }
         let r = n - k;
 
         let degree = 63 - poly.leading_zeros() as usize;
@@ -69,7 +79,7 @@ impl CrcCode {
 
         let inner = LinearBlockCode::new_systematic(g, Some(h));
 
-        Self { inner, poly }
+        Ok(Self { inner, poly })
     }
 
     /// Computes the CRC remainder of `msg_val` (a polynomial of degree < `k`)
@@ -114,7 +124,7 @@ impl CrcCode {
     /// The CRC(25,15) code of `@/citation/Yuan2025`, with
     /// `g(x) = x^10 + x^9 + x^7 + x^5 + x^4 + x^3 + 1` (`0x6b9`).
     pub fn crc_25_15() -> Self {
-        Self::new(25, 15, 0x6b9)
+        Self::new(25, 15, 0x6b9).expect("25 bits fit a word")
     }
 
     /// Returns whether all codewords have even Hamming weight.
@@ -200,14 +210,19 @@ mod tests {
     use crate::traits::block::BlockEncoder;
 
     #[test]
-    #[should_panic(expected = "n must be at most 64")]
     fn new_rejects_codeword_length_above_one_word() {
-        CrcCode::new(65, 49, (1u64 << 16) | 0x1021);
+        assert_eq!(
+            CrcCode::new(65, 49, (1u64 << 16) | 0x1021).err(),
+            Some(CodeError::CodewordTooLong {
+                length: 65,
+                limit: 64
+            })
+        );
     }
 
     #[test]
     fn new_accepts_codeword_length_of_one_word() {
-        let code = CrcCode::new(64, 48, (1u64 << 16) | 0x1021);
+        let code = CrcCode::new(64, 48, (1u64 << 16) | 0x1021).unwrap();
         assert_eq!((code.n(), code.k()), (64, 48));
     }
 

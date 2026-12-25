@@ -1,3 +1,5 @@
+//! MacWilliams duality of weight distributions.
+
 use std::collections::HashSet;
 
 use gf2_coding::weight::{macwilliams, macwilliams_over, weight_distribution_over};

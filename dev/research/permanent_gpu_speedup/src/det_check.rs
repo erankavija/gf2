@@ -1,6 +1,6 @@
 // S1g (jit:9480f8a6): determinism check — GPU vs CPU SIMD at n=36, M=1.
 //
-// Verifies that `permanent_batch_bipedal3` and `permanent_bipedal3` (SIMD path)
+// Verifies that `permanent_bipedal3_batch` and `permanent_bipedal3` (SIMD path)
 // return the same Fp<3> value for the same seeded matrix at n=36. The CPU
 // permanent runs in a background thread while the GPU kernel runs.
 //
@@ -24,7 +24,7 @@ fn main() {
 
 #[cfg(feature = "hip")]
 fn main() {
-    use gf2_algebra::gpu::permanent_batch_bipedal3;
+    use gf2_algebra::gpu::permanent_bipedal3_batch;
     use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
     use gf2_algebra::permanent::permanent_bipedal3;
     use gf2_algebra::test_support::random_matrix_with_rng;
@@ -43,7 +43,7 @@ fn main() {
 
     let mut rng = Lcg::new(seed);
     let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(&mut rng, n);
-    let mat = Bipedal3Matrix::from_row_major(&elems, n, n);
+    let mat = Bipedal3Matrix::from_row_major(n, n, &elems);
 
     // Clone the matrix for the CPU thread (Bipedal3Matrix derives Clone).
     let mat_for_cpu = mat.clone();
@@ -62,10 +62,10 @@ fn main() {
 
     // GPU batch path (M=1). Blocks on hipDeviceSynchronize — the CPU thread
     // runs concurrently during this call.
-    println!("  Running GPU path (permanent_batch_bipedal3, M=1)...");
+    println!("  Running GPU path (permanent_bipedal3_batch, M=1)...");
     let t_gpu = Instant::now();
     let gpu_results =
-        permanent_batch_bipedal3(std::slice::from_ref(&mat)).expect("GPU permanent batch");
+        permanent_bipedal3_batch(std::slice::from_ref(&mat)).expect("GPU permanent batch");
     let gpu_s = t_gpu.elapsed().as_secs_f64();
     let gpu_result = gpu_results[0];
 

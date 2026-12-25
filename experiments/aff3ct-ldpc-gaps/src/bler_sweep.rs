@@ -9,7 +9,7 @@ use gf2_core::BitVec;
 use rayon::prelude::*;
 
 use gf2_coding::ldpc::{DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::{LdpcCode, Llr};
 
 use gf2_sim::channels::es_n0_db_to_sigma_f64;
@@ -36,12 +36,11 @@ pub const WAVE_FRAMES: u64 = 64 * SLICE_FRAMES;
 #[must_use]
 pub fn sweep_decoder(code: LdpcCode, max_iter: usize) -> Box<dyn BatchSoftDecoder> {
     let cfg = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(NMS_SCALE), true);
-    Box::new(LdpcBatchDecoder::new(
-        code,
-        cfg,
-        max_iter,
-        DecodedWord::Message,
-    ))
+    Box::new(
+        LdpcBatchDecoder::with_config(code, cfg)
+            .with_max_iterations(max_iter)
+            .with_decoded_word(DecodedWord::Message),
+    )
 }
 
 /// Counts the frame errors among the all-zero-codeword frames `frames` of the
@@ -73,7 +72,7 @@ pub fn slice_errors(
         .collect();
     let views: Vec<&[Llr]> = llrs.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); views.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
     let workers = NonZeroUsize::new(
         rayon::current_thread_index().map_or(1, |_| rayon::current_num_threads()),
     )

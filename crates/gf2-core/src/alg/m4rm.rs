@@ -588,7 +588,7 @@ pub(crate) mod tests {
     #[test]
     fn strip_minimum_counts_group_passes_builds_and_caches() {
         use std::num::NonZeroUsize;
-        let m4rm = M4rmSelectors::try_new(Some(4), Some(4), Some(64)).unwrap();
+        let m4rm = M4rmSelectors::new(Some(4), Some(4), Some(64)).unwrap();
         let route = m4rm_schedule_route_for_selectors(&m4rm, 64, 65);
         let caches = |l1d, l2| crate::compute::HostCaches { l1d, l2, line: 64 };
         let strips = |rows, workers, l1d, tuning: &M4rmSelectors| {
@@ -609,7 +609,7 @@ pub(crate) mod tests {
         assert_eq!(strips(96, 12, 1, &m4rm), 3);
         // Blocks of 40 rows make a 50-row strip build twice, which takes 64
         // rows to cover, and leave a 33-row strip at one build.
-        let short = M4rmSelectors::try_new(Some(4), Some(4), Some(40)).unwrap();
+        let short = M4rmSelectors::new(Some(4), Some(4), Some(40)).unwrap();
         let blocks = m4rm_schedule_route_for_selectors(&short, 64, 65);
         let worker = Caller::PoolWorker;
         let short_strips = |workers| {
@@ -619,7 +619,7 @@ pub(crate) mod tests {
         // A row block covers its tables with 256 rows. Nine strips of 4033 rows
         // include one of 449 rows, which builds twice and needs 512. Eight strips
         // of 504 rows need as many.
-        let uneven = M4rmSelectors::try_new(None, None, Some(448)).unwrap();
+        let uneven = M4rmSelectors::new(None, None, Some(448)).unwrap();
         for caller in CALLERS {
             let selected = strips_on(GEOMETRIES[0], &uneven, (4033, 333, 1025), 9, caller);
             assert_eq!(selected, 7, "{caller:?}");
@@ -736,7 +736,7 @@ pub(crate) mod tests {
     #[test]
     fn products_split_only_above_the_hand_over_of_their_caller() {
         use std::num::NonZeroUsize;
-        let m4rm = M4rmSelectors::try_new(Some(4), Some(4), Some(64)).unwrap();
+        let m4rm = M4rmSelectors::new(Some(4), Some(4), Some(64)).unwrap();
         for (caller, limit) in CALLERS.into_iter().zip([256, 384]) {
             let strips = |m4rm: &M4rmSelectors, rows| {
                 strips_on(GEOMETRIES[0], m4rm, (rows, 64, 128), 2, caller)
@@ -824,7 +824,7 @@ pub(crate) mod tests {
         let selectors = [
             conservative_m4rm().clone(),
             // Blocks shorter than a strip repeat the table builds within it.
-            M4rmSelectors::try_new(None, None, Some(300)).unwrap(),
+            M4rmSelectors::new(None, None, Some(300)).unwrap(),
             conservative_m4rm()
                 .clone()
                 .with_parallel_min_worker_bytes(NonZeroUsize::new(4096)),

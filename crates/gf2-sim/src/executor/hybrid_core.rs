@@ -217,7 +217,7 @@ where
                 .iter()
                 .map(|&g| {
                     ctx.reseek_to_frame(g);
-                    let prep = sim.prepare_frame(g, &mut ctx);
+                    let prep = sim.prepare_frame(&mut ctx);
                     observe_frame(g);
                     prep
                 })

@@ -110,13 +110,13 @@ fn processor_domains_and_paths_have_one_rule() {
             Backend::BatchParallel,
             5,
             63,
-            Some(ProcessorPath::Bipedal5SingleWord),
+            Some(ProcessorPath::Packed5SingleWord),
         ),
         (
             Backend::BatchParallel,
             7,
             16,
-            Some(ProcessorPath::Bipedal7SingleWord),
+            Some(ProcessorPath::Packed7SingleWord),
         ),
         (Backend::Scalar, 7, 17, None),
         (

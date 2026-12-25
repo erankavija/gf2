@@ -5,7 +5,7 @@ use crate::field::expr::Evaluate;
 use crate::field::matrix::{gemm, FieldMatrix};
 use crate::field::poly::FieldPoly;
 use crate::field::resources::take_table_observations;
-use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::{FieldVec, FiniteField};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use ResourcePolicy::{Ordinary, Prepare, Prohibit};
@@ -49,16 +49,16 @@ fn operations(a: &Vector, b: &Vector, c: &Gf2mElement) -> Vec<Operation> {
     if n == 0 {
         return out;
     }
-    out.push(("dot_product", ab.clone(), one(a.dot_product(b))));
-    out.push(("simd_dot_product", ab.clone(), one(a.simd_dot_product(b))));
+    out.push(("dot", ab.clone(), one(a.dot(b))));
+    out.push(("simd_dot", ab.clone(), one(a.simd_dot(b))));
     out.push(("matvec", ab.clone(), row(a).matvec(b)));
-    let sparse = SparseFieldMatrix::from_dense(&row(a));
+    let sparse = SpFieldMatrix::from_dense(&row(a));
     out.push(("sparse matvec", ab.clone(), sparse.matvec(b)));
     let product = sparse.matmat(&two_columns(b));
     out.push(("sparse matmat", ab.clone(), one(product.get(0, 1).clone())));
     let column = FieldMatrix::from_row_major(n, 1, b.clone());
     let diagonal = (0..n).map(|i| (i, i, b[i].clone()));
-    let product = sparse.matmul(&SparseFieldMatrix::from_triplets(n, n, diagonal));
+    let product = sparse.matmul(&SpFieldMatrix::from_coo(n, n, diagonal));
     out.push(("sparse product", ab.clone(), cells(product.to_dense())));
     out.push(("gemm", ab.clone(), cells(gemm(&row(a), &column))));
     let mut product = FieldMatrix::from_row_major(1, 1, one(c.zero_like()));
@@ -195,12 +195,12 @@ fn portable_dot_products_resolve_every_entry() {
             let winner = if resolved { &field } else { &other };
             for n in [2, 63, 64, 65] {
                 let (a, b) = operands(&field, &field, n, None);
-                let expected = a.dot_product(&b);
+                let expected = a.dot(&b);
                 // Index zero supplies the first handle of the resolution.
                 for place in places(n).filter(|&place| place != 0) {
                     let (a, b) = operands(&field, &other, n, Some(place));
                     for sum in [
-                        a.simd_dot_product(&b),
+                        a.simd_dot(&b),
                         Gf2mElement::portable_dot_product(a.as_slice(), b.as_slice()),
                     ] {
                         let at = format!("{degree} {policy:?} {n} {place}");
@@ -302,19 +302,19 @@ fn equal_policies_run_each_product_sum_once() {
             operands(&field, &other, n, Some(2 * n - 1)),
         ] {
             let row = FieldMatrix::from_row_major(1, n, a.clone());
-            let sparse = SparseFieldMatrix::from_dense(&row);
+            let sparse = SpFieldMatrix::from_dense(&row);
             let runs = |run: &dyn Fn()| {
                 WORD_DOT_RUNS.set(0);
                 run();
                 WORD_DOT_RUNS.get()
             };
-            assert_eq!(runs(&|| drop(a.dot_product(&b))), 1, "dot {n}");
+            assert_eq!(runs(&|| drop(a.dot(&b))), 1, "dot {n}");
             assert_eq!(runs(&|| drop(row.matvec(&b))), 1, "matvec {n}");
             assert_eq!(runs(&|| drop(sparse.matvec(&b))), 1, "spmv {n}");
             let rhs = two_columns(&b);
             assert_eq!(runs(&|| drop(sparse.matmat(&rhs))), 1, "spmm {n}");
             // The batch kernel, where the host has one, is not counted.
-            assert!(runs(&|| drop(a.simd_dot_product(&b))) <= 1, "simd {n}");
+            assert!(runs(&|| drop(a.simd_dot(&b))) <= 1, "simd {n}");
         }
     }
 }
@@ -425,15 +425,15 @@ fn a_foreign_entry_reaches_the_arithmetic() {
             let n = a.len();
             let row = |v: &Vector| FieldMatrix::from_row_major(1, n, v.clone());
             let column = |v: &Vector| FieldMatrix::from_row_major(n, 1, v.clone());
-            let sparse = |m: FieldMatrix<Gf2mElement>| SparseFieldMatrix::from_dense(&m);
+            let sparse = |m: FieldMatrix<Gf2mElement>| SpFieldMatrix::from_dense(&m);
             let poly = |v: &Vector| FieldPoly::new(v.as_slice().to_vec());
             let both = || {
                 let rows = [a, b].map(|v| v.as_slice().to_vec()).concat();
                 FieldMatrix::from_row_major(2, n, rows.into())
             };
             let cases: [(&str, &dyn Fn()); 24] = [
-                ("simd dot", &|| drop(a.simd_dot_product(b))),
-                ("dot", &|| drop(a.dot_product(b))),
+                ("simd dot", &|| drop(a.simd_dot(b))),
+                ("dot", &|| drop(a.dot(b))),
                 ("add", &|| drop(a.add_vec(b))),
                 ("sub", &|| drop(a.sub_vec(b))),
                 ("mul", &|| drop(a.mul_vec(b))),
@@ -814,7 +814,7 @@ fn dense_product_sums_take_the_lane_of_the_resolved_handle() {
             take_lane().expect("the one-word route was not taken")
         };
         take_lane();
-        let lane = check(&a.dot_product(&b));
+        let lane = check(&a.dot(&b));
         assert_eq!(check(row.matvec(&b).get(0)), lane);
         lane
     };

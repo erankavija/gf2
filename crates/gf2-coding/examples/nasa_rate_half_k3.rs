@@ -7,8 +7,8 @@ use gf2_coding::{ConvolutionalDecoder, ConvolutionalEncoder};
 use gf2_core::BitVec;
 
 fn main() {
-    let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
-    let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]);
+    let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]).unwrap();
+    let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]).unwrap();
 
     let message = [true, false, true, true];
 

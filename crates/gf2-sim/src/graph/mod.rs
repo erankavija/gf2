@@ -2,21 +2,34 @@
 //! stages, [`Chain::connect`]s producers to consumers with a runtime type
 //! check, and [`Chain::build`]s a [`Pipeline`] whose stage list is a
 //! topological order of the DAG. A stage may have several outgoing and several
-//! incoming edges.
+//! incoming edges. [`Edge`] and [`StageId`] identify the graph's connections
+//! and stages.
 
+use std::any::TypeId;
 use std::collections::VecDeque;
 
-use crate::connector::{Edge, StageId};
 use crate::error::BuildError;
 use crate::pipeline::Pipeline;
 use crate::stage::{AnyStage, ExecutionClass};
 use crate::PipelineConfig;
 
-/// The default per-edge batch size recorded on [`Edge`]s minted by
-/// [`Chain::connect`].
+/// A directed edge in the pipeline graph, connecting a producer to a consumer.
 ///
-/// The graph API joins stages by identity, not by negotiated buffer size.
-const DEFAULT_EDGE_BATCH_SIZE: usize = 1;
+/// Built during graph construction; the build pass type-checks `element_type`
+/// against the producing and consuming stages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edge {
+    /// The producing stage.
+    pub from: StageId,
+    /// The consuming stage.
+    pub to: StageId,
+    /// The [`TypeId`] of the batch element flowing across this edge.
+    pub element_type: TypeId,
+}
+
+/// An opaque, stable identifier for a stage within one pipeline build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StageId(pub u32);
 
 /// A mutable builder for a stage graph that compiles into a [`Pipeline`].
 ///
@@ -44,7 +57,8 @@ const DEFAULT_EDGE_BATCH_SIZE: usize = 1;
 ///     DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
 ///     DemapMethod::ExactLogMap,
 ///     DEFAULT_DEMAP_NOISE_VAR,
-/// );
+/// )
+/// .unwrap();
 ///
 /// let mut chain = Chain::new();
 /// let mut ids = Vec::new();
@@ -74,6 +88,16 @@ pub struct Chain {
     stages: Vec<Box<dyn AnyStage>>,
     edges: Vec<Edge>,
     config: Option<PipelineConfig>,
+}
+
+impl std::fmt::Debug for Chain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Chain")
+            .field("stages", &self.stages.len())
+            .field("edges", &self.edges)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Chain {
@@ -118,14 +142,14 @@ impl Chain {
     ///
     /// * [`BuildError::TypeMismatch`] if the producer output type and consumer
     ///   input type differ.
-    /// * [`BuildError::Disconnected`] if either id refers to no added stage.
+    /// * [`BuildError::UnknownStage`] if either id refers to no added stage.
     pub fn connect(&mut self, from: StageId, to: StageId) -> Result<(), BuildError> {
         let from_stage = self
             .stage(from)
-            .ok_or_else(|| BuildError::Disconnected { stages: vec![from] })?;
+            .ok_or(BuildError::UnknownStage { stage: from })?;
         let to_stage = self
             .stage(to)
-            .ok_or_else(|| BuildError::Disconnected { stages: vec![to] })?;
+            .ok_or(BuildError::UnknownStage { stage: to })?;
 
         let from_type = from_stage.output_type();
         let to_type = to_stage.input_type();
@@ -142,7 +166,6 @@ impl Chain {
             from,
             to,
             element_type: from_type,
-            batch_size: DEFAULT_EDGE_BATCH_SIZE,
         });
         Ok(())
     }
@@ -160,7 +183,7 @@ impl Chain {
     ///   [`cpu_fallback`](crate::Stage::cpu_fallback).
     /// * [`BuildError::Cyclic`] — the graph contains a cycle.
     /// * [`BuildError::Disconnected`] — the graph is not a single
-    ///   weakly-connected component (e.g. multiple disjoint roots/sinks).
+    ///   weakly-connected component.
     pub fn build(self) -> Result<Pipeline, BuildError> {
         for (position, stage) in self.stages.iter().enumerate() {
             if stage.execution_class() == ExecutionClass::GpuOnly && !stage.has_cpu_fallback() {
@@ -343,6 +366,12 @@ mod tests {
     }
 
     #[test]
+    fn test_stage_id_ordering() {
+        assert!(StageId(0) < StageId(1));
+        assert_eq!(StageId(5), StageId(5));
+    }
+
+    #[test]
     fn test_add_assigns_sequential_ids() {
         let mut chain = Chain::new();
         let a = chain.add(erase(BitId));
@@ -381,12 +410,14 @@ mod tests {
     }
 
     #[test]
-    fn test_connect_unknown_id_is_disconnected() {
+    fn test_connect_unknown_id_is_unknown_stage() {
         let mut chain = Chain::new();
         let a = chain.add(erase(BitId));
-        match chain.connect(a, StageId(99)) {
-            Err(BuildError::Disconnected { stages }) => assert_eq!(stages, vec![StageId(99)]),
-            other => panic!("expected Disconnected, got {other:?}"),
+        for (from, to) in [(a, StageId(99)), (StageId(99), a)] {
+            match chain.connect(from, to) {
+                Err(BuildError::UnknownStage { stage }) => assert_eq!(stage, StageId(99)),
+                other => panic!("expected UnknownStage, got {other:?}"),
+            }
         }
     }
 
@@ -518,22 +549,22 @@ mod tests {
 
         assert_eq!(
             sorted_edges[0].from,
-            crate::connector::StageId(0),
+            StageId(0),
             "P→M edge from must be position 0 (P)"
         );
         assert_eq!(
             sorted_edges[0].to,
-            crate::connector::StageId(1),
+            StageId(1),
             "P→M edge to must be position 1 (M)"
         );
         assert_eq!(
             sorted_edges[1].from,
-            crate::connector::StageId(1),
+            StageId(1),
             "M→C edge from must be position 1 (M)"
         );
         assert_eq!(
             sorted_edges[1].to,
-            crate::connector::StageId(2),
+            StageId(2),
             "M→C edge to must be position 2 (C)"
         );
     }

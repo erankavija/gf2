@@ -8,7 +8,7 @@
 
 use gf2_core::field::axiom_tests::test_const_field_axioms;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::field::FieldVec;
+use gf2_core::field::{FieldVec, FiniteField};
 use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
 use gf2_core::rng::Lcg;
 use proptest::prelude::*;
@@ -64,9 +64,9 @@ fn the_element_is_one_byte_and_passes_the_field_laws() {
 fn every_product_inverse_and_quotient_matches<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField) {
     for a in 0..=255u8 {
         let (narrow, runtime) = (Gf256::<Cfg>::new(a), field.element(a.into()));
-        let inverse = runtime.inverse();
+        let inverse = runtime.inv();
         assert_eq!(
-            narrow.inverse().map(|value| u64::from(value.value())),
+            narrow.inv().map(|value| u64::from(value.value())),
             inverse.as_ref().map(|value| value.value()),
         );
         for b in 0..=255u8 {
@@ -119,8 +119,8 @@ fn vector_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64)
         if len == 0 {
             continue;
         }
-        let dot = narrow::<Cfg>(&x).dot_product(&narrow::<Cfg>(&y));
-        let wide_dot = wide::<Cfg>(&x).dot_product(&wide::<Cfg>(&y));
+        let dot = narrow::<Cfg>(&x).dot(&narrow::<Cfg>(&y));
+        let wide_dot = wide::<Cfg>(&x).dot(&wide::<Cfg>(&y));
         assert_eq!(Gf2mWide::from(dot), wide_dot, "dot len {len}");
     }
 }
@@ -196,7 +196,6 @@ const DEGENERATE_SHAPES: [(usize, usize, usize); 9] = [
 ];
 
 fn degenerate_products_are_zero<Cfg: Gf2mWideConfig<1>>() {
-    use gf2_core::field::FiniteField;
     for (m, k, n) in DEGENERATE_SHAPES {
         let a = FieldMatrix::new(m, k, Gf256::<Cfg>::new(0x37));
         let b = FieldMatrix::new(k, n, Gf256::<Cfg>::new(0x91));

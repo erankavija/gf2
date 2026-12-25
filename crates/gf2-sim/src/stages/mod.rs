@@ -27,7 +27,8 @@ use gf2_coding::{CodeRate, Llr};
 use gf2_core::BitVec;
 
 use crate::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
-use crate::error::StageError;
+use crate::error::{BuildError, StageError};
+use crate::presets::dvb_t2::invalid_modcod;
 use crate::stage::{erase, AnyStage, ExecutionClass, Stage};
 use batch_decode::{BatchDecode, BatchDecodeScratch};
 
@@ -45,14 +46,43 @@ pub(crate) struct GrayQamMapCore {
     bits_per_symbol: usize,
 }
 
+impl std::fmt::Debug for GrayQamMapCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrayQamMapCore")
+            .field("bits_per_symbol", &self.bits_per_symbol)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The Gray square-QAM preset of `2^bits_per_symbol` points.
+///
+/// # Errors
+///
+/// Returns [`BuildError::InvalidNr5gParams`] if there is none.
+fn gray_qam_preset(bits_per_symbol: usize) -> Result<ModemSpec<f32>, BuildError> {
+    u32::try_from(bits_per_symbol)
+        .ok()
+        .and_then(|bits| 1usize.checked_shl(bits))
+        .ok_or_else(|| "no constellation of that size".to_string())
+        .and_then(|order| ModemSpec::gray_square_qam(order).map_err(|e| e.to_string()))
+        .map_err(|reason| BuildError::InvalidNr5gParams {
+            reason: format!("modulation order Q_m = {bits_per_symbol}: {reason}"),
+        })
+}
+
 impl GrayQamMapCore {
     /// Builds the map core for a Gray square-QAM constellation of
     /// `2^bits_per_symbol` points.
-    pub(crate) fn new(bits_per_symbol: usize) -> Self {
-        Self {
-            mapper: GrayQamMapper::from_preset_order(1usize << bits_per_symbol),
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidNr5gParams`] if no preset has them.
+    pub(crate) fn new(bits_per_symbol: usize) -> Result<Self, BuildError> {
+        let spec = gray_qam_preset(bits_per_symbol)?;
+        Ok(Self {
+            mapper: GrayQamMapper::from_spec(spec).expect("a preset order gives a preset spec"),
             bits_per_symbol,
-        }
+        })
     }
 
     /// Each input frame's bit count must be a multiple of `bits_per_symbol`;
@@ -85,11 +115,25 @@ pub(crate) struct GrayQamDemapCore {
     noise_var: f32,
 }
 
+impl std::fmt::Debug for GrayQamDemapCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrayQamDemapCore")
+            .field("method", &self.method)
+            .field("bits_per_symbol", &self.bits_per_symbol)
+            .field("noise_var", &self.noise_var)
+            .finish_non_exhaustive()
+    }
+}
+
 impl GrayQamDemapCore {
     /// Builds the demap core for a Gray square-QAM constellation of
     /// `2^bits_per_symbol` points.
     ///
     /// `stage_name` prefixes the panic message.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidNr5gParams`] if no preset has them.
     ///
     /// # Panics
     ///
@@ -99,18 +143,18 @@ impl GrayQamDemapCore {
         method: DemapMethod,
         noise_var: f32,
         stage_name: &'static str,
-    ) -> Self {
+    ) -> Result<Self, BuildError> {
         assert!(
             noise_var.is_finite() && noise_var > 0.0,
             "{stage_name}: noise_var must be finite and > 0, got {noise_var}"
         );
-        let spec = ModemSpec::<f32>::gray_square_qam(1usize << bits_per_symbol);
-        Self {
-            demapper: FastGrayQamDemapper::new(spec),
+        let spec = gray_qam_preset(bits_per_symbol)?;
+        Ok(Self {
+            demapper: FastGrayQamDemapper::new(spec).expect("a preset order gives a preset spec"),
             method,
             bits_per_symbol,
             noise_var,
-        }
+        })
     }
 
     /// The per-symbol total complex AWGN noise variance (`N0 = 2 sigma^2`).
@@ -179,6 +223,12 @@ pub struct DvbT2Encode {
     codec: Arc<DvbT2Concat>,
 }
 
+impl std::fmt::Debug for DvbT2Encode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2Encode").finish_non_exhaustive()
+    }
+}
+
 impl DvbT2Encode {
     /// Builds an encode stage over a shared [`DvbT2Concat`] codec.
     pub fn new(codec: Arc<DvbT2Concat>) -> Self {
@@ -223,6 +273,12 @@ pub struct BitInterleave {
     interleaver: Arc<DvbT2BitInterleaver>,
 }
 
+impl std::fmt::Debug for BitInterleave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitInterleave").finish_non_exhaustive()
+    }
+}
+
 impl BitInterleave {
     /// Builds a bit-interleave stage over a shared interleaver.
     pub fn new(interleaver: Arc<DvbT2BitInterleaver>) -> Self {
@@ -260,6 +316,12 @@ pub struct BitDeinterleave {
     interleaver: Arc<DvbT2BitInterleaver>,
 }
 
+impl std::fmt::Debug for BitDeinterleave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitDeinterleave").finish_non_exhaustive()
+    }
+}
+
 impl BitDeinterleave {
     /// Builds a bit-deinterleave stage over a shared interleaver.
     pub fn new(interleaver: Arc<DvbT2BitInterleaver>) -> Self {
@@ -293,6 +355,12 @@ impl Stage<LlrBatch, LlrBatch> for BitDeinterleave {
 /// [`DvbT2CellMapper::num_cells`] cells as parallel I/Q `f32` lanes.
 pub struct DvbT2CellMap {
     mapper: Arc<DvbT2CellMapper>,
+}
+
+impl std::fmt::Debug for DvbT2CellMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2CellMap").finish_non_exhaustive()
+    }
 }
 
 impl DvbT2CellMap {
@@ -339,6 +407,15 @@ pub struct DvbT2CellDemap {
     mapper: Arc<DvbT2CellMapper>,
     method: DemapMethod,
     noise_var: f32,
+}
+
+impl std::fmt::Debug for DvbT2CellDemap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2CellDemap")
+            .field("method", &self.method)
+            .field("noise_var", &self.noise_var)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DvbT2CellDemap {
@@ -444,6 +521,14 @@ pub struct DvbT2Decode {
     batch: BatchDecode<ConcatDecoderFactory>,
 }
 
+impl std::fmt::Debug for DvbT2Decode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2Decode")
+            .field("selectors", &self.selectors)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DvbT2Decode {
     /// Builds a decode stage over a shared [`DvbT2Concat`] codec. The decode
     /// selectors are those of the process-wide coding tuning section, read
@@ -481,7 +566,8 @@ impl DvbT2Decode {
     fn build(codec: Arc<DvbT2Concat>, selectors: DecodeSelectors, portable: bool) -> Self {
         let (shared, chosen) = (codec.clone(), selectors.clone());
         let factory: ConcatDecoderFactory = Box::new(move || {
-            let decoder = DvbT2ConcatBatchDecoder::with_selectors(&shared, chosen.clone());
+            let decoder =
+                DvbT2ConcatBatchDecoder::with_selectors((*shared).clone(), chosen.clone());
             if portable {
                 decoder.with_portable_lanes()
             } else {
@@ -523,6 +609,12 @@ impl Stage<LlrBatch, HardDecisionBatch> for DvbT2Decode {
 /// frame is the `k_bch`-bit BBFRAME.
 pub struct DvbT2BchTail {
     codec: Arc<DvbT2Concat>,
+}
+
+impl std::fmt::Debug for DvbT2BchTail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2BchTail").finish_non_exhaustive()
+    }
 }
 
 impl DvbT2BchTail {
@@ -576,6 +668,15 @@ pub struct DvbT2BicmStages {
     pub cell_mapper: Arc<DvbT2CellMapper>,
 }
 
+impl std::fmt::Debug for DvbT2BicmStages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2BicmStages")
+            .field("forward", &self.forward.len())
+            .field("inverse", &self.inverse.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Builds the ordered DVB-T2 BICM forward + inverse stage chains for a MODCOD.
 ///
 /// The forward chain produces the cells of `@/citation/Etsi2015` clause 6.2
@@ -591,11 +692,14 @@ pub struct DvbT2BicmStages {
 /// complex AWGN noise variance (`N0 = 2 sigma^2`) the soft demapper assumes;
 /// a chain with no channel passes [`DEFAULT_DEMAP_NOISE_VAR`].
 ///
+/// # Errors
+///
+/// Returns [`BuildError::InvalidModcod`] if the bit interleaver does not
+/// support `rate`.
+///
 /// # Panics
 ///
-/// Panics if the `(FrameSize::Normal, rate)` pair cannot construct a codec, if
-/// `rate` / `modulation` is unsupported by the bit interleaver, or if
-/// `demap_noise_var` is not finite and strictly positive (per
+/// Panics if `demap_noise_var` is not finite and strictly positive (per
 /// [`DvbT2CellDemap::with_noise_var`]).
 pub fn dvb_t2_bicm_stages(
     rate: CodeRate,
@@ -603,14 +707,14 @@ pub fn dvb_t2_bicm_stages(
     decoder: DecoderConfig,
     demap: DemapMethod,
     demap_noise_var: f32,
-) -> DvbT2BicmStages {
-    let mut concat = DvbT2Concat::new(FrameSize::Normal, rate)
-        .expect("DVB-T2 Normal-frame codec construction must succeed for in-scope rates");
+) -> Result<DvbT2BicmStages, BuildError> {
+    let mut concat = DvbT2Concat::new(FrameSize::Normal, rate);
     concat.set_decoder_config(decoder);
     let codec = Arc::new(concat);
 
     let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
-    let interleaver = Arc::new(DvbT2BitInterleaver::new(modcod));
+    let interleaver =
+        Arc::new(DvbT2BitInterleaver::new(modcod).map_err(|_| invalid_modcod(rate, modulation))?);
     let cell_mapper = Arc::new(DvbT2CellMapper::new(modcod));
 
     let forward: Vec<Box<dyn AnyStage>> = vec![
@@ -628,13 +732,13 @@ pub fn dvb_t2_bicm_stages(
         erase(DvbT2Decode::new(codec.clone())),
     ];
 
-    DvbT2BicmStages {
+    Ok(DvbT2BicmStages {
         forward,
         inverse,
         codec,
         interleaver,
         cell_mapper,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -649,10 +753,26 @@ mod tests {
     /// that a wave holds frames of each kind.
     const SIGMAS: [f64; 6] = [0.3, 0.6, 1.3, 0.55, 1.0, 0.66];
 
+    #[test]
+    fn the_factory_rejects_a_rate_the_interleaver_does_not_support() {
+        let result = dvb_t2_bicm_stages(
+            CodeRate::Rate4_5,
+            DvbT2Modulation::Qam16,
+            DecoderConfig::default(),
+            DemapMethod::MaxLog,
+            DEFAULT_DEMAP_NOISE_VAR,
+        );
+        assert!(matches!(
+            result.err(),
+            Some(BuildError::InvalidModcod { rate, modulation })
+                if (rate.as_str(), modulation.as_str()) == ("4/5", "16-QAM")
+        ));
+    }
+
     /// The short-frame rate-1/2 codec (`@/citation/Etsi2015`) with a low
     /// iteration cap.
     fn short_codec() -> Arc<DvbT2Concat> {
-        let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+        let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
         codec.set_max_ldpc_iterations(12);
         Arc::new(codec)
     }
@@ -678,14 +798,13 @@ mod tests {
                 bbframe,
                 iterations,
             }) => (bbframe, iterations as u64, false),
-            Err(error) => panic!("{error}"),
         }
     }
 
     #[test]
     fn decode_stage_matches_per_frame_decoding_at_each_batch_size() {
         let codec = short_codec();
-        let lanes = DvbT2ConcatBatchDecoder::new(&codec).batch_granularity();
+        let lanes = DvbT2ConcatBatchDecoder::new((*codec).clone()).batch_granularity();
         let frames = noisy_frames(&codec, lanes + 3);
         let expected: Vec<_> = frames.iter().map(|llrs| per_frame(&codec, llrs)).collect();
 
@@ -720,7 +839,8 @@ mod tests {
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
             DEFAULT_DEMAP_NOISE_VAR,
-        );
+        )
+        .unwrap();
         assert_eq!(s.forward.len(), 3);
         assert_eq!(s.inverse.len(), 3);
         assert_eq!(s.codec.n_ldpc(), 64800);
@@ -735,7 +855,8 @@ mod tests {
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
             DEFAULT_DEMAP_NOISE_VAR,
-        );
+        )
+        .unwrap();
         use crate::batch::HardDecisionBatch;
         use std::any::TypeId;
         let bitpacked = TypeId::of::<BitPackedBatch>();

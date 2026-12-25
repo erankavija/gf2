@@ -2,6 +2,9 @@
 //! log/exp tables, `Gf2mField`, PCLMULQDQ+Barrett and the AVX2 VPCLMULQDQ batch kernel)
 //! across GF(2^8) to GF(2^64).
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::{DvbT2Degree16, Gf2mField, Gf2mField_, Gf2mWideConfig, Poly11d};

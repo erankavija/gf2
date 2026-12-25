@@ -5,7 +5,7 @@ use crate::kernels::Backend;
 use std::sync::LazyLock;
 
 /// [`Backend`] over the safe function bundle that `gf2-kernels-simd` detects.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub struct SimdBackend {
     pub(in crate::kernels) fns: gf2_kernels_simd::LogicalFns,
     name: &'static str,

@@ -1,5 +1,3 @@
-#![deny(unsafe_code)]
-#![warn(missing_docs)]
 //! Packed finite-field abstractions and permanent algorithms: the
 //! `PackedField<F>` trait, the per-prime packed types (`Bipedal3` for F_3,
 //! `Packed5` for F_5, `Packed7` for F_7), and the `permanent_*` algorithm

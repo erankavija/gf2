@@ -79,6 +79,27 @@ impl_supported_field!(3);
 impl_supported_field!(5);
 impl_supported_field!(7);
 
+/// A residue byte that is no element of the field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResidueOutOfField {
+    /// The rejected byte.
+    pub residue: u8,
+    /// The field order, which exceeds every canonical residue.
+    pub order: u8,
+}
+
+impl fmt::Display for ResidueOutOfField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "residue {} is outside the field of order {}",
+            self.residue, self.order
+        )
+    }
+}
+
+impl std::error::Error for ResidueOutOfField {}
+
 /// A canonical three-coordinate vector over a supported prime field.
 ///
 /// Coordinates are stored as their unique residues. Construction rejects an
@@ -110,10 +131,16 @@ impl<F: SupportedPrimeField> Hash for Vector3<F> {
 impl<F: SupportedPrimeField> Vector3<F> {
     /// Constructs a vector from canonical residues.
     ///
-    /// Returns the first out-of-field residue on failure.
-    pub fn from_residues(residues: [u8; 3]) -> Result<Self, u8> {
+    /// # Errors
+    ///
+    /// Returns [`ResidueOutOfField`] with the first residue that is at least
+    /// the field order.
+    pub fn from_residues(residues: [u8; 3]) -> Result<Self, ResidueOutOfField> {
         if let Some(&invalid) = residues.iter().find(|&&residue| residue >= F::ORDER) {
-            return Err(invalid);
+            return Err(ResidueOutOfField {
+                residue: invalid,
+                order: F::ORDER,
+            });
         }
         Ok(Self::from_canonical(residues))
     }

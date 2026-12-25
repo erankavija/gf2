@@ -347,7 +347,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        SoGrand::new(OrbGrand::new(h, config))
+        SoGrand::new(OrbGrand::with_config(&h, config))
     }
 
     #[test]
@@ -922,7 +922,7 @@ mod tests {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let sogrand = SoGrand::new(OrbGrand::new(h, config));
+        let sogrand = SoGrand::new(OrbGrand::with_config(&h, config));
 
         for msg_val in 0u8..16 {
             let mut msg = BitVec::with_capacity(4);
@@ -1086,7 +1086,7 @@ mod fig2_validation {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let sogrand = SoGrand::new(OrbGrand::new(h, config));
+        let sogrand = SoGrand::new(OrbGrand::with_config(&h, config));
 
         let mut rng = StdRng::seed_from_u64(42);
         let num_frames = 2000;
@@ -1115,8 +1115,8 @@ mod fig2_validation {
             let result = sogrand.decode_siso(&llrs);
             total_predicted_bler += result.list_bler_prediction;
 
-            let orb_result = OrbGrand::new(
-                code.parity_check_matrix().unwrap(),
+            let orb_result = OrbGrand::with_config(
+                &code.parity_check_matrix().unwrap(),
                 OrbGrandConfig {
                     max_queries: MAX_QUERIES,
                     list_size: 1,
@@ -1190,7 +1190,7 @@ mod fig2_validation {
             list_bler_stop_threshold: None,
             one_line_intercept: OneLineIntercept::Auto,
         };
-        let sogrand = SoGrand::new(OrbGrand::new(h, config));
+        let sogrand = SoGrand::new(OrbGrand::with_config(&h, config));
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); 64];
         let result = sogrand.decode_siso(&llrs);

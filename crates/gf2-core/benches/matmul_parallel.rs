@@ -1,5 +1,8 @@
 //! Compares the serial and row-partitioned M4RM products in fixed-size pools.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::alg::m4rm::{multiply, multiply_parallel_for_test};
 use gf2_core::BitMatrix;

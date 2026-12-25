@@ -2,6 +2,9 @@
 //! family its measured call runs to the dispatch record `bch_workloads`
 //! documents.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 mod bch_workloads;
 
 use bch_workloads::record;
@@ -20,7 +23,7 @@ use serde_json::json;
 
 fn bench_ldpc_batch_backend(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let message = BitVec::zeros(code.k());
     let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
@@ -106,7 +109,7 @@ fn bench_bch_batch(c: &mut Criterion) {
 
 fn bench_ldpc_sequential_vs_batch(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
     let batch_size = 50;
     let messages: Vec<_> = (0..batch_size).map(|_| BitVec::zeros(code.k())).collect();

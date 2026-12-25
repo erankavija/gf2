@@ -114,6 +114,12 @@ pub struct BatchedBipedalLike<C: BipedalLikeConfig> {
     _phantom: PhantomData<fn() -> C>,
 }
 
+impl<C: BipedalLikeConfig> std::fmt::Debug for BatchedBipedalLike<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchedBipedalLike").finish_non_exhaustive()
+    }
+}
+
 impl<C> BatchedBipedalLike<C>
 where
     C: BipedalLikeConfig,

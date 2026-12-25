@@ -2,6 +2,9 @@
 //! rectangular shapes. Its 64×64 block kernel has an AVX2 PSHUFB lane and a
 //! scalar fallback (`@/citation/Warren2012` Section 7-3).
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::BitMatrix;
 

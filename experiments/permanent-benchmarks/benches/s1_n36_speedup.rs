@@ -44,7 +44,7 @@ fn s1_bench_bipedal3(c: &mut Criterion) {
     for n in [24usize, 28] {
         let seed = S1_SEED_BASE.wrapping_add(n as u64);
         let row_major = random_matrix::<3>(n, seed);
-        let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
+        let mat = Bipedal3Matrix::from_row_major(n, n, &row_major);
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
             b.iter(|| permanent_bipedal3(black_box(&mat)))
         });
@@ -85,7 +85,7 @@ fn run_offline_cells(
 
         let seed = S1_SEED_BASE.wrapping_add(n as u64);
         let row_major = random_matrix::<3>(n, seed);
-        let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
+        let mat = Bipedal3Matrix::from_row_major(n, n, &row_major);
         let total_subsets: u128 = (1u128 << n) - 1;
 
         println!("n={n}: measuring permanent_mod3_reference ({total_subsets} subsets) ...");

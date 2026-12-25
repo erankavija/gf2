@@ -1,3 +1,6 @@
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::alg::m4rm::{multiply, multiply_with_selectors_for_test};
 use gf2_core::matrix::BitMatrix;
@@ -22,7 +25,7 @@ fn bench_gray_schedule(c: &mut Criterion) {
 
         for (width, count) in [(6, 8), (7, 8), (8, 8), (8, 4)] {
             let selectors =
-                gf2_core::tuning::M4rmSelectors::try_new(Some(width), Some(count), None).unwrap();
+                gf2_core::tuning::M4rmSelectors::new(Some(width), Some(count), None).unwrap();
             let label = format!("tables_{count}_width_{width}");
             group.bench_with_input(BenchmarkId::new(label, size), &size, |bench, _| {
                 bench.iter(|| {

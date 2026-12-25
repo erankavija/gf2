@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::QcRouteBounds;
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderConfig, LaneBackend, LdpcBatchDecoder, LdpcCode, LdpcDecoder,
-    LdpcEncoder, QuasiCyclicLdpc,
+    BatchRoute, DecoderConfig, LaneBackend, LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder,
+    QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
@@ -17,7 +17,7 @@ use gf2_coding::test_support::bpsk_awgn_llrs;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{
-    BatchSoftDecoder, DecodeOutcome, IterativeBatchDecoder, IterativeSoftDecoder,
+    BatchSoftDecoder, DecodeIntoResult, IterativeBatchDecoder, IterativeSoftDecoder,
 };
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
@@ -46,7 +46,7 @@ fn frames() -> Vec<Vec<Llr>> {
 
 /// `count` frames, the noise deviations cycling through [`SIGMAS`].
 fn frames_of(count: usize) -> Vec<Vec<Llr>> {
-    let encoder = LdpcEncoder::new(code());
+    let encoder = LdpcEncoder::new(code()).unwrap();
     let mut rng = StdRng::seed_from_u64(SEED);
     (0..count)
         .map(|f| SIGMAS[f % SIGMAS.len()])
@@ -90,7 +90,7 @@ impl BatchSoftDecoder for Grouped {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.sizes.lock().unwrap().push(frames.len());
         self.inner.decode_batch(frames, decoded, outcomes);
@@ -105,16 +105,16 @@ fn grouped(sizes: &Sizes) -> Grouped {
 }
 
 fn selectors(granules_per_task: usize) -> DecodeSelectors {
-    DecodeSelectors::try_new(0, 0, 1, granules_per_task).unwrap()
+    DecodeSelectors::new(0, 0, 1, granules_per_task).unwrap()
 }
 
 fn decode_all<D: BatchSoftDecoder>(
     decoder: &mut D,
     frames: &[Vec<Llr>],
-) -> (Vec<BitVec>, Vec<DecodeOutcome>) {
+) -> (Vec<BitVec>, Vec<DecodeIntoResult>) {
     let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); frames.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
     decoder.decode_batch(&views, &mut decoded, &mut outcomes);
     (decoded, outcomes)
 }
@@ -206,7 +206,7 @@ fn a_decoded_slice_of_another_length_panics() {
     let mut pool = PooledBatchDecoder::with_selectors(|| grouped(&sizes), &selectors(2));
     let frames = frames();
     let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
-    let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
     pool.decode_batch(&views, &mut [], &mut outcomes);
 }
 
@@ -215,12 +215,11 @@ fn lane_decoder() -> LdpcBatchDecoder {
     LdpcBatchDecoder::with_selectors(
         code(),
         DecoderConfig::default(),
-        CAP,
-        DecodedWord::Codeword,
-        DecodeSelectors::try_new(1, usize::MAX, 24, 1)
+        DecodeSelectors::new(1, usize::MAX, 24, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED),
     )
+    .with_max_iterations(CAP)
 }
 
 #[test]
@@ -263,7 +262,7 @@ impl BatchSoftDecoder for WorkerContext {
         &mut self,
         _frames: &[&[Llr]],
         _decoded: &mut [BitVec],
-        _outcomes: &mut [DecodeOutcome],
+        _outcomes: &mut [DecodeIntoResult],
     ) {
         panic!("pool must forward the worker context")
     }
@@ -271,7 +270,7 @@ impl BatchSoftDecoder for WorkerContext {
         &mut self,
         _frames: &[&[Llr]],
         _decoded: &mut [BitVec],
-        _outcomes: &mut [DecodeOutcome],
+        _outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         self.seen.lock().unwrap().push(workers);
@@ -289,7 +288,7 @@ fn pooled_worker_context_uses_the_execution_pool_and_preserves_larger_explicit_w
         pooled.decode_batch_with_workers(
             &[&[] as &[Llr]; 5],
             &mut decoded,
-            &mut [DecodeOutcome::default(); 5],
+            &mut [DecodeIntoResult::default(); 5],
             explicit,
         );
         let seen = seen.lock().unwrap();

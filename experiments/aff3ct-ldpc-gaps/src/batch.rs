@@ -9,11 +9,11 @@ use gf2_coding::ldpc::DecoderAlgorithm;
 use gf2_coding::ldpc::QcRouteBounds;
 pub use gf2_coding::ldpc::{BatchRoute, LaneBackend};
 use gf2_coding::ldpc::{
-    DecodedWord, DecoderConfig, LayeredConfig, LayeredDecoder, LdpcBatchDecoder, LdpcCode,
-    QcDecoder, QuasiCyclicLdpc,
+    DecoderConfig, LayeredConfig, LayeredDecoder, LdpcBatchDecoder, LdpcCode, QcDecoder,
+    QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::LANES;
@@ -54,7 +54,7 @@ pub fn route_selectors(route: BatchRoute) -> DecodeSelectors {
         BatchRoute::SingleFrame => {
             DecodeSelectors::CONSERVATIVE.with_qc_route(QcRouteBounds::CLOSED)
         }
-        BatchRoute::Lane(_) => DecodeSelectors::try_new(1, usize::MAX, 24, 1)
+        BatchRoute::Lane(_) => DecodeSelectors::new(1, usize::MAX, 24, 1)
             .expect("a positive group count")
             .with_qc_route(QcRouteBounds::CLOSED),
         BatchRoute::Qc(_) => DecodeSelectors::CONSERVATIVE,
@@ -86,7 +86,7 @@ pub struct BatchWorker {
     /// Converted LLRs of the batch.
     packed: Vec<Llr>,
     decoded: Vec<BitVec>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
     n: usize,
     k: usize,
     /// Information-window decisions of the last batch, `k` bytes per frame.
@@ -130,7 +130,7 @@ impl BatchWorker {
             decoder,
             packed: vec![Llr::zero(); batch * n],
             decoded: vec![BitVec::new(); batch],
-            outcomes: vec![DecodeOutcome::default(); batch],
+            outcomes: vec![DecodeIntoResult::default(); batch],
             n,
             k,
             decisions: vec![0; batch * k],
@@ -145,7 +145,7 @@ impl BatchWorker {
 
     /// Outcomes of the last batch, in frame order.
     #[must_use]
-    pub fn outcomes(&self) -> &[DecodeOutcome] {
+    pub fn outcomes(&self) -> &[DecodeIntoResult] {
         &self.outcomes
     }
 
@@ -244,11 +244,17 @@ impl BatchWorker {
 /// A decoder that decodes one frame per call.
 pub trait FrameDecoder {
     /// Decodes `llrs` with at most `cap` iterations into `codeword`.
-    fn decode_frame(&mut self, llrs: &[Llr], cap: usize, codeword: &mut BitVec) -> DecodeOutcome;
+    fn decode_frame(&mut self, llrs: &[Llr], cap: usize, codeword: &mut BitVec)
+        -> DecodeIntoResult;
 }
 
 impl FrameDecoder for QcDecoder {
-    fn decode_frame(&mut self, llrs: &[Llr], cap: usize, codeword: &mut BitVec) -> DecodeOutcome {
+    fn decode_frame(
+        &mut self,
+        llrs: &[Llr],
+        cap: usize,
+        codeword: &mut BitVec,
+    ) -> DecodeIntoResult {
         self.decode_codeword_into(llrs, cap, codeword)
     }
 }
@@ -327,8 +333,7 @@ pub fn qc_worker(
     batch: usize,
     portable: bool,
 ) -> Result<FrameWorker<QcDecoder>, String> {
-    let decoder = QcDecoder::new(code, config)
-        .ok_or("the code retains no QC structure the QC decoder accepts")?;
+    let decoder = QcDecoder::with_config(code, config).map_err(|error| error.to_string())?;
     let decoder = if portable {
         decoder.with_portable_kernel()
     } else {
@@ -338,7 +343,12 @@ pub fn qc_worker(
 }
 
 impl FrameDecoder for LayeredDecoder {
-    fn decode_frame(&mut self, llrs: &[Llr], cap: usize, codeword: &mut BitVec) -> DecodeOutcome {
+    fn decode_frame(
+        &mut self,
+        llrs: &[Llr],
+        cap: usize,
+        codeword: &mut BitVec,
+    ) -> DecodeIntoResult {
         self.decode_codeword_into(llrs, cap, codeword)
     }
 }
@@ -365,8 +375,7 @@ pub fn layered_worker(
         "nr-bg1-r12" => LayeredConfig::nr_5g(),
         other => return Err(format!("no layered configuration for {other}")),
     };
-    let decoder =
-        LayeredDecoder::new(code, config).ok_or("the layered decoder refuses the code")?;
+    let decoder = LayeredDecoder::with_config(code, config).map_err(|error| error.to_string())?;
     let decoder = if portable {
         decoder.with_portable_kernel()
     } else {
@@ -552,13 +561,9 @@ impl ArmPolicy for BatchRoute {
         batch: usize,
     ) -> Result<LdpcBatchDecoder, String> {
         let route = *self;
-        let decoder = LdpcBatchDecoder::with_selectors(
-            code.clone(),
-            config,
-            cap,
-            DecodedWord::Codeword,
-            route_selectors(route),
-        );
+        let decoder =
+            LdpcBatchDecoder::with_selectors(code.clone(), config, route_selectors(route))
+                .with_max_iterations(cap);
         let decoder = match route {
             BatchRoute::Lane(LaneBackend::Portable) | BatchRoute::Qc(LaneBackend::Portable) => {
                 decoder.with_portable_lanes()
@@ -827,7 +832,7 @@ mod tests {
     /// Recorded-style f32 LLRs of `frames` noisy codewords; the noise grows
     /// with the frame index so a batch mixes converging and failing frames.
     fn recorded(code: &LdpcCode, frames: usize) -> Vec<f32> {
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
         let mut state = 0x2545_f491_4f6c_dd1du64;
         let mut llrs = Vec::with_capacity(frames * code.n());
         for frame in 0..frames {

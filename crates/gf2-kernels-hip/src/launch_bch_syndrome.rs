@@ -98,6 +98,17 @@ pub struct GpuBchSyndrome {
     device_id: i32,
 }
 
+impl std::fmt::Debug for GpuBchSyndrome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuBchSyndrome")
+            .field("n", &self.n)
+            .field("points", &self.points)
+            .field("max_batch", &self.max_batch)
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl GpuBchSyndrome {
     /// Builds an evaluator on `device_id`, sized for up to `max_batch` frames
     /// per [`evaluate_batch`](Self::evaluate_batch).

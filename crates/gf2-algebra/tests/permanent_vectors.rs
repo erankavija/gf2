@@ -12,7 +12,7 @@ use gf2_core::gfp::Fp;
 /// row-major matrix of dimension `n`.
 fn assert_all_three(label: &str, row_major: &[Fp<3>], n: usize, expected: u64) {
     let exp = Fp::<3>::new(expected);
-    let mat = Bipedal3Matrix::from_row_major(row_major, n, n);
+    let mat = Bipedal3Matrix::from_row_major(n, n, row_major);
 
     let r = permanent_ryser::<Fp<3>>(row_major, n);
     let m = permanent_mod3_reference(row_major, n);

@@ -6,7 +6,7 @@ use aff3ct_ldpc_gaps::batch::{
     config, layered_worker, qc_worker, ArmPolicy, BatchRoute, BatchWorker, LaneBackend,
     STACK_FRAMES,
 };
-use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, QuasiCyclicLdpc};
+use gf2_coding::ldpc::{LdpcBatchDecoder, LdpcCode, QuasiCyclicLdpc};
 use thread_allocations::{count, CountingAllocator};
 
 #[global_allocator]
@@ -47,7 +47,7 @@ fn timed_calls_allocate_nothing_after_the_first() {
             });
         }
         let default =
-            LdpcBatchDecoder::new(code.clone(), decoder_config, CAP, DecodedWord::Codeword);
+            LdpcBatchDecoder::with_config(code.clone(), decoder_config).with_max_iterations(CAP);
         let mut worker = BatchWorker::from_decoder(&code, batch, default).expect("worker");
         assert_second_call_allocates_nothing(&format!("default batch {batch}"), || {
             worker.decode_batch(&input);

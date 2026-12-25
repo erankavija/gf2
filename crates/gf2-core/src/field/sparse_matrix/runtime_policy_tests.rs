@@ -34,7 +34,7 @@ fn mixed_products<V: UintExt>() {
         let tied = prepared.clone().with_resources(policy);
         let witness = winner.zero();
         for (left, right) in [(&winner, &prepared), (&prepared, &winner), (&winner, &tied)] {
-            let a = SparseFieldMatrix::from_triplets(
+            let a = SpFieldMatrix::from_coo(
                 3,
                 3,
                 [
@@ -68,7 +68,7 @@ fn mixed_products<V: UintExt>() {
 
             // The last left entry indexes an empty right row. The last right
             // entry belongs to a row absent from every left column list.
-            let a = SparseFieldMatrix::from_triplets(
+            let a = SpFieldMatrix::from_coo(
                 3,
                 4,
                 [
@@ -77,7 +77,7 @@ fn mixed_products<V: UintExt>() {
                     (2, 2, unused.clone()),
                 ],
             );
-            let b = SparseFieldMatrix::from_triplets(
+            let b = SpFieldMatrix::from_coo(
                 4,
                 2,
                 [
@@ -100,7 +100,7 @@ fn sparse_rref_resolves_before_first_pivot() {
     let prepared = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(Prepare);
     prepared.element(1).prepare_resources();
     let strict = prepared.clone().with_resources(Prohibit);
-    let a = SparseFieldMatrix::from_triplets(
+    let a = SpFieldMatrix::from_coo(
         2,
         2,
         [(0, 0, prepared.element(2)), (1, 1, strict.element(3))],
@@ -112,7 +112,7 @@ fn sparse_rref_resolves_before_first_pivot() {
 #[test]
 #[should_panic(expected = "different fields")]
 fn a_participating_foreign_value_still_fails_multiplication() {
-    let a = SparseFieldMatrix::from_triplets(
+    let a = SpFieldMatrix::from_coo(
         1,
         1,
         [(0, 0, Gf2mField::new(8, crate::gf2m::POLY_11D).element(2))],
@@ -217,11 +217,7 @@ fn a_forced_losing_operand_takes_the_portable_word_lane() {
                 &winner.zero(),
             );
 
-            let a = SparseFieldMatrix::from_triplets(
-                3,
-                3,
-                [(0, 0, a[0].clone()), (1, 1, a[1].clone())],
-            );
+            let a = SpFieldMatrix::from_coo(3, 3, [(0, 0, a[0].clone()), (1, 1, a[1].clone())]);
             let x = FieldVec::from(vec![b[0].clone(), b[1].clone(), winner.zero()]);
             let rhs = FieldMatrix::from_row_major(
                 3,

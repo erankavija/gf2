@@ -2,6 +2,9 @@
 //! A/B-runner child for the residual-shift workload profile, and `--verify`
 //! checks both production paths against a zero-fill oracle without timing.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::residual_shift::{last_residual_shift_route, reset_last_residual_shift_route};
 use gf2_core::BitVec;

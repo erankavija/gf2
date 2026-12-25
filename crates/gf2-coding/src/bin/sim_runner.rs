@@ -1,8 +1,6 @@
 //! Simulation campaign runner: reads a TOML campaign of LDPC, product-code and
 //! GLDPC curves and runs each through [`SimulationRunner`].
 
-#![deny(unsafe_code)]
-
 use gf2_coding::{EbN0Db, EsN0Db};
 use serde::Deserialize;
 use std::num::NonZeroUsize;
@@ -16,7 +14,7 @@ use gf2_coding::fading::{QpskRicianChannelModel, RicianConfig};
 use gf2_coding::gldpc::{GldpcDecoder, GldpcDecoderConfig, QcGldpcCode};
 use gf2_coding::grand::OrbGrandConfig;
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
-use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
+use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::product::{
     ChasePyndiahConfig, ChasePyndiahDecoder, ExtendedBchComponent, ProductCode, TurboDecoder,
     TurboDecoderConfig,
@@ -25,6 +23,7 @@ use gf2_coding::simulation::{
     BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationResult, SimulationResults,
     SimulationRunner,
 };
+use gf2_coding::traits::block::BlockCode;
 
 /// TOML channel parameters for one curve.
 #[derive(Debug, Deserialize)]
@@ -42,28 +41,50 @@ struct ChannelToml {
 /// Either channel behind one type, so the helpers stay generic over `ChannelModel`.
 enum AnyChannel {
     Awgn(BpskAwgnChannel),
-    Rician(QpskRicianChannelModel),
+    Rician(QpskRicianChannelModel, RicianConfig),
+}
+
+impl AnyChannel {
+    /// Checks that a codeword of `n` bits fits one frame of the channel.
+    fn check_codeword(&self, n: usize) -> Result<(), String> {
+        let AnyChannel::Rician(_, config) = self else {
+            return Ok(());
+        };
+        if !n.is_multiple_of(2) {
+            return Err(format!(
+                "rician channel requires an even codeword length, got {n}"
+            ));
+        }
+        let capacity = config.frame_bits();
+        if n > capacity {
+            return Err(format!(
+                "codeword of {n} bits exceeds the rician frame of \
+                 2 * `taps` * `coherence_block` = {capacity} bits"
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl ChannelModel for AnyChannel {
     fn batch_alignment(&self) -> usize {
         match self {
             AnyChannel::Awgn(c) => c.batch_alignment(),
-            AnyChannel::Rician(c) => c.batch_alignment(),
+            AnyChannel::Rician(c, _) => c.batch_alignment(),
         }
     }
 
     fn demap_method(&self) -> gf2_coding::modem::DemapMethod {
         match self {
             AnyChannel::Awgn(c) => c.demap_method(),
-            AnyChannel::Rician(c) => c.demap_method(),
+            AnyChannel::Rician(c, _) => c.demap_method(),
         }
     }
 
     fn es_n0_db(&self, eb_n0_db: EbN0Db, rate: f64) -> Option<EsN0Db> {
         match self {
             AnyChannel::Awgn(c) => c.es_n0_db(eb_n0_db, rate),
-            AnyChannel::Rician(c) => c.es_n0_db(eb_n0_db, rate),
+            AnyChannel::Rician(c, _) => c.es_n0_db(eb_n0_db, rate),
         }
     }
 
@@ -76,7 +97,7 @@ impl ChannelModel for AnyChannel {
     ) -> Vec<gf2_coding::llr::Llr> {
         match self {
             AnyChannel::Awgn(c) => c.transmit_and_demodulate(bits, eb_n0_db, rate, rng),
-            AnyChannel::Rician(c) => c.transmit_and_demodulate(bits, eb_n0_db, rate, rng),
+            AnyChannel::Rician(c, _) => c.transmit_and_demodulate(bits, eb_n0_db, rate, rng),
         }
     }
 }
@@ -95,7 +116,35 @@ fn build_channel(cfg: Option<&ChannelToml>) -> Result<AnyChannel, String> {
                         .ok_or("rician channel requires `coherence_block`")?,
                     taps: ch.taps.ok_or("rician channel requires `taps`")?,
                 };
-                Ok(AnyChannel::Rician(QpskRicianChannelModel::new(rician_cfg)))
+                let RicianConfig {
+                    k_factor,
+                    coherence_block,
+                    taps,
+                } = rician_cfg;
+                if !(k_factor.is_finite() && k_factor >= 0.0) {
+                    return Err(format!(
+                        "`k_factor` must be finite and >= 0, got {k_factor}"
+                    ));
+                }
+                if coherence_block == 0 || taps == 0 {
+                    return Err(format!(
+                        "`coherence_block` and `taps` must be positive, \
+                         got {coherence_block} and {taps}"
+                    ));
+                }
+                if taps
+                    .checked_mul(coherence_block)
+                    .and_then(|symbols| symbols.checked_mul(2))
+                    .is_none()
+                {
+                    return Err(format!(
+                        "`taps` {taps} times `coherence_block` {coherence_block} is too large"
+                    ));
+                }
+                Ok(AnyChannel::Rician(
+                    QpskRicianChannelModel::new(rician_cfg),
+                    rician_cfg,
+                ))
             }
             other => Err(format!("unknown channel kind: {other}")),
         },
@@ -180,36 +229,34 @@ impl SnrRange {
     /// Expands the range. Each point is the `f64` nearest to its exact decimal
     /// value, the same one that value has when written on its own.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `step` is not positive, a bound is not finite, or the three
-    /// numbers at their common number of decimals exceed the `i128` range.
-    fn to_points(&self) -> Vec<EbN0Db> {
-        assert!(
-            self.step > 0.0,
-            "SNR step must be positive, got {}",
-            self.step
-        );
+    /// Returns a message if `step` is not positive, a number is not finite, or
+    /// the three at their common number of decimals exceed the `i128` range.
+    fn to_points(&self) -> Result<Vec<EbN0Db>, String> {
         let numbers = [self.start, self.stop, self.step];
-        assert!(
-            numbers.iter().all(|v| v.is_finite()),
-            "SNR range must be finite, got {numbers:?}"
-        );
+        if self.step.is_nan() || self.step <= 0.0 {
+            return Err(format!("SNR step must be positive, got {}", self.step));
+        }
+        if !numbers.iter().all(|v| v.is_finite()) {
+            return Err(format!("SNR range must be finite, got {numbers:?}"));
+        }
         // `Display` prints the shortest decimal that parses back to the value.
         let texts = numbers.map(|v| v.to_string());
         let decimals = |text: &String| text.split_once('.').map_or(0, |(_, frac)| frac.len());
         let scale = texts.iter().map(decimals).max().unwrap_or(0);
-        let [start, stop, step] = texts.map(|text| {
-            let zeros = "0".repeat(scale - decimals(&text));
+        let scaled = |text: &String| {
+            let zeros = "0".repeat(scale - decimals(text));
             let digits = text.replace('.', "") + &zeros;
             digits
                 .parse::<i128>()
-                .unwrap_or_else(|e| panic!("SNR range value {text} at {scale} decimals: {e}"))
-        });
-        std::iter::successors(Some(start), |v| v.checked_add(step))
+                .map_err(|e| format!("SNR range value {text} at {scale} decimals: {e}"))
+        };
+        let (start, stop, step) = (scaled(&texts[0])?, scaled(&texts[1])?, scaled(&texts[2])?);
+        Ok(std::iter::successors(Some(start), |v| v.checked_add(step))
             .take_while(|v| *v <= stop)
             .map(|v| EbN0Db(format!("{v}e-{scale}").parse().expect("a decimal number")))
-            .collect()
+            .collect())
     }
 }
 
@@ -374,21 +421,60 @@ fn load_campaign(path: &str) -> Result<CampaignConfig, String> {
 
 fn resolve_algorithm(name: &str, scale: Option<f32>) -> Result<DecoderAlgorithm, String> {
     match name {
-        "nms" => Ok(DecoderAlgorithm::NormalizedMinSum(scale.unwrap_or(0.75))),
+        "nms" => {
+            let alpha = scale.unwrap_or(0.75);
+            if !(alpha > 0.0 && alpha <= 1.0) {
+                return Err(format!("nms requires a `scale` in (0, 1], got {alpha}"));
+            }
+            Ok(DecoderAlgorithm::NormalizedMinSum(alpha))
+        }
         "min_sum" => Ok(DecoderAlgorithm::MinSum),
         "sum_product" => Ok(DecoderAlgorithm::SumProduct),
         "offset_ms" => {
             let beta = scale.ok_or("offset_ms requires a `scale` (beta) value")?;
+            if !(beta.is_finite() && beta >= 0.0) {
+                return Err(format!(
+                    "offset_ms requires a finite `scale` >= 0, got {beta}"
+                ));
+            }
             Ok(DecoderAlgorithm::OffsetMinSum(beta))
         }
         other => Err(format!("unknown algorithm: {other}")),
     }
 }
 
-fn build_sim_config(curve: &CurveConfig, output_dir: &str, seed: u64) -> SimulationConfig {
-    let snr_points = curve.snr.to_points();
+/// Checks the SOGRAND list size.
+fn check_list_size(list_size: usize) -> Result<(), String> {
+    if list_size == 0 {
+        return Err("`list_size` must be positive".into());
+    }
+    Ok(())
+}
+
+/// Checks the factor `name`, which scales LLRs.
+fn check_factor(name: &str, value: f32) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err(format!("`{name}` must be finite, got {value}"));
+    }
+    Ok(())
+}
+
+/// Checks the bound `name`, to which LLR magnitudes are clamped.
+fn check_bound(name: &str, value: f32) -> Result<(), String> {
+    if value.is_nan() || value < 0.0 {
+        return Err(format!("`{name}` must be >= 0, got {value}"));
+    }
+    Ok(())
+}
+
+fn build_sim_config(
+    curve: &CurveConfig,
+    output_dir: &str,
+    seed: u64,
+) -> Result<SimulationConfig, String> {
+    let snr_points = curve.snr.to_points()?;
     let output_csv = format!("{}/{}.csv", output_dir, curve.name);
-    SimulationConfig {
+    Ok(SimulationConfig {
         eb_n0_points_db: snr_points,
         min_errors: curve.min_errors,
         max_frames: curve.max_frames,
@@ -402,7 +488,7 @@ fn build_sim_config(curve: &CurveConfig, output_dir: &str, seed: u64) -> Simulat
         tracing_log_path: None,
         heartbeat_every_frames: None,
         interrupt: Default::default(),
-    }
+    })
 }
 
 fn run_curve(
@@ -418,7 +504,7 @@ fn run_curve(
     }
     let config = SimulationConfig {
         interrupt: Arc::clone(interrupt),
-        ..build_sim_config(curve, output_dir, seed)
+        ..build_sim_config(curve, output_dir, seed)?
     };
     let channel = build_channel(curve.channel.as_ref())?;
 
@@ -433,19 +519,36 @@ fn run_curve(
                 .ok_or("ldpc curve requires `algorithm`")?;
             let algorithm = resolve_algorithm(alg_name, curve.scale)?;
 
-            let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k);
+            if !matches!(bg, 1 | 2) {
+                return Err(format!("`base_graph` must be 1 or 2, got {bg}"));
+            }
+            if n <= k {
+                return Err(format!(
+                    "`n` must be greater than `k`, got n = {n}, k = {k}"
+                ));
+            }
+            channel.check_codeword(n)?;
+            let rm_code =
+                QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).map_err(|e| e.to_string())?;
 
             if parallel {
                 let rm_f = rm_code.clone();
                 SimulationRunner::run_coded_iterative_parallel(
                     &rm_code,
-                    move || Nr5gRateMatchedDecoder::with_algorithm(rm_f.clone(), algorithm),
+                    move || {
+                        Nr5gRateMatchedDecoder::with_config(
+                            rm_f.clone(),
+                            DecoderConfig::new(algorithm, true),
+                        )
+                    },
                     &channel,
                     &config,
                 )
             } else {
-                let mut decoder =
-                    Nr5gRateMatchedDecoder::with_algorithm(rm_code.clone(), algorithm);
+                let mut decoder = Nr5gRateMatchedDecoder::with_config(
+                    rm_code.clone(),
+                    DecoderConfig::new(algorithm, true),
+                );
                 SimulationRunner::run_coded_iterative(&rm_code, &mut decoder, &channel, &config)
             }
         }
@@ -517,8 +620,8 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                other => return Err(format!("unknown component: {other}")),
-            }
+                other => Err(format!("unknown component: {other}")),
+            }?
         }
         CurveType::Gldpc => {
             let variant = curve
@@ -529,60 +632,39 @@ fn run_curve(
                 "lentmaier_1024" => QcGldpcCode::lentmaier_1024(),
                 other => return Err(format!("unknown gldpc variant: {other}")),
             };
+            channel.check_codeword(BlockCode::n(&code))?;
+            if let Some(sc) = &curve.sogrand {
+                check_list_size(sc.list_size)?;
+                check_factor("alpha", sc.alpha)?;
+                check_bound("llr_saturation", sc.llr_saturation)?;
+            }
 
-            let make_decoder = |code: QcGldpcCode| -> GldpcDecoder {
-                if let Some(sc) = &curve.sogrand {
-                    let orb_config = OrbGrandConfig {
+            let decoder_config = curve.sogrand.as_ref().map_or_else(
+                || GldpcDecoderConfig::for_code(&code),
+                |sc| GldpcDecoderConfig {
+                    component: OrbGrandConfig {
                         list_size: sc.list_size,
                         max_queries: sc.max_queries,
                         even_code: sc.even_code,
                         ..OrbGrandConfig::default()
-                    };
-                    let dec_config = GldpcDecoderConfig {
-                        alpha: sc.alpha,
-                        llr_saturation: sc.llr_saturation,
-                    };
-                    GldpcDecoder::with_config(code, orb_config, dec_config)
-                } else {
-                    GldpcDecoder::new(code)
-                }
-            };
+                    },
+                    alpha: sc.alpha,
+                    llr_saturation: sc.llr_saturation,
+                },
+            );
+            let decoder_code = code.clone();
+            let make_decoder =
+                move || GldpcDecoder::with_config(decoder_code.clone(), decoder_config.clone());
 
             if parallel {
-                let code_f = code.clone();
-                let sogrand_cfg = curve.sogrand.as_ref().map(|s| {
-                    (
-                        s.list_size,
-                        s.max_queries,
-                        s.even_code,
-                        s.alpha,
-                        s.llr_saturation,
-                    )
-                });
                 SimulationRunner::run_coded_iterative_parallel(
                     &code,
-                    move || {
-                        if let Some((ls, mq, ec, alpha, llr_sat)) = sogrand_cfg {
-                            let orb_config = OrbGrandConfig {
-                                list_size: ls,
-                                max_queries: mq,
-                                even_code: ec,
-                                ..OrbGrandConfig::default()
-                            };
-                            let dec_config = GldpcDecoderConfig {
-                                alpha,
-                                llr_saturation: llr_sat,
-                            };
-                            GldpcDecoder::with_config(code_f.clone(), orb_config, dec_config)
-                        } else {
-                            GldpcDecoder::new(code_f.clone())
-                        }
-                    },
+                    make_decoder,
                     &channel,
                     &config,
                 )
             } else {
-                let mut decoder = make_decoder(code.clone());
+                let mut decoder = make_decoder();
                 SimulationRunner::run_coded_iterative(&code, &mut decoder, &channel, &config)
             }
         }
@@ -619,47 +701,65 @@ fn build_chase_pyndiah_config(cp_toml: &ChasePyndiahToml) -> ChasePyndiahConfig 
     cp_config
 }
 
-fn run_product<C, CH>(
+fn run_product<C>(
     encoder_component: C,
     decoder_component: C,
     turbo_cfg: &TurboConfig,
-    channel: &CH,
+    channel: &AnyChannel,
     config: &SimulationConfig,
     parallel: bool,
-) -> SimulationResults
+) -> Result<SimulationResults, String>
 where
     C: gf2_coding::product::ProductComponent + Clone + Send + Sync + 'static,
-    CH: ChannelModel + Sync,
 {
     let product = ProductCode::new(encoder_component);
+    channel.check_codeword(product.n())?;
 
     if parallel {
         return run_product_frame_parallel(product, decoder_component, turbo_cfg, channel, config);
     }
 
-    if let Some(cp_toml) = &turbo_cfg.chase_pyndiah {
-        let cp_config = build_chase_pyndiah_config(cp_toml);
-        let cp_decoder = ChasePyndiahDecoder::new(decoder_component, cp_config);
-        SimulationRunner::run_with_decoder(
-            &product,
-            |llrs| cp_decoder.decode(llrs).into(),
-            channel,
-            config,
-        )
-    } else {
-        let turbo_config = build_turbo_decoder_config(turbo_cfg);
-        let turbo = TurboDecoder::new(decoder_component, turbo_config);
-        SimulationRunner::run_with_decoder(
-            &product,
-            |llrs| turbo.decode(llrs).into(),
-            channel,
-            config,
-        )
-    }
+    let mut decode = product_decoder(decoder_component, turbo_cfg)?;
+    Ok(SimulationRunner::run_with_decoder(
+        &product,
+        &mut decode,
+        channel,
+        config,
+    ))
 }
 
 /// Boxed decode closure used by per-thread decoder instances.
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
+
+/// Builds the decoder `turbo_cfg` selects for the product code of `component`.
+fn product_decoder<C>(component: C, turbo_cfg: &TurboConfig) -> Result<ProductDecodeFn, String>
+where
+    C: gf2_coding::product::ProductComponent + Clone + 'static,
+{
+    if let Some(cp_toml) = &turbo_cfg.chase_pyndiah {
+        let decoder =
+            ChasePyndiahDecoder::with_config(component, build_chase_pyndiah_config(cp_toml))
+                .map_err(|e| e.to_string())?;
+        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+    } else {
+        check_factor("alpha", turbo_cfg.alpha)?;
+        if let Some(alpha_final) = turbo_cfg.alpha_final {
+            check_factor("alpha_final", alpha_final)?;
+        }
+        if let Some(clamp) = turbo_cfg.extrinsic_clamp {
+            check_bound("extrinsic_clamp", clamp)?;
+        }
+        let bcjr = turbo_cfg.use_bcjr.unwrap_or(false);
+        #[cfg(feature = "hip")]
+        let bcjr = bcjr || turbo_cfg.use_gpu_bcjr.unwrap_or(false);
+        if !bcjr {
+            check_list_size(turbo_cfg.list_size)?;
+        }
+        let decoder = TurboDecoder::with_config(component, build_turbo_decoder_config(turbo_cfg))
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+    }
+}
 
 /// Decoder statistics of one simulated frame.
 struct FrameOutcome {
@@ -674,13 +774,15 @@ struct FrameOutcome {
 /// worker. A chunk's outcomes are folded in frame order until `min_errors`
 /// frame errors are collected, so a point's counts are those of the
 /// sequential sweep for every worker count, chunk size and schedule.
+///
+/// A decoder the configuration cannot build is an error before the first point.
 fn run_product_frame_parallel<C, CH>(
     product: ProductCode<C>,
     decoder_component: C,
     turbo_cfg: &TurboConfig,
     channel: &CH,
     config: &SimulationConfig,
-) -> SimulationResults
+) -> Result<SimulationResults, String>
 where
     C: gf2_coding::product::ProductComponent + Clone + Send + Sync + 'static,
     CH: ChannelModel + Sync,
@@ -692,18 +794,9 @@ where
     let k = product.k();
     let rate = product.rate();
 
-    let is_chase_pyndiah = turbo_cfg.chase_pyndiah.is_some();
-    let cp_config = turbo_cfg
-        .chase_pyndiah
-        .as_ref()
-        .map(build_chase_pyndiah_config);
-    let turbo_config = if !is_chase_pyndiah {
-        Some(build_turbo_decoder_config(turbo_cfg))
-    } else {
-        None
-    };
+    drop(product_decoder(decoder_component.clone(), turbo_cfg)?);
 
-    SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
+    let results = SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
         let point_start = std::time::Instant::now();
 
         let mut frames = 0usize;
@@ -712,21 +805,13 @@ where
         let mut iterations = 0usize;
         let mut queries = 0usize;
 
-        let decoder_comp = decoder_component.clone();
-        let cp_cfg = cp_config.clone();
-        let turbo_cfg_inner = turbo_config.clone();
         #[cfg(feature = "parallel")]
         let workers = rayon::current_num_threads();
         #[cfg(not(feature = "parallel"))]
         let workers = 1usize;
-        let make_decoder = || -> ProductDecodeFn {
-            if let Some(ref cp) = cp_cfg {
-                let dec = ChasePyndiahDecoder::new(decoder_comp.clone(), cp.clone());
-                Box::new(move |llrs| dec.decode(llrs).into())
-            } else {
-                let dec = TurboDecoder::new(decoder_comp.clone(), turbo_cfg_inner.clone().unwrap());
-                Box::new(move |llrs| dec.decode(llrs).into())
-            }
+        let make_decoder = || {
+            product_decoder(decoder_component.clone(), turbo_cfg)
+                .expect("this configuration built a decoder before the sweep")
         };
         let simulate_frame = |decode_fn: &mut ProductDecodeFn, frame_idx: usize| {
             let mut rng = stream.frame_rng(frame_idx);
@@ -818,10 +903,16 @@ where
         );
 
         sim_result
-    })
+    });
+    Ok(results)
 }
 
-fn print_dry_run(campaign: &CampaignConfig, curves: &[&CurveConfig], seed: u64, parallel: bool) {
+fn print_dry_run(
+    campaign: &CampaignConfig,
+    curves: &[&CurveConfig],
+    seed: u64,
+    parallel: bool,
+) -> Result<(), String> {
     println!("Campaign: {}", campaign.campaign.name);
     println!("Output:   {}", campaign.campaign.output_dir);
     println!("Seed:     {seed}");
@@ -829,7 +920,10 @@ fn print_dry_run(campaign: &CampaignConfig, curves: &[&CurveConfig], seed: u64, 
     println!("Curves:   {}", curves.len());
     println!();
     for curve in curves {
-        let snr_points = curve.snr.to_points();
+        let snr_points = curve
+            .snr
+            .to_points()
+            .map_err(|e| format!("curve {}: {e}", curve.name))?;
         println!("  [{}]", curve.name);
         println!("    type:       {:?}", curve.curve_type);
         match curve.curve_type {
@@ -898,6 +992,7 @@ fn print_dry_run(campaign: &CampaignConfig, curves: &[&CurveConfig], seed: u64, 
         );
         println!();
     }
+    Ok(())
 }
 
 fn main() {
@@ -937,7 +1032,10 @@ fn main() {
     }
 
     if args.dry_run {
-        print_dry_run(&campaign, &selected, args.seed, args.parallel);
+        if let Err(e) = print_dry_run(&campaign, &selected, args.seed, args.parallel) {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
         return;
     }
 
@@ -963,7 +1061,13 @@ fn main() {
 
     let total = selected.len();
     for (i, curve) in selected.iter().enumerate() {
-        let snr_count = curve.snr.to_points().len();
+        let snr_count = match curve.snr.to_points() {
+            Ok(points) => points.len(),
+            Err(e) => {
+                eprintln!("Error running curve {}: {e}", curve.name);
+                std::process::exit(1);
+            }
+        };
         let type_str = format!("{:?}", curve.curve_type).to_lowercase();
         let detail = match curve.curve_type {
             CurveType::Product => curve
@@ -1160,7 +1264,7 @@ max_frames = 1000
             (1.0, 0.0, 0.5, &[]),
         ];
         for (start, stop, step, expected) in ranges {
-            let points = SnrRange { start, stop, step }.to_points();
+            let points = SnrRange { start, stop, step }.to_points().unwrap();
             let bits: Vec<u64> = points.iter().map(|p| p.0.to_bits()).collect();
             let written = |text: &&str| text.parse::<f64>().unwrap().to_bits();
             let expected: Vec<u64> = expected.iter().map(written).collect();
@@ -1169,25 +1273,19 @@ max_frames = 1000
     }
 
     #[test]
-    #[should_panic(expected = "SNR step must be positive")]
-    fn test_snr_range_zero_step_panics() {
-        let range = SnrRange {
-            start: 0.0,
-            stop: 4.0,
-            step: 0.0,
-        };
-        range.to_points();
-    }
-
-    #[test]
-    #[should_panic(expected = "SNR step must be positive")]
-    fn test_snr_range_negative_step_panics() {
-        let range = SnrRange {
-            start: 0.0,
-            stop: 4.0,
-            step: -0.5,
-        };
-        range.to_points();
+    fn an_snr_range_that_cannot_be_expanded_is_an_error() {
+        let cases = [
+            (0.0, 4.0, 0.0, "step"),
+            (0.0, 4.0, -0.5, "step"),
+            (0.0, 4.0, f64::NAN, "step"),
+            (f64::NAN, 4.0, 0.5, "finite"),
+            (0.0, f64::INFINITY, 0.5, "finite"),
+            (0.0, 1e300, 0.5, "decimals"),
+        ];
+        for (start, stop, step, expected) in cases {
+            let error = SnrRange { start, stop, step }.to_points().unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 
     #[test]
@@ -1245,7 +1343,7 @@ max_frames = 1000
     fn test_build_sim_config() {
         let config: CampaignConfig = toml::from_str(SAMPLE_TOML).unwrap();
         let curve = &config.curve[0];
-        let sim = build_sim_config(curve, "/tmp/out", 123);
+        let sim = build_sim_config(curve, "/tmp/out", 123).unwrap();
         assert_eq!(sim.eb_n0_points_db.len(), 9);
         assert_eq!(sim.min_errors, 100);
         assert_eq!(sim.max_frames, 500000);
@@ -1293,6 +1391,156 @@ max_frames = 1
         let csv = std::fs::read_to_string(output_dir.join("crc_25_15_smoke.csv")).unwrap();
         assert_eq!(csv.lines().count(), 1 + results.points.len());
         assert!(csv.starts_with("eb_n0_db"));
+    }
+
+    #[test]
+    fn an_ldpc_curve_no_lifting_size_serves_is_an_error() {
+        let mut campaign: CampaignConfig = toml::from_str(SAMPLE_TOML).unwrap();
+        let curve = &mut campaign.curve[0];
+        (curve.base_graph, curve.n, curve.k) = (Some(1), Some(26_000), Some(8_448));
+        let result = run_curve(
+            &campaign.curve[0],
+            &campaign.campaign.output_dir,
+            false,
+            1,
+            &Default::default(),
+        );
+        assert!(result.err().unwrap().contains("25344"));
+    }
+
+    /// Each case replaces one part of a runnable curve, named by its index in
+    /// `SAMPLE_TOML`, and names the text its error contains.
+    #[test]
+    fn a_curve_value_out_of_range_is_an_error() {
+        const LDPC: usize = 0;
+        const PRODUCT: usize = 2;
+        const GLDPC: usize = 3;
+        let turbo = "turbo = { max_iterations = 20, alpha = 0.5, list_size = 4,";
+        let variant = "variant = \"lentmaier_1024\"";
+        let sogrand =
+            |fields: &str| format!("{variant}\nsogrand = {{ max_queries = 9, {fields} }}");
+        let rician = |k: &str, block: &str, taps: &str| {
+            format!(
+                "channel = {{ kind = \"rician\", k_factor = {k}, \
+                 coherence_block = {block}, taps = {taps} }}\n"
+            )
+        };
+        let on = |curve: &str, channel: String| format!("{channel}{curve}");
+        let (nms, ebch) = ("algorithm = \"nms\"", "component = \"ebch_16_11\"");
+        let scaled_nms = "algorithm = \"nms\"\nscale = 0.75";
+        let sample_product = format!("{ebch}\n{turbo}");
+        let cases: Vec<(usize, &str, String, &str)> = vec![
+            (
+                LDPC,
+                "base_graph = 2",
+                "base_graph = 0".into(),
+                "base_graph",
+            ),
+            (
+                LDPC,
+                "base_graph = 2",
+                "base_graph = 3".into(),
+                "base_graph",
+            ),
+            (LDPC, "n = 256", "n = 121".into(), "`n`"),
+            (LDPC, "n = 256", "n = 100".into(), "`n`"),
+            (LDPC, "scale = 0.75", "scale = 0.0".into(), "scale"),
+            (LDPC, "scale = 0.75", "scale = 1.5".into(), "scale"),
+            (LDPC, "scale = 0.75", "scale = nan".into(), "scale"),
+            (
+                LDPC,
+                scaled_nms,
+                "algorithm = \"offset_ms\"\nscale = -0.1".into(),
+                "scale",
+            ),
+            (LDPC, "step = 0.5", "step = 0.0".into(), "step"),
+            (LDPC, nms, on(nms, rician("-1.0", "64", "2")), "k_factor"),
+            (LDPC, nms, on(nms, rician("inf", "64", "2")), "k_factor"),
+            (
+                LDPC,
+                nms,
+                on(nms, rician("5.0", "0", "2")),
+                "coherence_block",
+            ),
+            (LDPC, nms, on(nms, rician("5.0", "64", "0")), "taps"),
+            (
+                LDPC,
+                nms,
+                on(nms, rician("5.0", "4611686018427387904", "4")),
+                "taps",
+            ),
+            (LDPC, nms, on(nms, rician("5.0", "63", "2")), "256"),
+            (PRODUCT, ebch, on(ebch, rician("5.0", "127", "1")), "256"),
+            (
+                GLDPC,
+                variant,
+                on(variant, rician("5.0", "64", "2")),
+                "1024",
+            ),
+            (
+                PRODUCT,
+                ebch,
+                on("component = \"crc_25_15\"", rician("5.0", "512", "1")),
+                "625",
+            ),
+            (
+                PRODUCT,
+                turbo,
+                turbo.replace("size = 4", "size = 0"),
+                "list_size",
+            ),
+            (PRODUCT, turbo, turbo.replace("0.5", "nan"), "alpha"),
+            (
+                PRODUCT,
+                turbo,
+                format!("{turbo} alpha_final = inf,"),
+                "alpha_final",
+            ),
+            (
+                PRODUCT,
+                turbo,
+                format!("{turbo} extrinsic_clamp = -1.0,"),
+                "extrinsic_clamp",
+            ),
+            (
+                PRODUCT,
+                &sample_product,
+                format!("component = \"ebch_64_57\"\n{turbo} chase_pyndiah = {{ p = 64 }},"),
+                "p = 64",
+            ),
+            (GLDPC, variant, sogrand("list_size = 0"), "list_size"),
+            (
+                GLDPC,
+                variant,
+                sogrand("list_size = 1, alpha = nan"),
+                "alpha",
+            ),
+            (
+                GLDPC,
+                variant,
+                sogrand("list_size = 1, llr_saturation = -1.0"),
+                "llr_saturation",
+            ),
+        ];
+        let output_dir = scratch("gf2-sim-runner-out-of-range");
+        for (index, part, replacement, expected) in cases {
+            let mut parts: Vec<String> = SAMPLE_TOML.split("[[curve]]").map(String::from).collect();
+            let sample = &mut parts[index + 1];
+            assert!(sample.contains(part), "{part}");
+            *sample = sample.replacen(part, &replacement, 1);
+            let campaign: CampaignConfig = toml::from_str(&parts.join("[[curve]]")).unwrap();
+            for parallel in [false, true] {
+                let result = run_curve(
+                    &campaign.curve[index],
+                    output_dir.to_str().unwrap(),
+                    parallel,
+                    1,
+                    &Default::default(),
+                );
+                let error = result.err().unwrap();
+                assert!(error.contains(expected), "{replacement}: {error}");
+            }
+        }
     }
 
     #[test]
@@ -1344,7 +1592,7 @@ taps = 4
         assert_eq!(ch.taps, Some(4));
 
         let chan = build_channel(Some(&ch)).unwrap();
-        assert!(matches!(chan, AnyChannel::Rician(_)));
+        assert!(matches!(chan, AnyChannel::Rician(..)));
     }
 
     #[test]
@@ -1428,7 +1676,41 @@ taps = 4
                 &BpskAwgnChannel,
                 &config,
             )
+            .unwrap()
         })
+    }
+
+    /// A component with more parity checks than the BCJR trellis holds.
+    #[test]
+    fn a_decoder_that_cannot_be_built_is_an_error_of_the_curve() {
+        let component = CrcCode::new(50, 28, (1 << 22) | 1).unwrap();
+        let turbo_cfg: TurboConfig = toml::from_str(
+            "max_iterations = 1\nalpha = 0.5\nlist_size = 1\nmax_queries = 1\nuse_bcjr = true",
+        )
+        .unwrap();
+        let config = SimulationConfig {
+            eb_n0_points_db: vec![EbN0Db(0.0)],
+            min_errors: 1,
+            max_frames: 1,
+            max_decoder_iterations: 1,
+            rng_seed: Some(1),
+            output_path: None,
+            checkpoint_dir: None,
+            tracing_log_path: None,
+            heartbeat_every_frames: None,
+            interrupt: Default::default(),
+        };
+        for parallel in [false, true] {
+            let result = run_product(
+                component.clone(),
+                component.clone(),
+                &turbo_cfg,
+                &AnyChannel::Awgn(BpskAwgnChannel),
+                &config,
+                parallel,
+            );
+            assert!(result.err().unwrap().contains("22"), "parallel: {parallel}");
+        }
     }
 
     #[test]
@@ -1464,7 +1746,8 @@ taps = 4
                 &turbo_cfg,
                 &channel,
                 &config,
-            );
+            )
+            .unwrap();
             let words = channel.0.into_inner().unwrap();
             assert_eq!(words.len(), 1);
             words[0]

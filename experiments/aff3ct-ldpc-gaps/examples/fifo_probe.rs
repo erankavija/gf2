@@ -7,7 +7,7 @@ use aff3ct_ldpc_gaps::refill::{earliest_free, Lanes, Output, PackedWorker, Sched
 use aff3ct_ldpc_gaps::refill_cost::check_family;
 use gf2_coding::ldpc::{BatchRoute, LaneBackend, LdpcCode, LdpcDecoder};
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::DecodeOutcome;
+use gf2_coding::traits::DecodeIntoResult;
 use gf2_kernels_simd::ldpc_lanes::LANES;
 use std::cmp::Ordering;
 
@@ -100,7 +100,7 @@ fn replay(code: &LdpcCode, frames: &[&[Llr]], schedule: Schedule, single: &Outpu
 
 // Ordering of active syndrome visits (FIFO relative to fixed) excludes
 // extra terminal scans. Only compare the direction on the recorded bundles.
-fn verify(code: &LdpcCode, llrs: &[f32]) -> (Vec<DecodeOutcome>, Ordering) {
+fn verify(code: &LdpcCode, llrs: &[f32]) -> (Vec<DecodeIntoResult>, Ordering) {
     assert_eq!(llrs.len() % code.n(), 0);
     let frames = Llr::from_f32_slice(llrs)
         .chunks_exact(code.n())

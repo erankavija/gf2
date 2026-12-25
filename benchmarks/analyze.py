@@ -291,20 +291,20 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
     if operation == "sparse-matmul":
         # Per @/issue/a3412e15 § 4: no public sparse × sparse matmul exists
         # in fflas-ffpack, LinBox, M4RI/M4RIE, NTL, or FLINT. gf2-core's
-        # SpBitMatrix::matmul and SparseFieldMatrix::matmul are the canonical references for every field.
+        # SpBitMatrix::matmul and SpFieldMatrix::matmul are the canonical references for every field.
         return "gf2"
     if operation == "spmv" and FIELD_FAMILY.get(field_value) == "gf2m":
         # Per @/issue/a3412e15 § 4: fflas-ffpack / LinBox sparse over GF(2^m)
         # ride GivaroExtension polynomial multiplication and are not
         # performance-comparable to gf2-core's PCLMULQDQ-backed
         # Gf2mWide. M4RIE has no public sparse type. gf2-core's
-        # SparseFieldMatrix<Gf2mWide<…>>::matvec is the canonical
+        # SpFieldMatrix<Gf2mWide<…>>::matvec is the canonical
         # reference.
         return "gf2"
     if operation == "sparse×dense":
         # Per @/issue/a3412e15 § 4: GF(p) routes to fflas-ffpack `fspmm`
         # (canonical). GF(2^m) cells fall back to gf2-core's
-        # SparseFieldMatrix::matmat (no comparable external path —
+        # SpFieldMatrix::matmat (no comparable external path —
         # GivaroExtension is `semantics-mismatch` per the acceptance workflow of @/issue/1d6043e8). GF(2)
         # routes to LinBox `applyLeft × Modular<int64_t>(2)` per the
         # hard-reference designation of @/issue/a3412e15; gf2-core's
@@ -324,7 +324,7 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
         # Per @/issue/a3412e15 § 4: LinBox `Method::SparseElimination` is
         # canonical for sparse-elim × {GF(2), GF(p)} (LinBox 1.7.1, Wave-2
         # promotion). GF(2^m) falls back to gf2-core's
-        # SparseFieldMatrix::rref because LinBox over
+        # SpFieldMatrix::rref because LinBox over
         # GivaroExtension is not performance-comparable.
         if field_value == "GF(2)":
             return "linbox"

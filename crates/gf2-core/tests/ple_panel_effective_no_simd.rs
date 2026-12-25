@@ -1,3 +1,4 @@
+//! The effective PLE panel width without SIMD.
 #![cfg(all(
     feature = "tuning-profile",
     feature = "test-support",

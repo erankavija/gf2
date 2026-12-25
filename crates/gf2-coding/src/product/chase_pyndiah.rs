@@ -2,9 +2,15 @@
 //! (`@/citation/Chase1972`, `@/citation/Pyndiah1998`).
 
 use crate::llr::{Llr, ReliabilityPermutation};
-use gf2_core::BitVec;
+use crate::traits::{DecoderResult, SoftDecoder};
+use crate::CodeError;
+use gf2_core::{BitMatrix, BitVec};
 
 use super::{ProductCode, ProductComponent, TurboDecoderResult};
+
+/// Largest `p` whose `2^p` candidate codewords a `Vec` can address.
+const MAX_CANDIDATE_BITS: usize =
+    (isize::MAX as usize / std::mem::size_of::<Vec<bool>>()).ilog2() as usize;
 
 /// Configuration for the Chase-Pyndiah turbo product code decoder.
 #[derive(Clone, Debug)]
@@ -14,7 +20,10 @@ pub struct ChasePyndiahConfig {
 
     /// Number of least reliable positions to flip in the Chase search.
     ///
-    /// The search generates 2^p candidate codewords per component decode.
+    /// The search generates and holds 2^p candidate codewords per component
+    /// decode. A `p` above the component code length acts as that length.
+    /// [`ChasePyndiahDecoder::with_config`] then refuses more than 58
+    /// positions on a 64-bit target: a `Vec` cannot address their candidates.
     pub p: usize,
 
     /// Per-half-iteration extrinsic scaling schedule.
@@ -46,6 +55,48 @@ impl Default for ChasePyndiahConfig {
     }
 }
 
+/// Why a [`ChasePyndiahDecoder`] cannot be built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChasePyndiahError {
+    /// The component code has no parity-check matrix, or one with more than 32
+    /// rows.
+    Component(CodeError),
+    /// The Chase search would hold more candidates than a `Vec` can address.
+    TooManyPositions {
+        /// Requested [`ChasePyndiahConfig::p`].
+        p: usize,
+        /// Largest supported number of positions.
+        limit: usize,
+    },
+}
+
+impl std::fmt::Display for ChasePyndiahError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Component(error) => write!(f, "component code: {error}"),
+            Self::TooManyPositions { p, limit } => {
+                write!(f, "Chase search depth p = {p} exceeds the limit {limit}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ChasePyndiahError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Component(error) => Some(error),
+            Self::TooManyPositions { .. } => None,
+        }
+    }
+}
+
+impl From<CodeError> for ChasePyndiahError {
+    fn from(error: CodeError) -> Self {
+        Self::Component(error)
+    }
+}
+
 /// Chase-Pyndiah turbo product code decoder.
 ///
 /// The turbo loop alternates between row-wise and column-wise SISO decodes,
@@ -73,24 +124,83 @@ impl<C: ProductComponent> std::fmt::Debug for ChasePyndiahDecoder<C> {
     }
 }
 
-impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
-    /// Creates a Chase-Pyndiah decoder for the given component code.
+impl<C: ProductComponent + Clone> SoftDecoder for ChasePyndiahDecoder<C> {
+    /// Message bits of the product code, the square of the component's.
+    fn k(&self) -> usize {
+        self.product_code.k()
+    }
+
+    /// Codeword bits of the product code, the square of the component's.
+    fn n(&self) -> usize {
+        self.product_code.n()
+    }
+
+    /// Returns the message bits of [`Self::decode`].
     ///
     /// # Panics
     ///
-    /// Panics if the parity-check matrix has more than 32 rows (i.e., n - k > 32),
-    /// since syndrome bitmasks are stored as `u32`.
-    pub fn new(component: C, config: ChasePyndiahConfig) -> Self {
+    /// Panics as [`Self::decode`] does.
+    fn decode_soft(&self, llrs: &[Llr]) -> BitVec {
+        self.decode(llrs).decoded_bits
+    }
+
+    /// Reports the decode of [`Self::decode`]. `converged` and
+    /// `syndrome_check_passed` state whether the final hard decisions form a
+    /// product codeword, also when the iterations ran out.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Self::decode`] does.
+    fn decode_soft_with_result(&self, llrs: &[Llr]) -> DecoderResult {
+        let (result, hard) = self.run(llrs);
+        self.product_code.soft_result(result, hard)
+    }
+}
+
+impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
+    /// Creates a Chase-Pyndiah decoder with the default
+    /// [`ChasePyndiahConfig`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_config`].
+    pub fn new(component: C) -> Result<Self, ChasePyndiahError> {
+        Self::with_config(component, ChasePyndiahConfig::default())
+    }
+
+    /// Creates a Chase-Pyndiah decoder for the given component code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ChasePyndiahError::Component`] with
+    /// [`CodeError::TooManyParityChecks`] if the parity-check matrix has more
+    /// than 32 rows, since syndrome bitmasks are stored as `u32`, or with the
+    /// component's error if it has no parity-check matrix. Returns
+    /// [`ChasePyndiahError::TooManyPositions`] if `config.p` exceeds the limit
+    /// [`ChasePyndiahConfig::p`] states.
+    pub fn with_config(
+        component: C,
+        config: ChasePyndiahConfig,
+    ) -> Result<Self, ChasePyndiahError> {
         let n = component.n();
         let k = component.k();
-        let h = component
-            .parity_check_matrix()
-            .expect("component parity matrix");
+        let h = component.parity_check_matrix()?;
         let n_checks = h.rows();
-        assert!(
-            n_checks <= 32,
-            "Chase-Pyndiah requires n-k <= 32, got {n_checks}"
-        );
+        let limit = u32::BITS as usize;
+        if n_checks > limit {
+            return Err(CodeError::TooManyParityChecks {
+                checks: n_checks,
+                limit,
+            }
+            .into());
+        }
+
+        if config.p.min(n) > MAX_CANDIDATE_BITS {
+            return Err(ChasePyndiahError::TooManyPositions {
+                p: config.p,
+                limit: MAX_CANDIDATE_BITS,
+            });
+        }
 
         let h_cols: Vec<u32> = (0..n)
             .map(|j| {
@@ -105,14 +215,14 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
             .collect();
 
         let product_code = ProductCode::new(component.clone());
-        Self {
+        Ok(Self {
             component,
             config,
             n,
             k,
             h_cols,
             product_code,
-        }
+        })
     }
 
     /// Decodes a received product codeword from `n^2` row-major channel LLRs,
@@ -132,6 +242,12 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
     /// O(I × n² × 2^p) for I iteration pairs, plus the component re-encodes
     /// and one product-codeword check per half-iteration.
     pub fn decode(&self, channel_llrs: &[Llr]) -> TurboDecoderResult {
+        self.run(channel_llrs).0
+    }
+
+    /// Decodes, and returns the final hard decisions with a result that no
+    /// accepted codeword ended.
+    fn run(&self, channel_llrs: &[Llr]) -> (TurboDecoderResult, Option<BitMatrix>) {
         let n = self.n;
         let n_sq = n * n;
         assert_eq!(
@@ -168,13 +284,14 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
                 .collect();
             let hard = self.product_code.hard_decisions(&l_total_row);
             if self.product_code.is_valid_codeword(&hard) {
-                return TurboDecoderResult {
+                let result = TurboDecoderResult {
                     decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
                     total_queries: 0,
                     queries_per_bit: 0.0,
                 };
+                return (result, None);
             }
 
             for i in 0..n {
@@ -202,13 +319,14 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
                 .collect();
             let hard = self.product_code.hard_decisions(&l_total_col);
             if self.product_code.is_valid_codeword(&hard) {
-                return TurboDecoderResult {
+                let result = TurboDecoderResult {
                     decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
                     total_queries: 0,
                     queries_per_bit: 0.0,
                 };
+                return (result, None);
             }
 
             for i in 0..n {
@@ -225,13 +343,14 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
             .collect();
         let hard = self.product_code.hard_decisions(&final_llrs);
 
-        TurboDecoderResult {
+        let result = TurboDecoderResult {
             decoded_bits: self.product_code.extract_message(&hard),
             iterations: self.config.max_iterations,
             converged: false,
             total_queries: 0,
             queries_per_bit: 0.0,
-        }
+        };
+        (result, Some(hard))
     }
 
     /// Performs one Chase-Pyndiah SISO decode on a single row or column and
@@ -387,10 +506,62 @@ mod tests {
     }
 
     #[test]
+    fn a_component_with_more_than_32_checks_is_refused() {
+        let component = crate::drm::DrmCode::new(6, 31);
+        assert_eq!(
+            ChasePyndiahDecoder::new(component).err(),
+            Some(ChasePyndiahError::Component(
+                CodeError::TooManyParityChecks {
+                    checks: 33,
+                    limit: 32
+                }
+            ))
+        );
+    }
+
+    /// The storage of the `2^p` candidates bounds the positions of a long code.
+    #[test]
+    fn a_search_depth_above_the_limit_is_refused() {
+        let build = |component, p| {
+            let config = ChasePyndiahConfig {
+                p,
+                ..ChasePyndiahConfig::default()
+            };
+            ChasePyndiahDecoder::with_config(component, config).err()
+        };
+        let limit = MAX_CANDIDATE_BITS;
+        assert_eq!(build(ExtendedBchComponent::ebch_64_57(), limit), None);
+        for p in [limit + 1, 64, usize::MAX] {
+            assert_eq!(
+                build(ExtendedBchComponent::ebch_64_57(), p),
+                Some(ChasePyndiahError::TooManyPositions { p, limit })
+            );
+        }
+    }
+
+    /// The [4, 3] single-parity code, shorter than the depths below.
+    #[test]
+    fn a_search_depth_above_the_code_length_acts_as_the_length() {
+        let decode = |p| {
+            let config = ChasePyndiahConfig {
+                p,
+                ..ChasePyndiahConfig::default()
+            };
+            ChasePyndiahDecoder::with_config(crate::drm::DrmCode::new(2, 3), config)
+                .expect("a short code serves every depth")
+                .chase_pyndiah_siso(&[0.9, -0.2, 1.4, 0.7], 1.0)
+        };
+        let at_length = decode(4);
+        for p in [5, 64, usize::MAX] {
+            assert_eq!(decode(p), at_length);
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "reliability magnitude cannot be NaN")]
     fn test_siso_uses_canonical_reliability_input_contract() {
         let component = ExtendedBchComponent::ebch_16_11();
-        let decoder = ChasePyndiahDecoder::new(component, ChasePyndiahConfig::default());
+        let decoder = ChasePyndiahDecoder::new(component).unwrap();
 
         let mut input = vec![1.0; 16];
         input[0] = f32::NAN;
@@ -400,7 +571,7 @@ mod tests {
     #[test]
     fn test_extract_message_uses_canonical_hard_decision_for_signed_zero_and_infinity() {
         let component = ExtendedBchComponent::ebch_16_11();
-        let decoder = ChasePyndiahDecoder::new(component, ChasePyndiahConfig::default());
+        let decoder = ChasePyndiahDecoder::new(component).unwrap();
 
         let mut matrix = vec![vec![f32::INFINITY; 16]; 16];
         matrix[0][0] = -0.0;
@@ -415,7 +586,7 @@ mod tests {
     #[test]
     fn test_syndrome_check_valid_codeword() {
         let component = ExtendedBchComponent::ebch_16_11();
-        let decoder = ChasePyndiahDecoder::new(component.clone(), ChasePyndiahConfig::default());
+        let decoder = ChasePyndiahDecoder::new(component.clone()).unwrap();
 
         let mut msg = BitVec::with_capacity(11);
         for i in 0..11 {
@@ -439,13 +610,14 @@ mod tests {
     #[test]
     fn test_chase_search_noiseless() {
         let component = ExtendedBchComponent::ebch_16_11();
-        let decoder = ChasePyndiahDecoder::new(
+        let decoder = ChasePyndiahDecoder::with_config(
             component.clone(),
             ChasePyndiahConfig {
                 p: 3,
                 ..ChasePyndiahConfig::default()
             },
-        );
+        )
+        .unwrap();
 
         let input: Vec<f32> = vec![10.0; 16];
         let w = decoder.chase_pyndiah_siso(&input, 0.5);
@@ -467,7 +639,7 @@ mod tests {
             p: 3,
             ..ChasePyndiahConfig::default()
         };
-        let decoder = ChasePyndiahDecoder::new(component, config);
+        let decoder = ChasePyndiahDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(8.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -490,7 +662,7 @@ mod tests {
             p: 4,
             ..ChasePyndiahConfig::default()
         };
-        let decoder = ChasePyndiahDecoder::new(component.clone(), config(8));
+        let decoder = ChasePyndiahDecoder::with_config(component.clone(), config(8)).unwrap();
 
         let mut message = BitVec::zeros(21);
         (0..21).step_by(2).for_each(|i| message.set(i, true));
@@ -505,7 +677,7 @@ mod tests {
             assert!(output.iter().zip(&input).all(|(w, x)| w * x > 0.0));
         }
 
-        let once = ChasePyndiahDecoder::new(component.clone(), config(1));
+        let once = ChasePyndiahDecoder::with_config(component.clone(), config(1)).unwrap();
         assert!(once.decode(&[Llr::new(4.0); 1024]).converged);
 
         let mut scattered = vec![Llr::new(3.0); 1024];

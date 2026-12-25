@@ -62,7 +62,7 @@ impl BatchHardDemapper<f32> for StubModem {
 #[test]
 fn test_batched_trait_surface_is_public() {
     let modem = StubModem {
-        spec: ModemSpec::gray_square_qam(4),
+        spec: ModemSpec::gray_square_qam(4).unwrap(),
     };
 
     let bps = BatchMapper::<f32>::spec(&modem).bits_per_symbol() as usize;

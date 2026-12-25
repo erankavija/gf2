@@ -151,7 +151,7 @@ fn core_registry() -> Result<ProfileRegistry, gf2_core::tuning::RegistryError> {
 fn calibration_defaults() -> CoreTuning {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     let p = &selectors.ple;
-    selectors.ple = PleSelectors::try_new(
+    selectors.ple = PleSelectors::new(
         Some(p.panel_base_max_cols()),
         p.scalar_base_max_cols(),
         p.panel_byte_lane_max_cols(),
@@ -2062,7 +2062,7 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
         CalibratedField::KaratsubaMinDegree => {
             let value = forced_karatsuba_min_degree(spec.arm, spec.size);
             let p = &selectors.polynomial;
-            selectors.polynomial = PolynomialSelectors::try_new(
+            selectors.polynomial = PolynomialSelectors::new(
                 value,
                 p.karatsuba_max_out_len(),
                 p.div_rem_fast_min_len(),
@@ -2078,7 +2078,7 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
         CalibratedField::KaratsubaMaxOutLen => {
             let value = forced(spec.size, spec.size - 1);
             let p = &selectors.polynomial;
-            selectors.polynomial = PolynomialSelectors::try_new(
+            selectors.polynomial = PolynomialSelectors::new(
                 p.karatsuba_min_degree(),
                 value,
                 p.div_rem_fast_min_len(),
@@ -2094,7 +2094,7 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
         CalibratedField::DivRemFastMinLen => {
             let value = forced(spec.size + 1, spec.size);
             let p = &selectors.polynomial;
-            selectors.polynomial = PolynomialSelectors::try_new(
+            selectors.polynomial = PolynomialSelectors::new(
                 p.karatsuba_min_degree(),
                 p.karatsuba_max_out_len(),
                 value,
@@ -2110,7 +2110,7 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
         CalibratedField::SubproductMinLen => {
             let value = forced(spec.size + 1, spec.size);
             let p = &selectors.polynomial;
-            selectors.polynomial = PolynomialSelectors::try_new(
+            selectors.polynomial = PolynomialSelectors::new(
                 p.karatsuba_min_degree(),
                 p.karatsuba_max_out_len(),
                 p.div_rem_fast_min_len(),
@@ -2123,7 +2123,7 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
             let value = forced(spec.size, spec.size - 1);
             let p = &selectors.ple;
             let byte_lane = REQUIRED_PLE_BYTE_LANE_MAX_COLS;
-            selectors.ple = PleSelectors::try_new(
+            selectors.ple = PleSelectors::new(
                 Some(value),
                 p.scalar_base_max_cols(),
                 byte_lane,
@@ -2139,13 +2139,13 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
         }
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let value = forced(spec.size + 1, spec.size);
-            selectors.gemm = GemmSelectors::try_new(value).map_err(|error| error.to_string())?;
+            selectors.gemm = GemmSelectors::new(value);
             values.push(ForcedValue::new("gemm", "axpy_fast_path_min_volume", value));
         }
         CalibratedField::PleScalarBaseMaxCols => {
             let value = forced(spec.size, spec.size - 1);
             let p = &selectors.ple;
-            selectors.ple = PleSelectors::try_new(
+            selectors.ple = PleSelectors::new(
                 Some(p.panel_base_max_cols()),
                 value,
                 p.panel_byte_lane_max_cols(),
@@ -3203,7 +3203,7 @@ impl SelectedValues {
 
 /// Builds the profile from the swept values.
 ///
-/// `PolynomialSelectors::try_new` takes four consecutive `usize` parameters, so
+/// `PolynomialSelectors::new` takes four consecutive `usize` parameters, so
 /// a transposition among the polynomial thresholds would compile. Each value is
 /// bound to a local named for its own field immediately before the call, which
 /// puts the argument order and the field names on one screen.
@@ -3219,8 +3219,8 @@ fn build_profile(
     let div_rem_fast_min_len: usize = selected.div_rem_fast_min_len;
     let subproduct_min_len: usize = selected.subproduct_min_len;
 
-    let bit_backend = BitBackendSelectors::try_new(None).map_err(|error| error.to_string())?;
-    let polynomial = PolynomialSelectors::try_new(
+    let bit_backend = BitBackendSelectors::new(None);
+    let polynomial = PolynomialSelectors::new(
         karatsuba_min_degree,
         karatsuba_max_out_len,
         div_rem_fast_min_len,
@@ -3229,20 +3229,19 @@ fn build_profile(
     .map_err(|error| error.to_string())?;
     let conservative = &CoreTuning::CONSERVATIVE;
     let bit_matrix =
-        BitMatrixSelectors::try_new(conservative.bit_matrix().transpose_macro_tile_blocks())
+        BitMatrixSelectors::new(conservative.bit_matrix().transpose_macro_tile_blocks())
             .map_err(|error| error.to_string())?;
-    let soa_batch = SoaBatchSelectors::try_new(conservative.soa_batch().parallel_chunk_len())
+    let soa_batch = SoaBatchSelectors::new(conservative.soa_batch().parallel_chunk_len())
         .map_err(|error| error.to_string())?;
 
-    let ple = PleSelectors::try_new(
+    let ple = PleSelectors::new(
         Some(selected.ple_panel_base_max_cols),
         selected.ple_scalar_base_max_cols,
         conservative.ple().panel_byte_lane_max_cols(),
         conservative.ple().panel_u16_lane_max_cols(),
     )
     .map_err(|error| error.to_string())?;
-    let gemm = GemmSelectors::try_new(selected.gemm_axpy_fast_path_min_volume)
-        .map_err(|error| error.to_string())?;
+    let gemm = GemmSelectors::new(selected.gemm_axpy_fast_path_min_volume);
     let assembly = match &measurement {
         MeasurementProvenance::Calibrated {
             source_revision,
@@ -5557,7 +5556,7 @@ mod tests {
             for arm in Arm::BOTH {
                 let conservative = inherited.polynomial();
                 assert!(
-                    PolynomialSelectors::try_new(
+                    PolynomialSelectors::new(
                         forced_karatsuba_min_degree(arm, size),
                         conservative.karatsuba_max_out_len(),
                         conservative.div_rem_fast_min_len(),
@@ -6217,8 +6216,8 @@ mod campaign_owner {
     // in a measured profile selects the derived defaults.
     fn inventory_section() -> CoreTuning {
         let mut selectors = calibration_defaults().selectors().clone();
-        selectors.m4rm = M4rmSelectors::try_new(Some(1), Some(1), Some(1)).unwrap();
-        selectors.bit_matrix = BitMatrixSelectors::try_new(Some(1)).unwrap();
+        selectors.m4rm = M4rmSelectors::new(Some(1), Some(1), Some(1)).unwrap();
+        selectors.bit_matrix = BitMatrixSelectors::new(Some(1)).unwrap();
         CoreTuning::from_selectors(selectors)
     }
 
@@ -6515,9 +6514,7 @@ mod campaign_owner {
                 ExtentFixture::M4rm(banks) => {
                     digest_bit_matrix(&scalar_m4rm_oracle(&banks[bank].0, &banks[rhs].1))
                 }
-                ExtentFixture::Dot(banks) => {
-                    digest_dot_result(banks[bank].0.dot_product(&banks[rhs].1))
-                }
+                ExtentFixture::Dot(banks) => digest_dot_result(banks[bank].0.dot(&banks[rhs].1)),
             };
             outputs.push(output);
         }
@@ -8090,7 +8087,7 @@ mod campaign_owner {
             + 1;
         let lhs = FieldVec::from(vec![field.element(3); length]);
         let rhs = FieldVec::from(vec![field.element(5); length]);
-        let oracle = lhs.dot_product(&rhs);
+        let oracle = lhs.dot(&rhs);
         let mut dot = Vec::new();
         for candidate in DotChunkCandidate::ALL {
             gf2_core::field::vec::reset_max_effective_dot_chunk_len();

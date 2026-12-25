@@ -28,7 +28,7 @@ fn main() {
 
 #[cfg(feature = "hip")]
 mod harness {
-    use gf2_algebra::gpu::permanent_batch_bipedal3;
+    use gf2_algebra::gpu::permanent_bipedal3_batch;
     use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
     use gf2_algebra::permanent::permanent_bipedal3;
     use permanent_gpu_common::{
@@ -90,7 +90,7 @@ mod harness {
         let m = matrices.len();
         let t0 = Instant::now();
         let _ =
-            std::hint::black_box(permanent_batch_bipedal3(matrices).expect("GPU permanent batch"));
+            std::hint::black_box(permanent_bipedal3_batch(matrices).expect("GPU permanent batch"));
         let elapsed = t0.elapsed().as_secs_f64();
         let pps = m as f64 / elapsed;
         (elapsed, pps)

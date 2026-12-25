@@ -1,3 +1,4 @@
+//! The format-2 tuning envelope.
 #![cfg(feature = "tuning-profile")]
 
 use gf2_core::tuning::{
@@ -1308,7 +1309,7 @@ fn typed_ple_sibling_override_preserves_automatic_panel_width() {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     let p = &selectors.ple;
     let make = |width| {
-        PleSelectors::try_new(
+        PleSelectors::new(
             width,
             3,
             p.panel_byte_lane_max_cols(),

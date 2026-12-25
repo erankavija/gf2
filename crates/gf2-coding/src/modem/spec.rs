@@ -219,7 +219,7 @@ impl<S: ModemScalar + Send + Sync> ModemSpec<S> {
     /// O(`num_symbols`).
     #[inline]
     pub fn is_gray_square_qam_preset(&self) -> bool {
-        super::presets::is_valid_gray_square_qam_spec(&self.view())
+        super::presets::check_gray_square_qam_spec(&self.view()).is_ok()
     }
 
     /// Returns a [`BatchMapper`] backend for this spec:
@@ -230,12 +230,9 @@ impl<S: ModemScalar + Send + Sync> ModemSpec<S> {
     ///
     /// O(`num_symbols`).
     pub fn preferred_mapper(&self) -> Box<dyn BatchMapper<S> + Send + Sync> {
-        if self.is_gray_square_qam_preset() {
-            // `from_spec` cannot panic: it asserts the predicate just
-            // checked.
-            Box::new(GrayQamMapperFactory::from_spec(self.clone()))
-        } else {
-            Box::new(super::ReferenceMapper::new(self.clone()))
+        match super::GrayQamMapper::from_spec(self.clone()) {
+            Ok(mapper) => Box::new(mapper),
+            Err(_) => Box::new(super::ReferenceMapper::new(self.clone())),
         }
     }
 
@@ -248,38 +245,10 @@ impl<S: ModemScalar + Send + Sync> ModemSpec<S> {
     ///
     /// O(`num_symbols`).
     pub fn preferred_soft_demapper(&self) -> Box<dyn BatchSoftDemapper<S> + Send + Sync> {
-        if self.bits_per_symbol >= 2 && self.is_gray_square_qam_preset() {
-            Box::new(super::FastGrayQamDemapper::new(self.clone()))
-        } else {
-            Box::new(super::ReferenceSoftDemapper::new(self.clone()))
+        match super::FastGrayQamDemapper::new(self.clone()) {
+            Ok(demapper) if self.bits_per_symbol >= 2 => Box::new(demapper),
+            _ => Box::new(super::ReferenceSoftDemapper::new(self.clone())),
         }
-    }
-}
-
-/// Wraps the [`super::GrayQamMapper`] that [`ModemSpec::preferred_mapper`] returns.
-struct GrayQamMapperFactory<S: ModemScalar> {
-    inner: super::GrayQamMapper<S>,
-}
-
-impl<S: ModemScalar> GrayQamMapperFactory<S> {
-    fn from_spec(spec: ModemSpec<S>) -> Self {
-        // The spec is stored verbatim, so builder-supplied metadata reaches
-        // the mapper's `spec()` view.
-        Self {
-            inner: super::GrayQamMapper::<S>::from_spec(spec),
-        }
-    }
-}
-
-impl<S: ModemScalar> BatchMapper<S> for GrayQamMapperFactory<S> {
-    #[inline]
-    fn spec(&self) -> super::ModemView<'_, S> {
-        self.inner.spec()
-    }
-
-    #[inline]
-    fn map_bits(&self, bits: &[bool], out_i: &mut [S], out_q: &mut [S]) {
-        self.inner.map_bits(bits, out_i, out_q);
     }
 }
 
@@ -427,7 +396,7 @@ mod tests {
     #[test]
     fn test_preferred_soft_demapper_matches_reference_on_presets() {
         for &order in &[2usize, 4, 16, 64, 256] {
-            let spec = ModemSpec::<f32>::gray_square_qam(order);
+            let spec = ModemSpec::<f32>::gray_square_qam(order).unwrap();
             let m = spec.bits_per_symbol() as usize;
             let n = 32usize;
             let (rx_i, rx_q, noise_var) = deterministic_rx(n, order as u64);
@@ -510,7 +479,7 @@ mod tests {
     #[test]
     fn test_preferred_mapper_matches_reference_on_any_spec() {
         for &order in &[2usize, 4, 16, 64, 256] {
-            let spec = ModemSpec::<f32>::gray_square_qam(order);
+            let spec = ModemSpec::<f32>::gray_square_qam(order).unwrap();
             let m = spec.bits_per_symbol() as usize;
             let n_sym = spec.num_symbols();
             let bits: Vec<bool> = (0..n_sym * m).map(|i| (i * 13 + 7) & 1 == 1).collect();
@@ -549,7 +518,9 @@ mod tests {
     #[test]
     fn test_is_gray_square_qam_preset_detects_presets_and_rejects_custom() {
         for &order in &[2usize, 4, 16, 64, 256] {
-            assert!(ModemSpec::<f32>::gray_square_qam(order).is_gray_square_qam_preset());
+            assert!(ModemSpec::<f32>::gray_square_qam(order)
+                .unwrap()
+                .is_gray_square_qam_preset());
         }
         assert!(ModemSpec::<f32>::bpsk().is_gray_square_qam_preset());
         assert!(!custom_8_point_spec().is_gray_square_qam_preset());
@@ -557,7 +528,7 @@ mod tests {
 
     #[test]
     fn test_preferred_mapper_preserves_caller_spec() {
-        let caller = ModemSpec::<f32>::gray_square_qam(16);
+        let caller = ModemSpec::<f32>::gray_square_qam(16).unwrap();
         let preferred = caller.clone().preferred_mapper();
         let pref_view = preferred.spec();
         assert_eq!(pref_view.points(), caller.view().points());

@@ -59,6 +59,7 @@ mod imp {
     }
 
     /// Per-stage staging scratch held by the dispatcher.
+    #[derive(Debug)]
     pub struct StageScratch {
         /// Pinned host staging buffer for LLR / symbol payloads (f32 lanes).
         pub staging: PinnedHostBuffer<f32>,
@@ -92,6 +93,7 @@ mod imp {
     /// `hipStreamQuery` only; @/issue/9c7e6369). The
     /// orchestrator borrows it via [`streams`](HipDispatcher::streams) and
     /// workers call `acquire` / `acquire_idle` on the shared `&HipStreamPool`.
+    #[derive(Debug)]
     pub struct HipDispatcher {
         device_id: i32,
         /// The gfx target detected at construction.
@@ -338,7 +340,7 @@ mod imp {
             // 256 GiB of u8 exceeds total device memory.
             let huge: usize = 256 * 1024 * 1024 * 1024;
             let result = DeviceBuffer::<u8>::new_with_fallback(huge, 0);
-            let err = result.err().expect("256 GiB alloc must fail");
+            let err = result.expect_err("256 GiB alloc must fail");
             match map_hip_error(err, "oom-test") {
                 StageError::Recoverable(RecoverableError::OutOfMemory {
                     bytes_requested, ..

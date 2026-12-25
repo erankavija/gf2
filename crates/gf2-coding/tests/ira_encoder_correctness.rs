@@ -20,7 +20,7 @@ const ALL_RATES: [CodeRate; 6] = [
 fn test_ira_encoder_selected_for_all_short_rates() {
     for rate in ALL_RATES {
         let code = LdpcCode::dvb_t2_short(rate);
-        let enc = LdpcEncoder::new(code);
+        let enc = LdpcEncoder::new(code).unwrap();
         assert!(
             enc.is_ira(),
             "DVB-T2 Short {rate:?} must use IRA encoder, not RREF"
@@ -32,7 +32,7 @@ fn test_ira_encoder_selected_for_all_short_rates() {
 fn test_ira_encoder_selected_for_all_normal_rates() {
     for rate in ALL_RATES {
         let code = LdpcCode::dvb_t2_normal(rate);
-        let enc = LdpcEncoder::new(code);
+        let enc = LdpcEncoder::new(code).unwrap();
         assert!(
             enc.is_ira(),
             "DVB-T2 Normal {rate:?} must use IRA encoder, not RREF"
@@ -44,7 +44,7 @@ fn test_ira_encoder_selected_for_all_normal_rates() {
 fn test_ira_short_syndrome_zero_all_rates() {
     for rate in ALL_RATES {
         let code = LdpcCode::dvb_t2_short(rate);
-        let enc = LdpcEncoder::new(code.clone());
+        let enc = LdpcEncoder::new(code.clone()).unwrap();
 
         for seed in 0u64..5 {
             let msg = BitVec::random_seeded(code.k(), seed);
@@ -74,7 +74,7 @@ fn test_ira_short_syndrome_zero_all_rates() {
 fn test_ira_normal_syndrome_zero_all_rates() {
     for rate in ALL_RATES {
         let code = LdpcCode::dvb_t2_normal(rate);
-        let enc = LdpcEncoder::new(code.clone());
+        let enc = LdpcEncoder::new(code.clone()).unwrap();
 
         for seed in 0u64..3 {
             let msg = BitVec::random_seeded(code.k(), seed);
@@ -107,7 +107,7 @@ fn test_ira_short_rate_1_2_encode_decode_roundtrip() {
     use gf2_coding::traits::IterativeSoftDecoder;
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let enc = LdpcEncoder::new(code.clone());
+    let enc = LdpcEncoder::new(code.clone()).unwrap();
     let mut dec = LdpcDecoder::new(code.clone());
 
     let msg = BitVec::random_seeded(code.k(), 42);

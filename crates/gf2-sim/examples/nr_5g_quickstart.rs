@@ -41,7 +41,8 @@ fn main() {
         msg.push_bit(i % 5 < 2);
     }
 
-    let scheduler = Scheduler::new(NonZeroUsize::new(2).expect("2 is non-zero"), false, 42);
+    let scheduler =
+        Scheduler::new(NonZeroUsize::new(2).expect("2 is non-zero"), false, 42).unwrap();
     let sink = TopologyExecutor::run(
         &pipeline,
         &scheduler,

@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "Paired GF(p^n) comparisons over a frozen grid and canonical fixtures"
 
+[lints]
+
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core", features = ["parallel", "bench-seed"] }
 experiments-common = { path = "../common" }

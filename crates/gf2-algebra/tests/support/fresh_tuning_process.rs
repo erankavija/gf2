@@ -63,7 +63,7 @@ fn prepared_algebra(chunk: usize) -> PreparedEnvelope {
         },
     )
     .insert(AlgebraTuning::from_selectors(
-        PermanentSelectors::try_new(chunk).unwrap(),
+        PermanentSelectors::new(chunk).unwrap(),
     ))
     .unwrap()
     .build()
@@ -94,7 +94,7 @@ fn test_matrix() -> Bipedal3Matrix {
     let data: Vec<Fp<3>> = (0..n * n)
         .map(|i| Fp::<3>::new((i as u64 * 7 + 1) % 3))
         .collect();
-    Bipedal3Matrix::from_row_major(&data, n, n)
+    Bipedal3Matrix::from_row_major(n, n, &data)
 }
 
 fn execute_child(case: FreshProcessCase) -> serde_json::Value {

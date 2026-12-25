@@ -26,12 +26,14 @@ pub const PARALLEL_WORKERS: usize = 6;
 pub const DISPATCH_RECORD_ENV: &str = "GF2_BCH_DISPATCH_RECORD";
 
 /// One binary benchmark code: the contract row it realizes and its cost tier.
+#[derive(Debug)]
 pub struct BinaryRow {
     /// Contract row name, used as the Criterion parameter prefix.
     pub name: &'static str,
     /// Extension degree of the mother field, over its standard primitive
     /// polynomial.
     pub degree: usize,
+    /// Designed distance of the code.
     pub designed_distance: u64,
     /// Whether a cell on this row costs enough per iteration to run at ten
     /// flat samples rather than Criterion's default hundred.
@@ -99,10 +101,12 @@ pub fn build(row: &BinaryRow) -> BinaryBchCode {
     .expect("a narrow-sense construction over the contract's mother field")
 }
 
+/// Seed of corpus message `index`.
 pub fn binary_message_seed(index: usize) -> u64 {
     gf2_coding::test_support::BCH_CORPUS_SEED.wrapping_add(index as u64)
 }
 
+/// The first `count` corpus messages of `k` bits.
 pub fn binary_messages(k: usize, count: usize) -> Vec<BitVec> {
     (0..count)
         .map(|index| BitVec::random_seeded(k, binary_message_seed(index)))
@@ -120,6 +124,7 @@ fn fnv1a(values: impl IntoIterator<Item = u64>) -> u64 {
     hash
 }
 
+/// Order-sensitive digest of a batch of codewords or messages.
 pub trait OutputDigest {
     /// Digests `items` in order, each with its length.
     fn digest(items: &[Self]) -> u64
@@ -144,6 +149,7 @@ impl<F: FiniteField + FieldIdentity> OutputDigest for FieldVec<F> {
     }
 }
 
+/// Digest of a generator matrix.
 pub trait MatrixDigest {
     /// Digests the shape and every entry in row-major order.
     fn matrix_digest(&self) -> u64;

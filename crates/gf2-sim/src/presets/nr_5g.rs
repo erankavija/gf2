@@ -249,6 +249,21 @@ pub struct Builder<State> {
     _state: PhantomData<fn() -> State>,
 }
 
+impl<State> std::fmt::Debug for Builder<State> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder")
+            .field("base_graph", &self.cfg_base_graph)
+            .field("lifting_set", &self.cfg_lifting_set)
+            .field("lifting_size", &self.cfg_lifting_size)
+            .field("rate", &self.cfg_rate)
+            .field("decoder", &self.cfg_decoder)
+            .field("modulation", &self.cfg_modulation)
+            .field("demap", &self.cfg_demap)
+            .field("channel", &self.cfg_channel)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Builder<NeedsBaseGraph> {
     pub(crate) fn new() -> Self {
         Self {
@@ -442,11 +457,13 @@ impl Builder<Ready> {
         }
 
         channel.validate()?;
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(
-            base_graph.number(),
-            target_n,
-            target_k,
-        ));
+        let code = Arc::new(
+            QuasiCyclicLdpc::nr_5g_rate_matched(base_graph.number(), target_n, target_k).map_err(
+                |error| BuildError::InvalidNr5gParams {
+                    reason: error.to_string(),
+                },
+            )?,
+        );
         let realized_z = code.params().lifting_factor;
         if realized_z != z {
             return Err(BuildError::InvalidNr5gParams {
@@ -521,13 +538,13 @@ impl Nr5gRunPlan {
         let ids = [
             chain.add(erase(Nr5gEncode::new(code.clone()))),
             chain.add(erase(Nr5gBitInterleave::new(q_m))),
-            chain.add(erase(NrGrayQamMap::new(q_m))),
+            chain.add(erase(NrGrayQamMap::new(q_m)?)),
             chain.add(channel.into_stage(q_m)),
             chain.add(erase(NrGrayQamDemap::with_noise_var(
                 q_m,
                 self.demap,
                 demap_noise_var,
-            ))),
+            )?)),
             chain.add(erase(Nr5gLlrDeinterleave::new(q_m))),
             chain.add(erase(Nr5gDecode::with_algorithm(
                 code,
@@ -968,7 +985,7 @@ mod tests {
             msg.push_bit(i % 3 == 1);
         }
 
-        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7);
+        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7).unwrap();
         let out = TopologyExecutor::run(
             &pipeline,
             &sched,

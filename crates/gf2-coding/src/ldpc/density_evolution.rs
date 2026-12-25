@@ -412,13 +412,16 @@ impl std::fmt::Debug for Ensemble {
 impl Ensemble {
     /// Validates and compiles weighted node sockets into edge-perspective routes.
     ///
-    /// Returns an error for invalid rate/weights/mixes/indices, unused edge types,
-    /// unequal variable/check edge-type fractions, or zero non-known mass.
-    /// Positive weights that underflow to zero during normalization return
-    /// an error. Isolated variable nodes are supported. Checks must have at
-    /// least one socket. A degree-one check sends zero, matching the flooding
-    /// decoder's empty-input convention.
+    /// Isolated variable nodes are supported. A degree-one check sends zero,
+    /// matching the flooding decoder's empty-input convention.
     /// Route storage is at most quadratic in a node's degree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeError::InvalidEnsemble`] for invalid rate, weights, mixes or
+    /// indices, a check without sockets, unused edge types, unequal variable
+    /// and check edge-type fractions, zero non-known mass, or a positive weight
+    /// that underflows to zero during normalization.
     pub fn new(
         rate: f64,
         edge_type_count: usize,

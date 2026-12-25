@@ -65,7 +65,7 @@ fn check_modulation(modulation: DvbT2Modulation, seed: u64) {
     let rx_i: Vec<f32> = (0..num_symbols).map(|_| next_signed() * 1.5).collect();
     let rx_q: Vec<f32> = (0..num_symbols).map(|_| next_signed() * 1.5).collect();
 
-    let cpu = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(order));
+    let cpu = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(order).unwrap()).unwrap();
     let nv = vec![noise_var; num_symbols];
     let mut cpu_llrs = vec![Llr::zero(); num_symbols * m];
     cpu.demap_llrs(
@@ -80,7 +80,7 @@ fn check_modulation(modulation: DvbT2Modulation, seed: u64) {
         &mut cpu_llrs,
     );
 
-    let stage = GpuGrayQamDemapper::new(modulation, DemapMethod::MaxLog, noise_var);
+    let stage = GpuGrayQamDemapper::new(modulation, DemapMethod::MaxLog, noise_var).unwrap();
     let batch = SymbolBatch::new(vec![rx_i.clone()], vec![rx_q.clone()]);
     let gpu_out = stage.process(&batch, &mut ()).expect("gpu demap");
     let gpu_llrs = &gpu_out.frames[0];

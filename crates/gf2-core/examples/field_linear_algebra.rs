@@ -26,12 +26,17 @@ type Mersenne31Sq = QuadraticExt<MinusOne>;
 
 /// Command-line parameters: `--n` sizes the product, PLE, solve and inverse
 /// operands; `--charpoly-n` sizes the characteristic-polynomial operand.
+#[derive(Debug)]
 pub struct Params {
+    /// Size of the product, PLE, solve and inverse operands.
     pub n: usize,
+    /// Size of the characteristic-polynomial operand.
     pub charpoly_n: usize,
+    /// Seed of the random operands.
     pub seed: u64,
 }
 
+/// Reads [`Params`] from `--flag value` pairs.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Params> {
     let mut params = Params {
         n: 512,
@@ -51,6 +56,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Params> {
     Ok(params)
 }
 
+/// Runs the checks over both fields.
 pub fn run(params: &Params) -> Result<()> {
     let mut rng = StdRng::seed_from_u64(params.seed);
     check_field::<Mersenne31>("GF(2^31 - 1)", params, || rng.gen())?;

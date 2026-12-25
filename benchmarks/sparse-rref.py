@@ -87,7 +87,7 @@ def main():
             common = [socket.gethostname(), degree, modulus, rows, cols, args.weight,
                       hex(seed), hashlib.sha256(payload).hexdigest(), cpus]
             for label, durations in (
-                ("gf2 SparseFieldMatrix::rref", rust_samples),
+                ("gf2 SpFieldMatrix::rref", rust_samples),
                 ("LinBox DenseElimination / FFPACK SlabRecursive RREF, classic GFqDom GEMM (dense internal storage)",
                  native_samples),
             ):

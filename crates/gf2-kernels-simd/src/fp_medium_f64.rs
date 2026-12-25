@@ -80,6 +80,8 @@ pub struct FpMediumF64Fns {
     pub matvec_transposed_fn: fn(&[i32], &[f64], &[f64], u32, &mut [u32], &mut [u32]),
 }
 
+table_debug!(FpMediumF64Fns);
+
 /// Detect and return the best available medium-prime f64-FMA SIMD
 /// function bundle.
 ///
@@ -175,11 +177,24 @@ impl ExactTile {
     }
 }
 
+/// No kernel of this host serves the [`ExactTile`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnsupportedExactTile(pub ExactTile);
+
+impl std::fmt::Display for UnsupportedExactTile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (rows, cols) = self.0.shape();
+        write!(f, "no kernel of this host serves the {rows}x{cols} tile")
+    }
+}
+
+impl std::error::Error for UnsupportedExactTile {}
+
 /// Detects the signed update C += A·B in resident four-by-twelve storage.
 /// The caller bounds each integer sum within the binary64 significand.
 /// The returned kernel panics for unequal depths or more than four C rows.
 impl TryFrom<ExactTile> for fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]]) {
-    type Error = ();
+    type Error = UnsupportedExactTile;
 
     fn try_from(tile: ExactTile) -> Result<Self, Self::Error> {
         #[cfg(target_arch = "x86_64")]
@@ -192,8 +207,7 @@ impl TryFrom<ExactTile> for fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]]) {
                 unsafe { crate::x86::fp_medium_f64::panel_add(a, b, c) };
             });
         }
-        let _ = tile;
-        Err(())
+        Err(UnsupportedExactTile(tile))
     }
 }
 

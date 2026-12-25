@@ -7,12 +7,12 @@ use gf2_coding::modem::{
 
 #[test]
 fn test_gray_qam_mapper_public_surface_16qam() {
-    let mapper = GrayQamMapper::from_preset_order(16);
+    let mapper = GrayQamMapper::from_preset_order(16).unwrap();
     let view = mapper.spec();
     assert_eq!(view.num_symbols(), 16);
     assert_eq!(view.bits_per_symbol(), 4);
 
-    let preset = ModemSpec::gray_square_qam(16);
+    let preset = ModemSpec::gray_square_qam(16).unwrap();
     let preset_view = preset.view();
 
     for label in 0u16..16 {

@@ -16,7 +16,7 @@ use gf2_sim::stages::{DvbT2CellMap, DvbT2Encode};
 fn test_incompatible_connect_is_type_mismatch() {
     // DvbT2CellMap: BitPackedBatch → SymbolBatch.
     // DvbT2Encode: BitPackedBatch → BitPackedBatch.
-    let codec = Arc::new(DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2).unwrap());
+    let codec = Arc::new(DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2));
 
     let mut chain = Chain::new();
     let mapper = DvbT2CellMapper::new(DvbT2Modcod::new(

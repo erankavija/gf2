@@ -3,7 +3,7 @@
 use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::{
-    force_general_sparse_decode, SparseFieldMatrix, SparseProductPacking,
+    force_general_sparse_decode, SpFieldMatrix, SparseProductPacking,
 };
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{
@@ -82,11 +82,8 @@ fn coordinate_conformance<F: FieldIdentity>(zero: &F, fixed: bool) {
     }
 }
 
-/// Canonical CSR of `a · b` from every pair product, summed by `from_triplets`.
-fn matmul_oracle<F: FieldIdentity>(
-    a: &SparseFieldMatrix<F>,
-    b: &SparseFieldMatrix<F>,
-) -> SparseFieldMatrix<F> {
+/// Canonical CSR of `a · b` from every pair product, summed by `from_coo`.
+fn matmul_oracle<F: FieldIdentity>(a: &SpFieldMatrix<F>, b: &SpFieldMatrix<F>) -> SpFieldMatrix<F> {
     let mut triplets = Vec::new();
     for r in 0..a.rows() {
         for (k, x) in a.row_iter(r) {
@@ -95,14 +92,10 @@ fn matmul_oracle<F: FieldIdentity>(
             }
         }
     }
-    SparseFieldMatrix::from_triplets(a.rows(), b.cols(), triplets)
+    SpFieldMatrix::from_coo(a.rows(), b.cols(), triplets)
 }
 
-fn assert_matmul<F: FieldIdentity>(
-    routes: Routes,
-    a: &SparseFieldMatrix<F>,
-    b: &SparseFieldMatrix<F>,
-) {
+fn assert_matmul<F: FieldIdentity>(routes: Routes, a: &SpFieldMatrix<F>, b: &SpFieldMatrix<F>) {
     let expected = matmul_oracle(a, b);
     let actual = routes.on(a).matmul(b);
     assert_eq!(actual, a.matmul(b));
@@ -137,7 +130,7 @@ fn matmul_conformance<F: FieldIdentity>(routes: Routes, zero: &F) {
                 entries.push((r, k, element(zero, 1 + (r * 79 + k * 31) as u64)));
             }
         }
-        SparseFieldMatrix::from_triplets(rows, inner, entries)
+        SpFieldMatrix::from_coo(rows, inner, entries)
     };
     let right = |inner: usize, cols: usize| {
         let mut entries = Vec::new();
@@ -151,7 +144,7 @@ fn matmul_conformance<F: FieldIdentity>(routes: Routes, zero: &F) {
                 entries.push((k, c, element(zero, 2 + (k * 47 + c * 53) as u64)));
             }
         }
-        SparseFieldMatrix::from_triplets(inner, cols, entries)
+        SpFieldMatrix::from_coo(inner, cols, entries)
     };
     for rows in ORDERS {
         for inner in ORDERS {
@@ -171,12 +164,12 @@ fn matmul_conformance<F: FieldIdentity>(routes: Routes, zero: &F) {
     }
     // A full cancellation in one cell followed by a later contribution.
     let x = element(zero, 5);
-    let a = SparseFieldMatrix::from_triplets(
+    let a = SpFieldMatrix::from_coo(
         1,
         3,
         [(0, 0, x.clone()), (0, 1, -x.clone()), (0, 2, x.clone())],
     );
-    let b = SparseFieldMatrix::from_triplets(
+    let b = SpFieldMatrix::from_coo(
         3,
         65,
         [
@@ -189,7 +182,7 @@ fn matmul_conformance<F: FieldIdentity>(routes: Routes, zero: &F) {
     );
     assert_matmul(routes, &a, &b);
     let mut replaced = a.clone();
-    replaced.clone_from(&SparseFieldMatrix::from_triplets(1, 3, [(0, 1, x.clone())]));
+    replaced.clone_from(&SpFieldMatrix::from_coo(1, 3, [(0, 1, x.clone())]));
     assert_matmul(routes, &replaced, &b);
 }
 
@@ -209,7 +202,7 @@ fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
         if order > 1 {
             entries.push((1, order - 1, zero.one_like()));
         }
-        let matrix = SparseFieldMatrix::from_triplets(order, order, entries);
+        let matrix = SpFieldMatrix::from_coo(order, order, entries);
         for width in ORDERS {
             let mut rhs = FieldMatrix::new(order, width, zero.clone());
             for r in 0..order {
@@ -260,7 +253,7 @@ fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
                 forward[*r] += a.clone() * &right[*c];
                 transpose[*c] += a.clone() * &left[*r];
             }
-            let matrix = SparseFieldMatrix::from_triplets(rows, cols, entries);
+            let matrix = SpFieldMatrix::from_coo(rows, cols, entries);
             if cols == 0 && rows > 0 && F::zero_hint().is_none() {
                 assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     matrix.matvec(&right)
@@ -286,8 +279,7 @@ fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
             if rows > 0 && cols > 0 {
                 let mut changed = matrix.clone();
                 // CSR exposes immutable slices. clone_from replaces both its pattern and values.
-                let replacement =
-                    SparseFieldMatrix::from_triplets(rows, cols, [(0, 0, element(&zero, 2))]);
+                let replacement = SpFieldMatrix::from_coo(rows, cols, [(0, 0, element(&zero, 2))]);
                 changed.clone_from(&replacement);
                 assert_eq!(changed, replacement);
                 let rhs = FieldMatrix::new(cols, 1, zero.one_like());
@@ -309,7 +301,7 @@ fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
 }
 
 fn assert_forward<F: FieldIdentity>(
-    matrix: &SparseFieldMatrix<F>,
+    matrix: &SpFieldMatrix<F>,
     rhs: &FieldVec<F>,
     expected: &[F],
     zero: &F,
@@ -329,7 +321,7 @@ fn exact_weights<F: FieldIdentity>(zero: &F) {
     let largest = element(zero, zero.field_id().order().unwrap() as u64 - 1);
     let one = zero.one_like();
     for weight in [8, 32] {
-        let matrix = SparseFieldMatrix::from_triplets(
+        let matrix = SpFieldMatrix::from_coo(
             2,
             65,
             (0..weight).map(|c| {
@@ -448,7 +440,7 @@ support::fresh_tuning_test!(
     {
         install_selectors(1);
         let one = Octic::one();
-        let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, one)]);
+        let a = SpFieldMatrix::from_coo(1, 1, [(0, 0, one)]);
         assert_eq!(a.matvec(&vec![one].into()).as_slice(), &[one]);
         assert_eq!(a.product_packing(), (SparseProductPacking::Native, 0));
         conformance(Octic::zero(), false);
@@ -526,7 +518,7 @@ fn degree_one_binary_table_matches_generic_sparse_products() {
     let tabled = generic.clone().with_resources(ResourcePolicy::Prepare);
     assert_eq!(tabled.primitive_element(), Some(tabled.one()));
     for field in [&generic, &tabled] {
-        let matrix = SparseFieldMatrix::from_triplets(
+        let matrix = SpFieldMatrix::from_coo(
             2,
             2,
             [
@@ -548,11 +540,8 @@ fn sums_cross_packed_lane_boundaries_in_both_directions() {
     let a = F::new([Fp::one(); 8]);
     let chunk = (1usize << (u64::BITS / 8)) - 2;
     for weight in [chunk - 1, chunk, chunk + 1, 1025] {
-        let matrix = SparseFieldMatrix::from_triplets(
-            3,
-            weight,
-            (0..weight).map(|i| (0, i, a)).chain([(1, 0, a)]),
-        );
+        let matrix =
+            SpFieldMatrix::from_coo(3, weight, (0..weight).map(|i| (0, i, a)).chain([(1, 0, a)]));
         let mut x = FieldVec::from(vec![F::one(); weight]);
         let expected = a * F::new(std::array::from_fn(|i| {
             Fp::new(if i == 0 { weight as u64 } else { 0 })
@@ -569,8 +558,7 @@ fn sums_cross_packed_lane_boundaries_in_both_directions() {
                 vec![F::zero(); 3].into(),
             ]);
             assert_eq!(matrix.matmat(&rhs), y);
-            let transpose =
-                SparseFieldMatrix::from_triplets(weight, 1, (0..weight).map(|i| (i, 0, a)));
+            let transpose = SpFieldMatrix::from_coo(weight, 1, (0..weight).map(|i| (i, 0, a)));
             let x = FieldVec::from(vec![F::one(); weight]);
             assert_eq!(transpose.matvec_transpose(&x).as_slice(), &[a]);
         }
@@ -596,8 +584,7 @@ fn binary_order_limit() {
     let zero = F::zero();
     coordinate_conformance(&zero, true);
     let largest_coordinate = element(&zero, u64::from(u16::MAX));
-    let matrix =
-        SparseFieldMatrix::from_triplets(3, 2, [(0, 0, largest_coordinate), (1, 1, F::one())]);
+    let matrix = SpFieldMatrix::from_coo(3, 2, [(0, 0, largest_coordinate), (1, 1, F::one())]);
     let rhs = FieldVec::from(vec![F::one(), largest_coordinate]);
     assert_forward(
         &matrix,
@@ -615,7 +602,7 @@ fn binary_order_limit() {
         assert_ne!(F::indeterminate().pow(period / prime), F::one());
     }
     let largest_log = F::indeterminate().pow(period - 1);
-    let square = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, largest_log)]);
+    let square = SpFieldMatrix::from_coo(1, 1, [(0, 0, largest_log)]);
     let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
     let product = routes.on(&square).matmul(&square);
     assert_matmul(routes, &square, &square);
@@ -634,7 +621,7 @@ fn runtime_quotient_handles_an_extension_base_and_unused_foreign_input() {
     let b = field(3).element(vec![]).unwrap();
     conformance(a.clone(), false);
     let one = a.one_like();
-    let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, one.clone())]);
+    let matrix = SpFieldMatrix::from_coo(2, 2, [(0, 0, one.clone())]);
     let rhs = FieldMatrix::from_rows(vec![vec![one.clone()].into(), vec![b.clone()].into()]);
     let product = FieldMatrix::from_rows(vec![vec![one.clone()].into(), vec![a.clone()].into()]);
     assert_eq!(matrix.matmat(&rhs), product);
@@ -670,9 +657,9 @@ fn centred_products<F: FieldIdentity>(routes: Routes, zero: F, overlap: usize) {
         .from_prime_coords(&vec![mid; zero.extension_degree()])
         .unwrap();
     let y = -x.clone();
-    let singleton = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x.clone())]);
+    let singleton = SpFieldMatrix::from_coo(1, 1, [(0, 0, x.clone())]);
     assert_matmul(routes, &singleton, &singleton);
-    let a = SparseFieldMatrix::from_triplets(
+    let a = SpFieldMatrix::from_coo(
         7,
         overlap,
         (0..overlap)
@@ -684,7 +671,7 @@ fn centred_products<F: FieldIdentity>(routes: Routes, zero: F, overlap: usize) {
                 (4, 1, x.clone()),
             ]),
     );
-    let b = SparseFieldMatrix::from_triplets(
+    let b = SpFieldMatrix::from_coo(
         overlap,
         1025,
         (0..overlap)
@@ -751,12 +738,12 @@ fn packed_convolution_sparse_products() {
     conformance(Octic::zero(), false);
     // A runtime quotient has the same polynomial semantics and checks operand identities.
     let small = ConstQuotient::<5, Gf243>::one();
-    let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, small)]);
+    let a = SpFieldMatrix::from_coo(1, 1, [(0, 0, small)]);
     assert_eq!(a.matvec(&vec![small].into()).as_slice(), &[small]);
     assert_eq!(a.product_packing(), (SparseProductPacking::PackedPowers, 2));
     let field = Octic::runtime_field().unwrap();
     let x = field.element(vec![Fp::new(2), Fp::new(3)]).unwrap();
-    let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x.clone())]);
+    let a = SpFieldMatrix::from_coo(1, 1, [(0, 0, x.clone())]);
     assert_eq!(
         a.matvec(&vec![x.clone()].into()).as_slice(),
         &[x.clone() * x]
@@ -768,10 +755,10 @@ fn packed_convolution_sparse_products() {
     modulus.push(Fp::one());
     let other = QuotientField::new(Fp::zero(), FieldPoly::new(modulus)).unwrap();
     let x = field.element(vec![Fp::new(1), Fp::new(2)]).unwrap();
-    let a = SparseFieldMatrix::from_triplets(1, 2, [(0, 0, x.clone())]);
+    let a = SpFieldMatrix::from_coo(1, 2, [(0, 0, x.clone())]);
     let unused = other.element(vec![Fp::new(1)]).unwrap();
     let product = x.clone() * &x;
-    let b = SparseFieldMatrix::from_triplets(2, 1, [(0, 0, x.clone()), (1, 0, unused.clone())]);
+    let b = SpFieldMatrix::from_coo(2, 1, [(0, 0, x.clone()), (1, 0, unused.clone())]);
     assert_matmul(Routes::AUTOMATIC, &a, &b);
     let rhs: FieldVec<_> = vec![x.clone(), unused.clone()].into();
     assert_eq!(a.matvec(&rhs).as_slice(), std::slice::from_ref(&product));
@@ -809,7 +796,7 @@ fn sparse_convolution_row_bound_and_concurrent_first_products() {
         ([chunk, chunk + 1], SparseProductPacking::MixedConvolution),
     ] {
         let cols = chunk + 1;
-        let a = SparseFieldMatrix::from_triplets(
+        let a = SpFieldMatrix::from_coo(
             2,
             cols,
             weights

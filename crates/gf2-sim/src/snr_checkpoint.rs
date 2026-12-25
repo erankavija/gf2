@@ -481,15 +481,6 @@ fn schema_mismatch(loaded: u32) -> FatalError {
     })
 }
 
-/// CPU counterpart of
-/// [`Scheduler::drain_for_checkpoint`](crate::Scheduler::drain_for_checkpoint);
-/// a no-op.
-///
-/// The rayon join inside [`crate::parallel::run_snr_point_range`] completes every in-flight
-/// frame before it returns, so the CPU path has nothing to synchronise.
-#[inline]
-pub fn drain_for_checkpoint() {}
-
 /// Microseconds-since-epoch for the `drain_committed_since_epoch_us` stamp.
 fn now_us() -> u128 {
     SystemTime::now()
@@ -842,17 +833,22 @@ impl From<std::io::Error> for SweepError {
 impl std::fmt::Display for SweepError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SweepError::Load(FatalError::BuildError(e)) => {
-                write!(f, "checkpoint load failed: {e}")
-            }
-            SweepError::Load(e) => write!(f, "checkpoint load failed: {e:?}"),
+            SweepError::Load(e) => write!(f, "checkpoint load failed: {e}"),
             SweepError::Io(e) => write!(f, "checkpoint write failed: {e}"),
             SweepError::Stage(e) => write!(f, "checkpointed run stage fault: {e}"),
         }
     }
 }
 
-impl std::error::Error for SweepError {}
+impl std::error::Error for SweepError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Load(error) => Some(error),
+            Self::Io(error) => Some(error),
+            Self::Stage(error) => Some(error),
+        }
+    }
+}
 
 /// Reconstructs the running [`WorkerCounters`] from a loaded checkpoint.
 pub(crate) fn loaded_counters(ck: &CheckpointV4) -> WorkerCounters {
@@ -1195,11 +1191,11 @@ mod tests {
                 .unwrap()
                 .write(&ckpt)
                 .unwrap();
-            let outcome = crate::Scheduler::from_pipeline(&pipeline).run_sweep_checkpointed(
-                &pipeline,
-                true,
-                &|_, _| panic!("a refused resume simulates no frame"),
-            );
+            let outcome = crate::Scheduler::from_pipeline(&pipeline)
+                .unwrap()
+                .run_sweep_checkpointed(&pipeline, true, &|_, _| {
+                    panic!("a refused resume simulates no frame")
+                });
             match outcome {
                 Err(SweepError::Load(FatalError::BuildError(BuildError::ConfigHashMismatch {
                     loaded,

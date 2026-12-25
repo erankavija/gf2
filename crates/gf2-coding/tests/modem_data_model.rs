@@ -15,14 +15,14 @@ fn all_orders() -> [usize; 5] {
 fn test_public_presets_construct_for_all_orders() {
     let _b: ModemSpec<f32> = ModemSpec::bpsk();
     for order in all_orders() {
-        let spec = ModemSpec::gray_square_qam(order);
+        let spec = ModemSpec::gray_square_qam(order).unwrap();
         assert_eq!(spec.num_symbols(), order);
     }
 }
 
 #[test]
 fn test_public_view_slice_vs_per_item_agree() {
-    let spec = ModemSpec::gray_square_qam(64);
+    let spec = ModemSpec::gray_square_qam(64).unwrap();
     let v: ModemView<'_, f32> = spec.view();
     for (i, (p, l)) in v.points().iter().zip(v.labels()).enumerate() {
         assert_eq!(v.point(i), *p);
@@ -38,7 +38,7 @@ fn test_public_view_is_copy_across_boundaries() {
     fn count_points<S: gf2_coding::modem::ModemScalar>(v: ModemView<'_, S>) -> usize {
         v.num_symbols()
     }
-    let spec = ModemSpec::gray_square_qam(16);
+    let spec = ModemSpec::gray_square_qam(16).unwrap();
     let v = spec.view();
     let n1 = count_points(v);
     let n2 = count_points(v);
@@ -51,7 +51,7 @@ fn test_public_capabilities_populated_for_presets() {
     assert!(caps.supports_exact_log_map);
     assert!(caps.supports_max_log);
     for order in all_orders() {
-        let c = ModemSpec::gray_square_qam(order).capabilities();
+        let c = ModemSpec::gray_square_qam(order).unwrap().capabilities();
         assert!(c.supports_exact_log_map);
         assert!(c.supports_max_log);
     }
@@ -62,7 +62,7 @@ fn test_public_capabilities_populated_for_presets() {
 
 #[test]
 fn test_public_normalization_contract_advertised() {
-    let spec = ModemSpec::gray_square_qam(16);
+    let spec = ModemSpec::gray_square_qam(16).unwrap();
     match spec.normalization() {
         Normalization::UnitAverageSymbolEnergy => {}
         other => panic!("expected UnitAverageSymbolEnergy, got {:?}", other),
@@ -82,7 +82,7 @@ fn test_public_bpsk_point_layout() {
 #[test]
 fn test_public_qpsk_matches_label_layout_under_scaling() {
     // Unit symbol energy places the four symbols at delta = 1/sqrt(2).
-    let spec = ModemSpec::gray_square_qam(4);
+    let spec = ModemSpec::gray_square_qam(4).unwrap();
     let delta = (0.5_f64).sqrt();
     // bit0 (MSB) toggles I sign, bit1 (LSB) toggles Q sign.
     for label_bits in 0u16..4 {
@@ -121,7 +121,7 @@ fn test_public_label_word_bit_order() {
 #[test]
 fn test_public_presets_labels_are_bijection() {
     for order in all_orders() {
-        let spec = ModemSpec::gray_square_qam(order);
+        let spec = ModemSpec::gray_square_qam(order).unwrap();
         let mut seen = vec![false; order];
         for l in spec.view().labels() {
             assert_eq!(l.width, spec.bits_per_symbol());
@@ -137,7 +137,7 @@ fn test_public_f64_variants_construct() {
     let b: ModemSpec<f64> = ModemSpec::<f64>::bpsk_with_scalar();
     assert_eq!(b.bits_per_symbol(), 1);
     for order in all_orders() {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         assert_eq!(spec.num_symbols(), order);
         let mut acc = 0.0_f64;
         for p in spec.view().points() {
@@ -151,7 +151,7 @@ proptest! {
     #[test]
     fn prop_gray_square_qam_labels_bijection(order_idx in 0usize..5usize) {
         let order = [2usize, 4, 16, 64, 256][order_idx];
-        let spec = ModemSpec::gray_square_qam(order);
+        let spec = ModemSpec::gray_square_qam(order).unwrap();
         let mut seen = vec![false; order];
         for l in spec.view().labels() {
             prop_assert!(!seen[l.bits as usize]);
@@ -176,7 +176,7 @@ proptest! {
     #[test]
     fn prop_gray_square_qam_unit_energy_f32(order_idx in 0usize..5usize) {
         let order = [2usize, 4, 16, 64, 256][order_idx];
-        let spec = ModemSpec::gray_square_qam(order);
+        let spec = ModemSpec::gray_square_qam(order).unwrap();
         let mut acc = 0.0_f64;
         for p in spec.view().points() {
             acc += (p.i as f64).powi(2) + (p.q as f64).powi(2);

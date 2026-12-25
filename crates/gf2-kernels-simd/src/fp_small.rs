@@ -167,6 +167,8 @@ pub struct SmallPrimeFns {
     pub sub_scaled_fn: SmallPrimeSubScaledFn,
 }
 
+table_debug!(SmallPrimeFns);
+
 /// Detect and return the best available small-prime SIMD function bundle.
 ///
 /// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks

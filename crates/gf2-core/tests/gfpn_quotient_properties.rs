@@ -59,6 +59,7 @@ where
     assert_eq!(extension.base_id(), runtime.base_id());
     assert_eq!(extension.certificate().basis(), CertificateBasis::Proved);
     assert_eq!(extension.relative_degree(), R);
+    assert_eq!(runtime.extension_degree(), extension.ext_id().degree());
 
     let transport = |value: &ConstQuotient<R, C>| {
         convert_element(value, &runtime.ext_zero()).expect("both carriers name one algebraic field")

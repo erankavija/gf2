@@ -26,6 +26,8 @@ pub struct FpGenericFns {
     pub batch_sub_fn: FpGenericBatchSubFn,
 }
 
+table_debug!(FpGenericFns);
+
 /// Detect and return the best available generic Montgomery SIMD bundle.
 pub fn detect() -> Option<FpGenericFns> {
     #[cfg(target_arch = "x86_64")]

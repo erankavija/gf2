@@ -70,7 +70,7 @@ fn test_preset_vs_graph_smoke_r12_16qam() {
     let run = |pipeline: Pipeline| {
         TopologyExecutor::run_dvb_t2_snr_point(
             &pipeline,
-            &Scheduler::from_pipeline(&pipeline),
+            &Scheduler::from_pipeline(&pipeline).unwrap(),
             FRAMES,
         )
         .expect("the stage-driven sweep runs")
@@ -180,7 +180,7 @@ fn fold_nr(pipeline: &Pipeline, messages: &[BitVec]) -> (Vec<BitVec>, WorkerCoun
 fn execute_nr(pipeline: &Pipeline, messages: &[BitVec]) -> Vec<BitVec> {
     let out = TopologyExecutor::run(
         pipeline,
-        &Scheduler::from_pipeline(pipeline),
+        &Scheduler::from_pipeline(pipeline).unwrap(),
         Box::new(BitPackedBatch::new(messages.to_vec())),
     )
     .expect("the 5G NR chain runs to completion")

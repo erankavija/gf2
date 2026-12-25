@@ -67,18 +67,14 @@ impl EncodeSelectors {
     /// Builds the encode selector family. Every `usize` combination is
     /// admissible: zero opens an arm at every redundancy or batch length the
     /// representation implements it for, and [`usize::MAX`] closes it.
-    ///
-    /// # Errors
-    ///
-    /// Never returns an error; the [`SectionError`] result is the shape every
-    /// owner codec builds a selector family through.
-    pub fn try_new(
+    #[must_use]
+    pub const fn new(
         table_remainder_min_redundancy: usize,
         table_remainder_min_batch: usize,
         bitslice_interleaved_min_batch: usize,
         clmul_fold_min_batch: usize,
-    ) -> Result<Self, SectionError> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             table_remainder_min_redundancy,
             table_remainder_min_batch,
             bitslice_interleaved_min_batch,
@@ -86,7 +82,7 @@ impl EncodeSelectors {
             clmul_fold_run_blocks: None,
             clmul_fold_accumulators: None,
             clmul_fold_frames: None,
-        })
+        }
     }
 
     /// Sets the message blocks [`EncodeFamily::ClmulFold`] stages per fold
@@ -227,7 +223,7 @@ impl DecodeSelectors {
     ///
     /// Returns [`SectionError::SelectorOutOfRange`] when `lane_max_workers` or
     /// `granules_per_task` is zero, because both counts are positive.
-    pub fn try_new(
+    pub fn new(
         lane_min_frames: usize,
         lane_max_edges: usize,
         lane_max_workers: usize,
@@ -533,13 +529,13 @@ impl gf2_core::tuning::SectionCodec<CodingTuning> for CodingTuningCodec {
         )?;
         Ok(CodingTuning {
             selectors: CodingSelectors {
-                encode: EncodeSelectors::try_new(
+                encode: EncodeSelectors::new(
                     table_remainder_min_redundancy,
                     table_remainder_min_batch,
                     bitslice_interleaved_min_batch,
                     clmul_fold_min_batch,
-                )?,
-                decode: DecodeSelectors::try_new(
+                ),
+                decode: DecodeSelectors::new(
                     lane_min_frames,
                     lane_max_edges,
                     lane_max_workers,

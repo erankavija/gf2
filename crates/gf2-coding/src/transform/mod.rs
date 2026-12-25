@@ -79,9 +79,13 @@ where
 {
     /// Extends `mother` by one final zero-sum coordinate.
     ///
-    /// The constructor rejects a mother length that cannot be increased by
-    /// one in the `usize` representation.  The coordinate map is the
-    /// identity over the mother's positions followed by one fresh position.
+    /// The coordinate map is the identity over the mother's positions followed
+    /// by one fresh position.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::UnsupportedSize`] if the extended length overflows
+    /// `usize`.
     pub fn new(mother: C) -> Result<Self, CodeError> {
         mother
             .n()
@@ -101,6 +105,12 @@ where
     /// `mother_map` must contain one entry for every inherited mother
     /// coordinate.  Its derived length must therefore be `mother.n()` before
     /// the fresh extension coordinate is appended to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::UnsupportedSize`] if the extended length overflows
+    /// `usize`, and [`CodeError::CoordinateCountMismatch`] if `mother_map` has
+    /// another derived length.
     pub fn with_coordinate_map(mother: C, mother_map: CoordinateMap) -> Result<Self, CodeError> {
         mother
             .n()

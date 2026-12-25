@@ -105,7 +105,7 @@ fn the_interleaver_is_the_permutation_of_the_standard() {
             let u = parity_interleave(&indices, k, q);
             for modulation in [Qam16, Qam64, Qam256] {
                 let modcod = DvbT2Modcod::new(frame, rate, modulation);
-                let interleaver = DvbT2BitInterleaver::new(modcod);
+                let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
                 let v = column_twist(&u, twist(modulation, frame));
 
                 let received = interleaver.deinterleave_llrs(&tags);
@@ -132,7 +132,7 @@ mod host_data {
     fn assert_interleaves(stream: &str, rate: CodeRate, modulation: DvbT2Modulation) {
         let [tp06, tp07a] = dvb_streams::required_stream_blocks(stream, ["06", "07a"], 2);
         let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
-        let interleaver = DvbT2BitInterleaver::new(modcod);
+        let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
         for (block, (fecframe, interleaved)) in tp06.iter().zip(&tp07a).enumerate() {
             assert_eq!(
                 interleaver.interleave(fecframe),

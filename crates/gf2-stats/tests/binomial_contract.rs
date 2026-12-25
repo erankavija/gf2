@@ -1,3 +1,5 @@
+//! Contract of the exact binomial tests.
+
 use gf2_stats::binomial::{bonferroni_level, lower_tail_test, two_sided_test};
 
 const TOLERANCE: f64 = 2e-11;

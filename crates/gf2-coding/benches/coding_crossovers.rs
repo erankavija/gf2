@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 use bch_workloads::{binary_messages, build, BINARY_ROWS};
 use gf2_coding::bch::encode::{EncodeFamily, SystematicKernel};
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode,
-    LdpcDecoder, QcRouteBounds,
+    BatchRoute, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode, LdpcDecoder,
+    QcRouteBounds,
 };
-use gf2_coding::traits::{block::BatchEncoder, BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{block::BatchEncoder, BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_coding::{CodeRate, Llr};
 use gf2_core::BitVec;
@@ -110,7 +110,7 @@ fn bch(family: EncodeFamily, check: bool) {
 struct State {
     decoder: LdpcBatchDecoder,
     words: Vec<BitVec>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
 }
 
 impl State {
@@ -122,7 +122,7 @@ impl State {
 
 fn ldpc(check: bool) {
     let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-    let lane = DecodeSelectors::try_new(1, usize::MAX, usize::MAX, 1)
+    let lane = DecodeSelectors::new(1, usize::MAX, usize::MAX, 1)
         .unwrap()
         .with_qc_route(QcRouteBounds::CLOSED);
     for (name, code) in [
@@ -142,22 +142,20 @@ fn ldpc(check: bool) {
                 let mut reference = None;
                 for (arm, selectors) in [("default", None), ("lane", Some(&lane))] {
                     let decoder = || match selectors {
-                        None => {
-                            LdpcBatchDecoder::new(code.clone(), config, 10, DecodedWord::Codeword)
-                        }
+                        None => LdpcBatchDecoder::with_config(code.clone(), config)
+                            .with_max_iterations(10),
                         Some(selectors) => LdpcBatchDecoder::with_selectors(
                             code.clone(),
                             config,
-                            10,
-                            DecodedWord::Codeword,
                             selectors.clone(),
-                        ),
+                        )
+                        .with_max_iterations(10),
                     };
                     let mut states: Vec<_> = (0..width.get())
                         .map(|_| State {
                             decoder: decoder(),
                             words: vec![BitVec::new(); batch],
-                            outcomes: vec![DecodeOutcome::default(); batch],
+                            outcomes: vec![DecodeIntoResult::default(); batch],
                         })
                         .collect();
                     let route = states[0].decoder.batch_route_with_workers(batch, width);

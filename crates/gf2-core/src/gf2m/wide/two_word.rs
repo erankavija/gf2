@@ -57,7 +57,7 @@ impl<const N: usize, C: Gf2mWideConfig<N>, R: crate::field::resources::ResourceM
         let row = |(i, dst): (usize, &mut [Self])| {
             let x = &left[i * k..(i + 1) * k];
             for (cell, y) in dst.iter_mut().zip(right.chunks_exact(k)) {
-                *cell = Self::from_words(reducer.reduce_slice_routed(&dot(x, y), false));
+                *cell = Self::from_words_unchecked(reducer.reduce_slice_routed(&dot(x, y), false));
             }
         };
         #[cfg(all(feature = "parallel", not(verify_lean)))]
@@ -112,7 +112,9 @@ impl<const N: usize, C: Gf2mWideConfig<N>, R: crate::field::resources::ResourceM
                         .iter()
                         .map(|&c| pair(&rhs[c * width + j])),
                 );
-                *cell = Self::from_words(reducer.reduce_slice_routed(&dot(&left, &right), false));
+                *cell = Self::from_words_unchecked(
+                    reducer.reduce_slice_routed(&dot(&left, &right), false),
+                );
             }
         }
     }

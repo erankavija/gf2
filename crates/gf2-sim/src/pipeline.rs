@@ -1,9 +1,9 @@
 //! The [`Pipeline`] — a built, runnable graph of stages.
 
 use crate::config::PipelineConfig;
-use crate::connector::Edge;
 use crate::error::StageError;
 use crate::executor::{CheckpointedSweep, RunPlan, Scheduler, SimulationResults};
+use crate::graph::Edge;
 use crate::snr_checkpoint::SweepError;
 use crate::stage::AnyStage;
 
@@ -22,6 +22,16 @@ pub struct Pipeline {
     /// built directly via the graph API with no run plan attached — such a
     /// pipeline is inspectable (`stages()` / `edges()`) but not [`run`](Pipeline::run)nable.
     run_plan: Option<RunPlan>,
+}
+
+impl std::fmt::Debug for Pipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pipeline")
+            .field("stages", &self.stages.len())
+            .field("edges", &self.edges)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Pipeline {
@@ -65,7 +75,7 @@ impl Pipeline {
     ///
     /// The `from` and `to` fields of each [`Edge`] are **positions in
     /// [`stages()`](Pipeline::stages)**, not the original insertion-order
-    /// [`StageId`](crate::connector::StageId)s. `pipeline.stages()[edge.from.0]` is the producer stage
+    /// [`StageId`](crate::graph::StageId)s. `pipeline.stages()[edge.from.0]` is the producer stage
     /// and `pipeline.stages()[edge.to.0]` is the consumer stage.
     pub fn edges(&self) -> &[Edge] {
         &self.edges
@@ -89,10 +99,14 @@ impl Pipeline {
     ///
     /// # Errors
     ///
-    /// Returns a [`StageError`] if the pipeline carries no [`RunPlan`] (built via
-    /// the graph API without a preset) or a GPU stage faults fatally.
+    /// Returns a [`StageError`] if a GPU stage faults fatally,
+    /// [`BuildError::WorkerPool`](crate::BuildError::WorkerPool) (wrapped
+    /// fatal) if a worker thread cannot be started, or
+    /// [`BuildError::MissingRunPlan`](crate::BuildError::MissingRunPlan)
+    /// (wrapped fatal) if the pipeline carries no [`RunPlan`] (built via the
+    /// graph API without a preset).
     pub fn run(&self) -> Result<SimulationResults, StageError> {
-        let scheduler = Scheduler::from_pipeline(self);
+        let scheduler = Scheduler::from_pipeline(self)?;
         scheduler.run(self)
     }
 
@@ -118,7 +132,8 @@ impl Pipeline {
     ///
     /// A [`SweepError`]: `Load` for an invalid/mismatched checkpoint, `Io` for
     /// a failed checkpoint write, `Stage` for a GPU fault, a failed drain, a
-    /// missing `checkpoint_dir`, or a missing [`RunPlan`].
+    /// refused worker thread, a missing `checkpoint_dir`, or a missing [`RunPlan`]
+    /// ([`BuildError::MissingRunPlan`](crate::BuildError::MissingRunPlan)).
     ///
     /// # Examples
     ///
@@ -155,7 +170,8 @@ impl Pipeline {
     /// }
     /// ```
     pub fn run_checkpointed(&self, resume: bool) -> Result<CheckpointedSweep, SweepError> {
-        let scheduler = Scheduler::from_pipeline(self);
+        let scheduler =
+            Scheduler::from_pipeline(self).map_err(|error| SweepError::Stage(error.into()))?;
         scheduler.run_sweep_checkpointed(self, resume, &|_, _| {})
     }
 

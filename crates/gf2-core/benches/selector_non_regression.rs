@@ -21,7 +21,7 @@ use gf2_core::field::poly::{
     SUBPRODUCT_THRESHOLD,
 };
 use gf2_core::field::poly_interpolate::{
-    interpolate_auto, interpolate_auto_two_adic, interpolate_route, InterpolateRoute,
+    interpolate, interpolate_route, interpolate_two_adic, InterpolateRoute,
 };
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{QuotientElement, QuotientField};
@@ -646,6 +646,7 @@ fn cell_id(cell: Cell) -> String {
             format!("polynomial/{name}/coeffs={coeffs}/points={points}")
         }
         Cell::PolyInterpolate { two_adic, points } => {
+            // Cell ids are receipt keys, not function names.
             let name = if two_adic {
                 "interpolate_auto_two_adic"
             } else {
@@ -971,16 +972,16 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
         ) => {
             assert_eq!(points.len(), size);
             let poly = if two_adic {
-                interpolate_auto_two_adic(points)
+                interpolate_two_adic(points)
             } else {
-                interpolate_auto(points)
+                interpolate(points)
             }
             .expect("fixture has distinct interpolation points");
             assert!(points.iter().all(|(x, y)| poly.eval(x) == *y));
         }
         (Cell::PolyInterpolateExt { points: size }, Fixture::InterpolateExt { points }) => {
             assert_eq!(points.len(), size);
-            let poly = interpolate_auto(points).expect("fixture has distinct interpolation points");
+            let poly = interpolate(points).expect("fixture has distinct interpolation points");
             assert!(points.iter().all(|(x, y)| poly.eval(x) == *y));
         }
         _ => panic!("fixture shape does not match {}", cell_id(cell)),
@@ -1087,18 +1088,16 @@ fn sweep_cell(
             },
             Fixture::Interpolate { points },
         ) => sweep(target, execution, repetitions, |_| {
-            black_box(interpolate_auto(black_box(&points[..])).expect("valid fixture"));
+            black_box(interpolate(black_box(&points[..])).expect("valid fixture"));
         }),
         (Cell::PolyInterpolate { two_adic: true, .. }, Fixture::Interpolate { points }) => {
             sweep(target, execution, repetitions, |_| {
-                black_box(
-                    interpolate_auto_two_adic(black_box(&points[..])).expect("valid fixture"),
-                );
+                black_box(interpolate_two_adic(black_box(&points[..])).expect("valid fixture"));
             })
         }
         (Cell::PolyInterpolateExt { .. }, Fixture::InterpolateExt { points }) => {
             sweep(target, execution, repetitions, |_| {
-                black_box(interpolate_auto(black_box(&points[..])).expect("valid fixture"));
+                black_box(interpolate(black_box(&points[..])).expect("valid fixture"));
             })
         }
         _ => panic!("fixture shape does not match {}", cell_id(cell)),

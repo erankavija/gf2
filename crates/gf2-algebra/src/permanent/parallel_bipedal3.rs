@@ -168,7 +168,7 @@ fn permanent_with_fold(
         "permanent_bipedal3_parallel_with_chunk: chunk_subsets must be >= 1; got {chunk_subsets}"
     );
 
-    let result = permanent_blocks(n, chunk_subsets, |j| mat.column(j), fold);
+    let result = permanent_blocks(n, chunk_subsets, |j| mat.col(j), fold);
 
     #[cfg(any(test, feature = "test-support"))]
     {
@@ -194,7 +194,7 @@ mod tests {
             .num_threads(1)
             .build()
             .unwrap();
-        let matrix = Bipedal3Matrix::from_row_major(&[Fp::new(1); 9], 3, 3);
+        let matrix = Bipedal3Matrix::from_row_major(3, 3, &[Fp::new(1); 9]);
         let sibling_ran = AtomicBool::new(false);
         pool.install(|| {
             rayon::join(
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn test_parallel_permanent_empty_matrix() {
-        let m = Bipedal3Matrix::from_row_major(&[], 0, 0);
+        let m = Bipedal3Matrix::from_row_major(0, 0, &[]);
         assert_eq!(
             permanent_bipedal3_parallel(&m),
             Fp::<3>::new(1),
@@ -237,7 +237,7 @@ mod tests {
     fn test_parallel_permanent_1x1() {
         for v in 0u64..3 {
             let row = vec![Fp::<3>::new(v)];
-            let m = Bipedal3Matrix::from_row_major(&row, 1, 1);
+            let m = Bipedal3Matrix::from_row_major(1, 1, &row);
             assert_eq!(
                 permanent_bipedal3_parallel(&m),
                 Fp::<3>::new(v),
@@ -253,7 +253,7 @@ mod tests {
             for i in 0..n {
                 id[i * n + i] = Fp::<3>::new(1);
             }
-            let m = Bipedal3Matrix::from_row_major(&id, n, n);
+            let m = Bipedal3Matrix::from_row_major(n, n, &id);
             assert_eq!(
                 permanent_bipedal3_parallel(&m),
                 Fp::<3>::new(1),
@@ -268,7 +268,7 @@ mod tests {
         let expected = [1u64, 2, 0, 0];
         for n in 1..=4usize {
             let ones = vec![Fp::<3>::new(1); n * n];
-            let m = Bipedal3Matrix::from_row_major(&ones, n, n);
+            let m = Bipedal3Matrix::from_row_major(n, n, &ones);
             assert_eq!(
                 permanent_bipedal3_parallel(&m),
                 Fp::<3>::new(expected[n - 1]),
@@ -282,7 +282,7 @@ mod tests {
     #[should_panic(expected = "matrix must be square")]
     fn test_parallel_permanent_panics_on_non_square() {
         let data = vec![Fp::<3>::new(0); 3 * 5];
-        let m = Bipedal3Matrix::from_row_major(&data, 3, 5);
+        let m = Bipedal3Matrix::from_row_major(3, 5, &data);
         let _ = permanent_bipedal3_parallel(&m);
     }
 
@@ -292,7 +292,7 @@ mod tests {
         // and a value larger than 2^n (a single chunk).
         let n = 6;
         let data: Vec<Fp<3>> = (0..n * n).map(|i| Fp::<3>::new((i as u64) % 3)).collect();
-        let mat = Bipedal3Matrix::from_row_major(&data, n, n);
+        let mat = Bipedal3Matrix::from_row_major(n, n, &data);
         let expected = permanent_bipedal3_parallel(&mat);
         for &chunk in &[1usize, 2, 4, 8, 64, 1024, 1 << 20] {
             let actual = permanent_bipedal3_parallel_with_chunk(&mat, chunk);
@@ -307,7 +307,7 @@ mod tests {
     #[should_panic(expected = "chunk_subsets must be >= 1")]
     fn test_parallel_with_chunk_panics_on_zero() {
         let data = vec![Fp::<3>::new(0); 4 * 4];
-        let m = Bipedal3Matrix::from_row_major(&data, 4, 4);
+        let m = Bipedal3Matrix::from_row_major(4, 4, &data);
         let _ = permanent_bipedal3_parallel_with_chunk(&m, 0);
     }
 
@@ -315,7 +315,7 @@ mod tests {
     #[should_panic(expected = "matrix must be square")]
     fn test_parallel_with_chunk_panics_on_non_square() {
         let data = vec![Fp::<3>::new(0); 3 * 5];
-        let m = Bipedal3Matrix::from_row_major(&data, 3, 5);
+        let m = Bipedal3Matrix::from_row_major(3, 5, &data);
         let _ = permanent_bipedal3_parallel_with_chunk(&m, 4);
     }
 }

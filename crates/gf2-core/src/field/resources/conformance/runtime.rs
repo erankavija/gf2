@@ -17,10 +17,10 @@ impl<V: UintExt> Family for Gf2mField_<V> {
         for policy in [Prohibit, Ordinary, Prepare] {
             let field = self.clone().with_resources(policy);
             let inputs = [2, 3].map(|v| field.element(V::from_u64(v)));
-            let witness = if policy == Prepare && field.degree() <= 16 {
+            let witness = if policy == Prepare && field.extension_degree() <= 16 {
                 Some(BinaryLogs)
             } else {
-                (V::IS_U64 && field.degree() == 8 && !field.scalar_dispatch())
+                (V::IS_U64 && field.extension_degree() == 8 && !field.scalar_dispatch())
                     .then_some(ByteRegistry)
             };
             check.run(policy, inputs, encode, witness);
@@ -85,7 +85,7 @@ fn runtime<V: UintExt>() {
                 x.prepare_resources();
                 assert_registry_access(policy != Prohibit && degree == 8 && V::IS_U64);
                 for _ in 0..2 {
-                    assert_eq!(&x * &x.inverse().unwrap(), current.one());
+                    assert_eq!(&x * &x.inv().unwrap(), current.one());
                     let counts = take_table_observations();
                     assert_eq!(
                         counts[BinaryLogs],
@@ -307,7 +307,7 @@ fn mixed_operations() {
         b.set(2, 2, y.clone());
         let mut vector = FieldVec::from(vec![x.clone(), x.clone(), y.clone()]);
         let plain = FieldVec::from(vec![x.clone(); 3]);
-        check(&[plain.dot_product(&vector), plain.simd_dot_product(&vector)]);
+        check(&[plain.dot(&vector), plain.simd_dot(&vector)]);
         check(vector.scale(&x).as_slice());
         check(vector.mul_vec(&plain).as_slice());
         check(vector.add_vec(&plain).as_slice());

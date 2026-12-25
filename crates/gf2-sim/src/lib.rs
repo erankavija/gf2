@@ -1,6 +1,6 @@
-//! `gf2-sim`: CPU and GPU FEC simulation pipeline. [`Pipeline`], [`Stage`] and
-//! [`Connector`] compose the codes, modems and channels of `gf2-coding` into a
-//! parallel, seeded simulation. The typestate [`presets`]
+//! `gf2-sim`: CPU and GPU FEC simulation pipeline. A [`Pipeline`] of [`Stage`]s
+//! composes the codes, modems and channels of `gf2-coding` into a parallel,
+//! seeded simulation. The typestate [`presets`]
 //! ([`Pipeline::dvb_t2`], [`Pipeline::nr_5g`]) build the standard chains with
 //! the builder order checked at compile time; [`graph::Chain`] wires an
 //! arbitrary DAG of [`Stage`]s. [`Pipeline::run`] drives DVB-T2 and 5G NR
@@ -40,14 +40,11 @@
 //! (`tests/checkpoint_compat.rs`, `tests/hybrid_resume.rs`). The CPU and
 //! CPU+GPU paths have byte-identical `fer`, `frames` and `errors`
 //! (`tests/hybrid_scheduler.rs`, `tests/stage_driven_byte_identity.rs`).
-#![deny(unsafe_code)]
-#![warn(missing_docs)]
 
 pub mod batch;
 pub mod channels;
 pub mod checkpoint;
 pub mod config;
-pub mod connector;
 pub mod error;
 pub mod executor;
 pub mod frame_sim;
@@ -70,8 +67,6 @@ pub use batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
 #[doc(inline)]
 pub use config::PipelineConfig;
 #[doc(inline)]
-pub use connector::{Connector, Edge, StageId};
-#[doc(inline)]
 pub use error::{BuildError, FatalError, RecoverableError, StageError};
 #[doc(inline)]
 pub use executor::{
@@ -82,6 +77,8 @@ pub use executor::{
 pub use frame_sim::DvbT2BicmFrameSim;
 #[doc(inline)]
 pub use graph::Chain;
+#[doc(inline)]
+pub use graph::{Edge, StageId};
 #[doc(inline)]
 pub use parallel::{
     frame_word_pos, map_indices_in_order, point_key, run_snr_point, run_snr_point_range,

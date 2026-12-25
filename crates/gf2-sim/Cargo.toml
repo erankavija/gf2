@@ -3,11 +3,14 @@ name = "gf2-sim"
 version = "0.1.0"
 edition = "2021"
 authors = ["Vesa Kaskivuo <vesa.kaskivuo@iki.fi>"]
-description = "Research-grade CPU+GPU FEC simulation pipeline (Pipeline/Stage/Connector) built on gf2-coding"
+description = "Research-grade CPU+GPU FEC simulation pipeline (Pipeline/Stage) built on gf2-coding"
 license = "MIT"
 keywords = ["coding-theory", "simulation", "pipeline", "gf2"]
 categories = ["algorithms", "simulation", "mathematics"]
 rust-version = "1.95"
+
+[lints]
+workspace = true
 
 # Dependency block per pipeline design doc (@/issue/ec530af9) §5 "Crate-boundary diagram".
 [dependencies]

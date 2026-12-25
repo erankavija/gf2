@@ -83,7 +83,7 @@ mod hip_bench {
         println!();
 
         let build_start = Instant::now();
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(1, TARGET_N, TARGET_K));
+        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(1, TARGET_N, TARGET_K).unwrap());
         assert_eq!(code.params().lifting_factor, 384, "realised Z must be 384");
         let mut msg = BitVec::with_capacity(TARGET_K);
         for i in 0..TARGET_K {

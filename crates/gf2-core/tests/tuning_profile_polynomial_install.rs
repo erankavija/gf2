@@ -1,3 +1,5 @@
+//! An installed profile routes polynomial arithmetic.
+
 use gf2_core::field::poly::{
     batch_evaluate_route, batch_evaluate_subproduct, batch_evaluate_subproduct_two_adic,
     div_rem_auto_route, mul_route, mul_two_adic, mul_two_adic_route, BatchEvaluateRoute,

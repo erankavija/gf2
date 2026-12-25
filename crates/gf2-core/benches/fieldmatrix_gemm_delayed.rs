@@ -2,6 +2,9 @@
 //! reduces after every field multiply-add (`eager_scalar`) over small prime
 //! fields.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::test_random_matrix::random_fp;

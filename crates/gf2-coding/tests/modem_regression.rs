@@ -88,7 +88,7 @@ fn test_round_trip_reference_path_all_presets() {
         (256, 0x3235_3651),
     ];
     for (order, seed) in seeds {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         let m = spec.bits_per_symbol();
         let bits = bit_stream(seed, 128 * m as usize);
         let mapper = ReferenceMapper::new(spec.clone());
@@ -107,11 +107,12 @@ fn test_round_trip_fast_path_all_presets() {
         (256, 0x4653_3235),
     ];
     for (order, seed) in seeds {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         let m = spec.bits_per_symbol();
         let bits = bit_stream(seed, 128 * m as usize);
-        let mapper: GrayQamMapper<f64> = GrayQamMapper::<f64>::from_preset_order_with_scalar(order);
-        let demapper = FastGrayQamDemapper::new(spec);
+        let mapper: GrayQamMapper<f64> =
+            GrayQamMapper::<f64>::from_preset_order_with_scalar(order).unwrap();
+        let demapper = FastGrayQamDemapper::new(spec).unwrap();
         check_round_trip_clean(&mapper, &demapper, &bits, m);
     }
 }
@@ -128,7 +129,7 @@ fn parity_f64(
     tag: &str,
 ) -> f32 {
     let m = spec.bits_per_symbol() as usize;
-    let fast = FastGrayQamDemapper::new(spec.clone());
+    let fast = FastGrayQamDemapper::new(spec.clone()).unwrap();
     let reference = ReferenceSoftDemapper::new(spec.clone());
 
     let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, rate, EbN0Db(eb_n0_db));
@@ -181,7 +182,7 @@ fn parity_f64(
 #[test]
 fn test_fast_ref_parity_low_snr_all_presets_f64() {
     for &order in &PRESET_ORDERS {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         for method in [DemapMethod::ExactLogMap, DemapMethod::MaxLog] {
             let _ = parity_f64(
                 spec.clone(),
@@ -200,7 +201,7 @@ fn test_fast_ref_parity_low_snr_all_presets_f64() {
 #[test]
 fn test_fast_ref_parity_high_snr_all_presets_f64() {
     for &order in &PRESET_ORDERS {
-        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+        let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
         for method in [DemapMethod::ExactLogMap, DemapMethod::MaxLog] {
             let _ = parity_f64(
                 spec.clone(),
@@ -221,9 +222,9 @@ fn test_fast_ref_parity_high_snr_all_presets_f64() {
 fn test_fast_ref_parity_f32_awgn_all_presets() {
     // f32 rx samples carry their own quantization, hence the 1e-2 tolerance.
     for &order in &PRESET_ORDERS {
-        let spec: ModemSpec<f32> = ModemSpec::<f32>::gray_square_qam(order);
+        let spec: ModemSpec<f32> = ModemSpec::<f32>::gray_square_qam(order).unwrap();
         let m = spec.bits_per_symbol() as usize;
-        let fast = FastGrayQamDemapper::new(spec.clone());
+        let fast = FastGrayQamDemapper::new(spec.clone()).unwrap();
         let reference = ReferenceSoftDemapper::new(spec.clone());
 
         let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, 1.0, EbN0Db(3.0));
@@ -394,8 +395,8 @@ fn test_noise_convention_qpsk_projection() {
     // Gray QPSK at unit average symbol energy has per-axis amplitude
     // s = 1/sqrt(2) and the MSB is the I-axis sign bit. Max-log LLR on bit 0:
     //   ((y_i + s)^2 - (y_i - s)^2) / N0 = 4 * s * y_i / N0
-    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(4);
-    let demapper = FastGrayQamDemapper::new(spec);
+    let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(4).unwrap();
+    let demapper = FastGrayQamDemapper::new(spec).unwrap();
     let s = 1.0_f64 / 2.0_f64.sqrt();
 
     let rx_pairs: [(f64, f64); 5] = [

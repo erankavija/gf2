@@ -18,7 +18,7 @@ use crate::alg::rref::Rref;
 use crate::field::{
     matrix::{self, FieldMatrix, MatView, MatViewMut},
     ple::Ple,
-    sparse_matrix::SparseFieldMatrix,
+    sparse_matrix::SpFieldMatrix,
     triangular, FieldPoly, FieldVec, FiniteField,
 };
 use crate::matrix::BitMatrix;
@@ -74,7 +74,7 @@ pub enum BytePrimeKernel {
 }
 
 /// Sparse multiplication algorithm in the presentation selected by
-/// [`SparseFieldMatrix::matmul`], including a flat tower presentation.
+/// [`SpFieldMatrix::matmul`], including a flat tower presentation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SparseProduct {
     /// Follow ordinary dispatch.
@@ -319,10 +319,26 @@ pub struct Reference<'a, M> {
     routes: Routes,
 }
 
+impl<M> std::fmt::Debug for Reference<'_, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reference")
+            .field("routes", &self.routes)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A matrix moved into a reference operation for tests and comparisons.
 pub struct Owned<M> {
     matrix: M,
     routes: Routes,
+}
+
+impl<M> std::fmt::Debug for Owned<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Owned")
+            .field("routes", &self.routes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<F: FiniteField> Owned<FieldMatrix<F>> {
@@ -477,20 +493,20 @@ impl Reference<'_, BitMatrix> {
 
 /// Sparse operations for tests and comparisons. Forced choices bypass
 /// automatic selection, with the same results and panics as the corresponding
-/// [`SparseFieldMatrix`] methods.
-impl<F: FiniteField> Reference<'_, SparseFieldMatrix<F>> {
-    /// [`SparseFieldMatrix::matvec`] in the selected tower basis, O(nnz) multiply-adds.
+/// [`SpFieldMatrix`] methods.
+impl<F: FiniteField> Reference<'_, SpFieldMatrix<F>> {
+    /// [`SpFieldMatrix::matvec`] in the selected tower basis, O(nnz) multiply-adds.
     pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
         self.matrix.matvec_dispatch(self.routes, x)
     }
 
-    /// [`SparseFieldMatrix::matmat`] in the selected tower basis,
+    /// [`SpFieldMatrix::matmat`] in the selected tower basis,
     /// O(nnz·k) multiply-adds for k columns.
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         self.matrix.matmat_dispatch(self.routes, b)
     }
 
-    /// Compute the same canonical CSR as [`SparseFieldMatrix::matmul`],
+    /// Compute the same canonical CSR as [`SpFieldMatrix::matmul`],
     /// bypassing automatic product selection when [`SparseProduct`] is forced.
     /// The scatter visits each contributing pair once. The decoded table
     /// additionally stores and decodes q − 1 field elements for order q.
@@ -498,14 +514,14 @@ impl<F: FiniteField> Reference<'_, SparseFieldMatrix<F>> {
     /// # Panics
     ///
     /// Panics if the matrix column count differs from `other.rows()`.
-    pub fn matmul(&self, other: &SparseFieldMatrix<F>) -> SparseFieldMatrix<F> {
+    pub fn matmul(&self, other: &SpFieldMatrix<F>) -> SpFieldMatrix<F> {
         self.matrix.matmul_dispatch(other, self.routes)
     }
 
-    /// Compute the same canonical CSR as [`SparseFieldMatrix::rref`],
+    /// Compute the same canonical CSR as [`SpFieldMatrix::rref`],
     /// bypassing automatic pivot scheduling with [`PivotWindow::Within`].
     /// Worst-case cost is `O(rows · cols · min(rows, cols))` field operations.
-    pub fn rref(&self) -> SparseFieldMatrix<F> {
+    pub fn rref(&self) -> SpFieldMatrix<F> {
         self.matrix.rref_dispatch(self.routes)
     }
 }

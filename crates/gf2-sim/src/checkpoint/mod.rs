@@ -199,14 +199,27 @@ impl std::fmt::Display for WritePhase {
     }
 }
 
+/// A token that names no [`WritePhase`].
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownWritePhase(String);
+
+impl std::fmt::Display for UnknownWritePhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown write phase {:?}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownWritePhase {}
+
 impl std::str::FromStr for WritePhase {
-    type Err = String;
+    type Err = UnknownWritePhase;
 
     fn from_str(token: &str) -> Result<Self, Self::Err> {
         Self::ALL
             .into_iter()
             .find(|phase| phase.as_str() == token)
-            .ok_or_else(|| format!("unknown write phase {token:?}"))
+            .ok_or_else(|| UnknownWritePhase(token.to_owned()))
     }
 }
 

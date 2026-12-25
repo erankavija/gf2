@@ -20,7 +20,7 @@ fn main() {
     println!("Creating encoder (preprocessing generator matrix)...");
     let start = Instant::now();
 
-    let encoder = LdpcEncoder::new(code);
+    let encoder = LdpcEncoder::new(code).unwrap();
 
     let elapsed = start.elapsed();
 

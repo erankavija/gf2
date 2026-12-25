@@ -5,10 +5,11 @@ use gf2_core::{BitMatrix, BitVec};
 use crate::llr::Llr;
 use crate::traits::block::BinaryGeneratorMatrixAccess;
 use crate::traits::{DecoderResult, SoftDecoder};
+use crate::CodeError;
 
 use super::{
     reprocess, ColumnPreference, MostReliableBasis, OsdCandidate, OsdConfig, OsdEngineError,
-    OsdOutcome, OsdSemantics, OsdWork, ReprocessedColumns,
+    OsdResult, OsdSemantics, OsdWork, ReprocessedColumns,
 };
 
 /// Order-`m` OSD for a code that exposes its generator matrix.
@@ -48,7 +49,7 @@ impl<C: std::fmt::Debug> std::fmt::Debug for GeneratorMatrixOsdDecoder<C> {
 #[derive(Clone, PartialEq)]
 pub struct GeneratorMatrixOsdResult {
     decoded_bits: Option<BitVec>,
-    outcome: OsdOutcome,
+    outcome: OsdResult,
 }
 
 impl std::fmt::Debug for GeneratorMatrixOsdResult {
@@ -69,15 +70,19 @@ where
 {
     /// Creates a decoder for `code` using `config`.
     ///
+    /// # Errors
+    ///
+    /// Returns the error of
+    /// [`generator_matrix`](crate::traits::block::GeneratorMatrixAccess::generator_matrix)
+    /// if the generator is unavailable.
+    ///
     /// # Panics
     ///
-    /// Panics if the generator is unavailable or does not have exactly `code.k()`
-    /// rows and `code.n()` columns, in violation of the
+    /// Panics if the generator does not have exactly `code.k()` rows and
+    /// `code.n()` columns, in violation of the
     /// [`GeneratorMatrixAccess`](crate::traits::block::GeneratorMatrixAccess) contract.
-    pub fn new(code: C, config: OsdConfig) -> Self {
-        let generator = code
-            .generator_matrix()
-            .expect("OSD requires a generator matrix");
+    pub fn new(code: C, config: OsdConfig) -> Result<Self, CodeError> {
+        let generator = code.generator_matrix()?;
         assert_eq!(
             generator.rows(),
             code.k(),
@@ -88,11 +93,11 @@ where
             code.n(),
             "generator matrix must have code.n() columns"
         );
-        Self {
+        Ok(Self {
             code,
             generator,
             config,
-        }
+        })
     }
 
     /// Returns the code being decoded.
@@ -183,12 +188,12 @@ impl GeneratorMatrixOsdResult {
     }
 
     /// Returns the complete shared-engine outcome.
-    pub const fn outcome(&self) -> &OsdOutcome {
+    pub const fn outcome(&self) -> &OsdResult {
         &self.outcome
     }
 
     /// Consumes the result and returns the complete shared-engine outcome.
-    pub fn into_outcome(self) -> OsdOutcome {
+    pub fn into_outcome(self) -> OsdResult {
         self.outcome
     }
 }
@@ -298,7 +303,7 @@ mod tests {
     use super::*;
     use crate::osd::OsdTermination;
     use crate::traits::block::{copy_binary_matrix, BlockCode, GeneratorMatrixAccess};
-    use crate::CodeError;
+    use crate::CodeCapability;
     use gf2_core::gfp::Fp;
 
     #[derive(Clone, Debug)]
@@ -335,6 +340,51 @@ mod tests {
             Ok(k <= self.n()
                 && (0..k).all(|row| (0..k).all(|col| self.generator.get(row, col) == (row == col))))
         }
+    }
+
+    /// A code value without a generator matrix.
+    #[derive(Debug)]
+    struct NoGenerator;
+
+    impl BlockCode for NoGenerator {
+        type Symbol = Fp<2>;
+        type Symbols = BitVec;
+
+        fn symbol_zero(&self) -> Self::Symbol {
+            Fp::new(0)
+        }
+
+        fn k(&self) -> usize {
+            1
+        }
+
+        fn n(&self) -> usize {
+            2
+        }
+    }
+
+    impl GeneratorMatrixAccess for NoGenerator {
+        type GeneratorMatrix = BitMatrix;
+
+        fn generator_matrix_into(&self, _: &mut BitMatrix) -> Result<(), CodeError> {
+            Err(CodeError::CapabilityUnavailable {
+                capability: CodeCapability::GeneratorMatrix,
+            })
+        }
+
+        fn is_systematic(&self) -> Result<bool, CodeError> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn a_code_without_a_generator_is_rejected() {
+        assert_eq!(
+            GeneratorMatrixOsdDecoder::new(NoGenerator, OsdConfig::new(1)).err(),
+            Some(CodeError::CapabilityUnavailable {
+                capability: CodeCapability::GeneratorMatrix
+            })
+        );
     }
 
     fn bits(mask: usize, len: usize) -> BitVec {
@@ -375,7 +425,7 @@ mod tests {
     fn exhaustive_order_matches_ml_for_tied_nonsystematic_fixture() {
         let code = nonsystematic_code();
         let generator = code.generator_matrix().unwrap();
-        let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(3));
+        let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(3)).unwrap();
         let llrs = [
             Llr::new(-2.0),
             Llr::new(2.0),
@@ -405,7 +455,7 @@ mod tests {
         let code = FixtureCode {
             generator: generator.clone(),
         };
-        let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(2));
+        let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(2)).unwrap();
 
         for hard_word in 0..(1 << generator.cols()) {
             let llrs: Vec<Llr> = (0..generator.cols())
@@ -430,7 +480,8 @@ mod tests {
 
     #[test]
     fn tied_reliabilities_are_deterministic_under_repetition() {
-        let decoder = GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(3));
+        let decoder =
+            GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(3)).unwrap();
         let llrs = [Llr::new(-1.0); 5];
         let first = decoder.decode(&llrs).unwrap();
 
@@ -449,7 +500,7 @@ mod tests {
         let code = FixtureCode {
             generator: generator.clone(),
         };
-        let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(2));
+        let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(2)).unwrap();
         let llrs = [Llr::new(-3.0), Llr::new(2.0), Llr::new(-1.0), Llr::new(4.0)];
 
         let result = decoder.decode(&llrs).unwrap();
@@ -468,7 +519,8 @@ mod tests {
 
     #[test]
     fn order_zero_tests_only_the_basis_hard_decision() {
-        let decoder = GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(0));
+        let decoder =
+            GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(0)).unwrap();
         let llrs = [
             Llr::new(4.0),
             Llr::new(-3.0),
@@ -491,7 +543,8 @@ mod tests {
         let decoder = GeneratorMatrixOsdDecoder::new(
             nonsystematic_code(),
             OsdConfig::new(2).with_candidate_cap(Some(2)),
-        );
+        )
+        .unwrap();
         let llrs = [Llr::new(1.0); 5];
 
         let result = decoder.decode(&llrs).unwrap();
@@ -506,7 +559,8 @@ mod tests {
         let decoder = GeneratorMatrixOsdDecoder::new(
             nonsystematic_code(),
             OsdConfig::new(2).with_candidate_cap(Some(0)),
-        );
+        )
+        .unwrap();
         let llrs = [Llr::new(1.0); 5];
 
         let result = decoder.decode(&llrs).unwrap();
@@ -520,13 +574,15 @@ mod tests {
     #[test]
     #[should_panic(expected = "expected one per column")]
     fn soft_decoder_panics_on_llr_length_mismatch() {
-        let decoder = GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(1));
+        let decoder =
+            GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(1)).unwrap();
         let _ = decoder.decode_soft(&[Llr::new(1.0); 4]);
     }
 
     #[test]
     fn inherent_decode_reports_llr_length_mismatch() {
-        let decoder = GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(1));
+        let decoder =
+            GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(1)).unwrap();
         assert_eq!(
             decoder.decode(&[Llr::new(1.0); 4]).unwrap_err(),
             OsdEngineError::MagnitudeLength {
@@ -539,7 +595,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "cannot be NaN")]
     fn inherent_decode_panics_on_nan() {
-        let decoder = GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(1));
+        let decoder =
+            GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(1)).unwrap();
         let _ = decoder.decode(&[
             Llr::new(1.0),
             Llr::new(f32::NAN),
@@ -555,7 +612,8 @@ mod tests {
         let decoder = GeneratorMatrixOsdDecoder::new(
             nonsystematic_code(),
             OsdConfig::new(1).with_candidate_cap(Some(0)),
-        );
+        )
+        .unwrap();
         let _ = decoder.decode_soft(&[Llr::new(1.0); 5]);
     }
 
@@ -563,7 +621,8 @@ mod tests {
     fn implements_the_immutable_soft_decoder_surface() {
         fn assert_soft_decoder<D: SoftDecoder>(_decoder: &D) {}
 
-        let decoder = GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(3));
+        let decoder =
+            GeneratorMatrixOsdDecoder::new(nonsystematic_code(), OsdConfig::new(3)).unwrap();
         assert_soft_decoder(&decoder);
         assert_eq!(SoftDecoder::k(&decoder), 3);
         assert_eq!(SoftDecoder::n(&decoder), 5);
@@ -608,7 +667,7 @@ mod tests {
         })
         .expect("a valid binary BCH construction");
 
-        let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(2));
+        let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(2)).unwrap();
         let llrs: Vec<Llr> = (0..15).map(|_| Llr::new(3.0)).collect();
 
         let result = decoder.decode(&llrs).unwrap();

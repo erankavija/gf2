@@ -1,3 +1,5 @@
+//! Resolution of the backend selectors.
+
 #[path = "support/core_tuning.rs"]
 mod support;
 

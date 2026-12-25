@@ -54,7 +54,7 @@ use std::path::PathBuf;
 
 use gf2_core::bench_seed::{derive_seed, splitmix64};
 use gf2_core::field::matrix::FieldMatrix;
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::vec::FieldVec;
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
@@ -317,11 +317,11 @@ fn fp_csr_from_triples<const P: u64>(
     rows: usize,
     cols: usize,
     triples: &[Triple],
-) -> SparseFieldMatrix<Fp<P>> {
+) -> SpFieldMatrix<Fp<P>> {
     let triplets = triples
         .iter()
         .map(|t| (t.row as usize, t.col as usize, Fp::<P>::new(t.val)));
-    SparseFieldMatrix::<Fp<P>>::from_triplets(rows, cols, triplets)
+    SpFieldMatrix::<Fp<P>>::from_coo(rows, cols, triplets)
 }
 
 fn fp_dense_to_u64<const P: u64>(m: &FieldMatrix<Fp<P>>) -> Vec<u64> {
@@ -336,7 +336,7 @@ fn fp_dense_to_u64<const P: u64>(m: &FieldMatrix<Fp<P>>) -> Vec<u64> {
     out
 }
 
-fn fp_sparse_to_dense_u64<const P: u64>(m: &SparseFieldMatrix<Fp<P>>) -> Vec<u64> {
+fn fp_sparse_to_dense_u64<const P: u64>(m: &SpFieldMatrix<Fp<P>>) -> Vec<u64> {
     let rows = m.rows();
     let cols = m.cols();
     let mut out = Vec::with_capacity(rows * cols);
@@ -421,7 +421,7 @@ fn gf2m_csr_from_triples<C: Gf2mWideConfig<1>>(
     rows: usize,
     cols: usize,
     triples: &[Triple],
-) -> SparseFieldMatrix<Gf2mWide<1, C>> {
+) -> SpFieldMatrix<Gf2mWide<1, C>> {
     let triplets = triples.iter().map(|t| {
         (
             t.row as usize,
@@ -429,7 +429,7 @@ fn gf2m_csr_from_triples<C: Gf2mWideConfig<1>>(
             Gf2mWide::<1, C>::new([t.val]),
         )
     });
-    SparseFieldMatrix::<Gf2mWide<1, C>>::from_triplets(rows, cols, triplets)
+    SpFieldMatrix::<Gf2mWide<1, C>>::from_coo(rows, cols, triplets)
 }
 
 fn u64_to_gf2m_matrix<C: Gf2mWideConfig<1>>(
@@ -446,9 +446,7 @@ fn u64_to_gf2m_matrix<C: Gf2mWideConfig<1>>(
     m
 }
 
-fn gf2m_sparse_to_dense_u64<C: Gf2mWideConfig<1>>(
-    m: &SparseFieldMatrix<Gf2mWide<1, C>>,
-) -> Vec<u64> {
+fn gf2m_sparse_to_dense_u64<C: Gf2mWideConfig<1>>(m: &SpFieldMatrix<Gf2mWide<1, C>>) -> Vec<u64> {
     let rows = m.rows();
     let cols = m.cols();
     let mut out = Vec::with_capacity(rows * cols);
@@ -1231,8 +1229,8 @@ mod tests {
 
         let triples_a = build_csr_cpp_walk(seed_a, CELL_N, CELL_DENSITY, 7);
         let triples_b = build_csr_cpp_walk(seed_b, CELL_N, CELL_DENSITY, 7);
-        let a: SparseFieldMatrix<F> = fp_csr_from_triples::<7>(CELL_N, CELL_N, &triples_a);
-        let b: SparseFieldMatrix<F> = fp_csr_from_triples::<7>(CELL_N, CELL_N, &triples_b);
+        let a: SpFieldMatrix<F> = fp_csr_from_triples::<7>(CELL_N, CELL_N, &triples_a);
+        let b: SpFieldMatrix<F> = fp_csr_from_triples::<7>(CELL_N, CELL_N, &triples_b);
 
         let a_dense = a.to_dense();
         let b_dense = b.to_dense();

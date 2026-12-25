@@ -1,6 +1,9 @@
 //! Benchmarks the scalar and SIMD kernel backends on word-slice XOR, AND, OR,
 //! NOT and popcount across buffer sizes.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::kernels::{scalar::ScalarBackend, Backend};
 use rand::{Rng, SeedableRng};

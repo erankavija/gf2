@@ -5,6 +5,10 @@ use crate::traits::block::validate_length;
 use crate::traits::{StreamingDecoder, StreamingEncoder};
 use gf2_core::BitVec;
 
+/// Largest number of shift-register stages: the register is a `u32` and its
+/// mask `2^K - 1` is formed in it.
+const MAX_CONSTRAINT_LENGTH: usize = u32::BITS as usize - 1;
+
 /// A feedforward convolutional encoder.
 #[derive(Debug, Clone)]
 pub struct ConvolutionalEncoder {
@@ -19,20 +23,27 @@ impl ConvolutionalEncoder {
     /// Creates a rate-1/n encoder with one generator mask per output; bit 0 of a
     /// mask taps the newest input bit.
     ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::ConstraintLengthTooLong`] if `constraint_length`
+    /// is greater than 31, the limit of [`ConvolutionalDecoder::new`].
+    ///
     /// # Panics
     ///
-    /// Panics if `constraint_length` is 0 or greater than 31, the range
-    /// [`ConvolutionalDecoder::new`] accepts.
-    pub fn new(constraint_length: usize, generators: Vec<u32>) -> Self {
-        assert!(
-            (1..=31).contains(&constraint_length),
-            "constraint_length must be in 1..=31, got {constraint_length}"
-        );
-        Self {
+    /// Panics if `constraint_length` is 0.
+    pub fn new(constraint_length: usize, generators: Vec<u32>) -> Result<Self, CodeError> {
+        assert!(constraint_length > 0, "constraint_length must be positive");
+        if constraint_length > MAX_CONSTRAINT_LENGTH {
+            return Err(CodeError::ConstraintLengthTooLong {
+                constraint_length,
+                limit: MAX_CONSTRAINT_LENGTH,
+            });
+        }
+        Ok(Self {
             constraint_length,
             generators,
             state: 0,
-        }
+        })
     }
 
     /// The shift register contents, newest input bit in bit 0.
@@ -114,24 +125,35 @@ impl std::fmt::Debug for ConvolutionalDecoder {
 impl ConvolutionalDecoder {
     /// `constraint_length` and `generators` must match the encoder's.
     ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::ConstraintLengthTooLong`] if `constraint_length`
+    /// is greater than 31.
+    ///
     /// # Panics
     ///
-    /// Panics if `constraint_length` is 0 or greater than 31.
-    pub fn new(constraint_length: usize, generators: Vec<u32>) -> Self {
-        assert!(constraint_length > 0 && constraint_length <= 31);
+    /// Panics if `constraint_length` is 0.
+    pub fn new(constraint_length: usize, generators: Vec<u32>) -> Result<Self, CodeError> {
+        assert!(constraint_length > 0, "constraint_length must be positive");
+        if constraint_length > MAX_CONSTRAINT_LENGTH {
+            return Err(CodeError::ConstraintLengthTooLong {
+                constraint_length,
+                limit: MAX_CONSTRAINT_LENGTH,
+            });
+        }
 
         let num_states = 1 << (constraint_length - 1);
         let mut metrics = vec![u32::MAX / 2; num_states];
         metrics[0] = 0;
 
-        Self {
+        Ok(Self {
             constraint_length,
             generators,
             num_states,
             metrics,
             prev_metrics: vec![u32::MAX / 2; num_states],
             decisions: Vec::new(),
-        }
+        })
     }
 
     /// Reserves survivor memory for `symbols` received symbols in total since
@@ -218,7 +240,7 @@ impl ConvolutionalDecoder {
 
 impl Default for ConvolutionalDecoder {
     fn default() -> Self {
-        Self::new(3, vec![0b111, 0b101])
+        Self::new(3, vec![0b111, 0b101]).expect("a constraint length of 3 is supported")
     }
 }
 
@@ -283,33 +305,40 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "constraint_length")]
-    fn encoder_rejects_constraint_length_32() {
-        ConvolutionalEncoder::new(32, vec![1]);
+    fn constraint_length_32_is_rejected() {
+        let error = CodeError::ConstraintLengthTooLong {
+            constraint_length: 32,
+            limit: 31,
+        };
+        assert_eq!(
+            ConvolutionalEncoder::new(32, vec![1]).err(),
+            Some(error.clone())
+        );
+        assert_eq!(ConvolutionalDecoder::new(32, vec![1]).err(), Some(error));
     }
 
     #[test]
     #[should_panic(expected = "constraint_length")]
     fn encoder_rejects_zero_constraint_length() {
-        ConvolutionalEncoder::new(0, vec![1]);
+        ConvolutionalEncoder::new(0, vec![1]).unwrap();
     }
 
     #[test]
     fn encoder_accepts_constraint_length_31() {
-        let mut encoder = ConvolutionalEncoder::new(31, vec![1, 0x4000_0001]);
+        let mut encoder = ConvolutionalEncoder::new(31, vec![1, 0x4000_0001]).unwrap();
         assert_eq!(encode(&mut encoder, &bits(&[true])), bits(&[true, true]));
     }
 
     #[test]
     fn test_convolutional_encoder_creation() {
-        let encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
+        let encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]).unwrap();
         assert_eq!(encoder.constraint_length(), 3);
         assert_eq!(encoder.rate(), (1, 2));
     }
 
     #[test]
     fn test_convolutional_encoder_reset() {
-        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
+        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]).unwrap();
         encode(&mut encoder, &bits(&[true, true]));
         encoder.reset();
 
@@ -318,7 +347,7 @@ mod tests {
 
     #[test]
     fn test_convolutional_encoder_basic() {
-        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
+        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]).unwrap();
 
         // With state = 001 (binary), gen1 = 111, gen2 = 101
         // output1 = 001 & 111 = 001 -> XOR = 1
@@ -328,14 +357,14 @@ mod tests {
 
     #[test]
     fn test_convolutional_decoder_creation() {
-        let decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]);
+        let decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]).unwrap();
         assert_eq!(decoder.num_states, 4);
     }
 
     #[test]
     fn test_encode_decode_roundtrip() {
-        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
-        let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]);
+        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]).unwrap();
+        let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]).unwrap();
 
         // Terminate with K-1 zeros
         let message = bits(&[true, false, true, false, false]);
@@ -346,7 +375,7 @@ mod tests {
 
     #[test]
     fn encoder_rejects_a_wrongly_sized_output_without_advancing() {
-        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
+        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]).unwrap();
         let mut output = BitVec::zeros(3);
         assert_eq!(
             encoder.encode_into(&bits(&[true]), &mut output),
@@ -360,7 +389,7 @@ mod tests {
 
     #[test]
     fn decoder_rejects_partial_steps_and_wrongly_sized_outputs() {
-        let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]);
+        let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]).unwrap();
         let mut decoded = BitVec::zeros(1);
         assert_eq!(
             decoder.decode_into(&BitVec::zeros(3), &mut decoded),
@@ -504,9 +533,11 @@ mod tests {
             let label = format!("K={} len={}", case.constraint_length, case.len);
             for split in [0, case.len / 2, case.len] {
                 let mut encoder =
-                    ConvolutionalEncoder::new(case.constraint_length, case.generators.to_vec());
+                    ConvolutionalEncoder::new(case.constraint_length, case.generators.to_vec())
+                        .unwrap();
                 let mut decoder =
-                    ConvolutionalDecoder::new(case.constraint_length, case.generators.to_vec());
+                    ConvolutionalDecoder::new(case.constraint_length, case.generators.to_vec())
+                        .unwrap();
                 let mut streamed = encode(
                     &mut encoder,
                     &BitVec::from_bitslice(message.bit_slice(..split)),

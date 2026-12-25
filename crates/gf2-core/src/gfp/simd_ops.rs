@@ -2172,7 +2172,7 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
 /// Returns `false` when `P` is outside the supported range, when the `simd`
 /// feature is disabled, or when AVX2 is unavailable; the caller then falls
 /// back to the generic Wide-accumulator scatter path in
-/// `SparseFieldMatrix::matmat`.
+/// `SpFieldMatrix::matmat`.
 #[cfg(feature = "simd")]
 pub(crate) fn fp_try_spmm<const P: u64, M: ResourceMarker>(
     a_row_ptr: &[usize],
@@ -4124,7 +4124,7 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::ChainPolyArith<Fp<P,
     fn finish_buf(&self, buf: &[u8], zero: &Fp<P, M>) -> crate::field::poly::FieldPoly<Fp<P, M>> {
         let coeffs: Vec<Fp<P, M>> = buf.iter().map(|&b| Fp::<P, M>::new(b as u64)).collect();
         let _ = zero;
-        crate::field::poly::FieldPoly::from_coeffs_trimmed(coeffs)
+        crate::field::poly::FieldPoly::new(coeffs)
     }
 
     fn alloc_buf(&self, max_deg: usize) -> Vec<u8> {

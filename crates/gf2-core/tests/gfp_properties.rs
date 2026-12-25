@@ -38,7 +38,7 @@ fn vector_dispatch_matches_element_arithmetic_across_prime_families() {
 #[test]
 fn small_prime_spmm_at_u32_accumulator_boundary() {
     use gf2_core::field::matrix::FieldMatrix;
-    use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+    use gf2_core::field::sparse_matrix::SpFieldMatrix;
     use gf2_core::field::FiniteField;
     use gf2_core::gfp::Fp;
 
@@ -47,7 +47,7 @@ fn small_prime_spmm_at_u32_accumulator_boundary() {
     const WIDTH: usize = 17;
     let minus_one = F::new(250);
     for nnz in [68_718, 68_719, 68_720, 70_000] {
-        let a = SparseFieldMatrix::from_triplets(1, nnz, (0..nnz).map(|k| (0, k, minus_one)));
+        let a = SpFieldMatrix::from_coo(1, nnz, (0..nnz).map(|k| (0, k, minus_one)));
         let b = FieldMatrix::new(nnz, WIDTH, minus_one);
         let expected = [F::new(nnz as u64); WIDTH];
         assert_eq!(a.matmat(&b).row(0), expected, "nnz={nnz}");

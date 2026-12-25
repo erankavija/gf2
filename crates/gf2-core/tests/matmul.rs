@@ -349,7 +349,7 @@ fn matmul_routes_match_bitwise_on_rectangular_boundaries() {
             (8, 8, usize::MAX),
         ] {
             let selectors =
-                gf2_core::tuning::M4rmSelectors::try_new(Some(width), Some(count), Some(block))
+                gf2_core::tuning::M4rmSelectors::new(Some(width), Some(count), Some(block))
                     .unwrap();
             assert_eq!(
                 gf2_core::alg::m4rm::multiply_with_selectors_for_test(a, b, &selectors),

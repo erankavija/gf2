@@ -1,6 +1,9 @@
 //! Decoding benchmarks for each `DecoderAlgorithm` variant on a DVB-T2
 //! short-frame LDPC code.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, LdpcCode, LdpcDecoder};
 use gf2_coding::llr::Llr;

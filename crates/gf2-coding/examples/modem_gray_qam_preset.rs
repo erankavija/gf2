@@ -13,7 +13,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 fn run() -> Result<(), String> {
-    let spec = ModemSpec::<f32>::gray_square_qam(16);
+    let spec = ModemSpec::<f32>::gray_square_qam(16).expect("a preset order");
     let m = spec.bits_per_symbol() as usize;
     println!(
         "Built {}-QAM spec: {} bits/symbol, {} constellation points",

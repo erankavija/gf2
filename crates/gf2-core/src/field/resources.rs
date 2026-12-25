@@ -137,10 +137,10 @@ pub(crate) use prime::SmallPrimeTables;
 /// largest packed update within the
 /// [thread scratch limit](super::panel_gemm::release_thread_scratch).
 ///
-/// A [`SparseFieldMatrix`](super::sparse_matrix::SparseFieldMatrix) retains
+/// A [`SpFieldMatrix`](super::sparse_matrix::SpFieldMatrix) retains
 /// what its products derive from it: one `u16` logarithm per stored entry, or
 /// 16 bytes per stored entry for forward products by polynomial convolution.
-/// [Preparing the matrix](super::sparse_matrix::SparseFieldMatrix::prepare_resources)
+/// [Preparing the matrix](super::sparse_matrix::SpFieldMatrix::prepare_resources)
 /// builds them ahead and lets sparse products disregard their cost, as they
 /// do for every matrix over a Prepare field. Tables retained by earlier calls
 /// change the cost of an operation and never its route.

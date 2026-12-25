@@ -1,5 +1,4 @@
 //! Shared fused-route contract for the extension carriers.
-#![deny(unsafe_code)]
 
 #[path = "support/carrier_families.rs"]
 mod carrier_families;
