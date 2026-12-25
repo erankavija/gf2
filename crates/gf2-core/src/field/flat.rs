@@ -6,7 +6,7 @@ use super::panel_gemm::{
     base_product_count, panel_route_with_policy, PanelCarrier, PanelRoute, PanelThreshold,
 };
 use super::resources::{Ordinary, Rebound, Resolution, ResourceMarker};
-use super::sparse_matrix::{csr_matvec, SparseFieldMatrix};
+use super::sparse_matrix::{csr_matvec, SpFieldMatrix};
 use super::vec::clone_slice;
 use super::FieldVec;
 use super::{ConstField, FiniteField, PresentationCoordinates};
@@ -165,12 +165,12 @@ pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
 
     fn packed_csr_product(
         &self,
-        matrix: &SparseFieldMatrix<T>,
+        matrix: &SpFieldMatrix<T>,
         rhs: &[T],
         width: usize,
     ) -> Option<FieldVec<T>>;
 
-    fn csr_product(&self, matrix: &SparseFieldMatrix<T>, rhs: &[F], zero: &F) -> FieldVec<F>;
+    fn csr_product(&self, matrix: &SpFieldMatrix<T>, rhs: &[F], zero: &F) -> FieldVec<F>;
 }
 
 enum LinearMap<const P: u64, const D: usize, R: ResourceMarker = Ordinary> {
@@ -428,7 +428,7 @@ where
 
     fn packed_csr_product(
         &self,
-        matrix: &SparseFieldMatrix<T>,
+        matrix: &SpFieldMatrix<T>,
         rhs: &[T],
         width: usize,
     ) -> Option<FieldVec<T>> {
@@ -454,7 +454,7 @@ where
 
     fn csr_product(
         &self,
-        matrix: &SparseFieldMatrix<T>,
+        matrix: &SpFieldMatrix<T>,
         rhs: &[ConstQuotient<D, C>],
         zero: &ConstQuotient<D, C>,
     ) -> FieldVec<ConstQuotient<D, C>> {
@@ -686,7 +686,7 @@ mod tests {
         }
         fn check<R: ResourceMarker>() {
             let one = ConstQuotient::<2, Quadratic<R>>::one();
-            let matrix = SparseFieldMatrix::from_triplets(1, 1, vec![(0, 0, one)]);
+            let matrix = SpFieldMatrix::from_coo(1, 1, vec![(0, 0, one)]);
             let table = R::POLICY != super::super::resources::ResourcePolicy::Prohibit;
             take_table_observations();
             assert_eq!(sparse_table_fits(&one), table);

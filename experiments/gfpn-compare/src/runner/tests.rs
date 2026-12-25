@@ -2,7 +2,7 @@ use super::*;
 use crate::fixture::{generate, operand_seed};
 use crate::grid::{certify, Field, Regime};
 use crate::protocol::{read_data, write_data, Payload, Storage};
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::FieldPoly;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::ConstQuotientConfig;
@@ -473,8 +473,7 @@ fn runtime_coordinate_payloads_round_trip_at_word_boundaries() -> Result<()> {
         let scratch = tempfile::tempdir()?;
         for n in [0, 1, 63, 64, 65] {
             let dense = FieldMatrix::new(n, n, element.clone());
-            let sparse =
-                SparseFieldMatrix::from_triplets(n, n, (0..n).map(|i| (i, i, element.clone())));
+            let sparse = SpFieldMatrix::from_coo(n, n, (0..n).map(|i| (i, i, element.clone())));
             for data in [Data::Dense(dense.clone()), Data::Sparse(sparse.clone())] {
                 let record = write_data(scratch.path(), "A", &data, None)?;
                 let result = read_data(

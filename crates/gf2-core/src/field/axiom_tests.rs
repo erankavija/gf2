@@ -604,7 +604,7 @@ fn check_product_sums<F: FiniteField + Debug>(
     strategy: &BoxedStrategy<F>,
 ) {
     use crate::field::matrix::FieldMatrix;
-    use crate::field::sparse_matrix::SparseFieldMatrix;
+    use crate::field::sparse_matrix::SpFieldMatrix;
     use crate::field::FieldVec;
 
     const LEN: usize = 65;
@@ -654,7 +654,7 @@ fn check_product_sums<F: FiniteField + Debug>(
                     );
                 }
                 // Rows 0 and 2 are empty; row 1 holds a[..n].
-                let sparse = SparseFieldMatrix::from_triplets(
+                let sparse = SpFieldMatrix::from_coo(
                     3,
                     LEN,
                     a[..n].iter().cloned().enumerate().map(|(i, v)| (1, i, v)),

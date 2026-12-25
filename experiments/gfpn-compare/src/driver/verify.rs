@@ -37,14 +37,13 @@ impl crate::grid::FieldTask for CancellationFixture<'_> {
     type Output = ();
     fn run<F: gf2_core::field::ConstField + gf2_core::field::FieldIdentity>(self) -> Result<()> {
         use crate::protocol::{write_data, Data, Manifest};
-        use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+        use gf2_core::field::sparse_matrix::SpFieldMatrix;
         let n = self.cell.rows;
         let mut coordinates = vec![0; self.cell.field.spec().degree];
         coordinates[1] = 1;
         let alpha = F::zero().from_prime_coords(&coordinates)?;
-        let a =
-            SparseFieldMatrix::from_triplets(n, n, [(0, 0, alpha), (0, 3, -alpha), (3, 2, -alpha)]);
-        let b = SparseFieldMatrix::from_triplets(
+        let a = SpFieldMatrix::from_coo(n, n, [(0, 0, alpha), (0, 3, -alpha), (3, 2, -alpha)]);
+        let b = SpFieldMatrix::from_coo(
             n,
             n,
             [

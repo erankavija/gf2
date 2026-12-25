@@ -5,7 +5,7 @@ use crate::field::expr::Evaluate;
 use crate::field::matrix::{gemm, FieldMatrix};
 use crate::field::poly::FieldPoly;
 use crate::field::resources::take_table_observations;
-use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::{FieldVec, FiniteField};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use ResourcePolicy::{Ordinary, Prepare, Prohibit};
@@ -52,13 +52,13 @@ fn operations(a: &Vector, b: &Vector, c: &Gf2mElement) -> Vec<Operation> {
     out.push(("dot_product", ab.clone(), one(a.dot_product(b))));
     out.push(("simd_dot_product", ab.clone(), one(a.simd_dot_product(b))));
     out.push(("matvec", ab.clone(), row(a).matvec(b)));
-    let sparse = SparseFieldMatrix::from_dense(&row(a));
+    let sparse = SpFieldMatrix::from_dense(&row(a));
     out.push(("sparse matvec", ab.clone(), sparse.matvec(b)));
     let product = sparse.matmat(&two_columns(b));
     out.push(("sparse matmat", ab.clone(), one(product.get(0, 1).clone())));
     let column = FieldMatrix::from_row_major(n, 1, b.clone());
     let diagonal = (0..n).map(|i| (i, i, b[i].clone()));
-    let product = sparse.matmul(&SparseFieldMatrix::from_triplets(n, n, diagonal));
+    let product = sparse.matmul(&SpFieldMatrix::from_coo(n, n, diagonal));
     out.push(("sparse product", ab.clone(), cells(product.to_dense())));
     out.push(("gemm", ab.clone(), cells(gemm(&row(a), &column))));
     let mut product = FieldMatrix::from_row_major(1, 1, one(c.zero_like()));
@@ -302,7 +302,7 @@ fn equal_policies_run_each_product_sum_once() {
             operands(&field, &other, n, Some(2 * n - 1)),
         ] {
             let row = FieldMatrix::from_row_major(1, n, a.clone());
-            let sparse = SparseFieldMatrix::from_dense(&row);
+            let sparse = SpFieldMatrix::from_dense(&row);
             let runs = |run: &dyn Fn()| {
                 WORD_DOT_RUNS.set(0);
                 run();
@@ -425,7 +425,7 @@ fn a_foreign_entry_reaches_the_arithmetic() {
             let n = a.len();
             let row = |v: &Vector| FieldMatrix::from_row_major(1, n, v.clone());
             let column = |v: &Vector| FieldMatrix::from_row_major(n, 1, v.clone());
-            let sparse = |m: FieldMatrix<Gf2mElement>| SparseFieldMatrix::from_dense(&m);
+            let sparse = |m: FieldMatrix<Gf2mElement>| SpFieldMatrix::from_dense(&m);
             let poly = |v: &Vector| FieldPoly::new(v.as_slice().to_vec());
             let both = || {
                 let rows = [a, b].map(|v| v.as_slice().to_vec()).concat();

@@ -38,9 +38,6 @@ impl fmt::Debug for SpBitMatrix {
     }
 }
 
-/// Descriptive alias for [`SpBitMatrix`].
-pub type SparseBitMatrix = SpBitMatrix;
-
 /// Row and column permutation produced by [`SpBitMatrix::reorder_rcm`].
 ///
 /// The reordered matrix stores rows and columns in Reverse Cuthill-McKee
@@ -560,9 +557,9 @@ impl SpBitMatrix {
         }
     }
 
-    /// Builds a CSR matrix from COO coordinates. Duplicates toggle (XOR) semantics.
+    /// Builds a CSR matrix from COO coordinates, summing duplicates over GF(2).
     ///
-    /// In GF(2), duplicate entries at the same (row, col) position cancel each other:
+    /// Duplicate entries at the same (row, col) position cancel each other:
     /// - Even number of duplicates → bit is 0 (cleared)
     /// - Odd number of duplicates → bit is 1 (set)
     ///
@@ -917,6 +914,37 @@ impl SpBitMatrix {
     #[inline]
     pub fn cols(&self) -> usize {
         self.cols
+    }
+
+    /// Returns `(rows, cols)`.
+    #[inline]
+    pub fn shape(&self) -> (usize, usize) {
+        (self.rows, self.cols)
+    }
+
+    /// Returns the bit at `(row, col)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `row >= self.rows()` or `col >= self.cols()`.
+    ///
+    /// # Complexity
+    ///
+    /// `O(log k)` for `k` nonzeros in the row.
+    pub fn get(&self, row: usize, col: usize) -> bool {
+        assert!(
+            row < self.rows,
+            "SpBitMatrix::get: row {row} out of bounds (rows={})",
+            self.rows
+        );
+        assert!(
+            col < self.cols,
+            "SpBitMatrix::get: col {col} out of bounds (cols={})",
+            self.cols
+        );
+        self.indices[self.indptr[row]..self.indptr[row + 1]]
+            .binary_search(&col)
+            .is_ok()
     }
 
     /// Number of nonzeros.

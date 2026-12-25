@@ -2172,7 +2172,7 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
 /// Returns `false` when `P` is outside the supported range, when the `simd`
 /// feature is disabled, or when AVX2 is unavailable; the caller then falls
 /// back to the generic Wide-accumulator scatter path in
-/// `SparseFieldMatrix::matmat`.
+/// `SpFieldMatrix::matmat`.
 #[cfg(feature = "simd")]
 pub(crate) fn fp_try_spmm<const P: u64, M: ResourceMarker>(
     a_row_ptr: &[usize],

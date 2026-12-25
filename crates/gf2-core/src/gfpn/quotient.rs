@@ -2443,7 +2443,7 @@ mod tests {
     #[test]
     fn const_quotient_linear_algebra_matches_reduced_reference() {
         use crate::field::matrix::{gemm, FieldMatrix};
-        use crate::field::sparse_matrix::SparseFieldMatrix;
+        use crate::field::sparse_matrix::SpFieldMatrix;
         use crate::field::FieldVec;
 
         type F = ConstQuotient<4, P62Config>;
@@ -2479,7 +2479,7 @@ mod tests {
                         .collect(),
                 )
             };
-            let sparse = SparseFieldMatrix::from_dense(&a);
+            let sparse = SpFieldMatrix::from_dense(&a);
             let expected_vec: FieldVec<F> = (0..3)
                 .map(|i| (0..len).fold(F::zero(), |acc, j| acc + a[(i, j)] * x[j]))
                 .collect();

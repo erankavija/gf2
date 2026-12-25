@@ -13,7 +13,7 @@ use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::ple::{
     max_effective_panel_dispatch_cols, reset_max_effective_panel_dispatch_cols,
 };
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
 use gf2_core::field::{FieldVec, FiniteField, PlePanelLane};
 use gf2_core::gf2m::{
@@ -1555,7 +1555,7 @@ fn check_word_route<F: FiniteField>(
     let triplets = (0..rows * cols)
         .filter(|k| k % 3 != 1)
         .map(|k| (k / cols, k % cols, entry(k)));
-    let sparse = SparseFieldMatrix::from_triplets(rows, cols, triplets);
+    let sparse = SpFieldMatrix::from_coo(rows, cols, triplets);
     let dense = FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect());
     let x: FieldVec<F> = (0..cols).map(|i| entry(i + 7)).collect();
     let b = FieldMatrix::from_row_major(cols, 2, (0..2 * cols).map(|i| entry(i + 3)).collect());

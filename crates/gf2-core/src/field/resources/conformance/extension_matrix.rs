@@ -15,7 +15,7 @@ use crate::field::matrix::{gemm, gemm_into_view, gemm_with_panel_threshold, Fiel
 use crate::field::panel_gemm::PanelThreshold;
 use crate::field::ple::EliminationWorkspace;
 use crate::field::sparse_matrix::log_products::column_block;
-use crate::field::sparse_matrix::{SparseFieldMatrix, SparseProductPacking, SPARSE_CARRIER};
+use crate::field::sparse_matrix::{SpFieldMatrix, SparseProductPacking, SPARSE_CARRIER};
 use crate::field::{
     ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PresentationCoordinates,
 };
@@ -48,10 +48,10 @@ fn digits<F: FiniteField>(values: &[F]) -> Vec<u64> {
 }
 
 /// Four entries per row, which repay a table of a small field.
-fn sparse<F: FiniteField>(one: &F, n: usize) -> SparseFieldMatrix<F> {
+fn sparse<F: FiniteField>(one: &F, n: usize) -> SpFieldMatrix<F> {
     let entry = |k: usize| element(one, (37 * k as u64 + 11) % 26 + 1);
     let triplets = (0..4 * n).map(|k| (k / 4, (k / 4 + 5 * k) % n, entry(k)));
-    SparseFieldMatrix::from_triplets(n, n, triplets.collect::<Vec<_>>())
+    SpFieldMatrix::from_coo(n, n, triplets.collect::<Vec<_>>())
 }
 
 fn block<F: FiniteField>(one: &F, n: usize, width: usize) -> FieldMatrix<F> {
@@ -81,7 +81,7 @@ fn forward<F: FiniteField + Send + Sync>(one: &F, kind: TableKind) -> Vec<u64> {
     let pool = workers(2);
     let b = block(one, N, 3);
     let x: FieldVec<F> = (0..N).map(|i| b.get(i, 0)).collect();
-    let products = |a: &SparseFieldMatrix<F>| {
+    let products = |a: &SpFieldMatrix<F>| {
         let mut out = digits(a.matvec(&x).as_slice());
         out.extend(digits(a.matmat(&b).as_data_slice()));
         out
@@ -103,7 +103,7 @@ fn forward<F: FiniteField + Send + Sync>(one: &F, kind: TableKind) -> Vec<u64> {
             assert_eq!(counts, TableObservations::default());
         }
     };
-    let elsewhere = |a: &SparseFieldMatrix<F>| {
+    let elsewhere = |a: &SpFieldMatrix<F>| {
         std::thread::scope(|scope| {
             let run = || (products(a), take_table_observations());
             scope.spawn(run).join().unwrap()
@@ -187,15 +187,15 @@ fn decoded_powers() {
 /// nothing that earlier products left behind.
 fn sparse_history<C: Carrier>() {
     // A 13 × 1 column by a 1 × 2 row visits 26 pairs, the period of GF(27).
-    fn operands<F: FiniteField>(one: &F) -> [SparseFieldMatrix<F>; 2] {
+    fn operands<F: FiniteField>(one: &F) -> [SpFieldMatrix<F>; 2] {
         let column = (0..13).map(|r| (r, 0, element(one, r as u64 + 1)));
         let row = [(0, 0, element(one, 5)), (0, 1, element(one, 7))];
         [
-            SparseFieldMatrix::from_triplets(13, 1, column.collect::<Vec<_>>()),
-            SparseFieldMatrix::from_triplets(1, 2, row),
+            SpFieldMatrix::from_coo(13, 1, column.collect::<Vec<_>>()),
+            SpFieldMatrix::from_coo(1, 2, row),
         ]
     }
-    fn packed<F: FiniteField>(a: &SparseFieldMatrix<F>, b: &SparseFieldMatrix<F>) -> bool {
+    fn packed<F: FiniteField>(a: &SpFieldMatrix<F>, b: &SpFieldMatrix<F>) -> bool {
         let expected = gemm(&a.to_dense(), &b.to_dense());
         take_table_observations();
         let product = a.matmul(b);
@@ -250,7 +250,7 @@ fn basis_orders() {
         let b = FieldMatrix::from_row_major(27, 2, entries.collect::<Vec<_>>().into());
         let modulus = [6, 0, 0, 0].map(Fp::<7>::new);
         let other = [5, 0, 0, 0].map(Fp::<7>::new);
-        let product = |a: &SparseFieldMatrix<_>, order: &[usize; 4], modulus: &[Fp<7>; 4]| {
+        let product = |a: &SpFieldMatrix<_>, order: &[usize; 4], modulus: &[Fp<7>; 4]| {
             take_table_observations();
             let product = a.permuted_convolution(b.as_data_slice(), 2, order, order, modulus);
             (product, take_table_observations()[TowerConvolution])
@@ -470,14 +470,14 @@ type Operation<'a, F> = (&'static str, Box<dyn Fn() -> Vec<F> + Send + Sync + 'a
 /// Operations that can read packed powers, over one sparse matrix, one dense
 /// matrix and one vector.
 fn readers<'a, F: FiniteField>(
-    a: &'a SparseFieldMatrix<F>,
+    a: &'a SpFieldMatrix<F>,
     b: &'a FieldMatrix<F>,
     x: &'a FieldVec<F>,
 ) -> Vec<Operation<'a, F>> {
     fn dense<F: FiniteField>(m: FieldMatrix<F>) -> Vec<F> {
         m.as_data_slice().to_vec()
     }
-    fn sparse<F: FiniteField>(m: SparseFieldMatrix<F>) -> Vec<F> {
+    fn sparse<F: FiniteField>(m: SpFieldMatrix<F>) -> Vec<F> {
         m.as_raw_parts().2.to_vec()
     }
     fn vector<F: FiniteField>(v: FieldVec<F>) -> Vec<F> {
@@ -528,7 +528,7 @@ fn mixed_descriptors() {
                 (i, j, element(one, (37 * k + 11) % 255 + 1))
             })
             .collect();
-        let a = SparseFieldMatrix::from_triplets(N, N, entries);
+        let a = SpFieldMatrix::from_coo(N, N, entries);
         // Unit upper triangular with a dense strict triangle.
         let mut b = FieldMatrix::new(N, N, first.zero_like());
         for i in 0..N {
@@ -678,7 +678,7 @@ fn mixed_stored_entry() {
         .collect();
     let last = entries.last_mut().unwrap();
     last.2 = last.2.rebind_like(&prohibit);
-    let a = SparseFieldMatrix::from_triplets(N, N, entries);
+    let a = SpFieldMatrix::from_coo(N, N, entries);
     let b = block(&ordinary, N, 3);
     let x: FieldVec<_> = b.as_data_slice()[..N].to_vec().into();
     let expected = [
@@ -724,8 +724,8 @@ fn idle_entries() {
         // The first entry of `a` meets the empty first row of `b`.
         let mut left = shifted(0, 1);
         left.push((0, 0, element(idle, 5)));
-        let a = SparseFieldMatrix::from_triplets(27, 28, left);
-        let b = SparseFieldMatrix::from_triplets(28, 27, shifted(1, 0));
+        let a = SpFieldMatrix::from_coo(27, 28, left);
+        let b = SpFieldMatrix::from_coo(28, 27, shifted(1, 0));
         assert_eq!(
             a.as_raw_parts().2[0].resource_policy(),
             idle.resource_policy()
@@ -818,7 +818,7 @@ fn presentations<T: ConstField, Flat>(automatic: fn(usize) -> [bool; 4]) -> Vec<
     const WIDTH: usize = 3;
     let one = T::one();
     let policy = one.resource_policy();
-    let csr = |m: &SparseFieldMatrix<T>| {
+    let csr = |m: &SpFieldMatrix<T>| {
         let (rows, cols, values) = m.as_raw_parts();
         let mut out: Vec<u64> = rows.iter().chain(cols).map(|&i| i as u64).collect();
         out.extend(digits(values));
@@ -829,7 +829,7 @@ fn presentations<T: ConstField, Flat>(automatic: fn(usize) -> [bool; 4]) -> Vec<
         let entry = |k: usize| element(&one, (37 * k as u64 + 11) % 26 + 1);
         let cell = |k: usize| (k / weight, (k / weight + k % weight * (n / weight)) % n);
         let triplets = (0..n * weight).map(|k| (cell(k).0, cell(k).1, entry(k)));
-        let a = SparseFieldMatrix::from_triplets(n, n, triplets.collect::<Vec<_>>());
+        let a = SpFieldMatrix::from_coo(n, n, triplets.collect::<Vec<_>>());
         let b = block(&one, n, WIDTH);
         let x: FieldVec<T> = (0..n).map(|i| b.get(i, 0)).collect();
         let (nnz, pairs) = (a.nnz(), a.nnz() * a.nnz() / n);
@@ -948,9 +948,9 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) -> [[bool; 2]; 2
         let cell = |r: usize, j: usize| (r, (r + j * (n / weight)) % n, value(weight * r + j));
         let cells = (0..n).flat_map(|r| (0..weight).map(move |j| (r, j)));
         let triplets: Vec<_> = cells.map(|(r, j)| cell(r, j)).collect();
-        SparseFieldMatrix::from_triplets(n, n, triplets)
+        SpFieldMatrix::from_coo(n, n, triplets)
     };
-    let prepare = |mut a: SparseFieldMatrix<F>| {
+    let prepare = |mut a: SpFieldMatrix<F>| {
         take_table_observations();
         a.prepare_resources();
         let counts = take_table_observations();
@@ -1056,8 +1056,8 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) -> [[bool; 2]; 2
         for (rows, packed) in [(threshold - 1, false), (threshold, true)] {
             let column: Vec<_> = (0..rows).map(|r| (r, 0, value(r))).collect();
             let row = [0, 1].map(|c| (0, c, value(c)));
-            let a = prepare(SparseFieldMatrix::from_triplets(rows, 1, column));
-            let b = prepare(SparseFieldMatrix::from_triplets(1, 2, row));
+            let a = prepare(SpFieldMatrix::from_coo(rows, 1, column));
+            let b = prepare(SpFieldMatrix::from_coo(1, 2, row));
             // The flat copies of a prepared tower carry its preparation mark.
             for tower in [TowerPresentation::Native, TowerPresentation::Flat] {
                 let routes = Routes::AUTOMATIC.with_tower(tower);
@@ -1116,7 +1116,7 @@ fn foreign_operands() {
             let row = base.row_iter(r).map(move |(c, v)| (r, c + 1, v.clone()));
             row.collect::<Vec<_>>()
         });
-        let a = SparseFieldMatrix::from_triplets(27, 28, entries.collect::<Vec<_>>());
+        let a = SpFieldMatrix::from_coo(27, 28, entries.collect::<Vec<_>>());
         let mut prepared = a.clone();
         prepared.prepare_resources();
         for (a, prepared) in [(a, false), (prepared, true)] {
@@ -1173,7 +1173,7 @@ fn foreign_operands() {
 
 type Twin = QuotientElement<Fp<3>>;
 
-type TwinProduct = fn(&SparseFieldMatrix<Twin>, &FieldMatrix<Twin>, &SparseFieldMatrix<Twin>);
+type TwinProduct = fn(&SpFieldMatrix<Twin>, &FieldMatrix<Twin>, &SpFieldMatrix<Twin>);
 
 /// The policy reads and handle comparisons of a repeated `product` with
 /// operands of order `n` over the descriptors of `ones`.

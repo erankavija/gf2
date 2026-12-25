@@ -1253,7 +1253,7 @@ mod elimination_loans {
     /// Sparse RREF over a cubic quotient of F_251 runs the quotient's batch
     /// AXPY, whose F_251 products take the elimination's lent part.
     fn sparse_rref_lends_its_batch_products() {
-        use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+        use gf2_core::field::sparse_matrix::SpFieldMatrix;
 
         let n = 96;
         let entries = (0..n).flat_map(|i| {
@@ -1275,7 +1275,7 @@ mod elimination_loans {
                 })
             })
         });
-        let a = SparseFieldMatrix::from_triplets(n, n, entries);
+        let a = SpFieldMatrix::from_coo(n, n, entries);
         let mut expected = None;
         for workers in [1, 6] {
             let run = || {

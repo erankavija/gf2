@@ -3,7 +3,7 @@ use crate::field::matrix::{FieldMatrix, UnitDiag};
 use crate::field::resources::{
     take_table_observations, Ordinary, Prepare, Prohibit, Prohibited, ResourceMarker, TableKind,
 };
-use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::FiniteField;
 use crate::gf2m::wide_config::WordConfig;
 use crate::gf2m::{Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch};
@@ -132,7 +132,7 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
     .unwrap();
 
     // One product is below automatic table amortization, even for an eligible field.
-    let control = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, ConstGf125::one())]);
+    let control = SpFieldMatrix::from_coo(1, 1, [(0, 0, ConstGf125::one())]);
     take_table_observations();
     assert_eq!(routes.on(&control).matmul(&control), control);
     let counts = take_table_observations();
@@ -141,7 +141,7 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
     DefaultWide::<Poly11b>::one().prepare_resources();
     take_table_observations();
     let x = Plain::<Poly11b>::from_u64(0x80);
-    let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x)]);
+    let a = SpFieldMatrix::from_coo(1, 1, [(0, 0, x)]);
     assert_eq!(routes.on(&a).matmul(&a).get(0, 0), x * x);
     assert_no_tables();
 });

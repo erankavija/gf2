@@ -3,7 +3,7 @@
 use super::carrier_families::diagonal;
 use super::{take_table_observations, ResourcePolicy, TableKind, TableObservations};
 use crate::field::matrix::gemm;
-use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::triangular::trsm_upper;
 use crate::field::{
     batch_inverse, batch_inverse_in_place, batch_inverse_skip_zeros, batch_inverse_with_scratch,
@@ -132,12 +132,9 @@ pub fn exercise_at<F: FiniteField>(
         trsm_upper(a.submat(.., ..), rhs.submat_mut(.., ..));
         assert_eq!(rhs, a);
 
-        let sparse = SparseFieldMatrix::from_dense(&a);
+        let sparse = SpFieldMatrix::from_dense(&a);
         assert_eq!(sparse.matmat(&a), product);
-        assert_eq!(
-            sparse.matmul(&sparse),
-            SparseFieldMatrix::from_dense(&product)
-        );
+        assert_eq!(sparse.matmul(&sparse), SpFieldMatrix::from_dense(&product));
         assert_eq!(sparse.rref().to_dense(), identity);
         if n > 0 {
             a.set(n - 1, n - 1, zero.clone());

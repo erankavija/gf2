@@ -1,9 +1,9 @@
-//! Benchmarks `SparseFieldMatrix::matvec` over four prime fields, GF(2^8) and
+//! Benchmarks `SpFieldMatrix::matvec` over four prime fields, GF(2^8) and
 //! GF(2^16) at every `(density, size)` cell of `DENSITIES` × `SIZES`, with
 //! fixtures from `gf2_core::bench_seed`.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{DvbT2Degree16, Gf2mWide, Gf2mWideConfig, Poly11b};
@@ -47,7 +47,7 @@ fn run_field<F, BuildSparse, BuildVec>(
     build_vec: BuildVec,
 ) where
     F: FiniteField,
-    BuildSparse: Fn(usize, usize, f64, u64) -> SparseFieldMatrix<F>,
+    BuildSparse: Fn(usize, usize, f64, u64) -> SpFieldMatrix<F>,
     BuildVec: Fn(usize, u64) -> FieldVec<F>,
 {
     for (di, &(density, density_label)) in densities.iter().enumerate() {

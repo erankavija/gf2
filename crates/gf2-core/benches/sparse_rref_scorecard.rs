@@ -1,9 +1,9 @@
-//! Benchmarks `SparseFieldMatrix::rref` over GF(2^8) and GF(2^16) at
+//! Benchmarks `SpFieldMatrix::rref` over GF(2^8) and GF(2^16) at
 //! `n ∈ {256, 1024}` with ten expected non-zeros per row.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::bench_seed::gf2m_wide_1_sparse_from_seed;
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{DvbT2Degree16, Gf2mWide, Poly11b};
 
@@ -23,7 +23,7 @@ fn cells() -> Vec<(usize, f64, &'static str)> {
 fn bench_with_label<F, Build>(c: &mut Criterion, label: &str, build: Build)
 where
     F: FiniteField,
-    Build: Fn(usize, usize, f64, u64) -> SparseFieldMatrix<F>,
+    Build: Fn(usize, usize, f64, u64) -> SpFieldMatrix<F>,
 {
     let group_name = format!("sparse_rref_scorecard/{label}");
     let mut group = c.benchmark_group(&group_name);
