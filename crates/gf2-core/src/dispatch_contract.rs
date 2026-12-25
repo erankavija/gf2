@@ -3,7 +3,7 @@
 //! dependency build of this crate.
 
 use crate::gf2m::wide::{clmul_wide, last_clmul_wide_lane, PORTABLE_LANE};
-use crate::kernels::backend::select_backend_for_size;
+use crate::kernels::backend::{select_backend_for_size, SelectedBackend};
 use crate::kernels::ops::{and_popcount_route, popcount_route, PopcountRoute};
 use crate::matrix::{matvec_route, transpose_block_lane, MatvecRoute};
 use crate::residual_shift::{residual_shift_route, ResidualShiftRoute};
@@ -136,18 +136,18 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     for words in widths {
         let input = format!("words={words}");
 
-        let backend = select_backend_for_size(words).name();
+        let backend = select_backend_for_size(words);
         let expected = if logical_kernels && words >= bit_min {
-            "simd"
+            SelectedBackend::Simd
         } else {
-            "scalar"
+            SelectedBackend::Scalar
         };
         assert_eq!(backend, expected, "bit backend at {input}");
         witnesses.push(witness(
             "kernels::select_backend_for_size",
             input.clone(),
-            backend,
-            backend == "scalar",
+            backend.name(),
+            backend == SelectedBackend::Scalar,
         ));
 
         let expected = if logical_kernels && words >= bit_min {

@@ -1,6 +1,6 @@
 //! Backend selection with and without the `simd` feature.
 
-use gf2_core::kernels::backend::select_backend_for_size;
+use gf2_core::kernels::backend::{select_backend_for_size, SelectedBackend};
 
 /// Whether this build and host route bit ops to the kernel bundle at all.
 fn routes_to_simd() -> bool {
@@ -10,26 +10,39 @@ fn routes_to_simd() -> bool {
     false
 }
 
+/// The backend of a buffer at or above the threshold.
+fn routed_backend() -> SelectedBackend {
+    if routes_to_simd() {
+        SelectedBackend::Simd
+    } else {
+        SelectedBackend::Scalar
+    }
+}
+
 #[test]
 fn test_backend_selection_small_buffers() {
     // Every vector width is at least four words.
     for words in [0, 1, 3] {
-        assert_eq!(select_backend_for_size(words).name(), "scalar", "{words}");
+        assert_eq!(
+            select_backend_for_size(words),
+            SelectedBackend::Scalar,
+            "{words}"
+        );
     }
 }
 
 #[test]
 fn test_backend_selection_threshold() {
     // The threshold is one vector width, four words for AVX2.
-    let expected = if routes_to_simd() { "simd" } else { "scalar" };
-    assert_eq!(select_backend_for_size(4).name(), expected);
+    let expected = routed_backend();
+    assert_eq!(select_backend_for_size(4), expected);
 }
 
 #[test]
 fn test_backend_selection_large_buffers() {
-    let expected = if routes_to_simd() { "simd" } else { "scalar" };
+    let expected = routed_backend();
     for words in [16, 256, 1024] {
-        assert_eq!(select_backend_for_size(words).name(), expected, "{words}");
+        assert_eq!(select_backend_for_size(words), expected, "{words}");
     }
 }
 
