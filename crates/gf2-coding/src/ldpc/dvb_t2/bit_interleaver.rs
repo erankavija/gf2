@@ -101,11 +101,6 @@ impl InterleaverConfig {
     /// Panics if `modcod.code_rate` is not one of Rate1_2, Rate2_3,
     /// Rate3_4, or Rate3_5 (Normal frame only).
     fn from_modcod(modcod: DvbT2Modcod) -> Self {
-        let n = match modcod.frame_size {
-            FrameSize::Normal => 64800,
-            FrameSize::Short => 16200,
-        };
-
         match (modcod.code_rate, modcod.frame_size) {
             (CodeRate::Rate1_2 | CodeRate::Rate2_3 | CodeRate::Rate3_4, _) => {}
             (CodeRate::Rate3_5, FrameSize::Normal) => {}
@@ -136,16 +131,14 @@ impl InterleaverConfig {
             ),
             (DvbT2Modulation::Qam256, FrameSize::Short) => (8, vec![0, 0, 0, 1, 7, 20, 20, 21]),
         };
-        let nr = n / nc;
+        let params = DvbParams::for_code(modcod.frame_size, modcod.code_rate);
+        let nr = params.n / nc;
 
         // For QPSK, §6.1.3 does not apply: Q_ldpc = 0 (no parity interleaving).
         let (k_ldpc, q_ldpc) = if modcod.modulation == DvbT2Modulation::Qpsk {
-            (n, 0)
+            (params.n, 0)
         } else {
-            let dvb_params = DvbParams::for_code(modcod.frame_size, modcod.code_rate);
-            let k = dvb_params.k;
-            let q = (n - k) / 360;
-            (k, q)
+            (params.k, params.step_size)
         };
 
         InterleaverConfig {
@@ -236,11 +229,10 @@ impl DvbT2BitInterleaver {
         let q = config.q_ldpc;
 
         let mut parity_perm: Vec<usize> = (0..n).collect();
-        if q > 0 {
-            for s in 0..360usize {
-                for t in 0..q {
-                    parity_perm[k + 360 * t + s] = k + q * s + t;
-                }
+        let z = DvbParams::for_code(modcod.frame_size, modcod.code_rate).expansion_factor;
+        for s in 0..z {
+            for t in 0..q {
+                parity_perm[k + z * t + s] = k + q * s + t;
             }
         }
 
