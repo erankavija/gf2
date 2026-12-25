@@ -426,6 +426,58 @@ mod tests {
         );
     }
 
+    /// The dump and its file name spell a device as its bare index, in the
+    /// `Debug` text of `args` too.
+    #[test]
+    fn a_dump_names_devices_by_their_bare_index() {
+        let oom = |device_id| RecoverableError::OutOfMemory {
+            device_id,
+            bytes_requested: 512,
+        };
+        let failed = || {
+            Err(StageError::Fatal(FatalError::KernelLaunch {
+                hip_code: 7,
+                kernel: "fallback",
+                args: String::new(),
+            }))
+        };
+        for (strict, kernel, args) in [
+            (true, "OOM", "device 1: 512 bytes requested"),
+            (
+                false,
+                "CpuFallbackAlsoFailed",
+                "OutOfMemory { device_id: 1, bytes_requested: 512 }",
+            ),
+        ] {
+            let (_scratch, dir) = dump_dir();
+            let ctx = FaultContext {
+                device_id: 3,
+                ..ctx()
+            };
+            let failure: Result<u32, _> = Err(StageError::Recoverable(oom(1)));
+            dispatch_with_fallback(failure, failed, ctx, strict, &dir).unwrap_err();
+            let entry = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let timestamp = name.strip_suffix("-3-2.json").expect(&name);
+            assert_eq!(
+                std::fs::read_to_string(entry.path()).unwrap(),
+                format!(
+                    r#"{{
+  "event": "hard_fail",
+  "timestamp_ns": {timestamp},
+  "device_id": 3,
+  "worker_idx": 0,
+  "snr_idx": 2,
+  "batch_id": 1,
+  "hip_code": -1,
+  "kernel": "{kernel}",
+  "args": "{args}"
+}}"#
+                )
+            );
+        }
+    }
+
     #[test]
     fn test_fatal_writes_dump_and_propagates() {
         let (_scratch, dir) = dump_dir();
