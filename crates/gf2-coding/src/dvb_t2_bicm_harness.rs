@@ -2,7 +2,7 @@
 //! simulation harnesses.
 
 use crate::ldpc::dvb_t2::bit_interleaver::{
-    DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation, UnsupportedModcodError,
+    DvbT2BitInterleaver, DvbT2Modcod, UnsupportedModcodError,
 };
 use crate::ldpc::dvb_t2::cell_mapper::DvbT2CellMapper;
 use crate::ldpc::dvb_t2::concat::DvbT2Concat;
