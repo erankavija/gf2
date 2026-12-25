@@ -196,6 +196,11 @@ harness = false
 required-features = ["hip"]
 
 [[bench]]
+name = "gpu_bcjr_batch"
+harness = false
+required-features = ["hip"]
+
+[[bench]]
 name = "coding_crossovers"
 harness = false
 required-features = ["tuning-profile"]

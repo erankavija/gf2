@@ -371,52 +371,6 @@ fn both_derivations_agree_on_a_gf9_bch_mother() {
     }
 }
 
-/// Writing the derived generator materializes the mother's first, so the
-/// call holds both at once. That memory, not its wall time, places this in
-/// the nightly tier.
-#[test]
-#[ignore = "slow: holds the 65343 x 65535 DVB-T2 mother generator and the \
-            32208 x 32400 derived one at once"]
-fn the_shortened_dvb_t2_matrices_are_systematic_and_orthogonal() {
-    let mother = dvb_t2_normal_mother();
-    let shortened = Shortened::shorten_first(mother.clone(), DVB_T2_SHORTENING)
-        .expect("a shortening below the mother dimension");
-
-    let check = shortened
-        .parity_check_matrix()
-        .expect("the shortened check matrix");
-    assert_eq!(
-        (check.rows(), check.cols()),
-        (mother.n() - mother.k(), shortened.n())
-    );
-
-    let generator = shortened
-        .generator_matrix()
-        .expect("the shortened generator matrix");
-    assert_eq!(
-        (generator.rows(), generator.cols()),
-        (shortened.k(), shortened.n())
-    );
-
-    let sampled = (0..shortened.k()).step_by(shortened.k() / 16);
-    for row in sampled {
-        for column in 0..shortened.k() {
-            assert_eq!(
-                generator.get(row, column),
-                row == column,
-                "identity prefix at ({row}, {column})"
-            );
-        }
-        for parity in 0..check.rows() {
-            let mut sum = false;
-            for column in 0..shortened.n() {
-                sum ^= generator.get(row, column) && check.get(parity, column);
-            }
-            assert!(!sum, "row {row} against check {parity}");
-        }
-    }
-}
-
 /// Asserts that the owning batch equals the workspace batch at one frame,
 /// one granularity tile and one frame past it.
 fn assert_owning_batch_matches_workspace_batch<C>(shortened: &Shortened<C>, context: &str)

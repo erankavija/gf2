@@ -48,9 +48,9 @@ jobs:
       # by themselves and print `SKIP <name>: <reason>`:
       #   * host-local data (ETSI DVB-T2 vectors, the precomputed generator
       #     cache) — skipped when the tree is absent, which it is here;
-      #   * benchmark-grade tests (wall-clock assertions, multi-minute RREF
-      #     preprocessing) — skipped unless GF2_BENCH=1, which this job does not
-      #     set. Run them on a quiesced host instead.
+      #   * benchmark-grade tests (wall-clock assertions), skipped unless
+      #     GF2_BENCH=1, which this job does not set. Run them on a quiesced
+      #     host instead.
       # A name-based filter here would rot as tests are added; the gates live
       # with the tests. See crates/gf2-coding/tests/common/mod.rs.
       run: >

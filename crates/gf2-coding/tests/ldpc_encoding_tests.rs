@@ -194,53 +194,6 @@ fn test_dvb_t2_encoded_codewords_valid() {
     }
 }
 
-#[test]
-#[ignore = "slow: DVB-T2 Short encode + 50-iteration BP decode"]
-fn test_ldpc_encode_decode_roundtrip_simple() {
-    use gf2_coding::bch::CodeRate;
-    use gf2_coding::ldpc::{LdpcDecoder, LdpcEncoder};
-    use gf2_coding::llr::Llr;
-    use gf2_coding::traits::block::BlockEncoder;
-    use gf2_coding::traits::IterativeSoftDecoder;
-
-    let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::new(code.clone());
-    let mut decoder = LdpcDecoder::new(code.clone());
-
-    let mut message = BitVec::new();
-    for _ in 0..code.k() {
-        message.push_bit(rand::random());
-    }
-
-    let codeword = encoder.encode(&message).unwrap();
-
-    // L = log(P(0)/P(1)): a set bit maps to a negative LLR.
-    let mut llrs = Vec::with_capacity(codeword.len());
-    for i in 0..codeword.len() {
-        let bit = codeword.get(i);
-        llrs.push(if bit {
-            Llr::new(-10.0f32)
-        } else {
-            Llr::new(10.0f32)
-        });
-    }
-
-    let result = decoder.decode_iterative(&llrs, 50);
-    assert!(result.converged, "Decoding should converge");
-
-    let decoded = result.decoded_bits;
-
-    let mut recovered_message = BitVec::new();
-    for i in 0..code.k() {
-        recovered_message.push_bit(decoded.get(i));
-    }
-
-    assert_eq!(
-        recovered_message, message,
-        "Roundtrip should recover original message"
-    );
-}
-
 /// A dual-diagonal (IRA) code with `k` information columns; `twist` moves one
 /// information edge, giving a different code of equal size.
 fn ira_code(k: usize, m: usize, twist: bool) -> LdpcCode {

@@ -3,7 +3,7 @@
 //! (`@/citation/Etsi2015`) over BPSK AWGN, for the AFF3CT
 //! (`@/citation/Cassagne2019`) comparison of @/issue/d5cd53e0.
 //!
-//! Frames are those of `crates/gf2-coding/tests/ldpc_layered_fer.rs`: random
+//! Frames are those of `experiments/aff3ct-ldpc-gaps/src/bin/layered_fer.rs`: random
 //! messages, `LdpcEncoder` codewords, bit 0 sent as +1, noise variance
 //! `1 / (2 R Eb/N0)` with `R = k / n`, channel LLRs `2y/σ²`, and chunk `c` of
 //! 64 frames drawn from `StdRng::seed_from_u64(seed ^ (c << 20))`. A frame

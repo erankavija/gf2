@@ -88,25 +88,4 @@ fn test_bg1_4096_3249_regression() {
     verify_roundtrip(1, 4096, 3249, 11, &VECTOR_4096_3249);
 }
 
-#[test]
-#[ignore = "slow: prints regression vectors by encoding the six rate-matched NR 5G configs up to (4096, 3249)"]
-fn generate_vectors() {
-    let configs: &[(u8, usize, usize, usize)] = &[
-        (2, 256, 121, 3),
-        (2, 256, 49, 3),
-        (2, 625, 225, 5),
-        (2, 1024, 441, 7),
-        (1, 1024, 640, 7),
-        (1, 4096, 3249, 11),
-    ];
-
-    for &(bg, n, k, stride) in configs {
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k);
-        let msg = deterministic_message(k, stride);
-        let cw = encode_to_bytes(&rm_code, &msg);
-        let name = format!("VECTOR_{}_{}", n, k);
-        println!("const {name}: [u8; {n}] = {:?};", cw);
-    }
-}
-
 include!("data/nr5g_regression_vectors.rs");

@@ -8,12 +8,11 @@
 //! `GF2_LAYERED_FER_FRAMES` bounds the frames per point (default 200 000),
 //! `GF2_LAYERED_FER_ERRORS` the errors both decoders reach before a point
 //! stops early (default 100), and `GF2_LAYERED_FER_GRID`, a comma-separated
-//! list of Eb/N0 values in dB, replaces a test's grid. A full curve takes
-//! hours, beyond the slow tier, so the curve tests run only under
-//! `GF2_BENCH=1`; the unit tests of the comparator run in the fast tier. The
-//! comparator assumes FER is non-increasing with Eb/N0.
-
-mod common;
+//! list of Eb/N0 values in dB, replaces a curve's grid. The comparator
+//! assumes FER is non-increasing with Eb/N0.
+//!
+//! Usage: `layered_fer <nr-bg1-z384|dvb-t2-normal-r12>`. A full curve takes
+//! hours.
 
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::{
@@ -224,89 +223,88 @@ fn compare(name: &str, code: &LdpcCode, layered: LayeredConfig, grid: &[f64]) {
     );
 }
 
-#[test]
-#[ignore = "sim: NR BG1 Z=384 mother code FER curves to 1e-3, flooding and layered"]
-fn nr_bg1_z384_layered_is_within_a_tenth_of_a_db_of_flooding() {
-    skip_unless_bench!(
-        "nr_bg1_z384_layered_is_within_a_tenth_of_a_db_of_flooding",
-        "FER curves to 1e-3 take hours"
-    );
-    let code = LdpcCode::nr_5g(1, 384);
-    let layered = LayeredConfig::nr_5g();
-    let grid: Vec<f64> = (0..16).map(|i| 0.1 * f64::from(i)).collect();
-    compare("nr bg1 z384", &code, layered, &grid);
+fn main() {
+    let curve = std::env::args().nth(1);
+    match curve.as_deref() {
+        Some("nr-bg1-z384") => {
+            let grid: Vec<f64> = (0..16).map(|i| 0.1 * f64::from(i)).collect();
+            let code = LdpcCode::nr_5g(1, 384);
+            compare("nr bg1 z384", &code, LayeredConfig::nr_5g(), &grid);
+        }
+        Some("dvb-t2-normal-r12") => {
+            let grid: Vec<f64> = (0..21).map(|i| 0.8 + 0.1 * f64::from(i)).collect();
+            let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
+            compare("dvb-t2 normal 1/2", &code, LayeredConfig::dvb_t2(), &grid);
+        }
+        _ => {
+            eprintln!("Usage: layered_fer <nr-bg1-z384|dvb-t2-normal-r12>");
+            std::process::exit(2);
+        }
+    }
 }
 
-#[test]
-#[ignore = "sim: DVB-T2 normal R1/2 FER curves to 1e-3, flooding and layered"]
-fn dvb_t2_normal_r12_layered_is_within_a_tenth_of_a_db_of_flooding() {
-    skip_unless_bench!(
-        "dvb_t2_normal_r12_layered_is_within_a_tenth_of_a_db_of_flooding",
-        "FER curves to 1e-3 take hours"
-    );
-    let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
-    let layered = LayeredConfig::dvb_t2();
-    let grid: Vec<f64> = (0..21).map(|i| 0.8 + 0.1 * f64::from(i)).collect();
-    compare("dvb-t2 normal 1/2", &code, layered, &grid);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn an_unbracketed_crossing_fails_the_comparison() {
-    // Both decoders error-free at one high-SNR point.
-    let error_free = [(1.5, 0.0)];
-    assert_eq!(crossing(&error_free), None);
-    assert!(loss_bound(&error_free, &error_free).is_err());
-    // Below the target from the first point, and never reaching it.
-    let below = [(1.0, 1e-4), (1.1, 0.0)];
-    let above = [(1.0, 0.5), (1.1, 1e-2)];
-    assert_eq!(crossing(&below), None);
-    assert_eq!(crossing(&above), None);
-    let bracketed = [(0.9, 0.1), (1.0, 1e-2), (1.1, 1e-4)];
-    assert_eq!(
-        loss_bound(&below, &bracketed).unwrap_err(),
-        "flooding curve starts below target"
-    );
-    assert_eq!(
-        loss_bound(&bracketed, &above).unwrap_err(),
-        "grid points do not bracket the layered crossing"
-    );
-    assert_eq!(
-        loss_bound(&[], &bracketed).unwrap_err(),
-        "flooding curve is empty"
-    );
-}
+    #[test]
+    fn an_unbracketed_crossing_fails_the_comparison() {
+        // Both decoders error-free at one high-SNR point.
+        let error_free = [(1.5, 0.0)];
+        assert_eq!(crossing(&error_free), None);
+        assert!(loss_bound(&error_free, &error_free).is_err());
+        // Below the target from the first point, and never reaching it.
+        let below = [(1.0, 1e-4), (1.1, 0.0)];
+        let above = [(1.0, 0.5), (1.1, 1e-2)];
+        assert_eq!(crossing(&below), None);
+        assert_eq!(crossing(&above), None);
+        let bracketed = [(0.9, 0.1), (1.0, 1e-2), (1.1, 1e-4)];
+        assert_eq!(
+            loss_bound(&below, &bracketed).unwrap_err(),
+            "flooding curve starts below target"
+        );
+        assert_eq!(
+            loss_bound(&bracketed, &above).unwrap_err(),
+            "grid points do not bracket the layered crossing"
+        );
+        assert_eq!(
+            loss_bound(&[], &bracketed).unwrap_err(),
+            "flooding curve is empty"
+        );
+    }
 
-#[test]
-fn an_unbracketed_flooding_curve_uses_its_last_point_as_a_lower_bound() {
-    let flooding = [(0.9, 0.1), (1.0, 1e-2)];
-    let layered = [(0.9, 0.1), (1.0, 1e-2), (1.1, 1e-4)];
-    let loss = loss_bound(&flooding, &layered).unwrap();
-    assert!((loss - 0.05).abs() < 1e-12);
-}
+    #[test]
+    fn an_unbracketed_flooding_curve_uses_its_last_point_as_a_lower_bound() {
+        let flooding = [(0.9, 0.1), (1.0, 1e-2)];
+        let layered = [(0.9, 0.1), (1.0, 1e-2), (1.1, 1e-4)];
+        let loss = loss_bound(&flooding, &layered).unwrap();
+        assert!((loss - 0.05).abs() < 1e-12);
+    }
 
-#[test]
-fn a_bracketed_crossing_interpolates_log_fer_or_bounds_by_the_pair() {
-    let (low, high) = crossing(&[(0.9, 0.1), (1.0, 1e-2), (1.1, 1e-4)]).unwrap();
-    assert_eq!(low, high);
-    assert!((low - 1.05).abs() < 1e-12);
-    let zero = [(0.9, 1e-2), (1.0, 0.0)];
-    assert_eq!(crossing(&zero), Some((0.9, 1.0)));
-    // A zero-error upper point bounds the loss by the full grid step.
-    let estimate = [(0.9, 1e-2), (1.0, 1e-4)];
-    let loss = loss_bound(&estimate, &zero).unwrap();
-    assert!((loss - 0.05).abs() < 1e-12);
-    let loss = loss_bound(&zero, &estimate).unwrap();
-    assert!((loss - 0.05).abs() < 1e-12);
-}
+    #[test]
+    fn a_bracketed_crossing_interpolates_log_fer_or_bounds_by_the_pair() {
+        let (low, high) = crossing(&[(0.9, 0.1), (1.0, 1e-2), (1.1, 1e-4)]).unwrap();
+        assert_eq!(low, high);
+        assert!((low - 1.05).abs() < 1e-12);
+        let zero = [(0.9, 1e-2), (1.0, 0.0)];
+        assert_eq!(crossing(&zero), Some((0.9, 1.0)));
+        // A zero-error upper point bounds the loss by the full grid step.
+        let estimate = [(0.9, 1e-2), (1.0, 1e-4)];
+        let loss = loss_bound(&estimate, &zero).unwrap();
+        assert!((loss - 0.05).abs() < 1e-12);
+        let loss = loss_bound(&zero, &estimate).unwrap();
+        assert!((loss - 0.05).abs() < 1e-12);
+    }
 
-#[test]
-fn the_flooding_reference_follows_the_layered_check_rule() {
-    assert_eq!(
-        flooding_algorithm(&LayeredConfig::dvb_t2()),
-        DecoderAlgorithm::NormalizedMinSum(0.875)
-    );
-    assert_eq!(
-        flooding_algorithm(&LayeredConfig::nr_5g()),
-        DecoderAlgorithm::NormalizedMinSum(0.75)
-    );
+    #[test]
+    fn the_flooding_reference_follows_the_layered_check_rule() {
+        assert_eq!(
+            flooding_algorithm(&LayeredConfig::dvb_t2()),
+            DecoderAlgorithm::NormalizedMinSum(0.875)
+        );
+        assert_eq!(
+            flooding_algorithm(&LayeredConfig::nr_5g()),
+            DecoderAlgorithm::NormalizedMinSum(0.75)
+        );
+    }
 }
