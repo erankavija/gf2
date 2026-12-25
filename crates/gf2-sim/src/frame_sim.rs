@@ -463,18 +463,26 @@ mod tests {
 
     #[test]
     fn from_eb_n0_converts_at_the_rate_of_every_accepted_code() {
-        let sim = DvbT2BicmFrameSim::from_eb_n0_db(
+        for rate in [
+            CodeRate::Rate1_2,
             CodeRate::Rate3_5,
-            DvbT2Modulation::Qam16,
-            EbN0Db(5.0),
-            DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
-            DemapMethod::ExactLogMap,
-        )
-        .unwrap();
-        assert_eq!(
-            sim.es_n0_db(),
-            EbN0Db(5.0).to_es_n0_db(4, CodeRate::Rate3_5.fraction())
-        );
+            CodeRate::Rate2_3,
+            CodeRate::Rate3_4,
+        ] {
+            let sim = DvbT2BicmFrameSim::from_eb_n0_db(
+                rate,
+                DvbT2Modulation::Qam16,
+                EbN0Db(5.0),
+                DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
+                DemapMethod::ExactLogMap,
+            )
+            .unwrap();
+            assert_eq!(
+                sim.es_n0_db(),
+                EbN0Db(5.0).to_es_n0_db(4, rate.fraction()),
+                "{rate}"
+            );
+        }
     }
 
     #[test]
