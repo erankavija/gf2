@@ -1051,6 +1051,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tuning-campaign-support",
 ]
 
 [[package]]

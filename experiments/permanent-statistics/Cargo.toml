@@ -24,3 +24,4 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 [dev-dependencies]
 gf2-algebra = { path = "../../crates/gf2-algebra", features = ["test-support"] }
 tempfile = "3"
+tuning-campaign-support = { workspace = true }

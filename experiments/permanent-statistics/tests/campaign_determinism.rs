@@ -127,7 +127,8 @@ fn accepted_log_survives_a_kill_before_checkpoint_and_a_torn_append() {
 
 #[test]
 fn explicit_accelerator_fallback_shares_the_seeded_contract() {
-    if permanent_statistics::campaign::backend_available(Backend::Accelerator) {
+    let test = "explicit_accelerator_fallback_shares_the_seeded_contract";
+    if !common::in_no_device_child(module_path!(), test) {
         return;
     }
     let expected = tempfile::tempdir().unwrap();
@@ -154,10 +155,7 @@ fn explicit_accelerator_fallback_shares_the_seeded_contract() {
 
 #[cfg(feature = "hip")]
 #[test]
-fn real_device_shares_the_seeded_contract_when_present() {
-    if !gf2_algebra::gpu::has_usable_device() {
-        return;
-    }
+fn real_device_shares_the_seeded_contract() {
     let cpu = common::config();
     let expected = tempfile::tempdir().unwrap();
     common::finish(
