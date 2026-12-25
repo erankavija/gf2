@@ -2277,13 +2277,14 @@ mod additional_component_tests {
             ]
         }
 
-        fn fatal_failures() -> [HipError; 2] {
+        fn fatal_failures() -> [HipError; 3] {
             [
                 HipError::Hip {
                     code: 700,
                     context: "hipDeviceSynchronize",
                 },
                 HipError::NoDevice,
+                HipError::Gf7LutsUnregistered,
             ]
         }
 
