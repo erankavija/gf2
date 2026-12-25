@@ -12,20 +12,23 @@ use std::ops::{Add, Div, Mul};
 
 use num_bigint::BigUint;
 
-/// Internal exact nonnegative ratio in canonical reduced form.
-#[derive(Clone, Debug, Eq)]
-struct Ratio {
+/// Exact nonnegative rational number.
+///
+/// The denominator is nonzero and coprime with the numerator, so zero is `0/1`
+/// and equal values have equal parts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExactRatio {
     numerator: BigUint,
     denominator: BigUint,
 }
 
-impl Ratio {
-    /// Constructs and reduces an exact ratio.
+impl ExactRatio {
+    /// Reduces `numerator / denominator`.
     ///
     /// # Errors
     ///
     /// Returns [`WeightedError::ZeroDenominator`] for a zero denominator.
-    fn new(
+    pub fn new(
         numerator: impl Into<BigUint>,
         denominator: impl Into<BigUint>,
     ) -> Result<Self, WeightedError> {
@@ -55,8 +58,21 @@ impl Ratio {
         }
     }
 
+    /// Returns the reduced numerator.
     #[must_use]
-    fn decimal_pair(&self) -> (String, String) {
+    pub const fn numerator(&self) -> &BigUint {
+        &self.numerator
+    }
+
+    /// Returns the reduced denominator.
+    #[must_use]
+    pub const fn denominator(&self) -> &BigUint {
+        &self.denominator
+    }
+
+    /// The serialized form: numerator and denominator as base-ten integers.
+    #[must_use]
+    pub fn decimal_pair(&self) -> (String, String) {
         (self.numerator.to_string(), self.denominator.to_string())
     }
 
@@ -96,52 +112,49 @@ impl Ratio {
     }
 }
 
-impl PartialEq for Ratio {
-    fn eq(&self, other: &Self) -> bool {
-        self.numerator == other.numerator && self.denominator == other.denominator
-    }
-}
-
-impl PartialOrd for Ratio {
+impl PartialOrd for ExactRatio {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for Ratio {
+impl Ord for ExactRatio {
     fn cmp(&self, other: &Self) -> Ordering {
         (&self.numerator * &other.denominator).cmp(&(&other.numerator * &self.denominator))
     }
 }
 
-impl Add for &Ratio {
-    type Output = Ratio;
+impl Add for &ExactRatio {
+    type Output = ExactRatio;
     fn add(self, other: Self) -> Self::Output {
-        Ratio::reduced(
+        ExactRatio::reduced(
             &self.numerator * &other.denominator + &other.numerator * &self.denominator,
             &self.denominator * &other.denominator,
         )
     }
 }
 
-impl Mul for &Ratio {
-    type Output = Ratio;
+impl Mul for &ExactRatio {
+    type Output = ExactRatio;
     fn mul(self, other: Self) -> Self::Output {
-        Ratio::reduced(
+        ExactRatio::reduced(
             &self.numerator * &other.numerator,
             &self.denominator * &other.denominator,
         )
     }
 }
 
-impl Div for &Ratio {
-    type Output = Ratio;
+/// # Panics
+///
+/// Division panics on a zero divisor.
+impl Div for &ExactRatio {
+    type Output = ExactRatio;
     fn div(self, other: Self) -> Self::Output {
         assert!(
             other.numerator != BigUint::from(0_u8),
             "division by an exact zero ratio"
         );
-        Ratio::reduced(
+        ExactRatio::reduced(
             &self.numerator * &other.denominator,
             &self.denominator * &other.numerator,
         )
@@ -295,7 +308,7 @@ impl ExponentHistogram {
         self.counts.last_key_value().map(|(&exponent, _)| exponent)
     }
 
-    fn exact_sum(&self, exponent_multiplier: u32) -> Ratio {
+    fn exact_sum(&self, exponent_multiplier: u32) -> ExactRatio {
         let maximum = self
             .maximum_observed_exponent()
             .expect("nonempty histogram required before reduction")
@@ -308,7 +321,7 @@ impl ExponentHistogram {
             .fold(BigUint::from(0_u8), |sum, (&exponent, &count)| {
                 sum + BigUint::from(count) * base.pow(maximum - exponent * exponent_multiplier)
             });
-        Ratio::reduced(numerator, denominator)
+        ExactRatio::reduced(numerator, denominator)
     }
 }
 
@@ -317,14 +330,14 @@ impl ExponentHistogram {
 pub struct WeightedRuns {
     histograms: Vec<ExponentHistogram>,
     pooled_histogram: ExponentHistogram,
-    run_means: Vec<Ratio>,
-    weight_sum: Ratio,
-    squared_weight_sum: Ratio,
-    mean: Ratio,
-    run_variance: Option<Ratio>,
-    mean_variance: Option<Ratio>,
-    final_weight_ess: Ratio,
-    per_run_ess: Vec<Ratio>,
+    run_means: Vec<ExactRatio>,
+    weight_sum: ExactRatio,
+    squared_weight_sum: ExactRatio,
+    mean: ExactRatio,
+    run_variance: Option<ExactRatio>,
+    mean_variance: Option<ExactRatio>,
+    final_weight_ess: ExactRatio,
+    per_run_ess: Vec<ExactRatio>,
 }
 
 impl WeightedRuns {
@@ -359,10 +372,12 @@ impl WeightedRuns {
         }
         let weight_sum = pooled.exact_sum(1);
         let squared_weight_sum = pooled.exact_sum(2);
-        let mean = &weight_sum / &Ratio::from_integer(pooled.sample_count);
+        let mean = &weight_sum / &ExactRatio::from_integer(pooled.sample_count);
         let run_means: Vec<_> = histograms
             .iter()
-            .map(|histogram| &histogram.exact_sum(1) / &Ratio::from_integer(histogram.sample_count))
+            .map(|histogram| {
+                &histogram.exact_sum(1) / &ExactRatio::from_integer(histogram.sample_count)
+            })
             .collect();
         let per_run_ess = histograms
             .iter()
@@ -373,14 +388,16 @@ impl WeightedRuns {
             .collect();
         let final_weight_ess = &(&weight_sum * &weight_sum) / &squared_weight_sum;
         let (run_variance, mean_variance) = if run_means.len() >= 2 {
-            let run_grand_mean = &run_means.iter().fold(Ratio::zero(), |sum, run| &sum + run)
-                / &Ratio::from_integer(run_means.len());
-            let squared_deviations = run_means.iter().fold(Ratio::zero(), |sum, run| {
+            let run_grand_mean = &run_means
+                .iter()
+                .fold(ExactRatio::zero(), |sum, run| &sum + run)
+                / &ExactRatio::from_integer(run_means.len());
+            let squared_deviations = run_means.iter().fold(ExactRatio::zero(), |sum, run| {
                 let difference = run.abs_diff(&run_grand_mean);
                 &sum + &(&difference * &difference)
             });
-            let variance = &squared_deviations / &Ratio::from_integer(run_means.len() - 1);
-            let variance_of_mean = &variance / &Ratio::from_integer(run_means.len());
+            let variance = &squared_deviations / &ExactRatio::from_integer(run_means.len() - 1);
+            let variance_of_mean = &variance / &ExactRatio::from_integer(run_means.len());
             (Some(variance), Some(variance_of_mean))
         } else {
             (None, None)
@@ -409,85 +426,84 @@ impl WeightedRuns {
     pub const fn sample_count(&self) -> u64 {
         self.pooled_histogram.sample_count
     }
-    /// Returns the exact pooled weight sum as reduced decimal integers.
+    /// Returns the pooled weight sum.
     #[must_use]
-    pub fn weight_sum_decimal(&self) -> (String, String) {
-        self.weight_sum.decimal_pair()
+    pub const fn weight_sum(&self) -> &ExactRatio {
+        &self.weight_sum
     }
-    /// Returns the exact pooled squared-weight sum as reduced decimal integers.
+    /// Returns the pooled squared-weight sum.
     #[must_use]
-    pub fn squared_weight_sum_decimal(&self) -> (String, String) {
-        self.squared_weight_sum.decimal_pair()
+    pub const fn squared_weight_sum(&self) -> &ExactRatio {
+        &self.squared_weight_sum
     }
-    /// Returns the exact pooled mean weight as reduced decimal integers.
+    /// Returns the pooled mean weight.
     #[must_use]
-    pub fn mean_decimal(&self) -> (String, String) {
-        self.mean.decimal_pair()
+    pub const fn mean(&self) -> &ExactRatio {
+        &self.mean
     }
-    /// Returns exact run means as reduced decimal integer pairs in input order.
+    /// Returns the run means in input order.
     #[must_use]
-    pub fn run_means_decimal(&self) -> Vec<(String, String)> {
-        self.run_means.iter().map(Ratio::decimal_pair).collect()
+    pub fn run_means(&self) -> &[ExactRatio] {
+        &self.run_means
     }
-    /// Returns sample variance of run means as reduced decimal integers.
+    /// Returns the sample variance of the run means.
     #[must_use]
-    pub fn independent_run_variance_decimal(&self) -> Option<(String, String)> {
-        self.run_variance.as_ref().map(Ratio::decimal_pair)
+    pub const fn independent_run_variance(&self) -> Option<&ExactRatio> {
+        self.run_variance.as_ref()
     }
-    /// Returns variance of the grand mean as reduced decimal integers.
+    /// Returns the variance of the grand mean.
     #[must_use]
-    pub fn mean_variance_decimal(&self) -> Option<(String, String)> {
-        self.mean_variance.as_ref().map(Ratio::decimal_pair)
+    pub const fn mean_variance(&self) -> Option<&ExactRatio> {
+        self.mean_variance.as_ref()
     }
-    /// Returns final-weight ESS as reduced decimal integers.
+    /// Returns the pooled final-weight ESS.
     #[must_use]
-    pub fn final_weight_ess_decimal(&self) -> (String, String) {
-        self.final_weight_ess.decimal_pair()
+    pub const fn final_weight_ess(&self) -> &ExactRatio {
+        &self.final_weight_ess
     }
-    /// Returns per-run final-weight ESS as reduced decimal pairs in input order.
+    /// Returns the final-weight ESS of each run in input order.
     #[must_use]
-    pub fn per_run_ess_decimal(&self) -> Vec<(String, String)> {
-        self.per_run_ess.iter().map(Ratio::decimal_pair).collect()
+    pub fn per_run_ess(&self) -> &[ExactRatio] {
+        &self.per_run_ess
     }
-    /// Returns pooled ESS divided by sample count as reduced decimal integers.
+    /// Returns pooled ESS divided by sample count.
     #[must_use]
-    pub fn ess_fraction_decimal(&self) -> (String, String) {
-        (&self.final_weight_ess / &Ratio::from_integer(self.sample_count())).decimal_pair()
+    pub fn ess_fraction(&self) -> ExactRatio {
+        &self.final_weight_ess / &ExactRatio::from_integer(self.sample_count())
     }
-    /// Returns the largest normalized single-weight share as reduced decimal integers.
+    /// Returns the largest normalized single-weight share.
     #[must_use]
-    pub fn largest_weight_share_decimal(&self) -> (String, String) {
+    pub fn largest_weight_share(&self) -> ExactRatio {
         let exponent = self
             .pooled_histogram
             .minimum_exponent()
             .expect("runs are nonempty");
-        (&power_inverse(self.pooled_histogram.base, exponent) / &self.weight_sum).decimal_pair()
+        &power_inverse(self.pooled_histogram.base, exponent) / &self.weight_sum
     }
-    /// Returns the largest run-mean share as reduced decimal integers.
+    /// Returns the largest run-mean share.
     #[must_use]
-    pub fn largest_run_mean_share_decimal(&self) -> (String, String) {
+    pub fn largest_run_mean_share(&self) -> ExactRatio {
         let largest = self.run_means.iter().max().expect("runs are nonempty");
         let total = self
             .run_means
             .iter()
-            .fold(Ratio::zero(), |sum, run| &sum + run);
-        (largest / &total).decimal_pair()
+            .fold(ExactRatio::zero(), |sum, run| &sum + run);
+        largest / &total
     }
-    /// Compares pooled ESS/sample count with an exact nonnegative threshold.
-    pub fn ess_fraction_at_least(
-        &self,
-        threshold_numerator: impl Into<BigUint>,
-        threshold_denominator: impl Into<BigUint>,
-    ) -> Result<bool, WeightedError> {
-        let threshold = Ratio::new(threshold_numerator, threshold_denominator)?;
-        Ok(&self.final_weight_ess / &Ratio::from_integer(self.sample_count()) >= threshold)
+    /// Compares [`Self::ess_fraction`] with a threshold.
+    #[must_use]
+    pub fn ess_fraction_at_least(&self, threshold: &ExactRatio) -> bool {
+        self.ess_fraction() >= *threshold
     }
 
-    /// Builds a scaled Student interval with an exact critical-value pair.
+    /// Builds a scaled Student interval with an exact critical value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WeightedError::TooFewRuns`] for a single run.
     pub fn student_interval(
         &self,
-        critical_numerator: impl Into<BigUint>,
-        critical_denominator: impl Into<BigUint>,
+        critical: ExactRatio,
     ) -> Result<ScaledStudentInterval, WeightedError> {
         Ok(ScaledStudentInterval {
             center: self.mean.clone(),
@@ -495,7 +511,7 @@ impl WeightedRuns {
                 .mean_variance
                 .clone()
                 .ok_or(WeightedError::TooFewRuns)?,
-            critical: Ratio::new(critical_numerator, critical_denominator)?,
+            critical,
             scale_base: self.pooled_histogram.base,
             scale_exponent: self
                 .pooled_histogram
@@ -508,28 +524,29 @@ impl WeightedRuns {
 /// Exact center/variance/critical-value representation of a Student interval.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScaledStudentInterval {
-    center: Ratio,
-    variance: Ratio,
-    critical: Ratio,
+    center: ExactRatio,
+    variance: ExactRatio,
+    critical: ExactRatio,
     scale_base: u32,
     scale_exponent: u32,
 }
 
 impl ScaledStudentInterval {
-    /// Reconstructs an interval from exact center and independent-run variance pairs.
+    /// Reconstructs an interval from an exact center and independent-run variance.
     ///
     /// This is the reusable validation path for a serialized summary whose
     /// histogram reduction has already been checked. `scale_exponent` is the
     /// minimum observed weight exponent and controls only underflow-safe
     /// rendering, never the exact containment result.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WeightedError::ZeroIndependentRuns`] for no runs and
+    /// [`WeightedError::InvalidBase`] if `scale_base < 2`.
     pub fn from_exact_independent_runs(
-        center_numerator: impl Into<BigUint>,
-        center_denominator: impl Into<BigUint>,
-        run_variance_numerator: impl Into<BigUint>,
-        run_variance_denominator: impl Into<BigUint>,
-        critical_numerator: impl Into<BigUint>,
-        critical_denominator: impl Into<BigUint>,
+        center: ExactRatio,
+        run_variance: ExactRatio,
+        critical: ExactRatio,
         independent_runs: usize,
         scale_base: u32,
         scale_exponent: u32,
@@ -540,28 +557,23 @@ impl ScaledStudentInterval {
         if scale_base < 2 {
             return Err(WeightedError::InvalidBase(scale_base));
         }
-        let run_variance = Ratio::new(run_variance_numerator, run_variance_denominator)?;
         Ok(Self {
-            center: Ratio::new(center_numerator, center_denominator)?,
-            variance: &run_variance / &Ratio::from_integer(independent_runs),
-            critical: Ratio::new(critical_numerator, critical_denominator)?,
+            center,
+            variance: &run_variance / &ExactRatio::from_integer(independent_runs),
+            critical,
             scale_base,
             scale_exponent,
         })
     }
 
     /// Tests clipped interval containment by exact squared comparison.
-    pub fn contains_exact(
-        &self,
-        numerator: impl Into<BigUint>,
-        denominator: impl Into<BigUint>,
-    ) -> Result<bool, WeightedError> {
-        let value = Ratio::new(numerator, denominator)?;
-        if value > Ratio::one() {
-            return Ok(false);
+    #[must_use]
+    pub fn contains_exact(&self, value: &ExactRatio) -> bool {
+        if *value > ExactRatio::one() {
+            return false;
         }
         let difference = value.abs_diff(&self.center);
-        Ok(&difference * &difference <= &(&self.critical * &self.critical) * &self.variance)
+        &difference * &difference <= &(&self.critical * &self.critical) * &self.variance
     }
 
     /// Renders clipped endpoints outward with at least the requested digits.
@@ -572,13 +584,14 @@ impl ScaledStudentInterval {
         if significant_digits < 2 {
             return Err(WeightedError::InvalidPrecision(significant_digits));
         }
-        let scale = Ratio::from_integer(BigUint::from(self.scale_base).pow(self.scale_exponent));
+        let scale =
+            ExactRatio::from_integer(BigUint::from(self.scale_base).pow(self.scale_exponent));
         let scaled_center = &self.center * &scale;
         let scaled_variance = &self.variance * &(&scale * &scale);
         let radius = &self.critical * &sqrt_upper(&scaled_variance, significant_digits + 8);
         let scaled_lower = scaled_center
             .checked_sub(&radius)
-            .unwrap_or_else(Ratio::zero);
+            .unwrap_or_else(ExactRatio::zero);
         let scaled_upper = std::cmp::min(&scaled_center + &radius, scale.clone());
         Ok(RenderedInterval {
             lower: render_ratio(
@@ -600,8 +613,8 @@ pub struct RenderedInterval {
     pub upper: String,
 }
 
-fn power_inverse(base: u32, exponent: u32) -> Ratio {
-    Ratio::reduced(BigUint::from(1_u8), BigUint::from(base).pow(exponent))
+fn power_inverse(base: u32, exponent: u32) -> ExactRatio {
+    ExactRatio::reduced(BigUint::from(1_u8), BigUint::from(base).pow(exponent))
 }
 
 fn gcd(mut left: BigUint, mut right: BigUint) -> BigUint {
@@ -613,16 +626,16 @@ fn gcd(mut left: BigUint, mut right: BigUint) -> BigUint {
     left
 }
 
-fn sqrt_upper(value: &Ratio, decimal_places: usize) -> Ratio {
+fn sqrt_upper(value: &ExactRatio, decimal_places: usize) -> ExactRatio {
     if value.numerator == BigUint::from(0_u8) {
-        return Ratio::zero();
+        return ExactRatio::zero();
     }
     let scale = BigUint::from(10_u8).pow(decimal_places as u32);
     let scaled_square = &value.numerator * &scale * &scale;
     let quotient = &scaled_square / &value.denominator;
     let root = integer_sqrt(&quotient);
     let exact = &root * &root * &value.denominator == scaled_square;
-    Ratio::reduced(root + u8::from(!exact), scale)
+    ExactRatio::reduced(root + u8::from(!exact), scale)
 }
 
 fn integer_sqrt(value: &BigUint) -> BigUint {
@@ -645,7 +658,7 @@ enum Rounding {
     Up,
 }
 
-fn render_ratio(value: &Ratio, significant_digits: usize, rounding: Rounding) -> String {
+fn render_ratio(value: &ExactRatio, significant_digits: usize, rounding: Rounding) -> String {
     if value.numerator == BigUint::from(0_u8) {
         return "0e+0".to_owned();
     }
@@ -679,7 +692,7 @@ fn render_ratio(value: &Ratio, significant_digits: usize, rounding: Rounding) ->
     )
 }
 
-fn decimal_exponent(value: &Ratio) -> i64 {
+fn decimal_exponent(value: &ExactRatio) -> i64 {
     if value.numerator >= value.denominator {
         let mut exponent = 0_i64;
         let mut threshold = value.denominator.clone();
@@ -705,9 +718,9 @@ mod tests {
 
     #[test]
     fn rational_arithmetic_is_reduced() {
-        let half = Ratio::new(2_u8, 4_u8).unwrap();
+        let half = ExactRatio::new(2_u8, 4_u8).unwrap();
         assert_eq!(half.decimal_pair(), ("1".to_owned(), "2".to_owned()));
-        assert_eq!(&half + &half, Ratio::one());
+        assert_eq!(&half + &half, ExactRatio::one());
     }
 
     #[test]

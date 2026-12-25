@@ -16,7 +16,7 @@ use gf2_core::gfp::Fp;
 use gf2_sim::checkpoint::{
     CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter,
 };
-use gf2_stats::weighted::{ExponentHistogram, WeightedError, WeightedRuns};
+use gf2_stats::weighted::{ExactRatio, ExponentHistogram, WeightedError, WeightedRuns};
 use serde::{Deserialize, Serialize};
 
 use super::{RareEventError, TrajectoryCursor};
@@ -430,23 +430,32 @@ fn summarize(configuration: &Configuration, progress: &Progress) -> Result<Summa
     }
     let runs = WeightedRuns::from_histograms(histograms)?;
     let interval = runs
-        .student_interval(
+        .student_interval(ExactRatio::new(
             configuration.student_critical_numerator,
             configuration.student_critical_denominator,
-        )?
+        )?)?
         .render_outward(16)?;
     Ok(Summary {
         run_count: runs.run_count(),
         sample_count: runs.sample_count(),
-        likelihood: runs.mean_decimal(),
-        weight_sum: runs.weight_sum_decimal(),
-        squared_weight_sum: runs.squared_weight_sum_decimal(),
-        run_means: runs.run_means_decimal(),
+        likelihood: runs.mean().decimal_pair(),
+        weight_sum: runs.weight_sum().decimal_pair(),
+        squared_weight_sum: runs.squared_weight_sum().decimal_pair(),
+        run_means: runs
+            .run_means()
+            .iter()
+            .map(ExactRatio::decimal_pair)
+            .collect(),
         mean_variance: runs
-            .mean_variance_decimal()
-            .ok_or(WeightedError::TooFewRuns)?,
-        final_weight_ess: runs.final_weight_ess_decimal(),
-        per_run_ess: runs.per_run_ess_decimal(),
+            .mean_variance()
+            .ok_or(WeightedError::TooFewRuns)?
+            .decimal_pair(),
+        final_weight_ess: runs.final_weight_ess().decimal_pair(),
+        per_run_ess: runs
+            .per_run_ess()
+            .iter()
+            .map(ExactRatio::decimal_pair)
+            .collect(),
         interval_lower: interval.lower,
         interval_upper: interval.upper,
     })
