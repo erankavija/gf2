@@ -346,11 +346,9 @@ fn canonical_subspaces_all_supported_fields() {
     canonical_subspace_contract::<Fp<7>>();
 }
 
-/// Checks the transitions of the states whose row-span and contraction-span
-/// indices sum to a multiple of `stride`, and of the four states whose spans
-/// are each zero or the whole space. Every span takes part in some state, with
-/// every row; stride 1 checks all states.
-fn compressed_transition_contract<F: SupportedPrimeField>(stride: usize) {
+/// Checks the transitions of every pair of a row span and a contraction span,
+/// with every row.
+fn compressed_transition_contract<F: SupportedPrimeField>() {
     let q = F::ORDER;
     let universe = all_vectors(q);
     let explicit = enumerate_subspaces(q);
@@ -374,6 +372,20 @@ fn compressed_transition_contract<F: SupportedPrimeField>(stride: usize) {
                 .collect()
         })
         .collect();
+    let admissible: Vec<Vec<_>> = explicit
+        .iter()
+        .map(|subspace| {
+            universe
+                .iter()
+                .map(|&row| {
+                    subspace
+                        .elements
+                        .iter()
+                        .all(|&vector| dot(vector, row, q) == 0)
+                })
+                .collect()
+        })
+        .collect();
     let image_indices: Vec<Vec<_>> = explicit
         .iter()
         .map(|subspace| {
@@ -390,14 +402,8 @@ fn compressed_transition_contract<F: SupportedPrimeField>(stride: usize) {
         })
         .collect();
 
-    let extreme = |index: usize| index == 0 || index + 1 == explicit.len();
     for (u_index, _) in explicit.iter().enumerate() {
         for (v_index, v) in explicit.iter().enumerate() {
-            if !(u_index + v_index).is_multiple_of(stride)
-                && !(extreme(u_index) && extreme(v_index))
-            {
-                continue;
-            }
             let state = CompressedRankState::from_subspaces_for_test(
                 production[u_index],
                 production[v_index],
@@ -405,7 +411,7 @@ fn compressed_transition_contract<F: SupportedPrimeField>(stride: usize) {
             let mut expected_multiplicities = BTreeMap::new();
             for (row_index, &row) in universe.iter().enumerate() {
                 let observed_admissible = state.is_admissible(production_vector(row));
-                let expected_admissible = v.elements.iter().all(|&vector| dot(vector, row, q) == 0);
+                let expected_admissible = admissible[v_index][row_index];
                 assert_eq!(observed_admissible, expected_admissible);
 
                 let successor = state.successor(production_vector(row));
@@ -444,17 +450,17 @@ fn compressed_transition_contract<F: SupportedPrimeField>(stride: usize) {
 
 #[test]
 fn compressed_transitions_q3_all_subspaces() {
-    compressed_transition_contract::<Fp<3>>(1);
+    compressed_transition_contract::<Fp<3>>();
 }
 
 #[test]
 fn compressed_transitions_q5_all_subspaces() {
-    compressed_transition_contract::<Fp<5>>(1);
+    compressed_transition_contract::<Fp<5>>();
 }
 
 #[test]
-fn compressed_transitions_q7_every_fifty_eighth_state() {
-    compressed_transition_contract::<Fp<7>>(58);
+fn compressed_transitions_q7_all_subspaces() {
+    compressed_transition_contract::<Fp<7>>();
 }
 
 fn increment_encoded_row(digits: &mut [u8], q: u8) -> bool {
