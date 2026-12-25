@@ -181,9 +181,9 @@ fn debug_of_transforms_and_bch_omits_contents_and_names_sizes() {
     use gf2_coding::transform::{Punctured, Shortened};
     use gf2_coding::{BinaryBchCode, LinearBlockCode};
 
-    let mother = LinearBlockCode::hamming(10);
-    let shortened = Shortened::shorten_first(mother.clone(), 500).unwrap();
-    let punctured = Punctured::new(mother, 0..300).unwrap();
+    let mother = LinearBlockCode::hamming(7);
+    let shortened = Shortened::shorten_first(mother.clone(), 60).unwrap();
+    let punctured = Punctured::new(mother, 0..40).unwrap();
     let small = format!("{:?}", bch_spec(8, 0x11D));
     let large = format!("{:?}", bch_spec(10, 0x409));
     let code = format!(

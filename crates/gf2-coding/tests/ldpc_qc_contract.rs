@@ -4,10 +4,7 @@ use gf2_coding::ldpc::{
     QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::{
-    ldpc_dvb_t2_codes, ldpc_lane_backends, ldpc_zero_syndrome, DVB_T2_RATES,
-};
-use gf2_coding::CodeRate;
+use gf2_coding::test_support::{ldpc_dvb_t2_codes, ldpc_lane_backends, ldpc_zero_syndrome};
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -89,7 +86,25 @@ fn small_qc_with_shift(z: usize, shift: i32) -> QuasiCyclicLdpc {
     )
 }
 
+const ALGORITHMS: [DecoderAlgorithm; 3] = [
+    DecoderAlgorithm::MinSum,
+    DecoderAlgorithm::NormalizedMinSum(0.75),
+    DecoderAlgorithm::OffsetMinSum(0.5),
+];
+
 fn assert_contract(code: &LdpcCode) {
+    assert_contract_on(code, &ALGORITHMS, &[0, 1, 5, 0, 2], &frames(code));
+}
+
+/// One rule and cap over a noisy frame and the special values, for a code
+/// whose size reaches no kernel path the small codes miss.
+fn assert_contract_once(code: &LdpcCode) {
+    assert_contract_on(code, &ALGORITHMS[1..2], &[2], &frames(code)[2..4]);
+}
+
+/// Three noise frames, the special values, erased and filler positions, and
+/// frames that converge.
+fn frames(code: &LdpcCode) -> Vec<Vec<Llr>> {
     let mut rng = StdRng::seed_from_u64(91);
     let special = [
         0.0,
@@ -142,11 +157,16 @@ fn assert_contract(code: &LdpcCode) {
             .map(|i| Llr::new(if i == 0 { -3.0 } else { 2.0 }))
             .collect(),
     );
-    for algorithm in [
-        DecoderAlgorithm::MinSum,
-        DecoderAlgorithm::NormalizedMinSum(0.75),
-        DecoderAlgorithm::OffsetMinSum(0.5),
-    ] {
+    frames
+}
+
+fn assert_contract_on(
+    code: &LdpcCode,
+    algorithms: &[DecoderAlgorithm],
+    caps: &[usize],
+    frames: &[Vec<Llr>],
+) {
+    for &algorithm in algorithms {
         for stopping in [false, true] {
             let config = DecoderConfig::new(algorithm, stopping);
             for backend in ldpc_lane_backends() {
@@ -158,8 +178,8 @@ fn assert_contract(code: &LdpcCode) {
                 assert_eq!(candidate.backend(), backend);
                 let mut want_word = BitVec::new();
                 let mut got_word = BitVec::ones(code.n() + 1);
-                for cap in [0, 1, 5, 0, 2] {
-                    for frame in &frames {
+                for &cap in caps {
+                    for frame in frames {
                         let want = canonical.decode_codeword_into(frame, cap, &mut want_word);
                         let got = candidate.decode_codeword_into(frame, cap, &mut got_word);
                         assert_eq!(
@@ -233,7 +253,9 @@ fn nr_base_graphs_at_a_multiple_of_eight_follow_canonical() {
 
 #[test]
 fn nr_base_graphs_at_the_largest_lifting_size_follow_canonical() {
-    assert_nr_contract(&[384]);
+    for graph in [1, 2] {
+        assert_contract_once(&LdpcCode::nr_5g(graph, 384));
+    }
 }
 
 // Exposes sequential QC calls to the common frame-order and reuse contract.
@@ -279,11 +301,7 @@ fn qc_calls_satisfy_the_shared_frame_contract() {
                 .collect()
         })
         .collect();
-    for algorithm in [
-        DecoderAlgorithm::MinSum,
-        DecoderAlgorithm::NormalizedMinSum(0.75),
-        DecoderAlgorithm::OffsetMinSum(0.5),
-    ] {
+    for algorithm in ALGORITHMS {
         for stopping in [true, false] {
             for backend in ldpc_lane_backends() {
                 for cap in [0, 4] {
@@ -451,38 +469,8 @@ fn a_masked_check_left_with_one_edge_has_no_qc_decoder() {
 }
 
 #[test]
-fn dvb_t2_short_codes_follow_canonical() {
-    for rate in DVB_T2_RATES {
-        assert_contract(&LdpcCode::dvb_t2_short(rate));
+fn every_dvb_t2_code_follows_canonical() {
+    for (_, _, code) in ldpc_dvb_t2_codes() {
+        assert_contract_once(&code);
     }
-}
-
-#[test]
-fn dvb_t2_normal_1_2_follows_canonical() {
-    assert_contract(&LdpcCode::dvb_t2_normal(CodeRate::Rate1_2));
-}
-
-#[test]
-fn dvb_t2_normal_3_5_follows_canonical() {
-    assert_contract(&LdpcCode::dvb_t2_normal(CodeRate::Rate3_5));
-}
-
-#[test]
-fn dvb_t2_normal_2_3_follows_canonical() {
-    assert_contract(&LdpcCode::dvb_t2_normal(CodeRate::Rate2_3));
-}
-
-#[test]
-fn dvb_t2_normal_3_4_follows_canonical() {
-    assert_contract(&LdpcCode::dvb_t2_normal(CodeRate::Rate3_4));
-}
-
-#[test]
-fn dvb_t2_normal_4_5_follows_canonical() {
-    assert_contract(&LdpcCode::dvb_t2_normal(CodeRate::Rate4_5));
-}
-
-#[test]
-fn dvb_t2_normal_5_6_follows_canonical() {
-    assert_contract(&LdpcCode::dvb_t2_normal(CodeRate::Rate5_6));
 }

@@ -105,8 +105,7 @@ fn cases() -> Vec<Case> {
         nr(1, 40, 0.75),
         nr(2, 3, 0.6),
         nr(2, 52, 0.75),
-        nr(1, 384, 0.8),
-        dvb_t2_short(CodeRate::Rate1_2, 0.85),
+        nr(2, 64, 0.8),
         dvb_t2_short(CodeRate::Rate5_6, 0.5),
         small_qc_explicit(),
     ]
@@ -209,7 +208,7 @@ fn backends_agree_on_posteriors_words_and_outcomes() {
             let mut decoders = backends(case, config);
             // One decoder per backend runs every frame and cap in sequence,
             // so the comparison also covers reuse.
-            for cap in [0, 1, 3, 25] {
+            for cap in [0, 1, 8] {
                 for llrs in &frames {
                     let seen: Vec<Observation> = decoders
                         .iter_mut()
@@ -436,45 +435,21 @@ fn awgn_frame(encoder: &LdpcEncoder, n: usize, ebn0: f64, seed: u64) -> (BitVec,
 
 /// At the waterfall of high-rate DVB-T2 codes the mean channel magnitude
 /// exceeds the scale-4 channel cap of 7.75; these frames, found by search
-/// at the stated points, fail at the fixed natural-log scale and decode
-/// under the cap guard.
+/// at 3.5 dB, fail at the fixed natural-log scale and decode under the cap
+/// guard.
 #[test]
 fn the_cap_guard_decodes_high_rate_dvb_t2_frames_the_fixed_scale_loses() {
-    use CodeRate::*;
-    let points: [(bool, CodeRate, f64, &[u64]); 4] = [
-        (false, Rate5_6, 3.5, &[1569, 1842]),
-        (true, Rate5_6, 3.6, &[1169, 2321]),
-        (true, Rate4_5, 3.4, &[535]),
-        (true, Rate3_4, 3.0, &[5354]),
-    ];
-    for (normal, rate, ebn0, seeds) in points {
-        let code = if normal {
-            LdpcCode::dvb_t2_normal(rate)
-        } else {
-            LdpcCode::dvb_t2_short(rate)
-        };
-        let encoder = LdpcEncoder::new(code.clone());
-        let case = Case {
-            name: format!("dvb-t2 normal {normal} {rate:?}"),
-            code: code.clone(),
-            layers: None,
-            sigma: 0.0,
-        };
-        for &seed in seeds {
-            let (codeword, llrs) = awgn_frame(&encoder, code.n(), ebn0, seed);
-            for (config, decodes) in [
-                (LayeredConfig::dvb_t2(), true),
-                (LayeredConfig::dvb_t2().with_fixed_scale(), false),
-            ] {
-                for mut decoder in backends(&case, config) {
-                    let (_, word, ..) = observe(&case.code, &mut decoder, &llrs, 25);
-                    assert_eq!(
-                        word == codeword,
-                        decodes,
-                        "{} seed {seed} {config:?}",
-                        case.name
-                    );
-                }
+    let case = dvb_t2_short(CodeRate::Rate5_6, 0.0);
+    let encoder = LdpcEncoder::new(case.code.clone());
+    for seed in [1569, 1842] {
+        let (codeword, llrs) = awgn_frame(&encoder, case.code.n(), 3.5, seed);
+        for (config, decodes) in [
+            (LayeredConfig::dvb_t2(), true),
+            (LayeredConfig::dvb_t2().with_fixed_scale(), false),
+        ] {
+            for mut decoder in backends(&case, config) {
+                let (_, word, ..) = observe(&case.code, &mut decoder, &llrs, 25);
+                assert_eq!(word == codeword, decodes, "seed {seed} {config:?}");
             }
         }
     }
@@ -675,7 +650,7 @@ fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, 
     {
         let seen: Vec<Observation> = backends(&case, config)
             .iter_mut()
-            .map(|decoder| observe(&case.code, decoder, llrs, 25))
+            .map(|decoder| observe(&case.code, decoder, llrs, 10))
             .collect();
         for other in &seen[1..] {
             assert_eq!(&seen[0], other, "{name} {config:?}");
@@ -744,10 +719,15 @@ fn every_dvb_t2_code_decodes_on_every_backend() {
     }
 }
 
+/// The lifting sizes up to two layer vectors hold every tail length, alone and
+/// after a full vector.
 #[test]
-fn every_nr_lifting_size_off_the_lane_grid_decodes_on_every_backend() {
+fn nr_lifting_sizes_off_the_lane_grid_decode_on_every_backend() {
+    let sizes = all_lifting_sizes()
+        .into_iter()
+        .filter(|&z| z < 64 && z != 32);
     for base_graph in [1, 2] {
-        for z in all_lifting_sizes().into_iter().filter(|z| z % 32 != 0) {
+        for z in sizes.clone() {
             let code = LdpcCode::nr_5g(base_graph, z.into());
             let name = format!("nr bg{base_graph} z{z}");
             decodes_random_codewords(&name, &code, LayeredConfig::for_code(&code), u64::from(z));

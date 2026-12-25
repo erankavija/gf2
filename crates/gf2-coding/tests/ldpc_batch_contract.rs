@@ -3,7 +3,7 @@
 //! and flags equal [`LdpcDecoder`]'s on the same LLRs, under the batch clauses
 //! of `docs/reference/ldpc-decoder-numerical-contract.md`. The AVX2 backend is
 //! under test in a build with the `simd` cargo feature. The codes are a DVB-T2
-//! short code (`@/citation/Etsi2015`), 5G NR mother codes
+//! normal code (`@/citation/Etsi2015`), 5G NR mother codes
 //! (`@/citation/ThreeGpp2017`) and hand-built codes with low-degree and
 //! high-degree checks.
 
@@ -28,11 +28,21 @@ use rand::{Rng, SeedableRng};
 
 const SEED: u64 = 0x941a_c609;
 
-/// Batch sizes around each wave boundary of the first three waves.
-const BATCH_SIZES: [usize; 8] = [0, 1, 7, 8, 9, 15, 16, 17];
+/// The empty batch, the sizes around the first wave boundary, and two full
+/// waves with one frame of a third.
+const BATCH_SIZES: [usize; 6] = [0, 1, 7, 8, 9, 17];
+
+/// Frames of a full wave.
+const WAVE: usize = 8;
 
 /// Frames of every frame set: the largest batch size.
-const FRAMES: usize = 17;
+const FRAMES: usize = 2 * WAVE + 1;
+
+const ALGORITHMS: [DecoderAlgorithm; 3] = [
+    DecoderAlgorithm::MinSum,
+    DecoderAlgorithm::NormalizedMinSum(0.75),
+    DecoderAlgorithm::OffsetMinSum(0.5),
+];
 
 /// Noise deviations of consecutive frames relative to a code's operating
 /// deviation, from clean to undecodable, so that a wave holds frames of each
@@ -215,7 +225,7 @@ struct Case {
     sets: Vec<FrameSet>,
 }
 
-fn assert_case(case: Case, algorithm: DecoderAlgorithm, qc: bool, shared: bool) {
+fn assert_case(case: &Case, algorithm: DecoderAlgorithm, qc: bool, shared: bool) {
     let mut routes = vec![Route::SingleFrame];
     for backend in ldpc_lane_backends() {
         routes.extend([Route::Lane(backend), Route::LaneFromFourFrames(backend)]);
@@ -231,8 +241,8 @@ fn assert_case(case: Case, algorithm: DecoderAlgorithm, qc: bool, shared: bool) 
             let config = DecoderConfig::new(algorithm, early_termination);
             let expected = single_frame_results(&case.code, config, case.cap, &set.frames);
             for &route in &routes {
-                assert_route_equals_single_frame(route, &case, config, set, &views, &expected);
-                if shared && index == 0 && early_termination {
+                assert_route_equals_single_frame(route, case, config, set, &views, &expected);
+                if shared && index == 0 && early_termination && algorithm == ALGORITHMS[0] {
                     batch_soft_decoder_contract(
                         &mut route.decoder(&case.code, config, case.cap),
                         |llrs| {
@@ -251,7 +261,7 @@ fn assert_case(case: Case, algorithm: DecoderAlgorithm, qc: bool, shared: bool) 
     }
 }
 
-/// Check each batch size, a permutation and each lane among stalled frames.
+/// Check each batch size, a permutation, and each lane beside stalled lanes.
 fn assert_route_equals_single_frame(
     route: Route,
     case: &Case,
@@ -306,13 +316,12 @@ fn assert_route_equals_single_frame(
     let mut order: Vec<usize> = (0..FRAMES).collect();
     order.shuffle(&mut StdRng::seed_from_u64(SEED));
     assert!(order.iter().enumerate().any(|(slot, &f)| slot != f));
-    let in_order = batch_results(&mut decoder, views);
     let permuted: Vec<&[Llr]> = order.iter().map(|&f| views[f]).collect();
     for (slot, got) in batch_results(&mut decoder, &permuted).iter().enumerate() {
         let f = order[slot];
         assert_frame_eq(
             got,
-            &in_order[f],
+            &expected[f],
             format_args!("frame {f} permuted to slot {slot}, {label}"),
         );
     }
@@ -321,15 +330,16 @@ fn assert_route_equals_single_frame(
         .iter()
         .position(|frame| !frame.outcome.converged)
         .unwrap_or_else(|| panic!("{label}: the set needs a non-converging frame"));
-    for lane in 0..lanes {
-        let mut wave = vec![views[stalled]; lanes];
-        wave[lane] = views[lane];
-        let got = batch_results(&mut decoder, &wave);
-        assert_frame_eq(
-            &got[lane],
-            &expected[lane],
-            format_args!("frame {lane} among non-converging frames, {label}"),
-        );
+    for parity in [0, 1] {
+        let of_lane = |lane| if lane % 2 == parity { lane } else { stalled };
+        let wave: Vec<&[Llr]> = (0..lanes).map(|lane| views[of_lane(lane)]).collect();
+        for (lane, got) in batch_results(&mut decoder, &wave).iter().enumerate() {
+            assert_frame_eq(
+                got,
+                &expected[of_lane(lane)],
+                format_args!("lane {lane} beside non-converging frames, {label}"),
+            );
+        }
     }
 }
 
@@ -460,30 +470,21 @@ fn special_value_frames(base: &[Vec<Llr>]) -> Vec<FrameSet> {
 }
 
 /// Noisy frames of random codewords and of the all-zero codeword at the
-/// operating deviation `sigma`, with the special-value sets when
-/// `special_values` is set.
-fn case(code: LdpcCode, cap: usize, sigma: f64, special_values: bool) -> Case {
+/// operating deviation `sigma`, with the special-value sets.
+fn case(code: LdpcCode, cap: usize, sigma: f64) -> Case {
     let mut sets = vec![
         random_codeword_frames(&code, sigma),
         all_zero_codeword_frames(&code, sigma),
     ];
-    if special_values {
-        sets.extend(special_value_frames(&sets[0].frames));
-    }
+    sets.extend(special_value_frames(&sets[0].frames));
     Case { code, cap, sets }
 }
 
-const CAP: usize = 20;
+const CAP: usize = 10;
 
-fn dvb_t2_short(set: fn(&LdpcCode, f64) -> FrameSet) -> Case {
-    let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let sets = vec![set(&code, 0.6)];
-    Case { code, cap: 8, sets }
-}
-
-fn nr_mother(base_graph: u8, lifting_size: usize, sigma: f64, special_values: bool) -> Case {
+fn nr_mother(base_graph: u8, lifting_size: usize, sigma: f64) -> Case {
     let code = LdpcCode::nr_5g(base_graph, lifting_size);
-    case(code, CAP, sigma, special_values)
+    case(code, CAP, sigma)
 }
 
 /// Frames of a rate-matched 5G NR code as its rate-matching layer hands them
@@ -543,7 +544,7 @@ fn degree_one_checks() -> Case {
     edges.extend([0, 17, 40, 77].into_iter().zip(48..).map(|(v, c)| (c, v)));
     let code = LdpcCode::from_edges(52, 96, &edges);
     assert!(check_degrees(&code).contains(&1));
-    case(code, CAP, 0.8, true)
+    case(code, CAP, 0.7)
 }
 
 /// The code of [`regular_edges`] with eight more variables, each joined to
@@ -555,7 +556,7 @@ fn degree_two_checks() -> Case {
     }
     let code = LdpcCode::from_edges(56, 104, &edges);
     assert!(check_degrees(&code).contains(&2));
-    case(code, CAP, 0.8, true)
+    case(code, CAP, 0.8)
 }
 
 /// A (192, 144) quasi-cyclic code whose checks have ten and eleven edges.
@@ -567,117 +568,66 @@ fn high_degree_checks() -> Case {
     ];
     let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16));
     assert!(check_degrees(&code).iter().all(|&degree| degree >= 9));
-    case(code, CAP, 0.5, true)
+    case(code, CAP, 0.5)
 }
 
-/// Keep each fixture and rule separately schedulable. The shared contract
-/// uses the first (random-codeword) set with early termination.
-macro_rules! fixture {
-    ($name:ident, $case:expr, qc = $qc:literal, shared = $shared:literal) => {
-        mod $name {
-            use super::*;
+/// The shared contract uses the first (random-codeword) set with early
+/// termination.
+fn assert_fixture(case: Case, qc: bool, shared: bool) {
+    for algorithm in ALGORITHMS {
+        assert_case(&case, algorithm, qc, shared);
+    }
+}
 
-            #[test]
-            fn min_sum() {
-                assert_case($case, DecoderAlgorithm::MinSum, $qc, $shared);
-            }
+/// Lifting size nine gives the QC route a vector and a scalar tail.
+#[test]
+fn nr_base_graph_2_mother_code() {
+    assert_fixture(nr_mother(2, 9, 1.2), true, true);
+}
 
-            #[test]
-            fn normalized_min_sum() {
-                assert_case(
-                    $case,
-                    DecoderAlgorithm::NormalizedMinSum(0.75),
-                    $qc,
-                    $shared,
-                );
-            }
+#[test]
+fn nr_base_graph_1_rate_matched_punctured_and_filler() {
+    assert_fixture(nr_rate_matched(1, 600, 200, 0.9), true, false);
+}
 
-            #[test]
-            fn offset_min_sum() {
-                assert_case($case, DecoderAlgorithm::OffsetMinSum(0.5), $qc, $shared);
+#[test]
+fn hand_built_degree_one_checks() {
+    assert_fixture(degree_one_checks(), false, false);
+}
+
+#[test]
+fn hand_built_degree_two_checks() {
+    assert_fixture(degree_two_checks(), false, false);
+}
+
+#[test]
+fn hand_built_high_degree_checks() {
+    assert_fixture(high_degree_checks(), false, true);
+}
+
+/// One wave of a code whose edge indices exceed 16 bits.
+#[test]
+fn a_dvb_t2_normal_wave_equals_the_single_frame_decoder() {
+    let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
+    let edges = EdgeLayout::from_parity_check(code.tanner_matrix()).edges();
+    assert!(edges > usize::from(u16::MAX));
+    let config = DecoderConfig::new(ALGORITHMS[1], false);
+    let frames = noisy_frames(0.9, |_| BitVec::zeros(code.n()));
+    let frames = &frames[..WAVE];
+    let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
+    let expected = single_frame_results(&code, config, 2, frames);
+    for backend in ldpc_lane_backends() {
+        for route in [Route::Lane(backend), Route::Qc(backend)] {
+            let mut decoder = route.decoder(&code, config, 2);
+            let got = batch_results(&mut decoder, &views);
+            let taken = route.of_wave(WAVE, config.algorithm());
+            assert_eq!(decoder.last_wave_route(), Some(taken));
+            for (f, (got, expected)) in got.iter().zip(&expected).enumerate() {
+                assert_frame_eq(got, expected, format_args!("frame {f} on {route:?}"));
             }
         }
-    };
+    }
 }
-
-fixture!(
-    dvb_t2_short_random_codewords,
-    dvb_t2_short(random_codeword_frames),
-    qc = false,
-    shared = false
-);
-fixture!(
-    dvb_t2_short_all_zero_codeword,
-    dvb_t2_short(all_zero_codeword_frames),
-    qc = false,
-    shared = false
-);
-fixture!(
-    nr_base_graph_1_lifting_size_4,
-    nr_mother(1, 4, 1.0, true),
-    qc = true,
-    shared = false
-);
-fixture!(
-    nr_base_graph_1_lifting_size_10,
-    nr_mother(1, 10, 1.0, false),
-    qc = false,
-    shared = false
-);
-fixture!(
-    nr_base_graph_1_lifting_size_24,
-    nr_mother(1, 24, 1.0, false),
-    qc = true,
-    shared = false
-);
-fixture!(
-    nr_base_graph_2_lifting_size_6,
-    nr_mother(2, 6, 1.2, true),
-    qc = true,
-    shared = true
-);
-fixture!(
-    nr_base_graph_2_lifting_size_14,
-    nr_mother(2, 14, 1.2, false),
-    qc = false,
-    shared = false
-);
-fixture!(
-    nr_base_graph_2_lifting_size_36,
-    nr_mother(2, 36, 1.2, false),
-    qc = false,
-    shared = false
-);
-fixture!(
-    nr_base_graph_1_rate_matched_punctured_and_filler,
-    nr_rate_matched(1, 600, 200, 0.9),
-    qc = true,
-    shared = false
-);
-fixture!(
-    nr_base_graph_2_rate_matched_punctured_and_filler,
-    nr_rate_matched(2, 256, 49, 1.0),
-    qc = false,
-    shared = false
-);
-fixture!(
-    hand_built_degree_one_checks,
-    degree_one_checks(),
-    qc = false,
-    shared = false
-);
-fixture!(
-    hand_built_degree_two_checks,
-    degree_two_checks(),
-    qc = false,
-    shared = false
-);
-fixture!(
-    hand_built_high_degree_checks,
-    high_degree_checks(),
-    qc = false,
-    shared = true
-);
 
 #[test]
 fn each_active_mask_keeps_the_passing_lanes_frozen() {

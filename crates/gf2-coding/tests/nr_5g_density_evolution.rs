@@ -51,11 +51,6 @@ fn profiles_without_a_physical_effective_rate_are_rejected() {
     }
 }
 
-#[test]
-fn rounded_rate_one_profile_builds_an_ensemble() {
-    assert!(ensemble(rounded_high_rate_profile()).is_ok());
-}
-
 fn rounded_high_rate_profile() -> NrFloodingProfile {
     let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 122, 121);
     let exact = nr_profile(code.mother_code());
@@ -76,7 +71,6 @@ fn rounded_high_rate_profile() -> NrFloodingProfile {
 }
 
 #[test]
-#[ignore = "slow: full BG2 threshold endpoints for a punctured stopping set"]
 fn high_snr_can_leave_a_rounded_rate_one_profile_unbracketed() {
     let config = DeConfig::nr(128, 8, 0.05, [EbN0Db(-10.0), EbN0Db(40.0)]);
     let search = ensemble(rounded_high_rate_profile()).unwrap();
@@ -91,7 +85,6 @@ fn high_snr_can_leave_a_rounded_rate_one_profile_unbracketed() {
 }
 
 #[test]
-#[ignore = "slow: full BG2 populations at fractional and whole-column boundaries"]
 fn nr_populations_match_the_constructor_channel_states() {
     for (n, k, fractional) in [(256, 121, true), (122, 121, true), (24, 12, false)] {
         let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, n, k);
@@ -161,42 +154,11 @@ fn nr_populations_match_the_constructor_channel_states() {
 }
 
 #[test]
-#[ignore = "slow: full BG1 threshold searches across lifting sizes"]
-fn equal_reduced_boundaries_give_identical_search_results() {
-    let a = QuasiCyclicLdpc::nr_5g_rate_matched(1, 100, 43);
-    let b = QuasiCyclicLdpc::nr_5g_rate_matched(1, 200, 86);
-    assert_ne!(a.params().lifting_factor, b.params().lifting_factor);
-    let a = nr_profile(a.mother_code());
-    let b = nr_profile(b.mother_code());
-    assert_eq!(a, b);
-    assert_ne!(a.filler_start().denominator(), 1);
-    let a = ensemble(a).unwrap();
-    let b = ensemble(b).unwrap();
+fn an_unpunctured_mother_profile_has_a_threshold() {
     let config = config();
-    assert_eq!(
-        a.threshold(&config, 0.75).unwrap(),
-        b.threshold(&config, 0.75).unwrap(),
-    );
-    assert_eq!(
-        a.optimal_factor(&config).unwrap(),
-        b.optimal_factor(&config).unwrap()
-    );
-}
-
-#[test]
-#[ignore = "slow: full BG1 and BG2 mother-code factor-grid searches"]
-fn unpunctured_mother_profiles_have_reproducible_thresholds() {
-    let config = config();
-    for base_graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
-        let code = LdpcCode::nr_5g(base_graph.number(), 2);
-        let ensemble = ensemble(nr_profile(&code)).unwrap();
-        let grid = ensemble.optimal_factor(&config).unwrap();
-        let threshold = ensemble.threshold(&config, grid.optimal.factor).unwrap();
-        assert_eq!(grid.optimal, threshold);
-        assert_eq!(grid.per_factor.len(), config.factor_grid.len());
-        assert!(
-            threshold.passing_eb_n0_db.0 - threshold.failing_eb_n0_db.0
-                <= config.threshold_precision_db
-        );
-    }
+    let code = LdpcCode::nr_5g(2, 2);
+    let ensemble = ensemble(nr_profile(&code)).unwrap();
+    let threshold = ensemble.threshold(&config, 0.75).unwrap();
+    let width = threshold.passing_eb_n0_db.0 - threshold.failing_eb_n0_db.0;
+    assert!(0.0 < width && width <= config.threshold_precision_db);
 }

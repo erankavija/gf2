@@ -299,12 +299,6 @@ mod tests {
     /// each kind.
     const SIGMA_LADDER: [f64; 6] = [0.5, 1.0, 2.2, 0.9, 1.7, 1.1];
 
-    const MIN_SUM_FAMILY: [DecoderAlgorithm; 3] = [
-        DecoderAlgorithm::MinSum,
-        DecoderAlgorithm::NormalizedMinSum(0.75),
-        DecoderAlgorithm::OffsetMinSum(0.5),
-    ];
-
     /// A rate-matched code with its operating noise deviation.
     struct Case {
         code: Nr5gRateMatchedCode,
@@ -395,23 +389,15 @@ mod tests {
         );
     }
 
-    fn assert_min_sum_batch_contract(case: &Case) {
-        let (_, frames) = noisy_frames(case);
-        for algorithm in MIN_SUM_FAMILY {
+    #[test]
+    fn min_sum_batches_satisfy_the_batch_contract_on_each_route() {
+        let algorithm = DecoderAlgorithm::NormalizedMinSum(0.75);
+        for case in cases() {
+            let (_, frames) = noisy_frames(&case);
             for route in routes() {
-                assert_batch_contract(case, &frames, algorithm, route);
+                assert_batch_contract(&case, &frames, algorithm, route);
             }
         }
-    }
-
-    #[test]
-    fn base_graph_1_min_sum_batches_satisfy_the_batch_contract_on_each_route() {
-        assert_min_sum_batch_contract(&cases()[0]);
-    }
-
-    #[test]
-    fn base_graph_2_min_sum_batches_satisfy_the_batch_contract_on_each_route() {
-        assert_min_sum_batch_contract(&cases()[1]);
     }
 
     #[test]

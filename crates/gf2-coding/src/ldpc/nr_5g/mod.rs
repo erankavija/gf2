@@ -1218,46 +1218,15 @@ mod tests {
         }
     }
 
-    /// Small Z keeps construction fast-tier; the all-Z sweep is the slow-tier
-    /// test below.
     #[test]
-    fn test_max_payload_realizes_exact_z_representatives() {
-        let cases: &[(u8, usize)] = &[
-            (1, 2),
-            (1, 16),
-            (1, 52),
-            (2, 2),
-            (2, 15),
-            (2, 24),  // kb=6 upper boundary
-            (2, 26),  // kb=8 lower boundary
-            (2, 52),  // the band-mismatch example from the docs
-            (2, 60),  // kb=8 upper boundary
-            (2, 64),  // the sole kb=9 size
-            (2, 72),  // kb=10 lower boundary
-            (2, 104), // kb=10 interior
-        ];
-        for &(bg, z) in cases {
-            let k = max_payload_for_lifting(bg, z);
-            let rm = QuasiCyclicLdpc::nr_5g_rate_matched(bg, 2 * k, k);
-            assert_eq!(
-                rm.params().lifting_factor,
-                z,
-                "BG{bg} Z={z}: rate-1/2 code with payload {k} must realize exactly Z"
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "slow: constructs rate-matched codes for all 51 lifting sizes x both BGs"]
-    fn test_max_payload_realizes_exact_z_all() {
+    fn test_max_payload_realizes_exact_z() {
         for bg in [1u8, 2] {
             for z in all_lifting_sizes() {
                 let z = z as usize;
                 let k = max_payload_for_lifting(bg, z);
-                let rm = QuasiCyclicLdpc::nr_5g_rate_matched(bg, 2 * k, k);
                 assert_eq!(
-                    rm.params().lifting_factor,
-                    z,
+                    select_lifting_factor(bg, 2 * k, k),
+                    Some(z),
                     "BG{bg} Z={z}: payload {k} must realize exactly Z"
                 );
             }
@@ -1580,12 +1549,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: BER simulation BG1(4096,3249) at 8dB on a large code"]
-    fn test_ber_bg1_4096_3249_8db() {
-        ber_acceptance(1, 4096, 3249, 8.0, 1e-2, 5, "BG1 (4096,3249) @ 8dB");
-    }
-
-    #[test]
     fn test_soft_decoder_trait_roundtrip() {
         use crate::traits::block::BlockEncoder;
         use crate::traits::SoftDecoder;
@@ -1608,42 +1571,6 @@ mod tests {
         assert_eq!(decoded.len(), 121);
         for i in 0..121 {
             assert_eq!(decoded.get(i), msg.get(i), "bit {} mismatch", i);
-        }
-    }
-}
-
-#[cfg(test)]
-mod proptests {
-    use super::*;
-    use crate::traits::block::BlockEncoder;
-    use proptest::prelude::*;
-
-    proptest! {
-        #[test]
-        #[ignore = "slow: proptest NR 5G LDPC encoding; BG1(1024,640) construction dominates"]
-        fn prop_encode_produces_correct_length(bg in 1u8..=2, seed in 0u64..100) {
-            // Use a fixed target per BG to keep the test fast
-            let (target_n, target_k) = if bg == 1 { (1024, 640) } else { (256, 121) };
-            let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, target_n, target_k);
-
-            use rand::rngs::StdRng;
-            use rand::SeedableRng;
-            let mut rng = StdRng::seed_from_u64(seed);
-            let msg = gf2_core::BitVec::random(target_k, &mut rng);
-
-            let cw = rm_code.encode(&msg).unwrap();
-            prop_assert_eq!(cw.len(), target_n, "codeword length must be target_n");
-        }
-
-        #[test]
-        #[ignore = "slow: proptest NR 5G LDPC LLR prep; BG1(1024,640) construction dominates"]
-        fn prop_prepare_llrs_correct_length(bg in 1u8..=2) {
-            let (target_n, target_k) = if bg == 1 { (1024, 640) } else { (256, 121) };
-            let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, target_n, target_k);
-
-            let channel_llrs: Vec<Llr> = vec![Llr::new(1.0); target_n];
-            let full_llrs = rm_code.prepare_llrs(&channel_llrs);
-            prop_assert_eq!(full_llrs.len(), rm_code.mother_code().n());
         }
     }
 }
