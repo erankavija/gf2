@@ -82,10 +82,6 @@ pub const BINARY_ROWS: &[BinaryRow] = &[
     },
 ];
 
-pub fn bench_mode() -> bool {
-    matches!(std::env::var("GF2_BENCH"), Ok(ref value) if value != "0")
-}
-
 /// Builds the primitive narrow-sense code of `row`.
 ///
 /// # Panics

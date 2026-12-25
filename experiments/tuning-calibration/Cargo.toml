@@ -19,6 +19,7 @@ serde_json = { workspace = true }
 sha2 = "0.10"
 
 [dev-dependencies]
+gf2-core = { path = "../../crates/gf2-core", features = ["bench-seed"] }
 tempfile = "3"
 
 [features]

@@ -25,6 +25,7 @@ tracing = "0.1"
 cc = "1"
 
 [dev-dependencies]
+gf2-core = { path = "../gf2-core", features = ["bench-seed"] }
 gf2-kernels-simd = { path = "../gf2-kernels-simd" }
 # The `launch_chacha20_awgn` unit tests compare the device words with
 # `rand_chacha 0.9`'s `ChaCha20Rng` under the same key. (The 1-ulp regression

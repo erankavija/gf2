@@ -1,12 +1,13 @@
 //! Host submission and blocking readback timing on a warm stream.
 #![cfg(feature = "hip")]
 
+use gf2_core::bench_seed::bench_enabled;
 use gf2_kernels_hip::{host::HipStream, GpuChaChaAwgn};
 use std::time::Instant;
 
 #[test]
 fn awgn_healthy_path_indication() {
-    if !matches!(std::env::var("GF2_BENCH"), Ok(value) if value != "0") {
+    if !bench_enabled() {
         return;
     }
 

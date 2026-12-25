@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gf2_core::alg::m4rm::{m4rm_schedule_route, multiply as m4rm_multiply};
+use gf2_core::bench_seed::bench_enabled;
 
 use gf2_core::compute::field::{
     last_effective_soa_chunk, reset_last_effective_soa_chunk, run_in_dedicated_parallel_pool,
@@ -170,8 +171,6 @@ fn complete_selector_value(section: &CoreTuning) -> Result<serde_json::Value, St
         .map_err(|error| format!("complete selector view is not JSON: {error}"))
 }
 
-/// Prepared-host marker required before this action measures or emits.
-const BENCH_MODE_VAR: &str = "GF2_BENCH";
 const RAYON_THREADS_VAR: &str = "RAYON_NUM_THREADS";
 const REQUIRED_RAYON_THREADS: &str = "4";
 const REQUIRED_FEATURES: &str = tuning_campaign_support::campaign::FEATURE_CONTRACT;
@@ -2507,10 +2506,10 @@ fn fresh_tuning_process(
 ) -> Result<ChildReport, String> {
     if entry == FreshChildEntry::BenchmarkCli
         && matches!(case.spec.task, ChildTask::Measure { .. })
-        && env::var(BENCH_MODE_VAR).as_deref() != Ok("1")
+        && !bench_enabled()
     {
         return Err(format!(
-            "timed calibration children require {BENCH_MODE_VAR}=1 in the parent"
+            "timed calibration children require GF2_BENCH=1 in the parent"
         ));
     }
     let input = serde_json::to_string(&case)
@@ -7137,7 +7136,7 @@ mod campaign_owner {
             .map_err(err)?
             .digest();
         if matches!(case.identity.task, Task::Measure { .. }) {
-            if env::var(BENCH_MODE_VAR).as_deref() != Ok("1") {
+            if !bench_enabled() {
                 return Err("timed child requires prepared-host benchmark authorization".to_owned());
             }
             require_campaign_environment()?;
@@ -7851,7 +7850,7 @@ mod campaign_owner {
         Ok(facts)
     }
     fn emit_owner(request: &neutral::EmitOwnerRequest) -> Result<OwnerResponse, String> {
-        if env::var(BENCH_MODE_VAR).as_deref() != Ok("1") {
+        if !bench_enabled() {
             return Err("owner emission requires authorized campaign environment".to_owned());
         }
         require_campaign_environment()?;
