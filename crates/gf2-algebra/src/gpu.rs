@@ -1,9 +1,9 @@
 //! HIP/ROCm host-side dispatcher for the GPU permanent kernels:
-//! [`permanent_batch_bipedal3`], [`permanent_batch_bipedal5`], and
-//! [`permanent_batch_bipedal7`] send a batch to the F_3 / F_5 / F_7 HIP device
+//! [`permanent_bipedal3_batch`], [`permanent_packed5_batch`], and
+//! [`permanent_packed7_batch`] send a batch to the F_3 / F_5 / F_7 HIP device
 //! kernels in `gf2-kernels-hip::permanent` in one kernel launch, one block per
 //! matrix. The module exists only under the `hip` Cargo feature; the processor
-//! equivalent is `permanent_bipedal{3,5,7}` per matrix.
+//! equivalent is `permanent_{bipedal3,packed5,packed7}` per matrix.
 
 use gf2_core::gfp::Fp;
 
@@ -43,7 +43,7 @@ use gf2_kernels_hip::permanent::{init_permanent_gf7_from_slices, permanent_gf7_b
 
 /// Upload the canonical F_7 permanent LUTs for a custom launch.
 ///
-/// Ordinary [`permanent_batch_bipedal7`] calls this automatically. This is for
+/// Ordinary [`permanent_packed7_batch`] calls this automatically. This is for
 /// a caller that uses the lower-level, stream-owned permanent launch boundary
 /// and must establish its F_7 precondition itself.
 ///
@@ -57,7 +57,7 @@ use gf2_kernels_hip::permanent::{init_permanent_gf7_from_slices, permanent_gf7_b
 /// Returns the error of the upload; the next call retries a
 /// failed upload.
 #[cfg(feature = "f7")]
-pub fn initialise_permanent_gf7_luts() -> Result<(), HipError> {
+pub fn initialize_permanent_gf7_luts() -> Result<(), HipError> {
     let upload = || init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT);
     #[cfg(test)]
     let upload = || upload_seam::next().unwrap_or_else(upload);
@@ -129,6 +129,9 @@ fn permanents_from<const P: u64, V: PackedFieldVec<Fp<P>>>(
 /// Ryser/Gray-code walk with Bipedal3 column-sum arithmetic, with one block
 /// per matrix, and returns a `Vec<Fp<3>>` of length `M`.
 ///
+/// [`crate::permanent::permanent_bipedal3_batch`] is the processor batch,
+/// which takes one to four matrices.
+///
 /// # Errors
 ///
 /// Returns the [`HipError`] of the first failing HIP call. A caller that
@@ -147,7 +150,7 @@ fn permanents_from<const P: u64, V: PackedFieldVec<Fp<P>>>(
 ///
 /// `O(n · 2^n)` GPU work per matrix. Host overhead: `O(M · n^2)` bytes
 /// transferred.
-pub fn permanent_batch_bipedal3(matrices: &[Bipedal3Matrix]) -> Result<Vec<Fp<3>>, HipError> {
+pub fn permanent_bipedal3_batch(matrices: &[Bipedal3Matrix]) -> Result<Vec<Fp<3>>, HipError> {
     permanents_from(permanent_gf3_batch_dispatch, matrices)
 }
 
@@ -159,18 +162,18 @@ pub fn permanent_batch_bipedal3(matrices: &[Bipedal3Matrix]) -> Result<Vec<Fp<3>
 ///
 /// # Errors
 ///
-/// As for [`permanent_batch_bipedal3`].
+/// As for [`permanent_bipedal3_batch`].
 ///
 /// # Panics
 ///
-/// As for [`permanent_batch_bipedal3`].
+/// As for [`permanent_bipedal3_batch`].
 ///
 /// # Complexity
 ///
 /// `O(n · 2^n)` GPU work per matrix. Host overhead: `O(M · n^2)` bytes
 /// transferred.
 #[cfg(feature = "f5")]
-pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>, HipError> {
+pub fn permanent_packed5_batch(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>, HipError> {
     permanents_from(permanent_gf5_batch_dispatch, matrices)
 }
 
@@ -181,17 +184,17 @@ pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>
 /// Ryser/Gray-code walk with LUT-based F_7 column-sum arithmetic, with one
 /// block per matrix, and returns a `Vec<Fp<7>>` of length `M`.
 ///
-/// The processor single-word path [`crate::permanent::permanent_bipedal7`]
+/// The processor single-word path [`crate::permanent::permanent_packed7`]
 /// is limited to `n <= 16 = Packed7::LANES`; the GPU path supports `n <= 63`.
 ///
 /// # Errors
 ///
-/// As for [`permanent_batch_bipedal3`], and the error of
-/// [`initialise_permanent_gf7_luts`] when the LUT upload fails.
+/// As for [`permanent_bipedal3_batch`], and the error of
+/// [`initialize_permanent_gf7_luts`] when the LUT upload fails.
 ///
 /// # Panics
 ///
-/// As for [`permanent_batch_bipedal3`].
+/// As for [`permanent_bipedal3_batch`].
 ///
 /// # Complexity
 ///
@@ -199,9 +202,9 @@ pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>
 /// transferred, plus a 3 × 64 KiB LUT upload per device on its first F_7
 /// launch.
 #[cfg(feature = "f7")]
-pub fn permanent_batch_bipedal7(matrices: &[Packed7Matrix]) -> Result<Vec<Fp<7>>, HipError> {
+pub fn permanent_packed7_batch(matrices: &[Packed7Matrix]) -> Result<Vec<Fp<7>>, HipError> {
     let upload_and_dispatch: BatchDispatch = |host_buf, n, m, device_id| {
-        initialise_permanent_gf7_luts()?;
+        initialize_permanent_gf7_luts()?;
         permanent_gf7_batch_dispatch(host_buf, n, m, device_id)
     };
     permanents_from(upload_and_dispatch, matrices)
@@ -212,7 +215,7 @@ mod tests {
     use super::*;
 
     fn one_by_one() -> [Bipedal3Matrix; 1] {
-        [Bipedal3Matrix::from_row_major(&[Fp::new(1)], 1, 1)]
+        [Bipedal3Matrix::from_row_major(1, 1, &[Fp::new(1)])]
     }
 
     #[test]
@@ -222,7 +225,7 @@ mod tests {
             Ok(vec![2, 4])
         }
         let matrices = [[0, 1, 2, 1], [2, 2, 0, 1]]
-            .map(|rows| Bipedal3Matrix::from_row_major(&rows.map(Fp::new), 2, 2));
+            .map(|rows| Bipedal3Matrix::from_row_major(2, 2, &rows.map(Fp::new)));
 
         let permanents = permanents_from(check_batch, &matrices).unwrap();
 
@@ -235,7 +238,7 @@ mod tests {
             assert_eq!((bytes.len(), n, m), (63 * 63, 63, 1));
             Ok(vec![2])
         }
-        let matrix = Bipedal3Matrix::from_row_major(&[Fp::new(0); 63 * 63], 63, 63);
+        let matrix = Bipedal3Matrix::from_row_major(63, 63, &[Fp::new(0); 63 * 63]);
         assert_eq!(
             permanents_from(check_order, &[matrix]),
             Ok(vec![Fp::new(2)])
@@ -245,7 +248,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "must be square and share an order")]
     fn a_batch_of_mixed_orders_panics_before_the_dispatch() {
-        let two_by_two = Bipedal3Matrix::from_row_major(&[Fp::new(1); 4], 2, 2);
+        let two_by_two = Bipedal3Matrix::from_row_major(2, 2, &[Fp::new(1); 4]);
         let [one_by_one] = one_by_one();
         let _ = permanents_from(driver_failure, &[one_by_one, two_by_two]);
     }
@@ -271,10 +274,10 @@ mod tests {
     fn a_failed_lut_upload_is_retried_by_the_next_call() {
         upload_seam::script(&[2, 0]);
         assert_eq!(
-            initialise_permanent_gf7_luts().map_err(|error| error.code()),
+            initialize_permanent_gf7_luts().map_err(|error| error.code()),
             Err(2)
         );
-        assert_eq!(initialise_permanent_gf7_luts(), Ok(()));
+        assert_eq!(initialize_permanent_gf7_luts(), Ok(()));
     }
 
     #[test]

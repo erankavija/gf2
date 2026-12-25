@@ -1480,11 +1480,9 @@ impl SpBitMatrix {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be created or PNG encoding fails.
-    pub fn save_image(
-        &self,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    /// Returns [`image::ImageError`] if the file cannot be created or PNG
+    /// encoding fails.
+    pub fn save_image(&self, path: impl AsRef<std::path::Path>) -> Result<(), image::ImageError> {
         use image::{ImageBuffer, Rgb};
 
         const ZERO_COLOR: [u8; 3] = [0, 0, 0];
@@ -1513,11 +1511,9 @@ impl SpBitMatrixDual {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be created or PNG encoding fails.
-    pub fn save_image(
-        &self,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    /// Returns [`image::ImageError`] if the file cannot be created or PNG
+    /// encoding fails.
+    pub fn save_image(&self, path: impl AsRef<std::path::Path>) -> Result<(), image::ImageError> {
         self.csr.save_image(path)
     }
 }

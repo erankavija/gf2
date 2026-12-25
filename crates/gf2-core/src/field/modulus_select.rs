@@ -217,6 +217,8 @@ impl fmt::Display for BaseValidationError {
     }
 }
 
+impl std::error::Error for BaseValidationError {}
+
 impl fmt::Display for ModulusSelectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

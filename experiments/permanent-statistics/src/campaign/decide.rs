@@ -3,6 +3,7 @@ use super::dataset::{
 };
 use super::{invalid, CampaignError, Cell};
 use gf2_stats::binomial::{lower_tail_test, two_sided_test};
+use gf2_stats::intervals::CriticalValue;
 
 /// Pre-draw per-cell levels and the common report interval convention.
 #[derive(Clone, Copy, Debug)]
@@ -12,7 +13,7 @@ pub struct AcceptancePlan {
     /// Determinant rejection level; zero when no cell has a companion.
     pub determinant_level: f64,
     /// Wilson critical value.
-    pub wilson_z: f64,
+    pub wilson_z: CriticalValue,
 }
 impl AcceptancePlan {
     /// Allocates each family budget across its registered tests.
@@ -41,7 +42,8 @@ impl AcceptancePlan {
             } else {
                 a.determinant_family_error / determinants as f64
             },
-            wilson_z: a.wilson_z,
+            wilson_z: CriticalValue::new(a.wilson_z)
+                .or_else(|_| invalid("invalid acceptance allocation"))?,
         })
     }
 }

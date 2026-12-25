@@ -1,5 +1,5 @@
 //! Batch GPU dispatcher tests for `gf2_algebra::gpu`: every result of a
-//! `permanent_batch_bipedal{3,5,7}` launch is compared with a CPU permanent of a
+//! `permanent_{bipedal3,packed5,packed7}_batch` launch is compared with a CPU permanent of a
 //! seeded random matrix.
 
 #![cfg(feature = "hip")]
@@ -27,7 +27,7 @@ const M: usize = 1_000;
 /// ignores the off-diagonal block, so the rotations vary with the matrix and
 /// bring every position into a diagonal block.
 fn check_batch<const P: u64, T>(
-    pack: fn(&[Fp<P>], usize, usize) -> T,
+    pack: fn(usize, usize, &[Fp<P>]) -> T,
     gpu: fn(&[T]) -> Result<Vec<Fp<P>>, HipError>,
 ) {
     let (inputs, expected): (Vec<T>, Vec<Fp<P>>) = (0..M as u64)
@@ -50,7 +50,7 @@ fn check_batch<const P: u64, T>(
                     entries[row * N + col]
                 })
                 .collect();
-            (pack(&rotated, N, N), permanent)
+            (pack(N, N, &rotated), permanent)
         })
         .unzip();
     assert!(expected.iter().any(|value| value.value() != 0));
@@ -63,28 +63,28 @@ fn check_batch<const P: u64, T>(
 }
 
 #[test]
-fn test_permanent_batch_bipedal3_matches_cpu() {
+fn test_permanent_bipedal3_batch_matches_cpu() {
     check_batch(
         Bipedal3Matrix::from_row_major,
-        gf2_algebra::gpu::permanent_batch_bipedal3,
+        gf2_algebra::gpu::permanent_bipedal3_batch,
     );
 }
 
 #[cfg(feature = "f5")]
 #[test]
-fn test_permanent_batch_bipedal5_matches_cpu() {
+fn test_permanent_packed5_batch_matches_cpu() {
     check_batch(
         gf2_algebra::packed::Packed5Matrix::from_row_major,
-        gf2_algebra::gpu::permanent_batch_bipedal5,
+        gf2_algebra::gpu::permanent_packed5_batch,
     );
 }
 
 #[cfg(feature = "f7")]
 #[test]
-fn test_permanent_batch_bipedal7_matches_cpu() {
+fn test_permanent_packed7_batch_matches_cpu() {
     check_batch(
         gf2_algebra::packed::Packed7Matrix::from_row_major,
-        gf2_algebra::gpu::permanent_batch_bipedal7,
+        gf2_algebra::gpu::permanent_packed7_batch,
     );
 }
 

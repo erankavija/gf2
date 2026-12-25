@@ -226,7 +226,7 @@ fn fixtures(n: usize) -> Vec<Fixture> {
         .map(|fixture| {
             std::array::from_fn(|lane| {
                 let entries = random_matrix::<3>(n, cell_seed(n, fixture, lane));
-                Bipedal3Matrix::from_row_major(&entries, n, n)
+                Bipedal3Matrix::from_row_major(n, n, &entries)
             })
         })
         .collect()

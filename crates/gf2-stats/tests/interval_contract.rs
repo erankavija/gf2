@@ -1,4 +1,6 @@
-use gf2_stats::intervals::{clopper_pearson_interval, wilson_interval, Z_95};
+use gf2_stats::intervals::{
+    clopper_pearson_interval, wilson_interval, CriticalValue, CriticalValueError,
+};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -7,19 +9,30 @@ const ENDPOINT_TOLERANCE: f64 = 3e-12;
 
 #[test]
 fn z_95_is_the_full_precision_two_sided_critical_value() {
-    assert_eq!(Z_95, 1.959_963_984_540_054);
+    assert_eq!(CriticalValue::Z_95.get(), 1.959_963_984_540_054);
+}
+
+#[test]
+fn critical_value_admits_finite_non_negative_numbers() {
+    for z in [0.0, 1.0, f64::MAX] {
+        assert_eq!(CriticalValue::new(z).map(CriticalValue::get), Ok(z));
+    }
+    for z in [-1.0, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(CriticalValue::new(z), Err(CriticalValueError(z)));
+    }
+    assert!(CriticalValue::new(f64::NAN).is_err());
 }
 
 #[test]
 fn count_api_matches_a_hand_computed_zero_count() {
-    let (lower, upper) = wilson_interval(0, 50, Z_95);
+    let (lower, upper) = wilson_interval(0, 50, CriticalValue::Z_95);
     assert_eq!(lower, 0.0);
     assert!((upper - 0.071_347_599_133_358_72).abs() <= 1e-12);
 }
 
 #[test]
 fn count_api_matches_a_hand_computed_all_success_count() {
-    let (lower, upper) = wilson_interval(50, 50, Z_95);
+    let (lower, upper) = wilson_interval(50, 50, CriticalValue::Z_95);
     assert!((lower - 0.928_652_400_866_641_4).abs() <= 1e-12);
     assert_eq!(upper, 1.0);
 }
@@ -28,7 +41,7 @@ fn count_api_matches_a_hand_computed_all_success_count() {
 fn count_api_does_not_require_sample_storage() {
     let successes = 2_857_143;
     let trials = 20_000_000;
-    let (lower, upper) = wilson_interval(successes, trials, Z_95);
+    let (lower, upper) = wilson_interval(successes, trials, CriticalValue::Z_95);
     assert!(lower <= successes as f64 / trials as f64);
     assert!(successes as f64 / trials as f64 <= upper);
 }

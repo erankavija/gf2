@@ -39,7 +39,7 @@ fn bench_permanent_bipedal3(c: &mut Criterion) {
             .wrapping_add(0xbeef_0000u64)
             .wrapping_add(n as u64);
         let row_major = random_matrix::<3>(n, seed);
-        let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
+        let mat = Bipedal3Matrix::from_row_major(n, n, &row_major);
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
             b.iter(|| permanent_bipedal3(black_box(&mat)))
         });

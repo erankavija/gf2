@@ -118,7 +118,7 @@ macro_rules! matrix_layout_tests {
                                 .map(move |j| Fp::<$prime>::new((2 * i + j + 1) as u64 % $prime))
                         })
                         .collect();
-                    let matrix = $matrix::from_row_major(&data, rows, cols);
+                    let matrix = $matrix::from_row_major(rows, cols, &data);
                     assert_eq!(matrix.to_row_major(), data, "round trip for {rows}x{cols}");
 
                     for i in 0..rows {
@@ -135,7 +135,7 @@ macro_rules! matrix_layout_tests {
                             transposed_data[j * rows + i] = data[i * cols + j];
                         }
                     }
-                    let expected = $matrix::from_row_major(&transposed_data, cols, rows);
+                    let expected = $matrix::from_row_major(cols, rows, &transposed_data);
                     let transposed = matrix.transpose();
                     assert_eq!(transposed, expected, "transpose for {rows}x{cols}");
                     assert_eq!(
@@ -149,7 +149,7 @@ macro_rules! matrix_layout_tests {
             #[test]
             #[should_panic(expected = "out of range")]
             fn test_row_panics_out_of_range() {
-                let matrix = $matrix::from_row_major(&[], 3, 0);
+                let matrix = $matrix::from_row_major(3, 0, &[]);
                 let _ = matrix.row(3);
             }
         }

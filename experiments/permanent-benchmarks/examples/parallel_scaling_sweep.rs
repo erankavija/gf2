@@ -124,7 +124,7 @@ fn main() {
             .map(|i| {
                 let seed = base_seed ^ (i as u64);
                 let row_major = random_matrix::<3>(n, seed);
-                Bipedal3Matrix::from_row_major(&row_major, n, n)
+                Bipedal3Matrix::from_row_major(n, n, &row_major)
             })
             .collect();
 

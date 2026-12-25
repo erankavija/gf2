@@ -8,8 +8,8 @@ use gf2_algebra::permanent::parallel_bipedal3::{
     permanent_bipedal3_parallel_with_chunk, permanent_chunk_len,
 };
 use gf2_algebra::permanent::{
-    permanent_bipedal3, permanent_bipedal5, permanent_bipedal5_parallel_with_chunk,
-    permanent_bipedal7, permanent_bipedal7_parallel_with_chunk,
+    permanent_bipedal3, permanent_packed5, permanent_packed5_parallel_with_chunk,
+    permanent_packed7, permanent_packed7_parallel_with_chunk,
 };
 use gf2_algebra::test_support::{host_fingerprint, random_matrix};
 use gf2_core::gfp::Fp;
@@ -38,13 +38,13 @@ fn median_ns<const P: u64>(expected: Fp<P>, run: impl Fn() -> Fp<P>) -> u128 {
 fn compare<const P: u64, M: Sync>(
     host: &str,
     pools: &[ThreadPool],
-    from_row_major: fn(&[Fp<P>], usize, usize) -> M,
+    from_row_major: fn(usize, usize, &[Fp<P>]) -> M,
     serial: fn(&M) -> Fp<P>,
     parallel: fn(&M, usize) -> Fp<P>,
 ) {
     for n in ORDERS {
         let seed = 0x2c10_9c8d + n as u64;
-        let matrix = from_row_major(&random_matrix(n, seed), n, n);
+        let matrix = from_row_major(n, n, &random_matrix(n, seed));
         let expected = serial(&matrix);
         let serial_time = median_ns(expected, || serial(black_box(&matrix)));
         println!("{host},F_{P},{n},serial,1,NA,{seed:#x},{SAMPLES},{serial_time}");
@@ -85,14 +85,14 @@ fn main() {
         &host,
         &pools,
         Packed5Matrix::from_row_major,
-        permanent_bipedal5,
-        permanent_bipedal5_parallel_with_chunk,
+        permanent_packed5,
+        permanent_packed5_parallel_with_chunk,
     );
     compare(
         &host,
         &pools,
         Packed7Matrix::from_row_major,
-        permanent_bipedal7,
-        permanent_bipedal7_parallel_with_chunk,
+        permanent_packed7,
+        permanent_packed7_parallel_with_chunk,
     );
 }

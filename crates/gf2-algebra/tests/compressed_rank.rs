@@ -9,7 +9,8 @@ use std::hash::{Hash, Hasher};
 
 use gf2_algebra::permanent::{
     permanental_rank_status, CanonicalSubspace, CompressedRankState, CompressedTransitionTable,
-    ExactProbability, SupportedPrimeField, Vector3, CANONICAL_SUBSPACE_HASH_DOMAIN,
+    ExactProbability, ResidueOutOfField, SupportedPrimeField, Vector3,
+    CANONICAL_SUBSPACE_HASH_DOMAIN,
 };
 use gf2_algebra::test_support::permanental_rank_bruteforce;
 use gf2_core::gfp::Fp;
@@ -178,7 +179,13 @@ impl Hasher for RecordingHasher {
 
 fn canonical_subspace_contract<F: SupportedPrimeField>() {
     let q = F::ORDER;
-    assert!(Vector3::<F>::from_residues([q, 0, 0]).is_err());
+    assert_eq!(
+        Vector3::<F>::from_residues([q, 0, 0]),
+        Err(ResidueOutOfField {
+            residue: q,
+            order: q
+        })
+    );
     let explicit = enumerate_subspaces(q);
     let production: Vec<_> = explicit.iter().map(production_subspace::<F>).collect();
     let mut ordered = BTreeSet::new();

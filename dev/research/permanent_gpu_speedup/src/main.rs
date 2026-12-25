@@ -1,6 +1,6 @@
 // S1g (jit:9480f8a6): GPU speedup harness for permanent_bipedal3 (F_3).
 //
-// Measures the speedup of the batched GPU path (`permanent_batch_bipedal3`) over the
+// Measures the speedup of the batched GPU path (`permanent_bipedal3_batch`) over the
 // single-thread reference (`permanent_mod3_reference`) at n ∈ {24, 28, 32, 36}.
 //
 // Methodology: the reference timings at every n are LOADED AT RUNTIME from the S1
@@ -9,7 +9,7 @@
 // impl=permanent_mod3_reference; falls back to the newest s1_speedup-*.csv). They
 // are NOT hard-coded — this keeps the one-command repro SSOT/end-to-end (S1g
 // speedup derives from THIS run's S1 measurement. The GPU contender time is
-// measured by batching M matrices through `permanent_batch_bipedal3` and reporting the
+// measured by batching M matrices through `permanent_bipedal3_batch` and reporting the
 // per-matrix-equivalent GPU time as T_gpu = total_wallclock / M. The speedup
 // ratio is T_reference / T_gpu.
 //
@@ -41,7 +41,7 @@ fn main() {
 
 #[cfg(feature = "hip")]
 mod harness {
-    use gf2_algebra::gpu::permanent_batch_bipedal3;
+    use gf2_algebra::gpu::permanent_bipedal3_batch;
     use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
     use permanent_gpu_common::{
         build_matrices, git_short_sha, hw_fingerprint, median_vec, rustc_version,
@@ -189,7 +189,7 @@ mod harness {
         let m = matrices.len();
         let t0 = Instant::now();
         let _ =
-            std::hint::black_box(permanent_batch_bipedal3(matrices).expect("GPU permanent batch"));
+            std::hint::black_box(permanent_bipedal3_batch(matrices).expect("GPU permanent batch"));
         let elapsed = t0.elapsed().as_secs_f64();
         let per_mat = elapsed / m as f64;
         (elapsed, per_mat)
