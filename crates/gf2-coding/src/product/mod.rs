@@ -805,6 +805,16 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
         let mut l_a: Vec<Vec<f32>> = vec![vec![0.0; n]; n];
         let mut total_queries: usize = 0;
 
+        let accepted = |l_app: &[Vec<f32>]| {
+            if self.config.no_early_termination {
+                return None;
+            }
+            let hard = self.product_code.hard_decisions(l_app);
+            self.product_code
+                .is_valid_codeword(&hard)
+                .then(|| self.product_code.extract_message(&hard))
+        };
+
         for iteration in 0..self.config.max_iterations {
             let mut l_app_row: Vec<Vec<f32>> = vec![vec![0.0; n]; n];
             if self.siso.is_gpu() {
@@ -845,10 +855,9 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 }
             }
 
-            let hard = self.product_code.hard_decisions(&l_app_row);
-            if !self.config.no_early_termination && self.product_code.is_valid_codeword(&hard) {
+            if let Some(decoded_bits) = accepted(&l_app_row) {
                 return Ok(TurboDecoderResult {
-                    decoded_bits: self.product_code.extract_message(&hard),
+                    decoded_bits,
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
@@ -906,10 +915,9 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 }
             }
 
-            let hard = self.product_code.hard_decisions(&l_app_col);
-            if !self.config.no_early_termination && self.product_code.is_valid_codeword(&hard) {
+            if let Some(decoded_bits) = accepted(&l_app_col) {
                 return Ok(TurboDecoderResult {
-                    decoded_bits: self.product_code.extract_message(&hard),
+                    decoded_bits,
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
@@ -1686,6 +1694,25 @@ mod tests {
             "Should terminate early for strong signal, used {} iterations",
             result.iterations
         );
+    }
+
+    #[test]
+    fn no_early_termination_runs_every_iteration_on_a_valid_word() {
+        let component = ExtendedBchComponent::ebch_16_11();
+        let llrs = vec![Llr::new(5.0); ProductCode::new(component.clone()).n()];
+        let decode = |no_early_termination| {
+            let config = TurboDecoderConfig {
+                max_iterations: 3,
+                use_bcjr: true,
+                no_early_termination,
+                ..TurboDecoderConfig::default()
+            };
+            TurboDecoder::new(component.clone(), config).decode(&llrs)
+        };
+        let (stopped, full) = (decode(false), decode(true));
+        assert_eq!((stopped.iterations, stopped.converged), (1, true));
+        assert_eq!((full.iterations, full.converged), (3, false));
+        assert_eq!(full.decoded_bits, stopped.decoded_bits);
     }
 
     #[test]
