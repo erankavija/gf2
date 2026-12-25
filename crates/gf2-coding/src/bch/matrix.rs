@@ -44,28 +44,10 @@ use crate::error::CodeError;
 #[cfg(any(test, feature = "test-support"))]
 use crate::traits::block::BlockEncoder;
 use crate::traits::block::{
-    copy_check_columns, validate_check_columns, BlockCode, GeneratorMatrixAccess,
-    ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
+    copy_check_columns, validate_check_columns, validate_matrix_shape, BlockCode,
+    GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
 };
 use crate::transform::CoordinateMap;
-
-fn check_shape<F, M>(out: &M, expected_rows: usize, expected_cols: usize) -> Result<(), CodeError>
-where
-    F: FieldIdentity,
-    M: SymbolMatrix<F>,
-{
-    let actual_rows = out.rows();
-    let actual_cols = out.cols();
-    if actual_rows != expected_rows || actual_cols != expected_cols {
-        return Err(CodeError::ShapeMismatch {
-            expected_rows,
-            expected_cols,
-            actual_rows,
-            actual_cols,
-        });
-    }
-    Ok(())
-}
 
 fn copy_matrix<F, M>(source: &M, out: &mut M) -> Result<(), CodeError>
 where
@@ -636,7 +618,7 @@ where
     S: SymbolSequence<X::Base>,
     M: MatrixFill<X::Base>,
 {
-    check_shape(out, code.k(), code.n())?;
+    validate_matrix_shape(out, code.k(), code.n())?;
     out.fill_generator(code.generator(), code.k(), &code.symbol_zero());
     Ok(())
 }
@@ -647,7 +629,7 @@ where
     S: SymbolSequence<X::Base>,
     M: MatrixFill<X::Base>,
 {
-    check_shape(out, code.redundancy(), code.n())?;
+    validate_matrix_shape(out, code.redundancy(), code.n())?;
     out.fill_parity_check(code.generator(), code.k(), &code.symbol_zero());
     Ok(())
 }
@@ -704,7 +686,7 @@ where
     M: SymbolMatrix<X::Base>,
 {
     let length = code.n();
-    check_shape(out, code.k(), length)?;
+    validate_matrix_shape(out, code.k(), length)?;
     for_each_generator_row(code, |row, codeword| {
         for col in 0..length {
             let value = codeword
@@ -736,7 +718,7 @@ where
     let dimension = code.k();
     let length = code.n();
     let redundancy = code.redundancy();
-    check_shape(out, redundancy, length)?;
+    validate_matrix_shape(out, redundancy, length)?;
 
     let zero = code.symbol_zero();
     let one = zero.one_like();
@@ -830,7 +812,7 @@ where
     ///
     /// The packed path writes $O(k \lceil n/64 \rceil)$ words.
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        check_shape(out, self.k(), self.n())?;
+        validate_matrix_shape(out, self.k(), self.n())?;
         out.fill_in_layout(&self.plan(), false);
         Ok(())
     }
@@ -846,7 +828,7 @@ where
                 expected: self.k(),
                 actual: removed,
             })?;
-        check_shape(out, k, self.n() - removed)?;
+        validate_matrix_shape(out, k, self.n() - removed)?;
         // Dropping the highest message degrees leaves precisely degrees 0..k.
         out.fill_in_layout(&self.plan(), false);
         Ok(())
@@ -883,7 +865,7 @@ where
     /// The descending packed recurrence takes $O(k \lceil r/64 \rceil + r \lceil n/64 \rceil)$
     /// word operations for $r=n-k$.
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
-        check_shape(out, self.redundancy(), self.n())?;
+        validate_matrix_shape(out, self.redundancy(), self.n())?;
         out.fill_in_layout(&self.plan(), true);
         Ok(())
     }
@@ -1064,7 +1046,7 @@ where
     type GeneratorMatrix = C::GeneratorMatrix;
 
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        check_shape(out, self.k(), self.n())?;
+        validate_matrix_shape(out, self.k(), self.n())?;
         let mut cache = self
             .generator
             .lock()
@@ -1121,7 +1103,7 @@ where
     }
 
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
-        check_shape(out, self.parity_check_rows(), self.n())?;
+        validate_matrix_shape(out, self.parity_check_rows(), self.n())?;
         let mut cache = self
             .parity_check
             .lock()
