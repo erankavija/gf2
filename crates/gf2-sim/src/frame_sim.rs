@@ -71,8 +71,8 @@ impl DvbT2BicmFrameSim {
     ///
     /// # Errors
     ///
-    /// Returns [`BuildError::InvalidModcod`] if the codec or the bit
-    /// interleaver does not support `rate`.
+    /// Returns [`BuildError::InvalidModcod`] if the bit interleaver does
+    /// not support `rate`.
     pub fn new(
         rate: CodeRate,
         modulation: DvbT2Modulation,
@@ -80,8 +80,7 @@ impl DvbT2BicmFrameSim {
         decoder: DecoderConfig,
         demap: DemapMethod,
     ) -> Result<Self, BuildError> {
-        let mut codec = DvbT2Concat::new(FrameSize::Normal, rate)
-            .map_err(|_| invalid_modcod(rate, modulation))?;
+        let mut codec = DvbT2Concat::new(FrameSize::Normal, rate);
         codec.set_decoder_config(decoder);
 
         let bits_per_symbol = modulation.bits_per_cell();

@@ -38,7 +38,7 @@ const SIGMAS: [f64; 6] = [0.3, 0.6, 1.3, 0.55, 1.0, 0.66];
 
 /// The short-frame rate-1/2 codec with the iteration cap [`CAP`].
 fn codec() -> DvbT2Concat {
-    let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+    let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     codec.set_max_ldpc_iterations(CAP);
     codec
 }
@@ -147,7 +147,7 @@ fn the_default_constructor_reads_the_active_coding_section() {
 
 #[test]
 fn normal_frames_round_trip_through_the_batch_decoder() {
-    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4).unwrap();
+    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4);
     let bbframes: Vec<BitVec> = (0..2)
         .map(|seed| BitVec::random_seeded(codec.k_bch(), SEED + seed))
         .collect();
@@ -201,7 +201,7 @@ fn vv001_cr35_tp04_encodes_to_tp06_and_decodes_back() {
     ) else {
         return;
     };
-    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_5).unwrap();
+    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_5);
     for (block, (bbframe, fecframe)) in tp04.iter().zip(&tp06).enumerate() {
         assert_eq!(codec.encode(bbframe), *fecframe, "block {block}");
     }

@@ -18,7 +18,7 @@ use gf2_sim::stages::{BitInterleave, DvbT2Encode};
 fn test_cyclic_chain_is_rejected() {
     // Both stages map BitPackedBatch → BitPackedBatch, so `connect` accepts an
     // edge in either direction.
-    let codec = Arc::new(DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2).unwrap());
+    let codec = Arc::new(DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2));
     let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, DvbT2Modulation::Qam16);
     let interleaver = Arc::new(DvbT2BitInterleaver::new(modcod).unwrap());
 

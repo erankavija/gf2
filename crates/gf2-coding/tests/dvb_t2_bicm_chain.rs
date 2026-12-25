@@ -155,7 +155,7 @@ fn run_full_bicm_roundtrip_fs(
     modulation: DvbT2Modulation,
     seed: u64,
 ) {
-    let concat = DvbT2Concat::new(frame_size, code_rate).expect("unsupported configuration");
+    let concat = DvbT2Concat::new(frame_size, code_rate);
 
     let modcod = DvbT2Modcod::new(frame_size, code_rate, modulation);
     let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
@@ -287,7 +287,7 @@ fn test_interleaver_frame_bits_matches_fecframe_size_all_in_scope() {
     ];
 
     for &(rate, modulation) in configs {
-        let codec = DvbT2Concat::new(FrameSize::Normal, rate).expect("construction failed");
+        let codec = DvbT2Concat::new(FrameSize::Normal, rate);
         let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
         let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
 

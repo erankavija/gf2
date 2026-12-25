@@ -594,8 +594,8 @@ pub struct DvbT2BicmStages {
 ///
 /// # Errors
 ///
-/// Returns [`BuildError::InvalidModcod`] if the codec or the bit interleaver
-/// does not support `rate`.
+/// Returns [`BuildError::InvalidModcod`] if the bit interleaver does not
+/// support `rate`.
 ///
 /// # Panics
 ///
@@ -608,8 +608,7 @@ pub fn dvb_t2_bicm_stages(
     demap: DemapMethod,
     demap_noise_var: f32,
 ) -> Result<DvbT2BicmStages, BuildError> {
-    let mut concat =
-        DvbT2Concat::new(FrameSize::Normal, rate).map_err(|_| invalid_modcod(rate, modulation))?;
+    let mut concat = DvbT2Concat::new(FrameSize::Normal, rate);
     concat.set_decoder_config(decoder);
     let codec = Arc::new(concat);
 
@@ -673,7 +672,7 @@ mod tests {
     /// The short-frame rate-1/2 codec (`@/citation/Etsi2015`) with a low
     /// iteration cap.
     fn short_codec() -> Arc<DvbT2Concat> {
-        let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+        let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
         codec.set_max_ldpc_iterations(12);
         Arc::new(codec)
     }
@@ -699,7 +698,6 @@ mod tests {
                 bbframe,
                 iterations,
             }) => (bbframe, iterations as u64, false),
-            Err(error) => panic!("{error}"),
         }
     }
 

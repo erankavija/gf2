@@ -43,7 +43,6 @@ pub fn single_frame_result(codec: &DvbT2Concat, llrs: &[Llr]) -> DecoderResult {
             bbframe,
             iterations,
         }) => DecoderResult::new(bbframe, iterations, false, false),
-        Err(error) => panic!("{error}"),
     }
 }
 

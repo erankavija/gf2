@@ -68,7 +68,7 @@ fn assert_factory_roundtrip(rate: CodeRate, modulation: DvbT2Modulation, seed: u
 }
 
 fn assert_noiseless_roundtrip(rate: CodeRate, modulation: DvbT2Modulation, seed: u64) {
-    let mut concat = DvbT2Concat::new(FrameSize::Normal, rate).expect("codec construction");
+    let mut concat = DvbT2Concat::new(FrameSize::Normal, rate);
     concat.set_decoder_config(DecoderConfig::new(DecoderAlgorithm::SumProduct, true));
     let codec = Arc::new(concat);
     let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);

@@ -24,16 +24,9 @@ use crate::bch::dvb_t2::FrameSize as BchFrameSize;
 /// Default flooding-LDPC iteration cap of [`DvbT2Concat`].
 pub const DEFAULT_MAX_LDPC_ITERATIONS: usize = 50;
 
-/// Error type returned by [`DvbT2Concat::new`] and [`DvbT2Concat::decode_soft`].
+/// Error type returned by [`DvbT2Concat::decode_soft`].
 #[derive(Clone, PartialEq, Eq)]
 pub enum ConcatError {
-    /// The (frame_size, code_rate) pair is not covered by this implementation.
-    Unsupported {
-        /// Requested frame size.
-        frame_size: FrameSize,
-        /// Requested code rate.
-        code_rate: CodeRate,
-    },
     /// LDPC belief propagation did not converge; the BCH codeword may contain
     /// residual errors. The partially-decoded BBFRAME is returned as the
     /// payload.
@@ -48,14 +41,6 @@ pub enum ConcatError {
 impl std::fmt::Debug for ConcatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported {
-                frame_size,
-                code_rate,
-            } => f
-                .debug_struct("Unsupported")
-                .field("frame_size", frame_size)
-                .field("code_rate", code_rate)
-                .finish(),
             Self::LdpcDecodeFailed {
                 bbframe,
                 iterations,
@@ -71,14 +56,6 @@ impl std::fmt::Debug for ConcatError {
 impl std::fmt::Display for ConcatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported {
-                frame_size,
-                code_rate,
-            } => write!(
-                f,
-                "DVB-T2 concat: unsupported configuration ({:?}, {:?})",
-                frame_size, code_rate
-            ),
             Self::LdpcDecodeFailed { iterations, .. } => write!(
                 f,
                 "DVB-T2 concat: LDPC BP did not converge after {} iterations",
@@ -112,7 +89,7 @@ impl std::error::Error for ConcatError {}
 /// use rand::{rngs::StdRng, SeedableRng};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2)?;
+/// let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2);
 /// let frame = BitVec::random_seeded(codec.k_bch(), 1);
 /// let codeword = codec.encode(&frame);
 /// let mut rng = StdRng::seed_from_u64(42);
@@ -160,20 +137,15 @@ impl std::fmt::Debug for DvbT2Concat {
 impl DvbT2Concat {
     /// Construct a DVB-T2 concatenated codec.
     ///
-    /// Every (frame_size, code_rate) pair is constructible, so the result is
-    /// always `Ok`. The LDPC encoder is created lazily on the first call to
-    /// [`encode`](Self::encode).
-    ///
-    /// # Panics
-    ///
-    /// Panics if the standard's table row for this configuration does not
-    /// name a constructible BCH code, which is an invariant violation.
+    /// The standard defines every (frame_size, code_rate) pair. The LDPC
+    /// encoder is created lazily on the first call to [`encode`](Self::encode).
     ///
     /// # Complexity
     ///
     /// O(nnz) for decoder graph allocation plus the BCH mother-code
     /// construction.
-    pub fn new(frame_size: FrameSize, code_rate: CodeRate) -> Result<Self, ConcatError> {
+    #[must_use]
+    pub fn new(frame_size: FrameSize, code_rate: CodeRate) -> Self {
         // Map LDPC FrameSize → BCH FrameSize (same logical enum, separate types).
         let bch_frame_size = match frame_size {
             FrameSize::Short => BchFrameSize::Short,
@@ -199,7 +171,7 @@ impl DvbT2Concat {
 
         let ldpc_decoder = LdpcDecoder::new(ldpc_code.clone());
 
-        Ok(Self {
+        Self {
             bch_code,
             ldpc_code,
             ldpc_encoder: OnceCell::new(),
@@ -209,7 +181,7 @@ impl DvbT2Concat {
             k_ldpc,
             n_ldpc,
             max_ldpc_iterations: DEFAULT_MAX_LDPC_ITERATIONS,
-        })
+        }
     }
 
     /// Size of the BBFRAME (BCH information block) in bits: the length
@@ -455,8 +427,7 @@ mod tests {
     /// Lengths of `@/citation/Etsi2015` Table 6a for Normal 1/2.
     #[test]
     fn test_normal_rate_1_2_lengths() {
-        let codec =
-            DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2).expect("construction failed");
+        let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2);
         assert_eq!(codec.k_bch(), 32208, "k_bch Normal 1/2");
         assert_eq!(codec.k_ldpc(), 32400, "k_ldpc Normal 1/2");
         assert_eq!(codec.n_ldpc(), 64800, "n_ldpc Normal 1/2");
@@ -465,8 +436,7 @@ mod tests {
     /// Lengths of `@/citation/Etsi2015` Table 6a for Normal 2/3.
     #[test]
     fn test_normal_rate_2_3_lengths() {
-        let codec =
-            DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate2_3).expect("construction failed");
+        let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate2_3);
         assert_eq!(codec.k_bch(), 43040, "k_bch Normal 2/3");
         assert_eq!(codec.k_ldpc(), 43200, "k_ldpc Normal 2/3");
         assert_eq!(codec.n_ldpc(), 64800, "n_ldpc Normal 2/3");
@@ -475,8 +445,7 @@ mod tests {
     /// Lengths of `@/citation/Etsi2015` Table 6a for Normal 3/4.
     #[test]
     fn test_normal_rate_3_4_lengths() {
-        let codec =
-            DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4).expect("construction failed");
+        let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4);
         assert_eq!(codec.k_bch(), 48408, "k_bch Normal 3/4");
         assert_eq!(codec.k_ldpc(), 48600, "k_ldpc Normal 3/4");
         assert_eq!(codec.n_ldpc(), 64800, "n_ldpc Normal 3/4");
@@ -491,7 +460,7 @@ mod tests {
         ];
 
         for (frame_size, rate, expected_k_bch, expected_n_ldpc) in configs {
-            let codec = DvbT2Concat::new(frame_size, rate).expect("construction failed");
+            let codec = DvbT2Concat::new(frame_size, rate);
             assert_eq!(
                 codec.k_bch(),
                 expected_k_bch,
@@ -511,8 +480,7 @@ mod tests {
     fn test_set_decoder_config_rebuilds_decoder() {
         use crate::ldpc::DecoderAlgorithm;
 
-        let mut codec =
-            DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).expect("construction failed");
+        let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
 
         // High-magnitude positive LLRs signal the all-zero codeword (no noise).
         let llrs: Vec<Llr> = vec![Llr::new(10.0); codec.n_ldpc()];
@@ -544,8 +512,7 @@ mod tests {
 
     #[test]
     fn test_roundtrip_normal_rate_1_2() {
-        let codec =
-            DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2).expect("construction failed");
+        let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2);
 
         let mut bbframe_in = BitVec::with_capacity(codec.k_bch());
         for i in 0..codec.k_bch() {
@@ -572,8 +539,7 @@ mod tests {
 
     #[test]
     fn test_roundtrip_normal_rate_2_3() {
-        let codec =
-            DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate2_3).expect("construction failed");
+        let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate2_3);
 
         let mut bbframe_in = BitVec::with_capacity(codec.k_bch());
         for i in 0..codec.k_bch() {
@@ -599,8 +565,7 @@ mod tests {
 
     #[test]
     fn test_roundtrip_normal_rate_3_4() {
-        let codec =
-            DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4).expect("construction failed");
+        let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4);
 
         let mut bbframe_in = BitVec::with_capacity(codec.k_bch());
         for i in 0..codec.k_bch() {

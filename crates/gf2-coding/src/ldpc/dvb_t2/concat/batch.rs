@@ -44,7 +44,7 @@ use std::num::NonZeroUsize;
 /// use gf2_coding::CodeRate;
 /// use gf2_core::BitVec;
 ///
-/// let codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+/// let codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
 /// let bbframes: Vec<BitVec> = (0..3)
 ///     .map(|seed| BitVec::random_seeded(codec.k_bch(), seed))
 ///     .collect();

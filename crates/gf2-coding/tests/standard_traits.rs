@@ -357,7 +357,7 @@ fn debug_of_dvb_t2_chain_types_is_bounded() {
     let modcod = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate1_2, DvbT2Modulation::Qam64);
     assert_bounded(&DvbT2CellDemux::new(modcod), Some(16200));
     assert_bounded(&DvbT2CellMapper::new(modcod), Some(16200));
-    let codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+    let codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     assert_bounded(&codec, Some(16200));
     assert_bounded(&DvbT2ConcatBatchDecoder::new(&codec), Some(16200));
     assert_bounded(

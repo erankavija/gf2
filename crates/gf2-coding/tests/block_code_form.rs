@@ -193,8 +193,7 @@ fn crc_code_has_canonical_dimensions_and_rate() {
 
 #[test]
 fn bicm_fec_encoder_has_canonical_dimensions_and_rate() {
-    let concat = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2)
-        .expect("the short-frame rate-1/2 DVB-T2 configuration is supported");
+    let concat = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     let code = BicmFecEncoder::new(concat);
 
     assert_binary_shape(&code, 16_200, 7_032);

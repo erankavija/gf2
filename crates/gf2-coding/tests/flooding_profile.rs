@@ -359,8 +359,7 @@ fn cap_universe_uses_named_decoder_defaults() {
     assert!(caps.contains(&SOFT_DECODE_MAX_ITERATIONS));
     assert!(caps.windows(2).all(|pair| pair[0] < pair[1]));
     let code =
-        gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2)
-            .unwrap();
+        gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     assert_eq!(code.max_ldpc_iterations(), DEFAULT_MAX_LDPC_ITERATIONS);
 }
 

@@ -204,7 +204,7 @@ fn assert_invariant(
 #[test]
 fn dvb_t2_decode_is_worker_and_route_invariant() {
     const SIGMAS: [f64; 6] = [0.3, 0.6, 1.3, 0.55, 1.0, 0.66];
-    let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+    let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     codec.set_max_ldpc_iterations(6);
     let codec = Arc::new(codec);
 
