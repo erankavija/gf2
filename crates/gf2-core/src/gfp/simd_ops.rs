@@ -5208,7 +5208,12 @@ mod tests {
                 let matrix = FieldMatrix::from_raw_parts(m, k, a);
                 let packed = Fp::<P>::try_prepack_matvec(matrix.as_data_slice(), m, k);
                 if cfg!(feature = "simd") && m > 0 && k > 0 {
-                    gf2_kernels_simd::contract::require_detected("avx2", packed.as_ref());
+                    let features = if P >= 1 << 16 && P < 1 << 32 {
+                        "avx2+fma"
+                    } else {
+                        "avx2"
+                    };
+                    gf2_kernels_simd::contract::require_detected(features, packed.as_ref());
                 }
                 if P >= 1 << 16 && P < 1 << 32 {
                     assert_eq!(

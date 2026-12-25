@@ -1831,11 +1831,9 @@ mod tests {
         }
     }
 
-    /// Reaches the fallback without the `simd` feature, the kernel path with it.
     #[test]
     fn test_simd_dot_product_fallback_correctness() {
-        require_dot_kernel();
-        let f = Gf2mField::new(4, 0b10011); // GF(2^4), x^4 + x + 1
+        let f = Gf2mField::new(4, 0b10011).with_scalar_dispatch(true); // GF(2^4), x^4 + x + 1
         let a = FieldVec::from(vec![
             f.element(0x3),
             f.element(0x7),
@@ -1849,12 +1847,15 @@ mod tests {
             f.element(0x1),
         ]);
 
+        assert!(a
+            .try_simd_dot_product_chunked::<DOT_CHUNK_LEN>(&b)
+            .is_none());
         let scalar = a.dot_product(&b);
         let simd = a.simd_dot_product(&b);
 
         assert_eq!(
             scalar, simd,
-            "simd_dot_product must match dot_product (fallback or SIMD): \
+            "simd_dot_product must match dot_product: \
              scalar={scalar:?}, simd={simd:?}"
         );
 

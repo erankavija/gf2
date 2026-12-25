@@ -122,7 +122,12 @@ fn prime_matvec<const P: u64>(n: usize) -> bool {
         assert!(packed.is_none());
         return false;
     }
-    let packed = gf2_kernels_simd::contract::require_detected("avx2", packed);
+    let features = if P > u16::MAX as u64 && P < 1 << 32 {
+        "avx2+fma"
+    } else {
+        "avx2"
+    };
+    let packed = gf2_kernels_simd::contract::require_detected(features, packed);
     let mut out = vec![Fp::zero(); n];
     packed.matvec(x.as_slice(), &mut out);
     assert_eq!(out, vec![sum; n]);
