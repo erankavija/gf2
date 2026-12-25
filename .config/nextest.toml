@@ -137,6 +137,10 @@ filter = '''
 test-group = 'gpu-serial'
 
 [profile.slow]
+# Tests of a `host_data` module fail on a host without the data their ignore
+# reason names. Run them with `--run-ignored only -E 'test(host_data::)'` in
+# another profile.
+default-filter = 'not test(/(^|::)host_data::/)'
 # The slow tier gives long-running integration and cross-check tests a bounded
 # whole-machine window. Tests that exceed it, including wall-clock benchmark
 # sweeps, are gated behind GF2_BENCH=1 and skip here.

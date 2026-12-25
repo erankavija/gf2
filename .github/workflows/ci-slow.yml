@@ -44,15 +44,9 @@ jobs:
       uses: taiki-e/install-action@nextest
 
     - name: Run slow / simulation tests
-      # No exclusion list. Tests structurally beyond this job's reach stand down
-      # by themselves and print `SKIP <name>: <reason>`:
-      #   * host-local data (ETSI DVB-T2 vectors, the precomputed generator
-      #     cache) — skipped when the tree is absent, which it is here;
-      #   * benchmark-grade tests (wall-clock assertions), skipped unless
-      #     GF2_BENCH=1, which this job does not set. Run them on a quiesced
-      #     host instead.
-      # A name-based filter here would rot as tests are added; the gates live
-      # with the tests. See crates/gf2-coding/tests/common/mod.rs.
+      # The slow profile leaves out tests that need host-local data
+      # (.config/nextest.toml). Benchmark-grade tests stand down by themselves
+      # unless GF2_BENCH=1, which this job does not set.
       run: >
         cargo nextest run --workspace $(./scripts/cargo-features.sh)
         --release --profile slow --run-ignored ignored-only

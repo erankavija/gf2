@@ -12,7 +12,7 @@ use gf2_coding::ldpc::dvb_t2::DvbT2Modulation;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::test_support::{
-    dvb_stream_paths, parse_tp_block_prefix, parse_tp_complex_block_prefix,
+    dvb_stream_paths, dvb_vectors_available, parse_tp_block_prefix, parse_tp_complex_block_prefix,
 };
 use gf2_coding::CodeRate;
 
@@ -25,13 +25,10 @@ const CELL_TOL: f64 = 2e-6;
 
 #[test]
 fn test_forward_chain_reproduces_vv001_tp08a_cells() {
-    let Some([tp04, tp08a]) = dvb_stream_paths(
-        "test_forward_chain_reproduces_vv001_tp08a_cells",
-        "VV001-CR35",
-        ["04", "08a"],
-    ) else {
+    if !dvb_vectors_available("test_forward_chain_reproduces_vv001_tp08a_cells") {
         return;
-    };
+    }
+    let [tp04, tp08a] = dvb_stream_paths("VV001-CR35", ["04", "08a"]);
     let bbframe = parse_tp_block_prefix(&tp04, 1).remove(0);
     let expected = parse_tp_complex_block_prefix(&tp08a, 1).remove(0);
 

@@ -538,28 +538,33 @@ pub fn tp_path_for(config_dir: &Path, tp: &str) -> PathBuf {
         .join(format!("{file_stem}_TP{tp}_CSP.txt"))
 }
 
-/// The paths of the test points `tps` of a DVB-T2 reference stream
-/// (`@/citation/DvbVerification2010`), or `None` when one is absent under
-/// `$DVB_TEST_VECTORS_PATH`, after a `SKIP <test>: <reason>` notice.
-pub fn dvb_stream_paths<const N: usize>(
-    test: &str,
-    stream: &str,
-    tps: [&str; N],
-) -> Option<[PathBuf; N]> {
-    let dir = dvb_vectors_path().join(format!("{stream}_CSP"));
-    let paths = tps.map(|tp| tp_path_for(&dir, tp));
-    if let Some(absent) = paths.iter().find(|path| !path.is_file()) {
-        eprintln!(
-            "SKIP {test}: {} absent; set DVB_TEST_VECTORS_PATH",
-            absent.display()
-        );
-        return None;
+/// Reports whether `$DVB_TEST_VECTORS_PATH` names a directory; prints
+/// `SKIP <test>: <reason>` when it does not.
+pub fn dvb_vectors_available(test: &str) -> bool {
+    let available = dvb_vectors_path().is_dir();
+    if !available {
+        eprintln!("SKIP {test}: DVB_TEST_VECTORS_PATH names no directory");
     }
-    Some(paths)
+    available
 }
 
-/// The uncommitted DVB-T2 generator cache directory written by
-/// `EncodingCache::precompute_and_save_dvb_t2`, or `None` when it is absent.
+/// The paths of the test points `tps` of a DVB-T2 reference stream
+/// (`@/citation/DvbVerification2010`) under `$DVB_TEST_VECTORS_PATH`.
+///
+/// # Panics
+///
+/// Panics if one is absent.
+pub fn dvb_stream_paths<const N: usize>(stream: &str, tps: [&str; N]) -> [PathBuf; N] {
+    let dir = dvb_vectors_path().join(format!("{stream}_CSP"));
+    tps.map(|tp| {
+        let path = tp_path_for(&dir, tp);
+        assert!(path.is_file(), "reference stream {} absent", path.display());
+        path
+    })
+}
+
+/// The uncommitted DVB-T2 generator cache directory that
+/// `generate_ldpc_cache` writes, or `None` when it is absent.
 pub fn dvb_t2_generator_cache_dir() -> Option<PathBuf> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ldpc/dvb_t2");
     path.is_dir().then_some(path)

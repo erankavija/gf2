@@ -15,7 +15,7 @@ mod common;
 use gf2_coding::ldpc::dvb_t2::{
     DvbT2BitInterleaver, DvbT2CellMapper, DvbT2Modcod, DvbT2Modulation, FrameSize,
 };
-use gf2_coding::test_support::{dvb_vectors_path, parse_tp_complex_block_prefix, tp_path_for};
+use gf2_coding::test_support::{dvb_stream_paths, parse_tp_complex_block_prefix};
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 
@@ -36,15 +36,11 @@ struct Block {
     tp08a: Vec<(f64, f64)>,
 }
 
-/// The first FEC block, or `None` after a skip notice when the stream is
-/// absent.
+/// The first FEC block, or `None` after a skip notice on a host without
+/// reference streams.
 fn first_block(test: &str) -> Option<Block> {
     let [tp06, tp07a, tp07] = common::stream_blocks(test, "VV001-CR35", ["06", "07a", "07"], 1)?;
-    let tp08a = tp_path_for(&dvb_vectors_path().join("VV001-CR35_CSP"), "08a");
-    if !tp08a.is_file() {
-        common::skip(test, &format!("{} absent", tp08a.display()));
-        return None;
-    }
+    let [tp08a] = dvb_stream_paths("VV001-CR35", ["08a"]);
     let [tp06, tp07a, tp07] = [tp06, tp07a, tp07].map(|mut blocks| blocks.remove(0));
     Some(Block {
         tp06,

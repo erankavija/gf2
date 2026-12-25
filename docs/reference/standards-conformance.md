@@ -58,15 +58,22 @@ No test of this table checks the QPSK, 16-QAM or 64-QAM rows of the
 demultiplexer or their cell mapping against a stream; unit tests of `cell_mapper` check the mapping of every order
 against Tables 14(b) to 14(i).
 
-Each test reads the first blocks of its streams, runs in the fast tier, and
-passes with a skip notice when a stream is absent. The BCH generator
-construction is checked against the standard's minimal polynomials `g₁`…`g₁₂`
-by unit tests in `bch::dvb_t2`.
+Each test reads the first blocks of its streams. The VV001-CR35 tests run in
+the fast tier. They print a skip notice and pass when `$DVB_TEST_VECTORS_PATH`
+names no directory, and fail when the directory lacks the stream. The tests of
+the other three streams are ignored, and fail when they run without their
+stream. `dvb_t2_chain_tp07a` also compares the interleaver of every supported
+configuration with the formulas and tables of §6.1.3 in the fast tier. The BCH
+generator construction is checked against the standard's minimal polynomials
+`g₁`…`g₁₂` by unit tests in `bch::dvb_t2`.
 
 ```bash
 DVB_TEST_VECTORS_PATH=/path/to/streams \
   cargo nextest run -p gf2-coding -p gf2-sim --cargo-profile ci-test --profile ci \
   -E 'binary(/^dvb_t2_(bch|ldpc)_verification$/) | binary(dvb_t2_concat_batch_decoder) | binary(dvb_t2_chain_tp07a) | binary(bch_oracle_agreement) | binary(/^dvb_t2_(cell_mapping|chain_cells)_vv001$/)'
+DVB_TEST_VECTORS_PATH=/path/to/streams \
+  cargo nextest run -p gf2-coding --cargo-profile ci-test --profile ci \
+  --run-ignored only -E 'binary(dvb_t2_chain_tp07a)'
 ```
 
 ## 5G NR LDPC
