@@ -63,9 +63,9 @@ impl SweepConfig {
     #[must_use]
     pub fn issue_grid() -> Self {
         let mut codes = Vec::new();
-        for graph in [1, 2] {
+        for graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
             for z in [6, 8, 16, 24, 32, 40, 48, 52, 384] {
-                codes.push(format!("nr-bg{graph}-z{z}"));
+                codes.push(format!("nr-bg{}-z{z}", graph.number()));
             }
         }
         codes.push("dvb-t2-short-r1-2".to_owned());
@@ -488,6 +488,19 @@ mod tests {
             frame_pool: 4,
             ..SweepConfig::issue_grid()
         }
+    }
+
+    #[test]
+    fn the_issue_grid_names_its_codes() {
+        let mut names: Vec<String> = [1, 2]
+            .iter()
+            .flat_map(|graph| {
+                [6, 8, 16, 24, 32, 40, 48, 52, 384].map(|z| format!("nr-bg{graph}-z{z}"))
+            })
+            .collect();
+        names.push("dvb-t2-short-r1-2".to_owned());
+        names.push("dvb-t2-normal-r1-2".to_owned());
+        assert_eq!(SweepConfig::issue_grid().codes, names);
     }
 
     #[test]
