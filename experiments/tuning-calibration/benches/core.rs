@@ -4614,7 +4614,7 @@ mod tests {
     }
 
     #[test]
-    fn karatsuba_out_len_grid_spans_the_recorded_mul_fast_step() {
+    fn karatsuba_out_len_grid_spans_the_recorded_mul_two_adic_step() {
         let grid = CalibratedField::KaratsubaMaxOutLen.grid();
         assert!(grid.contains(&127) && grid.contains(&129));
         assert!(grid.iter().any(|&size| size >= 255));

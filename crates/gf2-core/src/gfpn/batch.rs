@@ -533,7 +533,8 @@ where
 /// Every method returns `None` by default: a declined quadratic combine runs
 /// the scalar loop, a declined cubic combine composes the lane methods of
 /// [`SimdVecOps`] (the scalar loop on the parallel path), and a declined lane
-/// method runs the scalar loop. In the `Fp<P>` impl both combines at `P = 65537` use the fused
+/// method runs the scalar loop. In the `Fp<P>` impl both combines at
+/// `P = 65537` use the fused
 /// AVX2 kernels of `gf2-kernels-simd` when the `simd` feature is on and the
 /// host has AVX2, and decline otherwise. At any other `P` the quadratic
 /// combine composes the lane methods, declining when one of them declines,

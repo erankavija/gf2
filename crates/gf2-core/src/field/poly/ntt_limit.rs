@@ -415,7 +415,7 @@ mod installed {
 
     /// Checks the observed `mul_two_adic` arm on each side of `ceiling` in GF(7681),
     /// and the fallback to `mul` in GF(17) when the NTT arm exceeds its limit.
-    fn check_mul_fast_arms(ceiling: usize) {
+    fn check_mul_two_adic_arms(ceiling: usize) {
         assert!(ceiling + 2 <= H_LIMIT);
         for out_len in [ceiling.max(1), ceiling + 1, ceiling + 2] {
             let (a, b) = (poly::<7681>(&[1]), poly::<7681>(&vec![1; out_len]));
@@ -489,7 +489,7 @@ mod installed {
                 tuning::active().polynomial(),
                 &CoreSelectors::CONSERVATIVE.polynomial
             );
-            check_mul_fast_arms(NTT_THRESHOLD);
+            check_mul_two_adic_arms(NTT_THRESHOLD);
             // Newton products in GF(17) above the ceiling request a transform
             // beyond the limit and fall back.
             check_newton::<17>(G_LIMIT);
@@ -525,7 +525,7 @@ mod installed {
                 polynomial.subproduct_min_len(),
                 conservative.subproduct_min_len()
             );
-            check_mul_fast_arms(0);
+            check_mul_two_adic_arms(0);
             // Every fitting Newton product in GF(17) now takes the transform.
             check_newton::<17>(G_LIMIT);
             assert!(take_used::<17>());
@@ -548,7 +548,7 @@ mod installed {
             assert_eq!(batch_evaluate_route(1, 0), BatchEvaluateRoute::Horner);
             assert_eq!(interpolate_route(1), InterpolateRoute::Barycentric);
             assert_eq!(interpolate_route(2), InterpolateRoute::SubproductTree);
-            check_mul_fast_arms(0);
+            check_mul_two_adic_arms(0);
             check_newton::<17>(G_LIMIT);
             assert!(take_used::<17>());
             check_newton::<769>(LIMIT);

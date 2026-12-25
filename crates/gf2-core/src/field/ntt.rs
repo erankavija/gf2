@@ -211,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mul_fast_agrees_with_mul_small() {
+    fn test_mul_two_adic_agrees_with_mul_small() {
         let zero: FieldPoly<Fp<65537>> = FieldPoly::zero_like(&Fp::<65537>::new(0));
         let p = FieldPoly::new(vec![
             Fp::<65537>::new(1),
