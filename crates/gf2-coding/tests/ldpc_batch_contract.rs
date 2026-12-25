@@ -12,14 +12,14 @@ use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::nr_5g::FILLER_LLR;
 use gf2_coding::ldpc::QcRouteBounds;
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend,
-    LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
+    BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
+    LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_lane_backends, ldpc_zero_syndrome};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, DecoderResult};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult, DecoderResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -72,7 +72,7 @@ impl Route {
             Route::LaneFromFourFrames(_) => 4,
             Route::SingleFrame | Route::Qc(_) => usize::MAX,
         };
-        let selectors = DecodeSelectors::try_new(lane_min_frames, usize::MAX, 1, 1).unwrap();
+        let selectors = DecodeSelectors::new(lane_min_frames, usize::MAX, 1, 1).unwrap();
         match self {
             Route::Qc(_) => selectors.with_qc_route(QcRouteBounds::OPEN),
             _ => selectors.with_qc_route(QcRouteBounds::CLOSED),
@@ -98,13 +98,8 @@ impl Route {
     ///
     /// Panics when the build or the host lacks the backend of the route.
     fn decoder(self, code: &LdpcCode, config: DecoderConfig, cap: usize) -> LdpcBatchDecoder {
-        let decoder = LdpcBatchDecoder::with_selectors(
-            code.clone(),
-            config,
-            cap,
-            DecodedWord::Codeword,
-            self.selectors(),
-        );
+        let decoder = LdpcBatchDecoder::with_selectors(code.clone(), config, self.selectors())
+            .with_max_iterations(cap);
         match self {
             Route::Lane(backend) | Route::LaneFromFourFrames(backend) | Route::Qc(backend) => {
                 assert!(ldpc_lane_backends().contains(&backend));
@@ -122,7 +117,7 @@ impl Route {
 #[derive(Debug, PartialEq)]
 struct FrameResult {
     codeword: BitVec,
-    outcome: DecodeOutcome,
+    outcome: DecodeIntoResult,
     posterior: Vec<u32>,
 }
 
@@ -165,7 +160,7 @@ fn single_frame_results(
 fn batch_results(decoder: &mut LdpcBatchDecoder, frames: &[&[Llr]]) -> Vec<FrameResult> {
     let n = decoder.frame_len();
     let mut decoded = vec![BitVec::new(); frames.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
     let mut posteriors = vec![Llr::zero(); frames.len() * n];
     decoder.decode_batch_with_posteriors(frames, &mut decoded, &mut outcomes, &mut posteriors);
     decoded
@@ -365,7 +360,7 @@ fn noisy_frames(sigma: f64, mut codeword: impl FnMut(&mut StdRng) -> BitVec) -> 
 }
 
 fn random_codeword_frames(code: &LdpcCode, sigma: f64) -> FrameSet {
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let frames = noisy_frames(sigma, |rng| {
         let codeword = encoder
             .encode(&BitVec::random(
@@ -485,7 +480,7 @@ fn nr_mother(base_graph: u8, lifting_size: usize, sigma: f64) -> Case {
 /// Frames of a rate-matched 5G NR code as its rate-matching layer hands them
 /// to the mother-code decoder.
 fn nr_rate_matched(base_graph: u8, n: usize, k: usize, sigma: f64) -> Case {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k);
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
     let params = code.params();
     assert!(params.num_punctured_systematic > 0 && params.num_shortened > 0);
 
@@ -657,10 +652,9 @@ fn detected_lane_decoder() -> LdpcBatchDecoder {
     LdpcBatchDecoder::with_selectors(
         LdpcCode::from_edges(48, 96, &regular_edges()),
         DecoderConfig::default(),
-        CAP,
-        DecodedWord::Codeword,
         Route::Lane(LaneBackend::detected()).selectors(),
     )
+    .with_max_iterations(CAP)
 }
 
 #[cfg(feature = "simd")]

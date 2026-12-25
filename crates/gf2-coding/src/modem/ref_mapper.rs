@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn test_map_bits_gray16_roundtrip_against_spec() {
-        let spec = ModemSpec::<f32>::gray_square_qam(16);
+        let spec = ModemSpec::<f32>::gray_square_qam(16).unwrap();
         let view = spec.view();
         let n = view.num_symbols();
         let mut expected: Vec<(f32, f32)> = vec![(0.0, 0.0); n];
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn test_map_bits_multi_symbol_batch_msb_first() {
-        let spec = ModemSpec::<f32>::gray_square_qam(16);
+        let spec = ModemSpec::<f32>::gray_square_qam(16).unwrap();
         let view = spec.view();
         let mut expected_by_label: Vec<(f32, f32)> = vec![(0.0, 0.0); 16];
         for k in 0..16 {
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn test_map_bits_qpsk_preset_smoke() {
-        let spec = ModemSpec::<f32>::gray_square_qam(4);
+        let spec = ModemSpec::<f32>::gray_square_qam(4).unwrap();
         let view = spec.view();
         let mut expected: Vec<(f32, f32)> = vec![(0.0, 0.0); 4];
         for k in 0..4 {
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "bits length 3 is not a multiple of bits_per_symbol 2")]
     fn test_map_bits_bits_not_multiple_panics() {
-        let mapper = ReferenceMapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let mapper = ReferenceMapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let mut oi = [0.0_f32; 2];
         let mut oq = [0.0_f32; 2];
         mapper.map_bits(&[false, true, false], &mut oi, &mut oq);
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "out_i length 3 does not match expected 2")]
     fn test_map_bits_out_i_length_mismatch_panics() {
-        let mapper = ReferenceMapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let mapper = ReferenceMapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let bits = [false, false, true, true]; // 2 symbols
         let mut oi = [0.0_f32; 3];
         let mut oq = [0.0_f32; 2];
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "out_q length 1 does not match expected 2")]
     fn test_map_bits_out_q_length_mismatch_panics() {
-        let mapper = ReferenceMapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let mapper = ReferenceMapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let bits = [false, false, true, true]; // 2 symbols
         let mut oi = [0.0_f32; 2];
         let mut oq = [0.0_f32; 1];

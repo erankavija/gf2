@@ -63,7 +63,7 @@ fn prepared_algebra(chunk: usize) -> PreparedEnvelope {
         },
     )
     .insert(AlgebraTuning::from_selectors(
-        PermanentSelectors::try_new(chunk).unwrap(),
+        PermanentSelectors::new(chunk).unwrap(),
     ))
     .unwrap()
     .build()

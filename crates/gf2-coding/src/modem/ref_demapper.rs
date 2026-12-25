@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn test_qpsk_roundtrip_high_snr() {
-        let spec = ModemSpec::<f32>::gray_square_qam(4);
+        let spec = ModemSpec::<f32>::gray_square_qam(4).unwrap();
         let view = spec.view();
         let n = view.num_symbols();
         let mut lab_to_iq: Vec<(f32, f32)> = vec![(0.0, 0.0); n];
@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn test_exact_and_max_log_agree_on_hard_decisions_high_snr() {
-        let spec = ModemSpec::<f32>::gray_square_qam(16);
+        let spec = ModemSpec::<f32>::gray_square_qam(16).unwrap();
         let view = spec.view();
         let n = view.num_symbols();
         let mut lab_to_iq: Vec<(f32, f32)> = vec![(0.0, 0.0); n];
@@ -484,7 +484,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "out_llrs.len()")]
     fn test_out_length_mismatch_panics() {
-        let demapper = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let demapper = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let rx_i = [0.5_f32; 2];
         let rx_q = [0.0_f32; 2];
         let nv = [0.5_f32; 2];

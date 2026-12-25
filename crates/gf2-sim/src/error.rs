@@ -1,6 +1,7 @@
 //! Error type hierarchy for the simulation pipeline.
 
 use crate::graph::StageId;
+use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 
 /// The top-level error returned by [`Stage::process`](crate::Stage::process)
 /// and the pipeline run entry points.
@@ -131,10 +132,24 @@ pub enum BuildError {
         /// `"Qpsk"`).
         modulation: String,
     },
+    /// A stage does not implement a modulation.
+    UnsupportedModulation {
+        /// The refused modulation.
+        modulation: DvbT2Modulation,
+    },
+    /// The operating system refused a worker thread.
+    WorkerPool {
+        /// Number of worker threads requested.
+        threads: usize,
+        /// The failure of the thread pool.
+        source: rayon::ThreadPoolBuildError,
+    },
     /// An invalid 5G NR LDPC builder parameter combination was requested
     /// (`@/citation/ThreeGpp2017`).
     ///
-    /// Raised by the [`Pipeline::nr_5g`](crate::Pipeline::nr_5g) preset's
+    /// Raised by the constructors of the Gray-QAM stages of
+    /// [`stages::nr_5g`](crate::stages::nr_5g) for a modulation order without a
+    /// constellation, and by the [`Pipeline::nr_5g`](crate::Pipeline::nr_5g) preset's
     /// `build()` for every parameter rejection other than a channel fault,
     /// for example a lifting size `Z` outside Table 5.3.2-1 or a modulation
     /// order whose bits-per-symbol does not divide the rate-matched length
@@ -194,6 +209,8 @@ impl std::fmt::Display for BuildError {
             Self::MissingRunPlan => write!(f, "the pipeline carries no run plan"),
             Self::NoFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has no CPU fallback"),
             Self::InvalidModcod { rate, modulation } => write!(f, "unsupported MODCOD: rate {rate}, {modulation}"),
+            Self::UnsupportedModulation { modulation } => write!(f, "unsupported modulation {modulation:?}"),
+            Self::WorkerPool { threads, source } => write!(f, "cannot start {threads} worker threads: {source}"),
             Self::InvalidNr5gParams { reason } => write!(f, "invalid 5G NR parameters: {reason}"),
             Self::InvalidChannel { reason } => write!(f, "invalid channel: {reason}"),
             Self::ExecutionValidation { reason } => write!(f, "invalid pipeline execution: {reason}"),
@@ -208,7 +225,20 @@ impl std::fmt::Display for BuildError {
     }
 }
 
-impl std::error::Error for BuildError {}
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::WorkerPool { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<BuildError> for StageError {
+    fn from(error: BuildError) -> Self {
+        Self::Fatal(FatalError::BuildError(error))
+    }
+}
 
 impl std::fmt::Display for RecoverableError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -297,15 +327,30 @@ impl std::error::Error for StageError {
 
 /// A fatal [`BuildError::ExecutionValidation`].
 pub(crate) fn exec_err(reason: impl Into<String>) -> StageError {
-    StageError::Fatal(FatalError::BuildError(BuildError::ExecutionValidation {
+    BuildError::ExecutionValidation {
         reason: reason.into(),
-    }))
+    }
+    .into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::any::TypeId;
+
+    #[test]
+    fn a_refused_worker_thread_is_the_source_of_the_build_error() {
+        let source = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .spawn_handler(|_| Err(std::io::Error::other("thread limit")))
+            .build()
+            .err()
+            .unwrap();
+        let error = BuildError::WorkerPool { threads: 1, source };
+        let source = std::error::Error::source(&error).unwrap();
+        assert!(source.to_string().contains("thread limit"));
+        assert!(error.to_string().contains("thread limit"));
+    }
 
     #[test]
     fn test_stage_error_display_recoverable() {

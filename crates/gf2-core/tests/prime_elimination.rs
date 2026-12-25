@@ -95,7 +95,7 @@ fn cases<const P: u64>(routes: Routes) {
 
 fn with_min_order(mut selectors: CoreSelectors, min_order: usize) -> CoreSelectors {
     let p = &selectors.prime_route;
-    selectors.prime_route = PrimeRouteSelectors::try_new(min_order, p.f64_k_chunk_cap()).unwrap();
+    selectors.prime_route = PrimeRouteSelectors::new(min_order, p.f64_k_chunk_cap()).unwrap();
     selectors
 }
 
@@ -125,7 +125,7 @@ const SELECTOR_ORDER: usize = 192;
 fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max_cols: usize) {
     let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
     let ple = &selectors.ple;
-    selectors.ple = PleSelectors::try_new(
+    selectors.ple = PleSelectors::new(
         Some(panel_base_max_cols),
         scalar_base_max_cols,
         ple.panel_byte_lane_max_cols(),
@@ -203,7 +203,7 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
 fn check_without_byte_lane(min_order: usize) {
     let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
     let ple = &selectors.ple;
-    selectors.ple = PleSelectors::try_new(
+    selectors.ple = PleSelectors::new(
         None,
         ple.scalar_base_max_cols(),
         0,

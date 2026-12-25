@@ -13,10 +13,10 @@ use gf2_coding::ldpc::nr_5g::{
     Nr5gRateMatchedDecoder,
 };
 use gf2_coding::ldpc::QcRouteBounds;
-use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LaneBackend, QuasiCyclicLdpc};
+use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::BlockEncoder;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult, IterativeSoftDecoder};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use std::path::PathBuf;
@@ -330,10 +330,10 @@ fn batch_decoder(
 ) -> Nr5gRateMatchedBatchDecoder {
     Nr5gRateMatchedBatchDecoder::with_selectors(
         rm.clone(),
-        DecoderAlgorithm::NormalizedMinSum(0.75),
-        50,
+        DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true),
         selectors,
     )
+    .with_max_iterations(50)
 }
 
 /// The number of frames in one wave of the batch decoder.
@@ -358,7 +358,7 @@ fn check_batch_decodes(
             BatchRoute::Qc(LaneBackend::detected()),
         ),
         (
-            DecodeSelectors::try_new(1, usize::MAX, 1, 1)
+            DecodeSelectors::new(1, usize::MAX, 1, 1)
                 .unwrap()
                 .with_qc_route(QcRouteBounds::CLOSED),
             BatchRoute::Lane(LaneBackend::detected()),
@@ -372,7 +372,7 @@ fn check_batch_decodes(
         let mut decoder = batch_decoder(rm, selectors);
         assert_eq!(decoder.batch_route(frames.len()), route, "{label}");
         let mut decoded = vec![BitVec::new(); frames.len()];
-        let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+        let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
         decoder.decode_batch(&views, &mut decoded, &mut outcomes);
         for (f, outcome) in outcomes.iter().enumerate() {
             assert!(
@@ -438,7 +438,7 @@ fn check_batch_roundtrip(rm: &Nr5gRateMatchedCode, label: &str) {
 }
 
 fn check_rate_tuple(bg: u8, target_n: usize, target_k: usize, expect_z: usize, expect_ils: usize) {
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(bg, target_n, target_k);
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(bg, target_n, target_k).unwrap();
     let params = rm.params().clone();
     assert_eq!(params.base_graph, bg);
     assert_eq!(

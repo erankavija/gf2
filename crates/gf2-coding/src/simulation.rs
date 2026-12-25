@@ -1919,7 +1919,7 @@ impl SimulationRunner {
     /// use gf2_coding::linear::LinearBlockCode;
     ///
     /// let code = LinearBlockCode::hamming(3);
-    /// let decoder = GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1));
+    /// let decoder = GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1)).unwrap();
     /// let channel = BpskAwgnChannel;
     /// let mut config = SimulationConfig::quick_test();
     /// config.eb_n0_points_db = vec![gf2_coding::EbN0Db(6.0)];
@@ -2586,7 +2586,7 @@ mod tests {
 
         let code = LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 1), (1, 2)]);
         let decoder = LdpcDecoder::new(code.clone());
-        let encoder = LdpcEncoder::new(code);
+        let encoder = LdpcEncoder::new(code).unwrap();
         let channel = DeterministicChannel {
             flip_positions: vec![],
         };
@@ -3542,7 +3542,7 @@ mod tests {
             DemapMethod, GrayQamMapper, ModemChannelAdapter, ModemSpec, ReferenceSoftDemapper,
         };
 
-        let mapper = GrayQamMapper::<f32>::from_preset_order(2); // BPSK
+        let mapper = GrayQamMapper::<f32>::from_preset_order(2).unwrap(); // BPSK
         let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::bpsk());
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
 
@@ -3609,8 +3609,8 @@ mod tests {
             DemapMethod, GrayQamMapper, ModemChannelAdapter, ModemSpec, ReferenceSoftDemapper,
         };
 
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4); // QPSK
-        let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap(); // QPSK
+        let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
         assert_eq!(
             adapter.batch_alignment(),
@@ -3939,9 +3939,9 @@ mod tests {
             crate::modem::ReferenceSoftDemapper<f32>,
         > {
             crate::modem::ModemChannelAdapter::new(
-                crate::modem::GrayQamMapper::<f32>::from_preset_order(4),
+                crate::modem::GrayQamMapper::<f32>::from_preset_order(4).unwrap(),
                 crate::modem::ReferenceSoftDemapper::new(
-                    crate::modem::ModemSpec::<f32>::gray_square_qam(4),
+                    crate::modem::ModemSpec::<f32>::gray_square_qam(4).unwrap(),
                 ),
                 DemapMethod::ExactLogMap,
             )

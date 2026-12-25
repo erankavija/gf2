@@ -11,7 +11,7 @@ use crate::llr::Llr;
 
 use super::{
     reprocess, ColumnPreference, MostReliableBasis, OsdCandidate, OsdConfig, OsdEngineError,
-    OsdOutcome, OsdSemantics, OsdWork, ReprocessedColumns,
+    OsdResult, OsdSemantics, OsdWork, ReprocessedColumns,
 };
 
 /// Parity-check-domain OSD correction of a failed hard word.
@@ -151,7 +151,7 @@ impl SyndromeOsdCorrector {
     /// # Complexity
     ///
     /// As for [`Self::correct`].
-    pub fn solve(&self, syndrome: &BitVec, llrs: &[Llr]) -> Result<OsdOutcome, SyndromeOsdError> {
+    pub fn solve(&self, syndrome: &BitVec, llrs: &[Llr]) -> Result<OsdResult, SyndromeOsdError> {
         let magnitudes: Vec<f32> = llrs.iter().map(|llr| llr.magnitude()).collect();
         let zero_word = BitVec::zeros(self.n());
         let basis = MostReliableBasis::build(
@@ -174,7 +174,7 @@ impl SyndromeOsdCorrector {
 pub struct SyndromeOsdResult {
     corrected_word: Option<BitVec>,
     syndrome: BitVec,
-    outcome: OsdOutcome,
+    outcome: OsdResult,
 }
 
 impl std::fmt::Debug for SyndromeOsdResult {
@@ -217,7 +217,7 @@ impl SyndromeOsdResult {
     }
 
     /// Returns the complete shared-engine outcome.
-    pub const fn outcome(&self) -> &OsdOutcome {
+    pub const fn outcome(&self) -> &OsdResult {
         &self.outcome
     }
 
@@ -227,7 +227,7 @@ impl SyndromeOsdResult {
     }
 
     /// Consumes the result and returns the complete shared-engine outcome.
-    pub fn into_outcome(self) -> OsdOutcome {
+    pub fn into_outcome(self) -> OsdResult {
         self.outcome
     }
 }

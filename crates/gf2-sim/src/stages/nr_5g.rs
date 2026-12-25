@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 use gf2_coding::ldpc::nr_5g::interleaver::{deinterleave_llrs, interleave_bits};
 use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedCode};
-use gf2_coding::ldpc::DecoderAlgorithm;
+use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::tuning::{self, DecodeSelectors};
 
 use crate::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
-use crate::error::StageError;
+use crate::error::{BuildError, StageError};
 use crate::stage::{ExecutionClass, Stage};
 use crate::stages::batch_decode::{BatchDecode, BatchDecodeScratch};
 use crate::stages::{GrayQamDemapCore, GrayQamMapCore, DEFAULT_DEMAP_NOISE_VAR};
@@ -89,8 +89,8 @@ impl Stage<BitPackedBatch, BitPackedBatch> for Nr5gEncode {
 
 /// 5G NR bit-interleave stage: rate-matched bits → interleaved bits.
 ///
-/// Wraps [`interleave_bits`] at modulation order `q_m`. Each frame length must
-/// be a multiple of `q_m`.
+/// Wraps [`interleave_bits`] at modulation order `q_m`; `process` panics unless
+/// `q_m` is positive and divides each frame length.
 #[derive(Debug)]
 pub struct Nr5gBitInterleave {
     q_m: usize,
@@ -129,7 +129,8 @@ impl Stage<BitPackedBatch, BitPackedBatch> for Nr5gBitInterleave {
 ///
 /// Wraps [`deinterleave_llrs`],
 /// the receive-path inverse of [`Nr5gBitInterleave`] operating in the LLR
-/// domain. Each frame length must be a multiple of `q_m`.
+/// domain. `process` panics unless `q_m` is positive and divides each frame
+/// length.
 #[derive(Debug)]
 pub struct Nr5gLlrDeinterleave {
     q_m: usize,
@@ -179,10 +180,15 @@ impl std::fmt::Debug for NrGrayQamMap {
 
 impl NrGrayQamMap {
     /// Builds a Gray-QAM map stage for `q_m` bits per QAM symbol.
-    pub fn new(q_m: usize) -> Self {
-        Self {
-            core: GrayQamMapCore::new(q_m),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidNr5gParams`] if `q_m` is not one of 1, 2, 4,
+    /// 6 and 8.
+    pub fn new(q_m: usize) -> Result<Self, BuildError> {
+        Ok(Self {
+            core: GrayQamMapCore::new(q_m)?,
+        })
     }
 }
 
@@ -224,20 +230,34 @@ impl std::fmt::Debug for NrGrayQamDemap {
 
 impl NrGrayQamDemap {
     /// Builds an NR Gray-QAM demap stage with [`DEFAULT_DEMAP_NOISE_VAR`].
-    pub fn new(q_m: usize, method: DemapMethod) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidNr5gParams`] if `q_m` is not one of 1, 2, 4,
+    /// 6 and 8.
+    pub fn new(q_m: usize, method: DemapMethod) -> Result<Self, BuildError> {
         Self::with_noise_var(q_m, method, DEFAULT_DEMAP_NOISE_VAR)
     }
 
     /// Builds an NR Gray-QAM demap stage with the per-symbol total complex
     /// AWGN noise variance `noise_var` (`N0 = 2 sigma^2`).
     ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::InvalidNr5gParams`] if `q_m` is not one of 1, 2, 4,
+    /// 6 and 8.
+    ///
     /// # Panics
     ///
     /// Panics if `noise_var` is not strictly positive and finite.
-    pub fn with_noise_var(q_m: usize, method: DemapMethod, noise_var: f32) -> Self {
-        Self {
-            core: GrayQamDemapCore::new(q_m, method, noise_var, "NrGrayQamDemap"),
-        }
+    pub fn with_noise_var(
+        q_m: usize,
+        method: DemapMethod,
+        noise_var: f32,
+    ) -> Result<Self, BuildError> {
+        Ok(Self {
+            core: GrayQamDemapCore::new(q_m, method, noise_var, "NrGrayQamDemap")?,
+        })
     }
 
     /// The per-symbol noise variance (`N0 = 2 sigma^2`) this demapper assumes.
@@ -372,10 +392,10 @@ impl Nr5gDecode {
         let factory: DecoderFactory = Box::new(move || {
             let decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
                 (*shared).clone(),
-                algorithm,
-                max_iterations,
+                DecoderConfig::new(algorithm, true),
                 chosen.clone(),
-            );
+            )
+            .with_max_iterations(max_iterations);
             if portable {
                 decoder.with_portable_lanes()
             } else {
@@ -425,6 +445,24 @@ mod tests {
     use gf2_coding::Llr;
     use gf2_core::BitVec;
 
+    #[test]
+    fn a_modulation_order_without_a_constellation_is_an_error() {
+        let refused = |error: Option<BuildError>, q_m: usize| match error {
+            Some(BuildError::InvalidNr5gParams { reason }) => {
+                assert!(reason.contains(&format!("Q_m = {q_m}")), "{reason}");
+            }
+            other => panic!("Q_m = {q_m}: {other:?}"),
+        };
+        for q_m in [0, 3, 10, 64, usize::MAX] {
+            refused(NrGrayQamMap::new(q_m).err(), q_m);
+            refused(NrGrayQamDemap::new(q_m, DemapMethod::MaxLog).err(), q_m);
+        }
+        for q_m in [1, 2, 4, 6, 8] {
+            assert!(NrGrayQamMap::new(q_m).is_ok());
+            assert!(NrGrayQamDemap::new(q_m, DemapMethod::MaxLog).is_ok());
+        }
+    }
+
     /// Noise amplitudes of consecutive frames, from clean to undecodable, so
     /// a wave holds frames that converge early, late and not at all.
     const NOISE_LADDER: [f32; 6] = [0.8, 1.7, 4.0, 1.5, 1.9, 1.3];
@@ -455,7 +493,7 @@ mod tests {
     #[test]
     fn decode_matches_per_frame_decode_iterative_at_every_batch_size() {
         const WAVE: usize = 8;
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121));
+        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap());
         let cap = 12;
         for algorithm in [
             DecoderAlgorithm::NormalizedMinSum(0.75),
@@ -463,7 +501,10 @@ mod tests {
         ] {
             let stage = Nr5gDecode::with_algorithm(code.clone(), algorithm, cap);
             let mut scratch = BatchDecodeScratch::default();
-            let mut single = Nr5gRateMatchedDecoder::with_algorithm((*code).clone(), algorithm);
+            let mut single = Nr5gRateMatchedDecoder::with_config(
+                (*code).clone(),
+                DecoderConfig::new(algorithm, true),
+            );
             for count in [0, 1, WAVE - 3, WAVE, 2 * WAVE + 3] {
                 let frames = noisy_frames(&code, count);
                 let out = stage
@@ -490,7 +531,7 @@ mod tests {
 
     #[test]
     fn test_encode_decode_roundtrip_zero_message() {
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121));
+        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap());
         let enc = Nr5gEncode::new(code.clone());
         let dec = Nr5gDecode::new(code.clone(), 20);
         let msg = BitVec::zeros(121);

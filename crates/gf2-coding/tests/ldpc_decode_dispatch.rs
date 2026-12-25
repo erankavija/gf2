@@ -3,12 +3,12 @@
 //! alone. A code of `@/citation/Etsi2015` widens the edge counts.
 
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend,
-    LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcRouteBounds,
+    BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
+    LdpcCode, LdpcDecoder, QcRouteBounds,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{ldpc_batch_code, ldpc_lane_backends, LDPC_BATCH_CAP};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning::{
     self, DecodeSelectors, GRANULES_PER_TASK, LANE_MAX_EDGES, LANE_MIN_FRAMES,
 };
@@ -43,25 +43,17 @@ fn decoder(
     algorithm: DecoderAlgorithm,
     selectors: DecodeSelectors,
 ) -> LdpcBatchDecoder {
-    LdpcBatchDecoder::with_selectors(
-        code.clone(),
-        DecoderConfig::new(algorithm, true),
-        LDPC_BATCH_CAP,
-        DecodedWord::Codeword,
-        selectors,
-    )
+    LdpcBatchDecoder::with_selectors(code.clone(), DecoderConfig::new(algorithm, true), selectors)
+        .with_max_iterations(LDPC_BATCH_CAP)
 }
 
 #[test]
 fn without_installation_qc_codes_take_the_qc_route_and_others_the_single_frame_route() {
     for code in codes() {
         for algorithm in ALGORITHMS {
-            let decoder = LdpcBatchDecoder::new(
-                code.clone(),
-                DecoderConfig::new(algorithm, true),
-                LDPC_BATCH_CAP,
-                DecodedWord::Codeword,
-            );
+            let decoder =
+                LdpcBatchDecoder::with_config(code.clone(), DecoderConfig::new(algorithm, true))
+                    .with_max_iterations(LDPC_BATCH_CAP);
             assert_eq!(decoder.selectors(), &DecodeSelectors::CONSERVATIVE);
             let expected = if code.quasi_cyclic().is_some()
                 && !matches!(algorithm, DecoderAlgorithm::SumProduct)
@@ -94,7 +86,7 @@ fn without_the_lane_capability_the_lane_route_names_the_portable_backend() {
         LaneBackend::Portable
     };
     let open = || {
-        DecodeSelectors::try_new(0, usize::MAX, 1, 1)
+        DecodeSelectors::new(0, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED)
     };
@@ -123,8 +115,7 @@ fn without_the_lane_capability_the_lane_route_names_the_portable_backend() {
 fn every_route_threshold_is_a_decode_selector() {
     assert_eq!(
         DecodeSelectors::CONSERVATIVE,
-        DecodeSelectors::try_new(LANE_MIN_FRAMES, LANE_MAX_EDGES, 1, GRANULES_PER_TASK.get())
-            .unwrap()
+        DecodeSelectors::new(LANE_MIN_FRAMES, LANE_MAX_EDGES, 1, GRANULES_PER_TASK.get()).unwrap()
     );
     let backend = LaneBackend::detected();
     for code in codes() {
@@ -135,7 +126,7 @@ fn every_route_threshold_is_a_decode_selector() {
         let by_edges =
             [LANE_MAX_EDGES, edges - 1, edges, edges + 1].map(|lane_max_edges| (0, lane_max_edges));
         for (lane_min_frames, lane_max_edges) in by_frames.chain(by_edges) {
-            let selectors = DecodeSelectors::try_new(lane_min_frames, lane_max_edges, 1, 1)
+            let selectors = DecodeSelectors::new(lane_min_frames, lane_max_edges, 1, 1)
                 .unwrap()
                 .with_qc_route(QcRouteBounds::CLOSED);
             for algorithm in ALGORITHMS {
@@ -167,7 +158,7 @@ const WORKERS: [usize; 5] = [1, 2, 6, 12, 24];
 
 /// Lanes open from two frames up to one worker, as in a calibrated profile.
 fn lane_selectors() -> DecodeSelectors {
-    DecodeSelectors::try_new(2, usize::MAX, 1, 1).unwrap()
+    DecodeSelectors::new(2, usize::MAX, 1, 1).unwrap()
 }
 
 /// Codes with retained QC structure on both sides of the lane-claim ceilings:
@@ -318,7 +309,7 @@ fn every_wave_of_a_longer_batch_takes_the_qc_route() {
         decoder.decode_batch(
             &views,
             &mut vec![BitVec::new(); frames],
-            &mut vec![DecodeOutcome::default(); frames],
+            &mut vec![DecodeIntoResult::default(); frames],
         );
         decoder.last_wave_route()
     };
@@ -354,18 +345,14 @@ fn qc_waves_decode_as_the_single_frame_decoder() {
         let mut single = LdpcDecoder::with_config(code.clone(), config);
         for backend in ldpc_lane_backends() {
             for (count, frames) in [(1, 1), (12, LANES), (12, LANES + 1)] {
-                let mut decoder = LdpcBatchDecoder::with_selectors(
-                    code.clone(),
-                    config,
-                    3,
-                    DecodedWord::Codeword,
-                    lane_selectors(),
-                );
+                let mut decoder =
+                    LdpcBatchDecoder::with_selectors(code.clone(), config, lane_selectors())
+                        .with_max_iterations(3);
                 if backend == LaneBackend::Portable {
                     decoder = decoder.with_portable_lanes();
                 }
                 let mut decoded = vec![BitVec::new(); frames];
-                let mut outcomes = vec![DecodeOutcome::default(); frames];
+                let mut outcomes = vec![DecodeIntoResult::default(); frames];
                 decoder.decode_batch_with_workers(
                     &views[..frames],
                     &mut decoded,

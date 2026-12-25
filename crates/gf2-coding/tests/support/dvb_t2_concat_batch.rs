@@ -9,14 +9,14 @@ use gf2_coding::ldpc::LaneBackend;
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::ldpc_batch_route_of;
 pub use gf2_coding::test_support::ldpc_batch_routes as routes;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, DecoderResult};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult, DecoderResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 
 /// Selectors under which a wave of at least `lane_min_frames` frames takes
 /// the lane route for a min-sum rule, whatever the edge count.
 pub fn selectors(lane_min_frames: usize) -> DecodeSelectors {
-    DecodeSelectors::try_new(lane_min_frames, usize::MAX, 1, 1).unwrap()
+    DecodeSelectors::new(lane_min_frames, usize::MAX, 1, 1).unwrap()
 }
 
 /// The batch decoder of `codec` under `selectors` whose lane route runs
@@ -26,7 +26,7 @@ pub fn decoder_on(
     codec: &DvbT2Concat,
     selectors: DecodeSelectors,
 ) -> DvbT2ConcatBatchDecoder {
-    let decoder = DvbT2ConcatBatchDecoder::with_selectors(codec, selectors);
+    let decoder = DvbT2ConcatBatchDecoder::with_selectors(codec.clone(), selectors);
     match backend {
         LaneBackend::Portable => decoder.with_portable_lanes(),
         LaneBackend::Avx2 => decoder,
@@ -43,7 +43,6 @@ pub fn single_frame_result(codec: &DvbT2Concat, llrs: &[Llr]) -> DecoderResult {
             bbframe,
             iterations,
         }) => DecoderResult::new(bbframe, iterations, false, false),
-        Err(error) => panic!("{error}"),
     }
 }
 
@@ -54,7 +53,7 @@ pub fn batch_results(
 ) -> Vec<DecoderResult> {
     let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); frames.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
     decoder.decode_batch(&views, &mut decoded, &mut outcomes);
     decoded
         .into_iter()

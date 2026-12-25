@@ -543,19 +543,19 @@ impl OsdCandidate {
 
 /// The best candidate a reprocessing run found, with its work metadata.
 #[derive(Clone, Debug, PartialEq)]
-pub struct OsdOutcome {
+pub struct OsdResult {
     best: Option<OsdCandidate>,
     work: OsdWork,
 }
 
-impl OsdOutcome {
+impl OsdResult {
     /// Returns the lowest-metric accepted candidate, or `None` when the run
     /// accepted none.
     pub fn best(&self) -> Option<&OsdCandidate> {
         self.best.as_ref()
     }
 
-    /// Consumes the outcome and returns its best candidate.
+    /// Consumes the result and returns its best candidate.
     pub fn into_best(self) -> Option<OsdCandidate> {
         self.best
     }
@@ -1000,7 +1000,7 @@ pub fn reprocess<S>(
     semantics: &S,
     config: OsdConfig,
     cancellation: Option<&AtomicBool>,
-) -> Result<OsdOutcome, OsdEngineError>
+) -> Result<OsdResult, OsdEngineError>
 where
     S: OsdSemantics + ?Sized,
 {
@@ -1025,7 +1025,7 @@ where
         termination: OsdTermination::InconsistentTransform,
     };
     if !basis.consistent {
-        return Ok(OsdOutcome { best: None, work });
+        return Ok(OsdResult { best: None, work });
     }
 
     let width = basis.reference.len();
@@ -1090,7 +1090,7 @@ where
         });
     work.termination = report.termination();
 
-    Ok(OsdOutcome { best, work })
+    Ok(OsdResult { best, work })
 }
 
 /// Sums the reliability magnitudes of the coordinates where `candidate` and

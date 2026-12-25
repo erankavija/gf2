@@ -54,7 +54,7 @@ fn profiles_without_a_physical_effective_rate_are_rejected() {
 }
 
 fn rounded_high_rate_profile() -> NrFloodingProfile {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 122, 121);
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 122, 121).unwrap();
     let exact = nr_profile(code.mother_code());
     assert_eq!(code.params().lifting_factor, 22);
     assert_eq!(exact.filler_start(), ReducedRational::new(121, 22));
@@ -89,7 +89,7 @@ fn high_snr_can_leave_a_rounded_rate_one_profile_unbracketed() {
 #[test]
 fn nr_populations_match_the_constructor_channel_states() {
     for (n, k, fractional) in [(256, 121, true), (122, 121, true), (24, 12, false)] {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, n, k);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, n, k).unwrap();
         let profile = nr_profile(code.mother_code());
         let z = code.params().lifting_factor;
         assert_eq!(profile.filler_start().denominator() != 1, fractional);

@@ -35,7 +35,8 @@ fn assert_graph_chain_roundtrip(rate: CodeRate, modulation: DvbT2Modulation, see
         DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
         DemapMethod::ExactLogMap,
         DEFAULT_DEMAP_NOISE_VAR,
-    );
+    )
+    .unwrap();
     let k_bch = factory.codec.k_bch();
 
     let mut chain = Chain::new();

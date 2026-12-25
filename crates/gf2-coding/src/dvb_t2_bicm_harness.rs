@@ -1,7 +1,9 @@
 //! DVB-T2 BICM-AWGN channel chain, FEC-encoder adapter and baseline-CSV
 //! helpers shared by the simulation harnesses.
 
-use crate::ldpc::dvb_t2::bit_interleaver::{DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation};
+use crate::ldpc::dvb_t2::bit_interleaver::{
+    DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation, UnsupportedModcodError,
+};
 use crate::ldpc::dvb_t2::cell_mapper::DvbT2CellMapper;
 use crate::ldpc::dvb_t2::concat::DvbT2Concat;
 use crate::llr::Llr;
@@ -133,16 +135,16 @@ pub struct BicmAwgnChannel {
 impl BicmAwgnChannel {
     /// Builds the interleaver and cell mapper of `modcod`.
     ///
-    /// # Panics
+    /// # Errors
     ///
     /// As [`DvbT2BitInterleaver::new`].
-    pub fn new(modcod: DvbT2Modcod, demap: DemapMethod) -> Self {
-        Self {
-            interleaver: DvbT2BitInterleaver::new(modcod),
+    pub fn new(modcod: DvbT2Modcod, demap: DemapMethod) -> Result<Self, UnsupportedModcodError> {
+        Ok(Self {
+            interleaver: DvbT2BitInterleaver::new(modcod)?,
             bits_per_symbol: modcod.modulation.bits_per_cell(),
             cell_mapper: DvbT2CellMapper::new(modcod),
             demap,
-        }
+        })
     }
 
     /// Runs the chain with caller-supplied noise and returns FECFRAME-order LLRs.

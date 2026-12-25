@@ -9,7 +9,7 @@ fn main() {
     println!("=== Your First Error-Correcting Code ===\n");
 
     let code = LinearBlockCode::hamming(3);
-    let decoder = SyndromeTableDecoder::new(code.clone());
+    let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
     println!(
         "Created Hamming(7,4) code: {} data bits → {} codeword bits",
         code.k(),

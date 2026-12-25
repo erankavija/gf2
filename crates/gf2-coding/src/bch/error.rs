@@ -78,6 +78,20 @@ pub enum BchError {
         /// Primitive length of the splitting field.
         unit_group_order: u128,
     },
+    /// The length is not `2^m - 1` for an `m >= 2`, so no primitive binary BCH
+    /// code has it.
+    LengthNotPrimitive {
+        /// Requested code length.
+        length: u64,
+    },
+    /// The BCH code of the requested length and designed distance has another
+    /// dimension.
+    DimensionMismatch {
+        /// Requested message length.
+        requested: usize,
+        /// Dimension of the code.
+        actual: usize,
+    },
     /// An explicit root does not have the exact order required by the spec.
     RootOrderMismatch {
         /// Required multiplicative order.
@@ -166,6 +180,13 @@ impl fmt::Display for BchError {
             } => write!(
                 formatter,
                 "BCH non-primitive length {length} is not a proper divisor of {unit_group_order}"
+            ),
+            Self::LengthNotPrimitive { length } => {
+                write!(formatter, "BCH length {length} is not of the form 2^m - 1")
+            }
+            Self::DimensionMismatch { requested, actual } => write!(
+                formatter,
+                "the BCH code has dimension {actual}, not the requested {requested}"
             ),
             Self::RootOrderMismatch { expected, actual } => write!(
                 formatter,

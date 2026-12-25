@@ -17,8 +17,7 @@
 #[cfg(feature = "hip")]
 mod imp {
     use gf2_coding::ldpc::{
-        DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LdpcBatchDecoder, LdpcCode,
-        LdpcDecoder,
+        DecoderAlgorithm, DecoderConfig, EdgeLayout, LdpcBatchDecoder, LdpcCode, LdpcDecoder,
     };
     use gf2_coding::tuning::{self, DecodeSelectors};
     use gf2_coding::Llr;
@@ -136,13 +135,9 @@ mod imp {
         ) -> Self {
             let (shared, chosen) = (code.clone(), selectors.clone());
             let factory: DecoderFactory = Box::new(move || {
-                let decoder = LdpcBatchDecoder::with_selectors(
-                    shared.clone(),
-                    config,
-                    max_iterations,
-                    DecodedWord::Codeword,
-                    chosen.clone(),
-                );
+                let decoder =
+                    LdpcBatchDecoder::with_selectors(shared.clone(), config, chosen.clone())
+                        .with_max_iterations(max_iterations);
                 if portable {
                     decoder.with_portable_lanes()
                 } else {
@@ -654,7 +649,7 @@ mod imp {
         /// Frame `f` is a codeword with every `(f % 6 + 3)`-th LLR weakly
         /// wrong, so the frames differ in how hard they are to decode.
         fn noisy_frames(code: &LdpcCode, count: usize) -> Vec<Vec<Llr>> {
-            let encoder = LdpcEncoder::new(code.clone());
+            let encoder = LdpcEncoder::new(code.clone()).unwrap();
             (0..count)
                 .map(|f| {
                     let codeword = encoder
@@ -728,7 +723,7 @@ mod imp {
             let cap = stage.max_iterations;
             stage.stage = BatchDecode::new(Box::new(move || {
                 on_build(count.fetch_add(1, Ordering::Relaxed));
-                LdpcBatchDecoder::new(code.clone(), config, cap, DecodedWord::Codeword)
+                LdpcBatchDecoder::with_config(code.clone(), config).with_max_iterations(cap)
             }));
             builds
         }
@@ -832,17 +827,13 @@ mod imp {
             let code = ldpc_batch_code();
             let cap = 20;
             let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-            let every_wave = DecodeSelectors::try_new(1, usize::MAX, 1, 1)
+            let every_wave = DecodeSelectors::new(1, usize::MAX, 1, 1)
                 .unwrap()
                 .with_qc_route(gf2_coding::ldpc::QcRouteBounds::CLOSED);
             for portable in [false, true] {
-                let decoder = LdpcBatchDecoder::with_selectors(
-                    code.clone(),
-                    config,
-                    cap,
-                    DecodedWord::Codeword,
-                    every_wave.clone(),
-                );
+                let decoder =
+                    LdpcBatchDecoder::with_selectors(code.clone(), config, every_wave.clone())
+                        .with_max_iterations(cap);
                 let decoder = if portable {
                     decoder.with_portable_lanes()
                 } else {

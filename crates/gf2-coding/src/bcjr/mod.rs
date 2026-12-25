@@ -4,7 +4,11 @@
 
 use crate::grand::SisoResult;
 use crate::llr::Llr;
+use crate::CodeError;
 use gf2_core::BitMatrix;
+
+/// Rows of H beyond which the `2^m`-state trellis is infeasible.
+const MAX_PARITY_CHECKS: usize = 20;
 
 /// BCJR SISO decoder on the syndrome trellis of a parity-check matrix H: the
 /// state at boundary `i` is the partial syndrome of bits `0..i`, and bit `i`
@@ -32,33 +36,38 @@ impl std::fmt::Debug for BcjrDecoder {
 impl BcjrDecoder {
     /// Creates the decoder for the `m × n` parity-check matrix `h`, with `k = n - m`.
     ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::TooManyParityChecks`] if `h` has more than 20 rows,
+    /// a trellis of over 2^20 states.
+    ///
     /// # Panics
     ///
-    /// Panics if `h` has more than 20 rows or fewer columns than rows.
-    pub fn new(h: &BitMatrix) -> Self {
+    /// Panics if `h` has fewer columns than rows.
+    pub fn new(h: &BitMatrix) -> Result<Self, CodeError> {
         let m = h.rows();
         let n = h.cols();
         assert!(
             n >= m,
             "Parity-check matrix has fewer columns than rows ({n} < {m})"
         );
-        assert!(
-            m <= 20,
-            "Parity-check matrix has {} rows; BCJR trellis with 2^{} states is infeasible",
-            m,
-            m
-        );
+        if m > MAX_PARITY_CHECKS {
+            return Err(CodeError::TooManyParityChecks {
+                checks: m,
+                limit: MAX_PARITY_CHECKS,
+            });
+        }
         let k = n - m;
         let num_states = 1usize << m;
 
         let h_cols = h.cols_as_u32_masks();
 
-        Self {
+        Ok(Self {
             h_cols,
             num_states,
             n,
             k,
-        }
+        })
     }
 
     /// Returns the codeword length.
@@ -245,7 +254,18 @@ mod tests {
     #[test]
     #[should_panic(expected = "fewer columns than rows")]
     fn new_rejects_more_rows_than_columns() {
-        BcjrDecoder::new(&BitMatrix::zeros(3, 2));
+        BcjrDecoder::new(&BitMatrix::zeros(3, 2)).unwrap();
+    }
+
+    #[test]
+    fn new_reports_a_trellis_beyond_its_row_limit() {
+        assert_eq!(
+            BcjrDecoder::new(&BitMatrix::zeros(21, 30)).err(),
+            Some(CodeError::TooManyParityChecks {
+                checks: 21,
+                limit: 20
+            })
+        );
     }
 
     fn hamming74_h() -> BitMatrix {
@@ -341,7 +361,7 @@ mod tests {
     #[test]
     fn noiseless_drm_32_21_words_keep_their_bits() {
         let code = DrmCode::drm_32_21();
-        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
+        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap()).unwrap();
 
         let log_alpha = decoder.forward_pass(&[10.0; 32]);
         assert!(log_alpha[0][0].is_finite());
@@ -374,7 +394,7 @@ mod tests {
     #[test]
     fn test_hamming74_vs_exhaustive() {
         let h = hamming74_h();
-        let decoder = BcjrDecoder::new(&h);
+        let decoder = BcjrDecoder::new(&h).unwrap();
 
         let test_vectors: Vec<Vec<f32>> = vec![
             vec![2.0, -1.5, 3.0, 0.5, -2.0, 1.0, -0.5],
@@ -431,7 +451,7 @@ mod tests {
         let h = code
             .parity_check_matrix()
             .expect("extended BCH parity matrix");
-        let decoder = BcjrDecoder::new(&h);
+        let decoder = BcjrDecoder::new(&h).unwrap();
         assert_eq!(decoder.n(), 16);
         assert_eq!(decoder.k(), 11);
 
@@ -469,7 +489,7 @@ mod tests {
     #[test]
     fn test_siso_result_metadata() {
         let h = hamming74_h();
-        let decoder = BcjrDecoder::new(&h);
+        let decoder = BcjrDecoder::new(&h).unwrap();
         let input: Vec<Llr> = vec![Llr::new(3.0); 7];
         let result = decoder.decode_siso(&input);
 
@@ -487,7 +507,7 @@ mod tests {
             llrs in proptest::collection::vec(-10.0f32..10.0f32, 7..=7)
         ) {
             let h = hamming74_h();
-            let decoder = BcjrDecoder::new(&h);
+            let decoder = BcjrDecoder::new(&h).unwrap();
             let input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
             let result = decoder.decode_siso(&input);
             let expected = exhaustive_app_llrs(&h, &llrs);
@@ -507,7 +527,7 @@ mod tests {
             llrs in proptest::collection::vec(-5.0f32..5.0f32, 7..=7)
         ) {
             let h = hamming74_h();
-            let decoder = BcjrDecoder::new(&h);
+            let decoder = BcjrDecoder::new(&h).unwrap();
             let input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
             let result = decoder.decode_siso(&input);
 

@@ -104,15 +104,13 @@ fn checkpointed_preset_sweep_stops_at_the_same_boundary() -> Result<(), Box<dyn 
     assert_eq!(ordinary, checkpointed.results);
 
     let interrupt = std::sync::Arc::clone(&pipeline.config().interrupt);
-    let partial = Scheduler::from_pipeline(&pipeline).run_sweep_checkpointed(
-        &pipeline,
-        false,
-        &|point, frame| {
+    let partial = Scheduler::from_pipeline(&pipeline)
+        .unwrap()
+        .run_sweep_checkpointed(&pipeline, false, &|point, frame| {
             if (point, frame) == (1, 0) {
                 interrupt.store(true, Ordering::SeqCst);
             }
-        },
-    );
+        });
     interrupt.store(false, Ordering::SeqCst);
     let partial = partial?;
     assert!(partial.interrupted);

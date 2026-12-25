@@ -99,12 +99,14 @@ impl Pipeline {
     ///
     /// # Errors
     ///
-    /// Returns a [`StageError`] if a GPU stage faults fatally, or
+    /// Returns a [`StageError`] if a GPU stage faults fatally,
+    /// [`BuildError::WorkerPool`](crate::BuildError::WorkerPool) (wrapped
+    /// fatal) if a worker thread cannot be started, or
     /// [`BuildError::MissingRunPlan`](crate::BuildError::MissingRunPlan)
     /// (wrapped fatal) if the pipeline carries no [`RunPlan`] (built via the
     /// graph API without a preset).
     pub fn run(&self) -> Result<SimulationResults, StageError> {
-        let scheduler = Scheduler::from_pipeline(self);
+        let scheduler = Scheduler::from_pipeline(self)?;
         scheduler.run(self)
     }
 
@@ -130,7 +132,7 @@ impl Pipeline {
     ///
     /// A [`SweepError`]: `Load` for an invalid/mismatched checkpoint, `Io` for
     /// a failed checkpoint write, `Stage` for a GPU fault, a failed drain, a
-    /// missing `checkpoint_dir`, or a missing [`RunPlan`]
+    /// refused worker thread, a missing `checkpoint_dir`, or a missing [`RunPlan`]
     /// ([`BuildError::MissingRunPlan`](crate::BuildError::MissingRunPlan)).
     ///
     /// # Examples
@@ -168,7 +170,8 @@ impl Pipeline {
     /// }
     /// ```
     pub fn run_checkpointed(&self, resume: bool) -> Result<CheckpointedSweep, SweepError> {
-        let scheduler = Scheduler::from_pipeline(self);
+        let scheduler =
+            Scheduler::from_pipeline(self).map_err(|error| SweepError::Stage(error.into()))?;
         scheduler.run_sweep_checkpointed(self, resume, &|_, _| {})
     }
 

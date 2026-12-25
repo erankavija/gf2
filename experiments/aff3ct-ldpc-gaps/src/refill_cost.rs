@@ -33,7 +33,7 @@ use crate::wave_cost::{load, load_manifests, Session};
 use experiments_common::RepositoryRoot;
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder};
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::DecodeOutcome;
+use gf2_coding::traits::DecodeIntoResult;
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::LANES;
 use serde::{Deserialize, Serialize};
@@ -144,7 +144,7 @@ pub trait CompleteCall {
     /// Decodes the batch `llrs`, `n` values per frame, as `arm`.
     fn call(&mut self, arm: ArmName, llrs: &[f32]);
     /// Outcomes of the last call, in frame order.
-    fn outcomes(&self) -> &[DecodeOutcome];
+    fn outcomes(&self) -> &[DecodeIntoResult];
     /// Information-window decisions of the last call, `k` bytes per frame.
     fn decisions(&self) -> &[u8];
 }
@@ -154,7 +154,7 @@ impl CompleteCall for BatchWorker {
         debug_assert_eq!(arm, ArmName::Production);
         self.decode_batch(llrs);
     }
-    fn outcomes(&self) -> &[DecodeOutcome] {
+    fn outcomes(&self) -> &[DecodeIntoResult] {
         BatchWorker::outcomes(self)
     }
     fn decisions(&self) -> &[u8] {
@@ -177,7 +177,7 @@ impl CompleteCall for PackedArms {
         };
         self.0.call(llrs, schedule, &mut ());
     }
-    fn outcomes(&self) -> &[DecodeOutcome] {
+    fn outcomes(&self) -> &[DecodeIntoResult] {
         &self.0.output().outcomes
     }
     fn decisions(&self) -> &[u8] {
@@ -188,7 +188,7 @@ impl CompleteCall for PackedArms {
 /// The single-frame decoder's per-frame results, in frame order.
 pub struct Reference {
     pub words: Vec<BitVec>,
-    pub outcomes: Vec<DecodeOutcome>,
+    pub outcomes: Vec<DecodeIntoResult>,
     /// The first `k` bits of each word.
     pub decisions: Vec<u8>,
 }
@@ -645,7 +645,7 @@ mod tests {
 
     /// An arm that replays fixed results and counts its calls.
     struct Scripted {
-        outcomes: Vec<DecodeOutcome>,
+        outcomes: Vec<DecodeIntoResult>,
         decisions: Vec<u8>,
         calls: Rc<Cell<usize>>,
     }
@@ -654,7 +654,7 @@ mod tests {
         fn call(&mut self, _arm: ArmName, _llrs: &[f32]) {
             self.calls.set(self.calls.get() + 1);
         }
-        fn outcomes(&self) -> &[DecodeOutcome] {
+        fn outcomes(&self) -> &[DecodeIntoResult] {
             &self.outcomes
         }
         fn decisions(&self) -> &[u8] {
@@ -664,7 +664,7 @@ mod tests {
 
     fn reference() -> Reference {
         let outcomes = (1..=3)
-            .map(|iterations| DecodeOutcome {
+            .map(|iterations| DecodeIntoResult {
                 iterations,
                 converged: true,
                 syndrome_check_passed: true,

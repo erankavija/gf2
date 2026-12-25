@@ -29,7 +29,8 @@ fn main() {
     // `dvb_t2_bicm_stages` returns the forward and inverse stage vectors; the
     // AWGN channel goes between them.
     let n0 = es_n0_db_to_n0(ES_N0_DB);
-    let factory = dvb_t2_bicm_stages(rate, modulation, decoder, DemapMethod::ExactLogMap, n0);
+    let factory =
+        dvb_t2_bicm_stages(rate, modulation, decoder, DemapMethod::ExactLogMap, n0).unwrap();
 
     let mut chain = Chain::new();
     let mut ids = Vec::with_capacity(7);
@@ -74,7 +75,7 @@ fn main() {
         pipeline.config().seed,
     );
 
-    let scheduler = Scheduler::from_pipeline(&pipeline);
+    let scheduler = Scheduler::from_pipeline(&pipeline).unwrap();
     let counters = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, FRAMES)
         .expect("stage-driven sweep runs end-to-end");
 

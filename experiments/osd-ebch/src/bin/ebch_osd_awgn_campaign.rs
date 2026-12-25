@@ -340,7 +340,8 @@ impl<'a> CellEvaluator<'a> {
                 decoder: GeneratorMatrixOsdDecoder::new(
                     self.code.clone(),
                     OsdConfig::new(usize::from(context.cell.osd_order)),
-                ),
+                )
+                .expect("a BCH code has a generator matrix"),
                 stream: OsdBlockStream::new(context.seed),
             });
         }

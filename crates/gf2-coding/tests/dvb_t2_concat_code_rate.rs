@@ -24,7 +24,7 @@ fn block_code_dimensions_and_rate_match_every_dvb_t2_configuration() {
 
     for frame_size in frame_sizes {
         for code_rate in rates {
-            let codec = DvbT2Concat::new(frame_size, code_rate).expect("supported configuration");
+            let codec = DvbT2Concat::new(frame_size, code_rate);
             assert_eq!(codec.k(), codec.k_bch());
             assert_eq!(codec.n(), codec.n_ldpc());
             assert_eq!(codec.rate(), codec.k_bch() as f64 / codec.n_ldpc() as f64);
@@ -34,8 +34,7 @@ fn block_code_dimensions_and_rate_match_every_dvb_t2_configuration() {
 
 #[test]
 fn awgn_round_trip_uses_codec_rate() {
-    let codec =
-        DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2).expect("supported configuration");
+    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2);
     let frame = BitVec::random_seeded(codec.k_bch(), 1);
     let codeword = codec.encode(&frame);
     let mut rng = StdRng::seed_from_u64(42);

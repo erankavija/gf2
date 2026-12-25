@@ -196,7 +196,8 @@ pub fn build_dvb_t2_graph_chain(
     seed: u64,
     parallelism: std::num::NonZeroUsize,
 ) -> gf2_sim::pipeline::Pipeline {
-    let factory = gf2_sim::stages::dvb_t2_bicm_stages(rate, modulation, decoder, demap, demap_n0);
+    let factory =
+        gf2_sim::stages::dvb_t2_bicm_stages(rate, modulation, decoder, demap, demap_n0).unwrap();
     let channel = gf2_sim::stage::erase(gf2_sim::channels::Awgn::new(
         gf2_sim::EsN0Db(f64::from(es_n0_db)),
         modulation.bits_per_cell(),
@@ -299,16 +300,17 @@ pub fn nr_graph_with_channel_and_decode(
     use gf2_sim::stages::nr_5g::{
         Nr5gBitInterleave, Nr5gEncode, Nr5gLlrDeinterleave, NrGrayQamDemap, NrGrayQamMap,
     };
-    let code = Arc::new(gf2_coding::ldpc::QuasiCyclicLdpc::nr_5g_rate_matched(
-        base_graph, target_n, target_k,
-    ));
+    let code = Arc::new(
+        gf2_coding::ldpc::QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, target_n, target_k)
+            .unwrap(),
+    );
     linear_pipeline(
         vec![
             erase(Nr5gEncode::new(code.clone())),
             erase(Nr5gBitInterleave::new(q_m)),
-            erase(NrGrayQamMap::new(q_m)),
+            erase(NrGrayQamMap::new(q_m).unwrap()),
             channel,
-            erase(NrGrayQamDemap::with_noise_var(q_m, demap, demap_n0)),
+            erase(NrGrayQamDemap::with_noise_var(q_m, demap, demap_n0).unwrap()),
             erase(Nr5gLlrDeinterleave::new(q_m)),
             decode(code),
         ],

@@ -2,7 +2,7 @@
 //! alone: sweeps of product, LDPC and GLDPC codes over other point lists, in
 //! other orders and resumed from CSV rows or checkpoints reproduce it.
 
-use gf2_coding::gldpc::{GldpcDecoder, QcGldpcCode};
+use gf2_coding::gldpc::{GldpcDecoder, GldpcDecoderConfig, QcGldpcCode};
 use gf2_coding::grand::OrbGrandConfig;
 use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedCode, Nr5gRateMatchedDecoder};
 use gf2_coding::ldpc::QuasiCyclicLdpc;
@@ -17,7 +17,7 @@ use rand::Rng;
 type Sweep = fn(&SimulationConfig) -> SimulationResults;
 
 fn product(config: &SimulationConfig) -> SimulationResults {
-    let decoder = TurboDecoder::new(
+    let decoder = TurboDecoder::with_config(
         ExtendedBchComponent::ebch_16_11(),
         TurboDecoderConfig {
             max_iterations: 1,
@@ -25,14 +25,15 @@ fn product(config: &SimulationConfig) -> SimulationResults {
             max_queries: 10,
             ..TurboDecoderConfig::default()
         },
-    );
+    )
+    .unwrap();
     let code = ProductCode::new(ExtendedBchComponent::ebch_16_11());
     let decode = |llrs: &[_]| decoder.decode(llrs).into();
     SimulationRunner::run_with_decoder(&code, decode, &BpskAwgnChannel, config)
 }
 
 fn ldpc_decoder() -> (Nr5gRateMatchedCode, Nr5gRateMatchedDecoder) {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 32, 8);
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 32, 8).unwrap();
     (code.clone(), Nr5gRateMatchedDecoder::new(code))
 }
 
@@ -48,12 +49,15 @@ fn ldpc_parallel(config: &SimulationConfig) -> SimulationResults {
 }
 
 fn gldpc_decoder(code: &QcGldpcCode) -> GldpcDecoder {
-    let orb = OrbGrandConfig {
-        list_size: 1,
-        max_queries: 10,
-        ..OrbGrandConfig::default()
+    let config = GldpcDecoderConfig {
+        component: OrbGrandConfig {
+            list_size: 1,
+            max_queries: 10,
+            ..OrbGrandConfig::default()
+        },
+        ..GldpcDecoderConfig::for_code(code)
     };
-    GldpcDecoder::with_config(code.clone(), orb, Default::default())
+    GldpcDecoder::with_config(code.clone(), config)
 }
 
 fn gldpc(config: &SimulationConfig) -> SimulationResults {

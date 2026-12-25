@@ -216,7 +216,7 @@ pub fn ldpc_lane_backends() -> Vec<LaneBackend> {
 /// As [`ldpc_lane_backends`].
 pub fn ldpc_batch_routes() -> Vec<(DecodeSelectors, LaneBackend, BatchRoute)> {
     let lane_from = |frames| {
-        DecodeSelectors::try_new(frames, usize::MAX, 1, 1)
+        DecodeSelectors::new(frames, usize::MAX, 1, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED)
     };
@@ -308,7 +308,7 @@ pub fn bpsk_awgn_llrs(bits: &BitVec, channel: &AwgnChannel, rng: &mut impl Rng) 
 pub fn ldpc_batch_frames() -> Vec<Vec<Llr>> {
     const SIGMAS: [f64; 6] = [0.45, 0.9, 1.6, 0.8, 1.4, 0.95];
     use crate::traits::block::BlockEncoder as _;
-    let encoder = LdpcEncoder::new(ldpc_batch_code());
+    let encoder = LdpcEncoder::new(ldpc_batch_code()).unwrap();
     let mut rng = StdRng::seed_from_u64(0x5cb7_4f81);
     (0..LDPC_BATCH_FRAMES)
         .map(|f| {
@@ -2010,23 +2010,20 @@ pub fn pooled_decode(
     blocks: &[Vec<crate::llr::Llr>],
     cap: usize,
 ) -> Vec<crate::DecoderResult> {
-    use crate::ldpc::{DecodedWord, DecoderConfig, LdpcBatchDecoder};
+    use crate::ldpc::{DecodedWord, LdpcBatchDecoder};
     use crate::llr::Llr;
     use crate::pooled::PooledBatchDecoder;
-    use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+    use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
     use gf2_core::BitVec;
 
     let mut pool = PooledBatchDecoder::new(|| {
-        LdpcBatchDecoder::new(
-            code.clone(),
-            DecoderConfig::default(),
-            cap,
-            DecodedWord::Message,
-        )
+        LdpcBatchDecoder::new(code.clone())
+            .with_max_iterations(cap)
+            .with_decoded_word(DecodedWord::Message)
     });
     let views: Vec<&[Llr]> = blocks.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); blocks.len()];
-    let mut outcomes = vec![DecodeOutcome::default(); blocks.len()];
+    let mut outcomes = vec![DecodeIntoResult::default(); blocks.len()];
     pool.decode_batch(&views, &mut decoded, &mut outcomes);
     decoded
         .into_iter()
@@ -2046,7 +2043,7 @@ pub fn spec_for_order(order: usize) -> ModemSpec<f32> {
     if order == 2 {
         ModemSpec::<f32>::bpsk()
     } else {
-        ModemSpec::<f32>::gray_square_qam(order)
+        ModemSpec::<f32>::gray_square_qam(order).expect("a preset order")
     }
 }
 

@@ -23,7 +23,7 @@ impl PermanentSelectors {
     ///
     /// Returns [`SectionError::SelectorOutOfRange`] when
     /// `gray_chunk_subsets` is zero.
-    pub fn try_new(gray_chunk_subsets: usize) -> Result<Self, SectionError> {
+    pub fn new(gray_chunk_subsets: usize) -> Result<Self, SectionError> {
         if gray_chunk_subsets == 0 {
             return Err(SectionError::SelectorOutOfRange {
                 family: "permanent",
@@ -193,7 +193,7 @@ impl gf2_core::tuning::SectionCodec<AlgebraTuning> for AlgebraTuningCodec {
             }
         };
         Ok(AlgebraTuning {
-            permanent: PermanentSelectors::try_new(gray_chunk_subsets)?,
+            permanent: PermanentSelectors::new(gray_chunk_subsets)?,
             presence: AlgebraPresence {
                 permanent: permanent_present,
                 gray_chunk_subsets: field_present,

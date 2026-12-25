@@ -1570,14 +1570,21 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// # Complexity
     ///
     /// O(rows) — only the `row_ptr` array is allocated.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows + 1` overflows `usize`.
     pub fn zeros(rows: usize, cols: usize) -> Self {
+        let offsets = rows
+            .checked_add(1)
+            .expect("SpFieldMatrix::zeros: rows + 1 overflows usize");
         Self {
             prepared: false,
             one_handle: Default::default(),
             products: Default::default(),
             rows,
             cols,
-            row_ptr: vec![0; rows + 1],
+            row_ptr: vec![0; offsets],
             col_idx: Vec::new(),
             values: Vec::new(),
         }
@@ -3017,11 +3024,18 @@ impl<F: FiniteField> SpFieldMatrixCsc<F> {
     /// # Complexity
     ///
     /// O(cols).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `cols + 1` overflows `usize`.
     pub fn zeros(rows: usize, cols: usize) -> Self {
+        let offsets = cols
+            .checked_add(1)
+            .expect("SpFieldMatrixCsc::zeros: cols + 1 overflows usize");
         Self {
             rows,
             cols,
-            col_ptr: vec![0; cols + 1],
+            col_ptr: vec![0; offsets],
             row_idx: Vec::new(),
             values: Vec::new(),
         }
@@ -3258,6 +3272,18 @@ mod tests {
             }
         }
         m
+    }
+
+    #[test]
+    #[should_panic(expected = "rows + 1 overflows usize")]
+    fn zeros_rejects_an_overflowing_row_count() {
+        SpFieldMatrix::<F7>::zeros(usize::MAX, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "cols + 1 overflows usize")]
+    fn csc_zeros_rejects_an_overflowing_column_count() {
+        SpFieldMatrixCsc::<F7>::zeros(1, usize::MAX);
     }
 
     #[test]

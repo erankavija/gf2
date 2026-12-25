@@ -92,7 +92,7 @@ type WaveResult = (usize, Box<dyn TypedBatch>, Box<dyn AnyScratch>);
 /// let b = chain.add(erase(Inc));
 /// chain.connect(a, b).unwrap();
 /// let pipeline = chain.build().unwrap();
-/// let scheduler = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0);
+/// let scheduler = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
 ///
 /// let outputs = TopologyExecutor::run(&pipeline, &scheduler, Box::new(B(0))).unwrap();
 /// assert_eq!(outputs.outputs().len(), 1, "one sink (the chain's tail)");
@@ -1303,7 +1303,7 @@ mod tests {
         let mut chain = crate::graph::Chain::new();
         chain.add(erase(BitId));
         let p = chain.build().unwrap();
-        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0);
+        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
         let wrong: Box<dyn TypedBatch> = Box::new(LlrBatch::new(vec![]));
         assert!(matches!(
             TopologyExecutor::run(&p, &sched, wrong),
@@ -1314,7 +1314,7 @@ mod tests {
     #[test]
     fn test_run_empty_pipeline_has_no_sinks() {
         let p = crate::graph::Chain::new().build().unwrap();
-        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0);
+        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
         let out = TopologyExecutor::run(&p, &sched, Box::new(BitPackedBatch::new(vec![])))
             .expect("empty pipeline runs vacuously");
         assert!(out.outputs().is_empty());
@@ -1395,7 +1395,7 @@ mod tests {
         let mut chain = crate::graph::Chain::new();
         chain.add(erase(BitId));
         let p = chain.build().unwrap();
-        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0);
+        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
         let dag_out = TopologyExecutor::run(&p, &sched, Box::new(BitPackedBatch::new(vec![])))
             .expect("single-stage pipeline runs");
         let pairs = dag_out.into_outputs();
@@ -1407,7 +1407,7 @@ mod tests {
     fn test_dag_outputs_into_single_returns_none_for_multi_sink() {
         // Two stages with no connecting edge → both are sinks.
         let p = raw_pipeline(vec![erase(BitId), erase(BitId)], vec![]);
-        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0);
+        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
         let dag_out = TopologyExecutor::run(&p, &sched, Box::new(BitPackedBatch::new(vec![])))
             .expect("multi-sink pipeline runs");
         assert!(
@@ -1498,7 +1498,7 @@ mod tests {
     #[cfg(not(feature = "hip"))]
     fn test_run_gpu_only_stage_degrades_to_cpu_without_hip() {
         let p = raw_pipeline(vec![erase(GpuBitId2)], vec![]);
-        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0);
+        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
         let frame = BitPackedBatch::new(vec![BitVec::ones(4)]);
         let out = TopologyExecutor::run(&p, &sched, Box::new(frame.clone()))
             .expect("GpuOnly degrades to CPU on non-hip build")
@@ -1526,7 +1526,7 @@ mod tests {
     #[test]
     fn test_run_hybrid_stage_splits_and_merges_batch() {
         let p = raw_pipeline(vec![erase(HybridBitId2)], vec![]);
-        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0);
+        let sched = Scheduler::new(std::num::NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
         let frames: Vec<_> = (0..4).map(|_| BitVec::ones(4)).collect();
         let input = BitPackedBatch::new(frames);
         let out = TopologyExecutor::run(&p, &sched, Box::new(input.clone()))

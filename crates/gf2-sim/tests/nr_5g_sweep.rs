@@ -113,10 +113,11 @@ fn direct_point(db: EsN0Db) -> SnrPointResult {
             |code| erase(ObservedDecode(Nr5gDecode::new(code, 6), iterations.clone())),
         );
         let batch = Box::new(BitPackedBatch::new(vec![message.clone()]));
-        let output = TopologyExecutor::run(&graph, &Scheduler::from_pipeline(&graph), batch)
-            .unwrap()
-            .into_single()
-            .unwrap();
+        let output =
+            TopologyExecutor::run(&graph, &Scheduler::from_pipeline(&graph).unwrap(), batch)
+                .unwrap()
+                .into_single()
+                .unwrap();
         let decoded = &output
             .as_any()
             .downcast_ref::<HardDecisionBatch>()
@@ -148,15 +149,13 @@ fn nr_sweep_matches_direct_frames_and_resumes_at_a_heartbeat() {
     let with_checkpoint = || pipeline(EsN0Db(0.0), 3, Some(dir.path().to_path_buf()));
     let interrupted = with_checkpoint();
     let interrupt = std::sync::Arc::clone(&interrupted.config().interrupt);
-    let partial = Scheduler::from_pipeline(&interrupted).run_sweep_checkpointed(
-        &interrupted,
-        false,
-        &|point, frame| {
+    let partial = Scheduler::from_pipeline(&interrupted)
+        .unwrap()
+        .run_sweep_checkpointed(&interrupted, false, &|point, frame| {
             if (point, frame) == (0, 0) {
                 interrupt.store(true, Ordering::SeqCst);
             }
-        },
-    );
+        });
     let partial = partial.unwrap();
     assert!(partial.interrupted);
     assert_eq!(partial.results.per_point[0].frames, 2);

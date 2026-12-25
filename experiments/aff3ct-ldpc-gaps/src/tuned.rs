@@ -5,8 +5,8 @@ use crate::arm;
 use crate::batch::{probe_stages, run_with_policy, ArmPolicy, CellContext, STAGE_PROBES};
 use crate::driver::CellRun;
 use gf2_coding::ldpc::{
-    decide_batch_route, BatchRoute, DecodedWord, DecoderConfig, EdgeLayout, LaneBackend,
-    LaneCapability, LdpcBatchDecoder, LdpcCode, QcCapability, QuasiCyclicLdpc,
+    decide_batch_route, BatchRoute, DecoderConfig, EdgeLayout, LaneBackend, LaneCapability,
+    LdpcBatchDecoder, LdpcCode, QcCapability, QuasiCyclicLdpc,
 };
 use gf2_coding::tuning::{self, CodingTuning, CodingTuningCodec, DecodeSelectors};
 use gf2_core::tuning::{ProfileRegistryBuilder, SectionResolution};
@@ -185,12 +185,7 @@ impl ArmPolicy for TunedProfile {
         cap: usize,
         _: usize,
     ) -> Result<LdpcBatchDecoder, String> {
-        Ok(LdpcBatchDecoder::new(
-            code.clone(),
-            config,
-            cap,
-            DecodedWord::Codeword,
-        ))
+        Ok(LdpcBatchDecoder::with_config(code.clone(), config).with_max_iterations(cap))
     }
 
     fn observe(
@@ -317,13 +312,13 @@ mod tests {
     use crate::reference::{config, Gf2Worker};
     use crate::workload::Threads;
     use gf2_coding::ldpc::{
-        BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcBatchDecoder,
-        LdpcCode, LdpcDecoder, QuasiCyclicLdpc,
+        BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcBatchDecoder, LdpcCode,
+        LdpcDecoder, QuasiCyclicLdpc,
     };
     use gf2_coding::llr::Llr;
     use gf2_coding::test_support::{ldpc_batch_code, ldpc_batch_frames, LDPC_BATCH_CAP};
     use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-    use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+    use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
     use gf2_coding::tuning::{self, DecodeSelectors};
     use gf2_coding::tuning::{CodingTuning, CodingTuningCodec};
     use gf2_core::tuning::ProfileRegistryBuilder;
@@ -362,13 +357,8 @@ mod tests {
     }
 
     fn committed_decoder(code: LdpcCode, config: DecoderConfig, cap: usize) -> LdpcBatchDecoder {
-        LdpcBatchDecoder::with_selectors(
-            code,
-            config,
-            cap,
-            DecodedWord::Codeword,
-            decode_section(ENVELOPE),
-        )
+        LdpcBatchDecoder::with_selectors(code, config, decode_section(ENVELOPE))
+            .with_max_iterations(cap)
     }
 
     #[test]
@@ -537,7 +527,7 @@ mod tests {
             &mut self,
             frames: &[&[Llr]],
             decoded: &mut [BitVec],
-            outcomes: &mut [DecodeOutcome],
+            outcomes: &mut [DecodeIntoResult],
         ) {
             assert_eq!(frames.len(), decoded.len());
             assert_eq!(frames.len(), outcomes.len());
@@ -580,7 +570,8 @@ mod tests {
         let frames = nr_frames(&code, LANES);
         for portable in [false, true] {
             let decoder = |cap| {
-                let decoder = LdpcBatchDecoder::new(code.clone(), nms, cap, DecodedWord::Codeword);
+                let decoder =
+                    LdpcBatchDecoder::with_config(code.clone(), nms).with_max_iterations(cap);
                 if portable {
                     decoder.with_portable_lanes()
                 } else {
@@ -603,7 +594,7 @@ mod tests {
             let mut decoder = decoder(2);
             let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
             let mut decoded = vec![BitVec::new(); LANES];
-            let mut outcomes = vec![DecodeOutcome::default(); LANES];
+            let mut outcomes = vec![DecodeIntoResult::default(); LANES];
             decoder.decode_batch_with_workers(
                 &views,
                 &mut decoded,
@@ -631,10 +622,9 @@ mod tests {
         let decoder = LdpcBatchDecoder::with_selectors(
             batch_code(),
             config(0.75, true),
-            LDPC_BATCH_CAP,
-            DecodedWord::Codeword,
             section.decode().clone(),
-        );
+        )
+        .with_max_iterations(LDPC_BATCH_CAP);
         for workers in [6, 12, 24] {
             assert!(
                 wave_routes(&decoder, LANES + 1, NonZeroUsize::new(workers).unwrap())
@@ -754,10 +744,9 @@ mod tests {
         let decoder = LdpcBatchDecoder::with_selectors(
             batch_code(),
             config(0.75, true),
-            LDPC_BATCH_CAP,
-            DecodedWord::Codeword,
             DecodeSelectors::CONSERVATIVE,
-        );
+        )
+        .with_max_iterations(LDPC_BATCH_CAP);
         let sizes = |batch| -> Vec<usize> {
             wave_routes(&decoder, batch, NonZeroUsize::MIN)
                 .iter()
@@ -786,10 +775,11 @@ mod tests {
         let mut single = LdpcDecoder::with_config(attached.clone(), nms);
         for workers in [1, 12] {
             let count = NonZeroUsize::new(workers).unwrap();
-            let mut direct = LdpcBatchDecoder::new(attached.clone(), nms, 2, DecodedWord::Codeword);
+            let mut direct =
+                LdpcBatchDecoder::with_config(attached.clone(), nms).with_max_iterations(2);
             let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
             let mut decoded = vec![BitVec::new(); views.len()];
-            let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+            let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
             direct.decode_batch_with_workers(&views, &mut decoded, &mut outcomes, count);
             let production = direct.last_wave_route().expect("decoded");
             assert!(matches!(production, BatchRoute::Qc(_)));

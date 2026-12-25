@@ -50,7 +50,10 @@ fn main() {
             .with_gpu(gpu)
             .build()
             .expect("r1/2 16-QAM Normal is an in-scope MODCOD");
-        assert_eq!(Scheduler::from_pipeline(&pipeline).gpu_active(), gpu);
+        assert_eq!(
+            Scheduler::from_pipeline(&pipeline).unwrap().gpu_active(),
+            gpu
+        );
         pipeline
             .run()
             .expect("the DVB-T2 sweep runs end-to-end")

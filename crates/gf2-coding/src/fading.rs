@@ -648,7 +648,7 @@ impl ChannelModel for QpskRicianChannelModel {
         let interleaver = BitInterleaver::new(n, 0xFADE);
         let interleaved = interleaver.interleave(&bit_vec);
 
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
         let num_symbols = n / 2;
         let mut tx_i = vec![0.0_f32; num_symbols];
         let mut tx_q = vec![0.0_f32; num_symbols];
@@ -675,7 +675,7 @@ impl ChannelModel for QpskRicianChannelModel {
             gain_q[k] = h.im as f32;
         }
 
-        let demapper = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let demapper = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let noise_var = vec![sigma_squared as f32; num_symbols];
         let input = DemapInput::<f32> {
             rx_i: &rx_i,
@@ -695,7 +695,7 @@ impl ChannelModel for QpskRicianChannelModel {
 #[cfg(test)]
 mod channel_model_tests {
     use super::*;
-    use crate::grand::{OrbGrand, OrbGrandConfig};
+    use crate::grand::OrbGrand;
     use crate::simulation::{SimulationConfig, SimulationRunner};
     use crate::test_support::generic_ebch_16_11;
     use crate::traits::block::ParityCheckMatrixAccess;
@@ -743,7 +743,7 @@ mod channel_model_tests {
         let h = ebch
             .parity_check_matrix()
             .expect("extended BCH parity matrix");
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let channel = QpskRicianChannelModel::new(generic_rician_config());
 
@@ -846,14 +846,14 @@ mod modem_framework_calibration_tests {
 
     #[test]
     fn test_interleaver_composes() {
-        use crate::grand::{OrbGrand, OrbGrandConfig};
+        use crate::grand::OrbGrand;
         use crate::simulation::{SimulationConfig, SimulationRunner};
 
         let ebch = generic_ebch_16_11();
         let h = ebch
             .parity_check_matrix()
             .expect("extended BCH parity matrix");
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
         let channel = QpskRicianChannelModel::new(generic_rician_config());
 
         let mut config = SimulationConfig::quick_test();

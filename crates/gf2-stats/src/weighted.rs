@@ -215,6 +215,10 @@ pub struct ExponentHistogram {
 
 impl ExponentHistogram {
     /// Creates an empty closed-range histogram.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WeightedError::InvalidBase`] if `base < 2`.
     pub fn new(base: u32, maximum_exponent: u32) -> Result<Self, WeightedError> {
         if base < 2 {
             return Err(WeightedError::InvalidBase(base));

@@ -4,7 +4,7 @@
 
 use super::flooding_profile::FloodingProfile;
 use super::nr_5g::FILLER_LLR;
-use super::{DecodeOutcome, LaneBackend, LdpcCode};
+use super::{DecodeIntoResult, LaneBackend, LdpcCode};
 use crate::llr::Llr;
 use gf2_core::BitVec;
 pub use gf2_kernels_simd::ldpc_layered::LayeredRule;
@@ -317,9 +317,12 @@ impl LayeredConfig {
     }
 }
 
-/// Why a layer partition is not a schedule of a code.
+/// Why a [`LayeredDecoder`] has no schedule for a code.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayerError {
+    /// The code retains no quasi-cyclic structure to layer it by.
+    MissingQuasiCyclicStructure,
     /// A layer names a check index at or beyond the code's `m`.
     CheckOutOfRange {
         /// The offending check.
@@ -347,6 +350,9 @@ pub enum LayerError {
 impl std::fmt::Display for LayerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::MissingQuasiCyclicStructure => {
+                write!(f, "the code retains no quasi-cyclic structure")
+            }
             Self::CheckOutOfRange { check } => write!(f, "check {check} is out of range"),
             Self::DuplicateCheck { check } => write!(f, "check {check} appears twice"),
             Self::MissingCheck { check } => write!(f, "check {check} is in no layer"),
@@ -608,8 +614,18 @@ impl std::fmt::Debug for LayeredDecoder {
 }
 
 impl LayeredDecoder {
+    /// Creates a decoder with the configuration [`LayeredConfig::for_code`]
+    /// derives, layered as in [`Self::with_config`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_config`].
+    pub fn new(code: &LdpcCode) -> Result<Self, LayerError> {
+        Self::with_config(code, LayeredConfig::for_code(code))
+    }
+
     /// Layers a code with retained QC structure by base-matrix row block, in
-    /// ascending order; returns `None` without that structure.
+    /// ascending order.
     ///
     /// The schedule runs over the lifted matrix, so the variables of a
     /// circulant are contiguous whatever the structure's row and column
@@ -619,9 +635,15 @@ impl LayeredDecoder {
     /// and host support it, otherwise portable code. Construction takes
     /// O(E (log d + s)) time and O(n s + E) space for E edges, largest check
     /// degree d and at most s layers per row block.
-    #[must_use]
-    pub fn new(code: &LdpcCode, config: LayeredConfig) -> Option<Self> {
-        let qc = code.quasi_cyclic()?;
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayerError::MissingQuasiCyclicStructure`] without that
+    /// structure; [`Self::with_layers`] takes such a code.
+    pub fn with_config(code: &LdpcCode, config: LayeredConfig) -> Result<Self, LayerError> {
+        let qc = code
+            .quasi_cyclic()
+            .ok_or(LayerError::MissingQuasiCyclicStructure)?;
         let (z, m, n) = (
             qc.expansion_factor(),
             qc.expanded_rows(),
@@ -639,11 +661,11 @@ impl LayeredDecoder {
             .map(|block| (block * z..(block + 1) * z).collect())
             .collect();
         let partition = split_conflicts(&rows, n, &blocks);
-        let schedule = Schedule::new(n, &rows, &partition).ok()?;
+        let schedule = Schedule::new(n, &rows, &partition)?;
         let variables = qc
             .col_order()
             .map(|order| order.iter().map(|&v| v as u32).collect());
-        Some(Self::from_schedule(schedule, variables, config))
+        Ok(Self::from_schedule(schedule, variables, config))
     }
 
     /// Layers a code by an explicit partition of its checks, updated in the
@@ -754,7 +776,7 @@ impl LayeredDecoder {
         llrs: &[Llr],
         max_iterations: usize,
         codeword: &mut BitVec,
-    ) -> DecodeOutcome {
+    ) -> DecodeIntoResult {
         assert_eq!(llrs.len(), self.schedule.n, "LLR length must equal n");
         // Quantize in code order, which vectorizes, then permute bytes.
         let quantized = match &self.strides {
@@ -820,7 +842,7 @@ impl LayeredDecoder {
         (self.pack_signs)(beliefs, &mut self.words);
         codeword.resize(beliefs.len(), false);
         codeword.write_bits(0, &self.words, beliefs.len());
-        DecodeOutcome {
+        DecodeIntoResult {
             iterations,
             converged: syndrome_check_passed,
             syndrome_check_passed,

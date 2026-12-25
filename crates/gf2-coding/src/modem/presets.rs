@@ -143,21 +143,96 @@ pub(crate) fn gray_pam_levels<S: ModemScalar>(bits_per_symbol: u8) -> Vec<S> {
         .collect()
 }
 
-/// Panics unless `view` passes `check_gray_square_qam_spec`.
-#[doc(hidden)]
-pub(crate) fn assert_valid_gray_square_qam_spec<S: ModemScalar>(view: &super::ModemView<'_, S>) {
-    if let Err(msg) = check_gray_square_qam_spec(view) {
-        panic!("assert_valid_gray_square_qam_spec: {msg}");
+/// Why an order or a [`ModemSpec`] is not one of the BPSK / Gray square-QAM
+/// presets that
+/// [`GrayQamMapper`](super::GrayQamMapper) and
+/// [`FastGrayQamDemapper`](super::FastGrayQamDemapper) serve.
+///
+/// [`ReferenceMapper`](super::ReferenceMapper) and
+/// [`ReferenceSoftDemapper`](super::ReferenceSoftDemapper) serve every spec.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum GrayQamSpecError {
+    /// No preset has this constellation order; they have 2, 4, 16, 64 or 256.
+    Order {
+        /// Requested number of constellation points.
+        order: usize,
+    },
+    /// No preset has this many bits per symbol; they have 1, 2, 4, 6 or 8.
+    BitsPerSymbol {
+        /// Bits per symbol of the spec.
+        bits_per_symbol: u8,
+    },
+    /// A bit channel has other semantics than in the preset: `SingleAxisPam(0)`
+    /// for BPSK, and the I-axis bits followed by the Q-axis bits for QAM.
+    BitChannel {
+        /// Position of the bit in the label, most significant first.
+        bit: u8,
+        /// Semantics of that bit in the preset.
+        expected: BitChannelSemantics,
+        /// Semantics the spec states.
+        actual: BitChannelSemantics,
+    },
+    /// The capabilities leave out exact log-MAP or max-log demapping.
+    DemapMethods,
+    /// The BPSK labels are not stored in ascending order.
+    BpskLabelOrder,
+    /// The two BPSK points differ in their Q coordinate.
+    BpskQuadrature {
+        /// Q coordinates of the points, by index.
+        q: [f64; 2],
+    },
+    /// A point lies off the Gray-PAM levels its label selects.
+    PointOffLevel {
+        /// Index of the point.
+        symbol: usize,
+        /// Coordinates the preset gives the label. The Q coordinate of a BPSK
+        /// point is its own.
+        expected: SymbolPoint<f64>,
+        /// Coordinates of the point.
+        actual: SymbolPoint<f64>,
+    },
+}
+
+impl std::fmt::Display for GrayQamSpecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not a Gray square-QAM preset: ")?;
+        match self {
+            Self::Order { order } => {
+                write!(f, "order {order}, expected 2, 4, 16, 64 or 256")
+            }
+            Self::BitsPerSymbol { bits_per_symbol } => {
+                write!(
+                    f,
+                    "{bits_per_symbol} bits per symbol, expected 1, 2, 4, 6 or 8"
+                )
+            }
+            Self::BitChannel {
+                bit,
+                expected,
+                actual,
+            } => write!(f, "bit {bit} is {actual:?}, expected {expected:?}"),
+            Self::DemapMethods => {
+                f.write_str("the capabilities leave out exact log-MAP or max-log demapping")
+            }
+            Self::BpskLabelOrder => f.write_str("the BPSK labels are not in ascending order"),
+            Self::BpskQuadrature { q: [q0, q1] } => {
+                write!(f, "the BPSK points have the Q coordinates {q0} and {q1}")
+            }
+            Self::PointOffLevel {
+                symbol,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "point {symbol} is ({}, {}), expected ({}, {})",
+                actual.i, actual.q, expected.i, expected.q
+            ),
+        }
     }
 }
 
-/// Returns `true` iff `view` passes `check_gray_square_qam_spec`.
-#[doc(hidden)]
-pub(crate) fn is_valid_gray_square_qam_spec<S: ModemScalar>(
-    view: &super::ModemView<'_, S>,
-) -> bool {
-    check_gray_square_qam_spec(view).is_ok()
-}
+impl std::error::Error for GrayQamSpecError {}
 
 /// Checks `view` against the BPSK / Gray square-QAM preset layout:
 /// `bits_per_symbol` in `{1, 2, 4, 6, 8}`, bit channels `SingleAxisPam(0)`
@@ -165,135 +240,83 @@ pub(crate) fn is_valid_gray_square_qam_spec<S: ModemScalar>(
 /// methods advertised, and every point on the [`gray_pam_levels`] level of
 /// its I and Q half-labels within `1e-6`. BPSK additionally stores label
 /// `k` at index `k` and shares one Q coordinate between its two points.
-///
-/// The error string names the first failed check.
-fn check_gray_square_qam_spec<S: ModemScalar>(
+pub(super) fn check_gray_square_qam_spec<S: ModemScalar>(
     view: &super::ModemView<'_, S>,
-) -> Result<(), String> {
+) -> Result<(), GrayQamSpecError> {
     let m = view.bits_per_symbol();
     if !matches!(m, 1 | 2 | 4 | 6 | 8) {
-        return Err(format!(
-            "bits_per_symbol {m} is not one of {{1, 2, 4, 6, 8}}"
-        ));
+        return Err(GrayQamSpecError::BitsPerSymbol { bits_per_symbol: m });
     }
-    let expected_symbols = 1usize << m;
-    if view.num_symbols() != expected_symbols {
-        return Err(format!(
-            "num_symbols {} does not match 2^bits_per_symbol {}",
-            view.num_symbols(),
-            expected_symbols
-        ));
-    }
-
-    let bit_channels = view.bit_channels();
-    if bit_channels.len() != m as usize {
-        return Err(format!(
-            "bit_channels length {} != bits_per_symbol {}",
-            bit_channels.len(),
-            m
-        ));
-    }
-
-    if m == 1 {
-        if bit_channels[0] != BitChannelSemantics::SingleAxisPam(0) {
-            return Err("BPSK spec must advertise SingleAxisPam(0)".into());
-        }
-    } else {
-        let m_half = m / 2;
-        for k in 0..m_half {
-            if bit_channels[k as usize] != BitChannelSemantics::IAxisPam(k) {
-                return Err(format!(
-                    "bit {k} must be IAxisPam({k}) for Gray square-QAM preset"
-                ));
-            }
-        }
-        for k in 0..m_half {
-            if bit_channels[(m_half + k) as usize] != BitChannelSemantics::QAxisPam(k) {
-                return Err(format!(
-                    "bit {} must be QAxisPam({k}) for Gray square-QAM preset",
-                    m_half + k
-                ));
-            }
+    let m_half = m / 2;
+    for (bit, &actual) in (0u8..).zip(view.bit_channels()) {
+        let expected = if m == 1 {
+            BitChannelSemantics::SingleAxisPam(0)
+        } else if bit < m_half {
+            BitChannelSemantics::IAxisPam(bit)
+        } else {
+            BitChannelSemantics::QAxisPam(bit - m_half)
+        };
+        if actual != expected {
+            return Err(GrayQamSpecError::BitChannel {
+                bit,
+                expected,
+                actual,
+            });
         }
     }
 
     let caps = view.capabilities();
     if !(caps.supports_exact_log_map && caps.supports_max_log) {
-        return Err("spec must advertise both ExactLogMap and MaxLog support".into());
+        return Err(GrayQamSpecError::DemapMethods);
+    }
+
+    if m == 1 {
+        if view.label(0).bits != 0 {
+            return Err(GrayQamSpecError::BpskLabelOrder);
+        }
+        // The fast kernel drops Q as a common additive constant.
+        let q = [view.point(0).q.to_f64(), view.point(1).q.to_f64()];
+        if (q[0] - q[1]).abs() >= 1e-9 {
+            return Err(GrayQamSpecError::BpskQuadrature { q });
+        }
     }
 
     // The tolerance admits `f32`-stored points (about 1e-7 absolute error
     // after `to_f64`) and rejects permuted levels.
     const LEVEL_TOL: f64 = 1e-6;
     let levels: Vec<f64> = gray_pam_levels::<f64>(m);
-    if m == 1 {
-        if view.label(0).bits != 0 {
-            return Err(format!(
-                "BPSK spec must store label 0 at index 0, got {}",
-                view.label(0).bits
-            ));
-        }
-        if view.label(1).bits != 1 {
-            return Err(format!(
-                "BPSK spec must store label 1 at index 1, got {}",
-                view.label(1).bits
-            ));
-        }
-        let q0 = view.point(0).q.to_f64();
-        let q1 = view.point(1).q.to_f64();
-        if (q0 - q1).abs() >= 1e-9 {
-            return Err(format!(
-                "BPSK spec must place both points on a common Q coordinate \
-                 (got {q0} vs {q1}); the fast kernel drops Q as a common additive constant"
-            ));
-        }
-        for (idx, &want) in levels.iter().enumerate().take(2) {
-            let got = view.point(idx).i.to_f64();
-            if (got - want).abs() >= LEVEL_TOL {
-                return Err(format!(
-                    "BPSK spec I coordinate at index {idx} \
-                     ({got}) does not match canonical Gray-PAM level ({want})"
-                ));
-            }
-        }
-    } else {
-        let m_half = m / 2;
-        let mask_half = (1u16 << m_half) - 1;
-        for (idx, label) in view.labels().iter().enumerate() {
-            let i_label = ((label.bits >> m_half) & mask_half) as usize;
-            let q_label = (label.bits & mask_half) as usize;
-            let p = view.point(idx);
-            let got_i = p.i.to_f64();
-            let got_q = p.q.to_f64();
-            let want_i = levels[i_label];
-            let want_q = levels[q_label];
-            if (got_i - want_i).abs() >= LEVEL_TOL {
-                return Err(format!(
-                    "I coordinate at symbol {idx} (i_label {i_label}) is {got_i}, \
-                     expected canonical Gray-PAM level {want_i}"
-                ));
-            }
-            if (got_q - want_q).abs() >= LEVEL_TOL {
-                return Err(format!(
-                    "Q coordinate at symbol {idx} (q_label {q_label}) is {got_q}, \
-                     expected canonical Gray-PAM level {want_q}"
-                ));
-            }
+    let mask_half = (1u16 << m_half) - 1;
+    for (symbol, label) in view.labels().iter().enumerate() {
+        let p = view.point(symbol);
+        let actual = SymbolPoint::new(p.i.to_f64(), p.q.to_f64());
+        let expected = if m == 1 {
+            SymbolPoint::new(levels[symbol], actual.q)
+        } else {
+            SymbolPoint::new(
+                levels[usize::from((label.bits >> m_half) & mask_half)],
+                levels[usize::from(label.bits & mask_half)],
+            )
+        };
+        if (actual.i - expected.i).abs() >= LEVEL_TOL || (actual.q - expected.q).abs() >= LEVEL_TOL
+        {
+            return Err(GrayQamSpecError::PointOffLevel {
+                symbol,
+                expected,
+                actual,
+            });
         }
     }
     Ok(())
 }
 
 /// Core builder for a Gray-coded square-QAM preset over any [`ModemScalar`].
-fn build_gray_square_qam<S: ModemScalar>(order: usize) -> ModemSpec<S> {
+fn build_gray_square_qam<S: ModemScalar>(order: usize) -> Result<ModemSpec<S>, GrayQamSpecError> {
     if order == 2 {
-        return build_bpsk::<S>();
+        return Ok(build_bpsk::<S>());
     }
-
-    assert!(
-        matches!(order, 4 | 16 | 64 | 256),
-        "gray_square_qam: order must be one of 2, 4, 16, 64, 256 (got {order})"
-    );
+    if !matches!(order, 4 | 16 | 64 | 256) {
+        return Err(GrayQamSpecError::Order { order });
+    }
 
     let m_total = order.trailing_zeros() as u8; // log2(order)
     debug_assert!(m_total == 2 || m_total == 4 || m_total == 6 || m_total == 8);
@@ -342,7 +365,7 @@ fn build_gray_square_qam<S: ModemScalar>(order: usize) -> ModemSpec<S> {
             analysis: preset_analysis(m_total),
         },
     };
-    ModemSpec::from_parts_checked(parts)
+    Ok(ModemSpec::from_parts_checked(parts))
 }
 
 /// Core builder for the BPSK preset over any [`ModemScalar`].
@@ -387,10 +410,11 @@ impl ModemSpec<DefaultScalar> {
     /// the binary-reflected Gray label of `k` selects the `k`-th level
     /// counted from the most positive.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `order` is not one of `2, 4, 16, 64, 256`.
-    pub fn gray_square_qam(order: usize) -> Self {
+    /// Returns [`GrayQamSpecError::Order`] if `order` is not one of
+    /// `2, 4, 16, 64, 256`.
+    pub fn gray_square_qam(order: usize) -> Result<Self, GrayQamSpecError> {
         build_gray_square_qam::<DefaultScalar>(order)
     }
 }
@@ -403,10 +427,11 @@ impl<S: ModemScalar> ModemSpec<S> {
 
     /// Scalar-generic companion of [`ModemSpec::gray_square_qam`].
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `order` is not one of `2, 4, 16, 64, 256`.
-    pub fn gray_square_qam_with_scalar(order: usize) -> Self {
+    /// Returns [`GrayQamSpecError::Order`] if `order` is not one of
+    /// `2, 4, 16, 64, 256`.
+    pub fn gray_square_qam_with_scalar(order: usize) -> Result<Self, GrayQamSpecError> {
         build_gray_square_qam::<S>(order)
     }
 }
@@ -461,7 +486,7 @@ mod tests {
     #[test]
     fn test_preset_gray_square_qam_counts() {
         for order in all_orders() {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             assert_eq!(spec.num_symbols(), order, "num_symbols for order {order}");
             let m = order.trailing_zeros() as u8;
             assert_eq!(
@@ -477,7 +502,7 @@ mod tests {
     #[test]
     fn test_preset_labels_are_bijection() {
         for order in all_orders() {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let m = spec.bits_per_symbol();
             let mut seen = vec![false; order];
             for l in spec.view().labels() {
@@ -492,7 +517,7 @@ mod tests {
     #[test]
     fn test_preset_unit_average_symbol_energy_f32() {
         for order in all_orders() {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let mut acc = 0.0_f64;
             for p in spec.view().points() {
                 acc += (p.i as f64).powi(2) + (p.q as f64).powi(2);
@@ -508,7 +533,8 @@ mod tests {
     #[test]
     fn test_preset_unit_average_symbol_energy_f64() {
         for order in all_orders() {
-            let spec: ModemSpec<f64> = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
+            let spec: ModemSpec<f64> =
+                ModemSpec::<f64>::gray_square_qam_with_scalar(order).unwrap();
             let mut acc = 0.0_f64;
             for p in spec.view().points() {
                 acc += p.i * p.i + p.q * p.q;
@@ -524,7 +550,7 @@ mod tests {
     #[test]
     fn test_preset_gray_axis_adjacency() {
         for order in [4usize, 16, 64, 256] {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let m = spec.bits_per_symbol();
             let m_half = m / 2;
             let mask_half = (1u16 << m_half) - 1;
@@ -569,7 +595,7 @@ mod tests {
 
     #[test]
     fn test_preset_qpsk_matches_label_layout() {
-        let spec = ModemSpec::gray_square_qam(4);
+        let spec = ModemSpec::gray_square_qam(4).unwrap();
         let delta = (0.5_f64).sqrt();
         // Label layout (MSB = I-bit, LSB = Q-bit):
         //   bit I = 0 -> I = +delta;  bit I = 1 -> I = -delta
@@ -605,7 +631,7 @@ mod tests {
 
     #[test]
     fn test_preset_bit_channel_semantics_layout() {
-        let spec = ModemSpec::gray_square_qam(16);
+        let spec = ModemSpec::gray_square_qam(16).unwrap();
         let bc = spec.view().bit_channels();
         assert_eq!(bc[0], BitChannelSemantics::IAxisPam(0));
         assert_eq!(bc[1], BitChannelSemantics::IAxisPam(1));
@@ -614,9 +640,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "order must be one of 2, 4, 16, 64, 256")]
-    fn test_preset_invalid_order_panics() {
-        let _ = ModemSpec::gray_square_qam(8);
+    fn an_order_without_a_preset_is_an_error() {
+        for order in [0, 1, 8, 32, 1024, usize::MAX] {
+            let expected = GrayQamSpecError::Order { order };
+            assert_eq!(
+                ModemSpec::gray_square_qam(order).err(),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                ModemSpec::<f64>::gray_square_qam_with_scalar(order).err(),
+                Some(expected.clone())
+            );
+            assert!(expected.to_string().contains(&format!("order {order},")));
+        }
     }
 
     #[test]
@@ -635,7 +671,7 @@ mod tests {
     fn test_preset_qpsk_bit_channel_analysis_all_flags_true() {
         // QPSK places exactly one bit per axis, so each bit is
         // conditionally independent of every other bit in the symbol.
-        let spec = ModemSpec::gray_square_qam(4);
+        let spec = ModemSpec::gray_square_qam(4).unwrap();
         let caps = spec.capabilities();
         assert_eq!(caps.analysis.len(), 2);
         for (k, a) in caps.analysis.iter().enumerate() {
@@ -653,7 +689,7 @@ mod tests {
         // except at y=0), so the flag must be advertised as `false`.
         // Symmetry and closed-form availability still hold.
         for order in [16usize, 64, 256] {
-            let spec = ModemSpec::gray_square_qam(order);
+            let spec = ModemSpec::gray_square_qam(order).unwrap();
             let caps = spec.capabilities();
             assert_eq!(
                 caps.analysis.len(),

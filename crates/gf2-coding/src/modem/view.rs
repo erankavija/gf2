@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn test_view_slice_and_per_item_match() {
-        let spec = ModemSpec::gray_square_qam(16);
+        let spec = ModemSpec::gray_square_qam(16).unwrap();
         let v = spec.view();
         for i in 0..v.num_symbols() {
             assert_eq!(v.point(i), v.points()[i]);
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "bit_idx 4 out of range [0, 4)")]
     fn test_view_bit_channel_id_out_of_range_panics() {
-        let spec = ModemSpec::gray_square_qam(16);
+        let spec = ModemSpec::gray_square_qam(16).unwrap();
         let _ = spec.view().bit_channel_id(4);
     }
 
@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn test_view_bit_channel_analysis_qpsk_roundtrip() {
-        let spec = ModemSpec::<f32>::gray_square_qam(4);
+        let spec = ModemSpec::<f32>::gray_square_qam(4).unwrap();
         let v = spec.view();
         let caps = v.capabilities();
         assert_eq!(caps.analysis.len(), 2);
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn test_view_bit_channel_analysis_gray_qam_higher_order_roundtrip() {
         for order in [16usize, 64, 256] {
-            let spec = ModemSpec::<f32>::gray_square_qam(order);
+            let spec = ModemSpec::<f32>::gray_square_qam(order).unwrap();
             let v = spec.view();
             let caps = v.capabilities();
             assert_eq!(
@@ -258,7 +258,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "bit_idx 4 out of range [0, 4)")]
     fn test_view_bit_channel_analysis_out_of_range_panics() {
-        let spec = ModemSpec::gray_square_qam(16);
+        let spec = ModemSpec::gray_square_qam(16).unwrap();
         let _ = spec.view().bit_channel_analysis(4);
     }
 
@@ -271,7 +271,7 @@ mod tests {
             let spec = if order == 2 {
                 ModemSpec::<f32>::bpsk()
             } else {
-                ModemSpec::<f32>::gray_square_qam(order)
+                ModemSpec::<f32>::gray_square_qam(order).unwrap()
             };
             let ref_mapper = ReferenceMapper::new(spec.clone());
             let ref_demapper = ReferenceSoftDemapper::new(spec.clone());

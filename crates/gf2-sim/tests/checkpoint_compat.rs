@@ -231,6 +231,7 @@ const BATCH_HEARTBEAT: u64 = 43;
 
 fn batch_code() -> LdpcCode {
     QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+        .unwrap()
         .mother_code()
         .clone()
 }
@@ -242,13 +243,9 @@ fn batch_decoder_factory(
     let (selectors, backend, _) = case.clone();
     move || {
         let cfg = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-        let decoder = LdpcBatchDecoder::with_selectors(
-            code.clone(),
-            cfg,
-            BATCH_MAX_ITER,
-            DecodedWord::Message,
-            selectors.clone(),
-        );
+        let decoder = LdpcBatchDecoder::with_selectors(code.clone(), cfg, selectors.clone())
+            .with_max_iterations(BATCH_MAX_ITER)
+            .with_decoded_word(DecodedWord::Message);
         match backend {
             LaneBackend::Portable => decoder.with_portable_lanes(),
             LaneBackend::Avx2 => {
@@ -376,7 +373,7 @@ fn sorted_frames(batches: &[Vec<usize>]) -> Vec<usize> {
 #[test]
 fn test_v2_resume_byte_identical_batch_decode() {
     for (selectors, backend, route) in ldpc_batch_routes() {
-        let widened = DecodeSelectors::try_new(
+        let widened = DecodeSelectors::new(
             selectors.lane_min_frames(),
             selectors.lane_max_edges(),
             BATCH_WORKERS,

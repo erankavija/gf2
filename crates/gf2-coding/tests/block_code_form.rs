@@ -88,7 +88,7 @@ fn linear_block_code_has_canonical_dimensions_and_rate() {
 fn ldpc_encoder_has_canonical_dimensions_and_rate() {
     let code = LdpcCode::from_edges(1, 3, &[(0, 0), (0, 1)]);
     assert_binary_matrices(&code);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let generator =
         gf2_coding::traits::block::GeneratorMatrixAccess::generator_matrix(&code).unwrap();
     for row in 0..code.k() {
@@ -159,13 +159,13 @@ fn qc_gldpc_code_has_canonical_dimensions_and_rate() {
     assert_binary_shape(&code, 1024, 646);
     assert_eq!(code.rate(), 646.0 / 1024.0);
     assert_binary_matrices(&code);
-    let small = QcGldpcCode::lentmaier(7, 4, 1);
+    let small = QcGldpcCode::lentmaier(7, 4, 1).unwrap();
     conformance::generator_rows_encode_basis(&small, &gf2_core::gfp::Fp::new(1));
 }
 
 #[test]
 fn nr_5g_rate_matched_code_has_canonical_dimensions_and_rate() {
-    let code: Nr5gRateMatchedCode = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+    let code: Nr5gRateMatchedCode = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
 
     assert_binary_shape(&code, 256, 121);
     assert_eq!(code.rate(), 121.0 / 256.0);
@@ -193,8 +193,7 @@ fn crc_code_has_canonical_dimensions_and_rate() {
 
 #[test]
 fn bicm_fec_encoder_has_canonical_dimensions_and_rate() {
-    let concat = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2)
-        .expect("the short-frame rate-1/2 DVB-T2 configuration is supported");
+    let concat = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     let code = BicmFecEncoder::new(concat);
 
     assert_binary_shape(&code, 16_200, 7_032);

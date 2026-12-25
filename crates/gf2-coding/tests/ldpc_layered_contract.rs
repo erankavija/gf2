@@ -37,7 +37,7 @@ impl Case {
     fn decoder(&self, config: LayeredConfig) -> LayeredDecoder {
         match &self.layers {
             Some(layers) => LayeredDecoder::with_layers(&self.code, layers, config).unwrap(),
-            None => LayeredDecoder::new(&self.code, config).unwrap(),
+            None => LayeredDecoder::with_config(&self.code, config).unwrap(),
         }
     }
 }
@@ -429,7 +429,7 @@ fn awgn_frame(encoder: &LdpcEncoder, ebn0: f64, seed: u64) -> (BitVec, Vec<Llr>)
 #[test]
 fn the_cap_guard_decodes_high_rate_dvb_t2_frames_the_fixed_scale_loses() {
     let case = dvb_t2_short(CodeRate::Rate5_6, 0.0);
-    let encoder = LdpcEncoder::new(case.code.clone());
+    let encoder = LdpcEncoder::new(case.code.clone()).unwrap();
     for seed in [1569, 1842] {
         let (codeword, llrs) = awgn_frame(&encoder, 3.5, seed);
         for (config, decodes) in [
@@ -480,7 +480,7 @@ fn termination_follows_the_syndrome_and_the_cap() {
 }
 
 fn termination_case(case: &Case) {
-    let encoder = LdpcEncoder::new(case.code.clone());
+    let encoder = LdpcEncoder::new(case.code.clone()).unwrap();
     let mut rng = StdRng::seed_from_u64(0xa11);
     let codeword = encoder
         .encode(&BitVec::random(
@@ -514,7 +514,7 @@ fn termination_case(case: &Case) {
 #[test]
 fn rate_matched_nr_frames_decode_to_their_messages() {
     for (base_graph, n, k, sigma) in [(1, 600, 200, 0.6), (2, 256, 49, 0.6)] {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
         let params = code.params();
         assert!(params.num_punctured_systematic > 0 && params.num_punctured_parity > 0);
         assert!(params.num_shortened > 0);
@@ -567,11 +567,14 @@ fn layer_partitions_are_validated() {
         Some(LayerError::MissingCheck { check: 0 })
     );
     assert!(err((0..m).map(|c| vec![c]).collect()).is_none());
-    assert!(LayeredDecoder::new(
-        &LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 2), (1, 3)]),
-        config
-    )
-    .is_none());
+    assert_eq!(
+        LayeredDecoder::with_config(
+            &LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 2), (1, 3)]),
+            config
+        )
+        .err(),
+        Some(LayerError::MissingQuasiCyclicStructure)
+    );
 }
 
 /// Single-check layers in reverse order are a valid, if slow, schedule; a
@@ -593,7 +596,7 @@ fn any_valid_partition_decodes() {
 /// frames decode to the codeword. Without early termination the decoder must
 /// also stay on a codeword it has reached.
 fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, seed: u64) {
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let mut rng = StdRng::seed_from_u64(seed);
     let codeword = encoder
         .encode(&BitVec::random(

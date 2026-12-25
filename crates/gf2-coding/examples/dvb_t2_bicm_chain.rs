@@ -21,7 +21,7 @@ fn main() {
     println!("DVB-T2 BICM chain — Normal × Rate 1/2 × 16-QAM");
     println!("------------------------------------------------");
 
-    let concat = DvbT2Concat::new(frame_size, code_rate).expect("unsupported configuration");
+    let concat = DvbT2Concat::new(frame_size, code_rate);
     println!(
         "Codec:       k_bch={} k_ldpc={} n_ldpc={}",
         concat.k_bch(),
@@ -30,7 +30,7 @@ fn main() {
     );
 
     let modcod = DvbT2Modcod::new(frame_size, code_rate, modulation);
-    let interleaver = DvbT2BitInterleaver::new(modcod);
+    let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
     println!(
         "Interleaver: Nc={} Nr={} frame_bits={}",
         interleaver.num_columns(),

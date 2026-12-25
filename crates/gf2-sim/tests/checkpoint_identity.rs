@@ -171,6 +171,7 @@ fn resume_under_a_different_identity_reuses_no_checkpoint() {
     let written = Link::base().pipeline(Some(dir.path().to_path_buf()));
     let written_identity = pipeline_config_hash(&written);
     let sweep = Scheduler::from_pipeline(&written)
+        .unwrap()
         .run_sweep_checkpointed(&written, false, &|_, _| {})
         .expect("the checkpoint-writing sweep completes");
     assert_eq!(sweep.results.per_point[0].frames, 1);
@@ -179,6 +180,7 @@ fn resume_under_a_different_identity_reuses_no_checkpoint() {
     // The `identity_separates_*` cases cover the other link fields.
     let resumed = variant("demapper").pipeline(Some(dir.path().to_path_buf()));
     let error = Scheduler::from_pipeline(&resumed)
+        .unwrap()
         .run_sweep_checkpointed(&resumed, true, &|_, _| panic!("refused resume ran a frame"))
         .unwrap_err();
     assert!(
@@ -204,7 +206,7 @@ fn fallback_schedule_is_checked_before_resume() {
     assert_eq!(off, pipeline_config_hash(&pipeline));
     pipeline.config_mut().inject_gpu_oom_modulus = Some(32);
     let enabled = pipeline_config_hash(&pipeline);
-    let scheduler = Scheduler::from_pipeline(&pipeline);
+    let scheduler = Scheduler::from_pipeline(&pipeline).unwrap();
     scheduler
         .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
         .unwrap();

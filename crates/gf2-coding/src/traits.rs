@@ -2325,8 +2325,8 @@ impl DecoderResult {
     }
 
     /// Returns the decode metadata without the decoded bits.
-    pub fn outcome(&self) -> DecodeOutcome {
-        DecodeOutcome {
+    pub fn outcome(&self) -> DecodeIntoResult {
+        DecodeIntoResult {
             iterations: self.iterations,
             converged: self.converged,
             syndrome_check_passed: self.syndrome_check_passed,
@@ -2335,13 +2335,13 @@ impl DecoderResult {
     }
 }
 
-/// Outcome of a decode that writes its decoded bits into caller-provided
+/// Result of a decode that writes its decoded bits into caller-provided
 /// storage.
 ///
 /// The fields carry the meanings of the same-named fields of
 /// [`DecoderResult`], which owns its decoded bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct DecodeOutcome {
+pub struct DecodeIntoResult {
     /// Number of iterations performed.
     pub iterations: usize,
     /// Whether the decoder converged to a valid codeword.
@@ -2504,7 +2504,7 @@ pub trait BatchSoftDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     );
 
     /// Decodes with the configured concurrency of the caller. Standalone
@@ -2519,7 +2519,7 @@ pub trait BatchSoftDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         _workers: std::num::NonZeroUsize,
     ) {
         self.decode_batch(frames, decoded, outcomes);
@@ -2531,7 +2531,7 @@ fn decode_batch_per_frame(
     frame_len: usize,
     frames: &[&[Llr]],
     decoded: &mut [BitVec],
-    outcomes: &mut [DecodeOutcome],
+    outcomes: &mut [DecodeIntoResult],
     mut decode_frame: impl FnMut(&[Llr]) -> DecoderResult,
 ) {
     assert_eq!(
@@ -2574,7 +2574,7 @@ impl<D: SoftDecoder + ?Sized> BatchSoftDecoder for D {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         decode_batch_per_frame(self.n(), frames, decoded, outcomes, |llrs| {
             self.decode_soft_with_result(llrs)
@@ -2630,7 +2630,7 @@ impl<D: IterativeSoftDecoder> BatchSoftDecoder for IterativeBatchDecoder<D> {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         let max_iterations = self.max_iterations;
         decode_batch_per_frame(self.decoder.n(), frames, decoded, outcomes, |llrs| {
@@ -2765,7 +2765,7 @@ pub mod conformance {
             ),
         ];
         let stale_word = BitVec::ones(decoder.decoded_len() + 1);
-        let stale_outcome = DecodeOutcome {
+        let stale_outcome = DecodeIntoResult {
             iterations: usize::MAX,
             converged: true,
             syndrome_check_passed: true,
@@ -3476,9 +3476,9 @@ mod batch_decoder_tests {
     fn decode<D: BatchSoftDecoder + ?Sized>(
         decoder: &mut D,
         frames: &[Vec<Llr>],
-    ) -> (Vec<BitVec>, Vec<DecodeOutcome>) {
+    ) -> (Vec<BitVec>, Vec<DecodeIntoResult>) {
         let mut decoded = vec![BitVec::new(); frames.len()];
-        let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+        let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
         decoder.decode_batch(&views(frames), &mut decoded, &mut outcomes);
         (decoded, outcomes)
     }
@@ -3600,7 +3600,7 @@ mod batch_decoder_tests {
             &mut self,
             frames: &[&[Llr]],
             decoded: &mut [BitVec],
-            outcomes: &mut [DecodeOutcome],
+            outcomes: &mut [DecodeIntoResult],
         ) {
             let complete = frames.len() - frames.len() % GROUP;
             let decodable = match self.defect {
@@ -3737,7 +3737,7 @@ mod batch_decoder_tests {
     fn batch_panics_on_mismatched_decoded_slice() {
         let frames = frames(2);
         let mut decoded = vec![BitVec::new(); 1];
-        let mut outcomes = vec![DecodeOutcome::default(); 2];
+        let mut outcomes = vec![DecodeIntoResult::default(); 2];
         MockDecoder.decode_batch(&views(&frames), &mut decoded, &mut outcomes);
     }
 
@@ -3746,7 +3746,7 @@ mod batch_decoder_tests {
     fn batch_panics_on_mismatched_outcome_slice() {
         let frames = frames(2);
         let mut decoded = vec![BitVec::new(); 2];
-        let mut outcomes = vec![DecodeOutcome::default(); 3];
+        let mut outcomes = vec![DecodeIntoResult::default(); 3];
         IterativeBatchDecoder::new(MockDecoder, 3).decode_batch(
             &views(&frames),
             &mut decoded,
@@ -3770,7 +3770,7 @@ mod batch_decoder_tests {
         assert_eq!(decode(&mut *boxed, &frames), iterative);
 
         let mut decoded = vec![BitVec::new(); frames.len()];
-        let mut outcomes = vec![DecodeOutcome::default(); frames.len()];
+        let mut outcomes = vec![DecodeIntoResult::default(); frames.len()];
         boxed.decode_batch(&views(&frames), &mut decoded, &mut outcomes);
         assert_eq!((decoded, outcomes), iterative);
     }

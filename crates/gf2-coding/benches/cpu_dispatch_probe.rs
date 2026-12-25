@@ -20,8 +20,8 @@ use gf2_kernels_simd::modem::{detect, GrayPamDistanceFnsF64};
 /// PAM level table of `order`, read off the Gray-QAM fast-path demapper so
 /// both kernels see the production axis.
 fn axis_for_order(order: usize) -> Vec<f64> {
-    let spec = ModemSpec::<f64>::gray_square_qam_with_scalar(order);
-    let demapper = FastGrayQamDemapper::<f64>::new(spec);
+    let spec = ModemSpec::<f64>::gray_square_qam_with_scalar(order).expect("a preset order");
+    let demapper = FastGrayQamDemapper::<f64>::new(spec).unwrap();
     demapper.pam_levels().to_vec()
 }
 
@@ -80,10 +80,10 @@ fn bench_full_demapper_scalar_vs_best(c: &mut Criterion) {
     let batches = [256usize, 1_024, 4_096, 16_384];
 
     for &order in &orders {
-        let spec = ModemSpec::<f32>::gray_square_qam(order);
+        let spec = ModemSpec::<f32>::gray_square_qam(order).expect("a preset order");
         let bits_per_symbol = spec.bits_per_symbol() as usize;
-        let demap_best = FastGrayQamDemapper::<f32>::new(spec.clone());
-        let demap_scalar = FastGrayQamDemapper::<f32>::new_with_scalar_kernel(spec);
+        let demap_best = FastGrayQamDemapper::<f32>::new(spec.clone()).unwrap();
+        let demap_scalar = FastGrayQamDemapper::<f32>::new_with_scalar_kernel(spec).unwrap();
 
         let mut group = c.benchmark_group(format!("full_demapper/order={order}"));
         for &batch in &batches {

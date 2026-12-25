@@ -23,11 +23,11 @@ impl<const P: u64, V: PackedFieldVec<Fp<P>>> PackedMatrix<P, V> {
     ///
     /// # Panics
     ///
-    /// Panics if `data.len() != rows * cols`.
+    /// Panics if `data.len() != rows * cols` or `rows * cols` overflows `usize`.
     pub fn from_row_major(rows: usize, cols: usize, data: &[Fp<P>]) -> Self {
         assert_eq!(
-            data.len(),
-            rows * cols,
+            Some(data.len()),
+            rows.checked_mul(cols),
             "PackedMatrix::from_row_major: data.len() ({}) != rows ({rows}) * cols ({cols})",
             data.len()
         );
@@ -280,6 +280,12 @@ mod tests {
     fn test_from_row_major_panics_on_length_mismatch() {
         let data: Vec<Fp<3>> = (0..5u64).map(|v| Fp::<3>::new(v % 3)).collect();
         let _ = Bipedal3Matrix::from_row_major(2, 3, &data);
+    }
+
+    #[test]
+    #[should_panic(expected = "data.len()")]
+    fn test_from_row_major_panics_on_a_shape_past_usize() {
+        let _ = Bipedal3Matrix::from_row_major(1 << (usize::BITS - 1), 2, &[]);
     }
 
     #[test]

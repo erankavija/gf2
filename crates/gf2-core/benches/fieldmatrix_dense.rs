@@ -63,7 +63,7 @@ use gf2_core::matrix::BitMatrix;
 use gf2_core::rng::splitmix64;
 use gf2_core::tuning::{
     self, CompiledProfileProvenance, CoreSelectors, CoreTuning, GemmSelectors, PreparedEnvelope,
-    ProfileError, ProfileId,
+    ProfileId,
 };
 use seed::splitmix_bits;
 
@@ -452,31 +452,10 @@ fn scalar<F: FiniteField>(entries: &[F]) -> F {
     nontrivial.expect("a nontrivial entry").clone()
 }
 
-/// `GemmSelectors::try_new`, which takes the AXPY volume alone or, at the guard
-/// bases 6b1486aa9 and eeb14fc95, also the Winograd order, which the AXPY
-/// update does not read. The second form goes when neither is a base any more.
-trait AxpyMinVolume<Arguments> {
-    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError>;
-}
-
-impl<F: Fn(usize) -> Result<GemmSelectors, ProfileError>> AxpyMinVolume<(usize,)> for F {
-    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError> {
-        self(min_volume)
-    }
-}
-
-impl<F: Fn(usize, usize) -> Result<GemmSelectors, ProfileError>> AxpyMinVolume<(usize, usize)>
-    for F
-{
-    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError> {
-        self(min_volume, usize::MAX)
-    }
-}
-
 /// Sends every AXPY update of this process to the per-cell route.
 fn install_per_cell_axpy([m, k, n]: [usize; 3]) {
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = GemmSelectors::try_new.selectors(usize::MAX).unwrap();
+    selectors.gemm = GemmSelectors::new(usize::MAX);
     let id = ProfileId::parse("d37-per-cell-axpy").unwrap();
     let prepared =
         PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })

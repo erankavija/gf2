@@ -67,11 +67,16 @@ impl Modcod {
         if rate_ok && modulation_ok {
             Ok(())
         } else {
-            Err(BuildError::InvalidModcod {
-                rate: rate_label(rate).to_string(),
-                modulation: modulation_label(modulation).to_string(),
-            })
+            Err(invalid_modcod(rate, modulation))
         }
+    }
+}
+
+/// The [`BuildError::InvalidModcod`] of a pair.
+pub(crate) fn invalid_modcod(rate: CodeRate, modulation: DvbT2Modulation) -> BuildError {
+    BuildError::InvalidModcod {
+        rate: rate_label(rate).to_string(),
+        modulation: modulation_label(modulation).to_string(),
     }
 }
 
@@ -227,9 +232,9 @@ impl Builder<Ready> {
         let demap_noise_var = channel.validate()?;
 
         // forward = [encode, interleave, map], inverse = [demap, deinterleave,
-        // decode]. The validated `demap_noise_var`, `rate` and `modulation`
-        // keep the factory's asserts unreachable.
-        let stages = dvb_t2_bicm_stages(rate, modulation, decoder, demap, demap_noise_var);
+        // decode]. The validated `demap_noise_var` keeps the factory's assert
+        // unreachable.
+        let stages = dvb_t2_bicm_stages(rate, modulation, decoder, demap, demap_noise_var)?;
         let channel_stage = channel.into_stage(modulation.bits_per_cell());
 
         #[cfg(feature = "hip")]

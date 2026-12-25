@@ -155,9 +155,16 @@ impl BpOsdResult {
     }
 }
 
-/// Errors returned after BP hands a failed hard word to OSD.
+/// Errors of [`BpOsdDecoder::decode`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BpOsdDecodeError {
+    /// The frame does not carry one LLR per codeword coordinate.
+    LlrLength {
+        /// Codeword length.
+        expected: usize,
+        /// Number of supplied LLRs.
+        actual: usize,
+    },
     /// Syndrome-domain OSD rejected the BP hard word, posterior, or search.
     Osd(SyndromeOsdError),
 }
@@ -165,6 +172,9 @@ pub enum BpOsdDecodeError {
 impl fmt::Display for BpOsdDecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::LlrLength { expected, actual } => {
+                write!(formatter, "expected {expected} LLRs, found {actual}")
+            }
             Self::Osd(error) => write!(formatter, "BP fallback failed: {error}"),
         }
     }
@@ -173,6 +183,7 @@ impl fmt::Display for BpOsdDecodeError {
 impl std::error::Error for BpOsdDecodeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::LlrLength { .. } => None,
             Self::Osd(error) => Some(error),
         }
     }
@@ -229,14 +240,15 @@ impl BpOsdDecoder {
     ///
     /// # Errors
     ///
-    /// Returns [`BpOsdDecodeError::Osd`] if the configured uncapped candidate
-    /// bound cannot be represented in `usize`.
+    /// Returns [`BpOsdDecodeError::LlrLength`], before touching the decoder's
+    /// state, if `llrs` does not contain one value per codeword coordinate, and
+    /// [`BpOsdDecodeError::Osd`] if the configured uncapped candidate bound
+    /// cannot be represented in `usize`.
     ///
     /// # Panics
     ///
-    /// Panics if `llrs` does not contain one value per codeword coordinate.
-    /// If BP fails and OSD runs, also panics if a posterior LLR has NaN
-    /// magnitude, matching [`SyndromeOsdCorrector::correct`].
+    /// If BP fails and OSD runs, panics if a posterior LLR has NaN magnitude,
+    /// matching [`SyndromeOsdCorrector::correct`].
     ///
     /// # Complexity
     ///
@@ -248,6 +260,13 @@ impl BpOsdDecoder {
         llrs: &[Llr],
         max_iterations: usize,
     ) -> Result<BpOsdResult, BpOsdDecodeError> {
+        let expected = self.corrector.parity_check().cols();
+        if llrs.len() != expected {
+            return Err(BpOsdDecodeError::LlrLength {
+                expected,
+                actual: llrs.len(),
+            });
+        }
         self.last_result = None;
         self.bp.reset();
         let bp_result = self.bp.decode_to_codeword(llrs, max_iterations);
@@ -314,7 +333,7 @@ mod tests {
     use crate::llr::Llr;
     use crate::osd::{OsdConfig, OsdTermination};
 
-    use super::{BpOsdDecoder, BpOsdStage, BpOsdTermination};
+    use super::{BpOsdDecodeError, BpOsdDecoder, BpOsdStage, BpOsdTermination};
 
     fn fixture() -> (LdpcCode, BitMatrix) {
         let edges = [(0, 0), (0, 1), (1, 1), (1, 2)];
@@ -325,6 +344,23 @@ mod tests {
 
     fn failing_llrs() -> [Llr; 3] {
         [Llr::new(-2.0), Llr::new(1.0), Llr::new(10.0)]
+    }
+
+    #[test]
+    fn a_wrong_llr_length_is_returned_and_keeps_the_last_result() {
+        let (code, _) = fixture();
+        let mut decoder = BpOsdDecoder::new(code, OsdConfig::new(0));
+        let decoded = decoder.decode(&[Llr::new(2.0); 3], 5).unwrap();
+        for actual in [2, 4] {
+            assert_eq!(
+                decoder.decode(&vec![Llr::new(2.0); actual], 5).err(),
+                Some(BpOsdDecodeError::LlrLength {
+                    expected: 3,
+                    actual
+                })
+            );
+            assert_eq!(decoder.last_result(), Some(&decoded));
+        }
     }
 
     fn rank_deficient_fixture() -> LdpcCode {

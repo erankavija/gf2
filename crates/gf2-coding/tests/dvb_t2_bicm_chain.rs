@@ -52,7 +52,7 @@ fn noiseless_llrs_from_bitvec(bv: &BitVec, magnitude: f32) -> Vec<Llr> {
 #[test]
 fn test_cell_mapper_demap_path_16qam_normal_rate1_2() {
     let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, DvbT2Modulation::Qam16);
-    let interleaver = DvbT2BitInterleaver::new(modcod);
+    let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
     let n = interleaver.frame_bits(); // 64800
 
     let fecframe = BitVec::zeros(n);
@@ -77,7 +77,7 @@ fn test_cell_mapper_demap_path_16qam_normal_rate1_2() {
 #[test]
 fn test_cell_mapper_demap_path_64qam_normal_rate1_2() {
     let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, DvbT2Modulation::Qam64);
-    let interleaver = DvbT2BitInterleaver::new(modcod);
+    let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
     let n = interleaver.frame_bits(); // 64800
 
     let fecframe = BitVec::zeros(n);
@@ -98,7 +98,7 @@ fn test_cell_mapper_demap_path_64qam_normal_rate1_2() {
 #[test]
 fn test_interleaver_llr_path_identity_16qam_normal() {
     let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, DvbT2Modulation::Qam16);
-    let interleaver = DvbT2BitInterleaver::new(modcod);
+    let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
     let n = interleaver.frame_bits();
 
     let fecframe = BitVec::random_seeded(n, 0xFEED_FACE_DEAD_BEEF);
@@ -126,7 +126,7 @@ fn test_interleaver_llr_path_identity_16qam_normal() {
 #[test]
 fn test_interleaver_llr_path_identity_64qam_normal() {
     let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate2_3, DvbT2Modulation::Qam64);
-    let interleaver = DvbT2BitInterleaver::new(modcod);
+    let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
     let n = interleaver.frame_bits();
 
     let fecframe = BitVec::random_seeded(n, 0xCAFE_BABE_1234_5678);
@@ -155,10 +155,10 @@ fn run_full_bicm_roundtrip_fs(
     modulation: DvbT2Modulation,
     seed: u64,
 ) {
-    let concat = DvbT2Concat::new(frame_size, code_rate).expect("unsupported configuration");
+    let concat = DvbT2Concat::new(frame_size, code_rate);
 
     let modcod = DvbT2Modcod::new(frame_size, code_rate, modulation);
-    let interleaver = DvbT2BitInterleaver::new(modcod);
+    let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
 
     assert_eq!(
         interleaver.frame_bits(),
@@ -287,9 +287,9 @@ fn test_interleaver_frame_bits_matches_fecframe_size_all_in_scope() {
     ];
 
     for &(rate, modulation) in configs {
-        let codec = DvbT2Concat::new(FrameSize::Normal, rate).expect("construction failed");
+        let codec = DvbT2Concat::new(FrameSize::Normal, rate);
         let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
-        let interleaver = DvbT2BitInterleaver::new(modcod);
+        let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
 
         assert_eq!(
             interleaver.frame_bits(),

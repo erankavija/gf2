@@ -25,7 +25,7 @@ fn bench_gray_schedule(c: &mut Criterion) {
 
         for (width, count) in [(6, 8), (7, 8), (8, 8), (8, 4)] {
             let selectors =
-                gf2_core::tuning::M4rmSelectors::try_new(Some(width), Some(count), None).unwrap();
+                gf2_core::tuning::M4rmSelectors::new(Some(width), Some(count), None).unwrap();
             let label = format!("tables_{count}_width_{width}");
             group.bench_with_input(BenchmarkId::new(label, size), &size, |bench, _| {
                 bench.iter(|| {

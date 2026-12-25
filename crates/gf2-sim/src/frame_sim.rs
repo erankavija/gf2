@@ -22,7 +22,9 @@ use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 
 use crate::batch::LlrBatch;
+use crate::error::BuildError;
 use crate::parallel::{FrameOutcome, WorkerCtx};
+use crate::presets::dvb_t2::invalid_modcod;
 use crate::stage::Stage;
 use crate::stages::{DecodeScratch, DvbT2Decode};
 
@@ -80,25 +82,26 @@ impl DvbT2BicmFrameSim {
     /// The codec is built for [`FrameSize::Normal`] (n = 64800) with `decoder`
     /// applied.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the `(FrameSize::Normal, rate)` codec cannot be constructed.
-    #[must_use]
+    /// Returns [`BuildError::InvalidModcod`] if the bit interleaver does
+    /// not support `rate`.
     pub fn new(
         rate: CodeRate,
         modulation: DvbT2Modulation,
         es_n0_db: EsN0Db,
         decoder: DecoderConfig,
         demap: DemapMethod,
-    ) -> Self {
-        let mut codec = DvbT2Concat::new(FrameSize::Normal, rate)
-            .expect("DVB-T2 Normal-frame codec construction must succeed for in-scope rates");
+    ) -> Result<Self, BuildError> {
+        let mut codec = DvbT2Concat::new(FrameSize::Normal, rate);
         codec.set_decoder_config(decoder);
 
         let bits_per_symbol = modulation.bits_per_cell();
 
         let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
-        let channel = Arc::new(BicmAwgnChannel::new(modcod, demap));
+        let channel = Arc::new(
+            BicmAwgnChannel::new(modcod, demap).map_err(|_| invalid_modcod(rate, modulation))?,
+        );
 
         // Both conversions take the unrounded f64 `es_n0_db`, so sigma and N0
         // correspond to the same SNR.
@@ -109,7 +112,7 @@ impl DvbT2BicmFrameSim {
         let codec = Arc::new(codec);
         let decode = DvbT2Decode::new(Arc::clone(&codec));
 
-        Self {
+        Ok(Self {
             rate,
             modulation,
             decoder,
@@ -123,23 +126,22 @@ impl DvbT2BicmFrameSim {
             es_n0_db,
             sigma,
             noise_var,
-        }
+        })
     }
 
     /// Builds a frame simulator from a channel Eb/N0, converted to Es/N0 by
     /// the BICM offset `10*log10(m * r)`.
     ///
-    /// # Panics
+    /// # Errors
     ///
     /// As [`new`](Self::new).
-    #[must_use]
     pub fn from_eb_n0_db(
         rate: CodeRate,
         modulation: DvbT2Modulation,
         eb_n0_db: EbN0Db,
         decoder: DecoderConfig,
         demap: DemapMethod,
-    ) -> Self {
+    ) -> Result<Self, BuildError> {
         let es_n0_db = eb_n0_db.to_es_n0_db(modulation.bits_per_cell(), rate_f64(rate));
         Self::new(rate, modulation, es_n0_db, decoder, demap)
     }
@@ -353,6 +355,20 @@ mod tests {
     use std::num::NonZeroUsize;
 
     #[test]
+    fn new_rejects_a_rate_the_interleaver_does_not_support() {
+        for rate in [CodeRate::Rate4_5, CodeRate::Rate5_6] {
+            let sim = DvbT2BicmFrameSim::new(
+                rate,
+                DvbT2Modulation::Qam64,
+                EsN0Db(10.0),
+                DecoderConfig::default(),
+                DemapMethod::MaxLog,
+            );
+            assert!(matches!(sim.err(), Some(BuildError::InvalidModcod { .. })));
+        }
+    }
+
+    #[test]
     fn simulate_frame_matches_scalar_nonconverged_decode() {
         let sim = DvbT2BicmFrameSim::new(
             CodeRate::Rate1_2,
@@ -360,7 +376,8 @@ mod tests {
             EsN0Db(-5.0),
             DecoderConfig::default(),
             DemapMethod::MaxLog,
-        );
+        )
+        .unwrap();
         let outcome = sim.simulate_frame(&mut WorkerCtx::new(11, sim.es_n0_db().into()));
 
         // Replay the same RNG stream through the preparation half and the
@@ -396,7 +413,8 @@ mod tests {
             EsN0Db(6.25),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
-        );
+        )
+        .unwrap();
         assert!(sim.k() > 0);
         assert!((sim.es_n0_db().0 - 6.25).abs() < 1e-9);
     }
@@ -410,7 +428,8 @@ mod tests {
             EsN0Db(9.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
-        );
+        )
+        .unwrap();
         let counters = run_snr_point(
             7,
             sim.es_n0_db().into(),
@@ -431,7 +450,8 @@ mod tests {
             EbN0Db(5.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
-        );
+        )
+        .unwrap();
         assert!(sim.k() > 0);
         assert!(sim.n_ldpc() > sim.k());
         let roundtrip = sim.eb_n0_db(CodeRate::Rate1_2);
@@ -449,7 +469,8 @@ mod tests {
             EsN0Db(7.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, false),
             DemapMethod::ExactLogMap,
-        );
+        )
+        .unwrap();
         assert!(sim.k() > 0, "k must be positive");
         assert!(sim.n_ldpc() > sim.k(), "n_ldpc must exceed k");
         let _code = sim.ldpc_code();
@@ -488,7 +509,8 @@ mod tests {
             EsN0Db(9.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
-        );
+        )
+        .unwrap();
         let mut ctx = crate::parallel::WorkerCtx::new(42, sim.es_n0_db().into());
         let prep = sim.prepare_frame(&mut ctx);
         assert_eq!(prep.message.len(), sim.k(), "message has k bits");

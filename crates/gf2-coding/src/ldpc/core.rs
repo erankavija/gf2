@@ -11,7 +11,7 @@ use crate::traits::block::{
     copy_binary_matrix, validate_batch, validate_length, validate_matrix_shape, BatchEncoder,
     BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess,
 };
-pub use crate::traits::DecodeOutcome;
+pub use crate::traits::DecodeIntoResult;
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
 use crate::transform::CoordinateMap;
 use crate::CodeFingerprint;
@@ -28,14 +28,14 @@ use std::sync::{Arc, OnceLock};
 /// Decode a 5G NR mother-code frame from channel log-likelihood ratios.
 ///
 /// ```
-/// use gf2_coding::ldpc::{LayeredConfig, LayeredDecoder, LdpcCode, LdpcEncoder};
+/// use gf2_coding::ldpc::{LayeredDecoder, LdpcCode, LdpcEncoder};
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
 /// use gf2_core::BitVec;
 ///
 /// let code = LdpcCode::nr_5g(2, 8);
-/// let mut decoder = LayeredDecoder::new(&code, LayeredConfig::for_code(&code)).unwrap();
-/// let encoder = LdpcEncoder::new(code.clone());
+/// let mut decoder = LayeredDecoder::new(&code).unwrap();
+/// let encoder = LdpcEncoder::new(code.clone()).unwrap();
 /// let mut message = BitVec::zeros(code.k());
 /// message.set(0, true);
 /// let sent = encoder.encode(&message).unwrap();
@@ -88,6 +88,10 @@ impl LdpcCode {
     ///
     /// Beyond building H, construction stamps its content for batch-workspace
     /// checks in one O(m + nnz(H)) traversal.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an edge lies outside `m × n`.
     pub fn from_edges(m: usize, n: usize, edges: &[(usize, usize)]) -> Self {
         let h = SpBitMatrixDual::from_coo(m, n, edges);
         Self {
@@ -1082,6 +1086,10 @@ impl LdpcDecoder {
         Self::with_config(code, DecoderConfig::default())
     }
 
+    pub(super) fn code(&self) -> &LdpcCode {
+        &self.code
+    }
+
     /// Creates a new LDPC decoder with the given configuration.
     pub fn with_config(code: LdpcCode, config: DecoderConfig) -> Self {
         let n = code.n();
@@ -1281,7 +1289,7 @@ impl LdpcDecoder {
         llrs: &[Llr],
         max_iterations: usize,
         codeword: &mut BitVec,
-    ) -> DecodeOutcome {
+    ) -> DecodeIntoResult {
         assert_eq!(llrs.len(), self.code.n(), "LLR length must equal n");
 
         // Reset all messages: check-to-variable to zero, and every
@@ -1325,7 +1333,7 @@ impl LdpcDecoder {
             codeword.push_bit(bit);
         }
 
-        DecodeOutcome {
+        DecodeIntoResult {
             iterations,
             converged,
             syndrome_check_passed,
@@ -1384,7 +1392,7 @@ impl IterativeSoftDecoder for LdpcDecoder {
     fn decode_iterative(&mut self, llrs: &[Llr], max_iterations: usize) -> DecoderResult {
         let mut decoded_codeword = BitVec::with_capacity(self.code.n());
         let outcome = self.decode_codeword_into(llrs, max_iterations, &mut decoded_codeword);
-        let DecodeOutcome {
+        let DecodeIntoResult {
             iterations,
             converged,
             syndrome_check_passed: syndrome_passed,
@@ -1710,7 +1718,7 @@ impl BatchEncoder for LdpcCode {
 /// use gf2_core::BitVec;
 ///
 /// let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-/// let encoder = LdpcEncoder::try_new(code.clone())?;
+/// let encoder = LdpcEncoder::new(code.clone())?;
 ///
 /// let messages = vec![BitVec::zeros(code.k()); 4];
 /// let mut workspace = encoder.encode_workspace()?;
@@ -1740,18 +1748,9 @@ impl LdpcEncoder {
     /// # Errors
     ///
     /// [`LdpcEncodeError::Preprocess`] when RREF preprocessing rejects H.
-    pub fn try_new(code: LdpcCode) -> Result<Self, LdpcEncodeError> {
+    pub fn new(code: LdpcCode) -> Result<Self, LdpcEncodeError> {
         let impl_ = code.prepared_encoder()?.clone();
         Ok(Self { code, impl_ })
-    }
-
-    /// Creates an encoder as [`Self::try_new`] does, panicking on failure.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the parity-check matrix preprocessing fails (non-IRA path).
-    pub fn new(code: LdpcCode) -> Self {
-        Self::try_new(code).expect("Failed to preprocess LDPC code for encoding")
     }
 }
 
@@ -2075,7 +2074,7 @@ mod decoder_tests {
     fn test_encoder_batch_processing() {
         let edges = vec![(0, 0), (0, 1), (0, 2)];
         let code = LdpcCode::from_edges(1, 3, &edges);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
         let messages: Vec<BitVec> = vec![
             BitVec::from_bytes_le(&[0b00]),
@@ -2131,7 +2130,7 @@ mod decoder_tests {
     fn test_batch_processing_empty_input() {
         let edges = vec![(0, 0), (0, 1), (0, 2)];
         let code = LdpcCode::from_edges(1, 3, &edges);
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
 
         let empty_messages: Vec<BitVec> = vec![];
         let codewords = encoder.encode_batch(&empty_messages).unwrap();
@@ -2182,6 +2181,18 @@ mod decoder_tests {
 mod tests {
     use super::*;
     use crate::traits::block::GeneratorMatrixAccess;
+
+    #[test]
+    #[should_panic(expected = "row index 2 out of bounds")]
+    fn an_edge_past_the_last_check_panics() {
+        LdpcCode::from_edges(2, 4, &[(2, 0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "col index 4 out of bounds")]
+    fn an_edge_past_the_last_variable_panics() {
+        LdpcCode::from_edges(2, 4, &[(0, 4)]);
+    }
 
     #[test]
     fn projected_checks_keep_original_pivots_and_ira_order() {
@@ -2704,7 +2715,7 @@ mod algorithm_tests {
         use crate::traits::block::BlockEncoder;
         use crate::traits::IterativeSoftDecoder;
 
-        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+        let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
         let target_k = rm_code.params().target_k;
         let target_n = rm_code.params().target_n;
 
@@ -2737,8 +2748,10 @@ mod algorithm_tests {
             .count();
         assert_eq!(nms_errors, 0, "NMS should have zero bit errors");
 
-        let mut sp_decoder =
-            Nr5gRateMatchedDecoder::with_algorithm(rm_code.clone(), DecoderAlgorithm::SumProduct);
+        let mut sp_decoder = Nr5gRateMatchedDecoder::with_config(
+            rm_code.clone(),
+            DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
+        );
         let sp_result = sp_decoder.decode_iterative(&channel_llrs, 50);
 
         let sp_errors = (0..target_k)
@@ -2952,7 +2965,7 @@ mod encoder_preparation_tests {
             let workers = clone
                 .encode_workspaces(NonZeroUsize::new(3).unwrap())
                 .unwrap();
-            let encoder = LdpcEncoder::new(code.clone());
+            let encoder = LdpcEncoder::new(code.clone()).unwrap();
             let more = encoder
                 .encode_workspaces(NonZeroUsize::new(2).unwrap())
                 .unwrap();
@@ -2970,14 +2983,14 @@ mod encoder_preparation_tests {
     fn an_encoder_seeds_its_code_preparation() {
         let code = rref_code();
         assert!(code.prepared_encoder.get().is_none());
-        let encoder = LdpcEncoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code.clone()).unwrap();
         let seeded = code.prepared_encoder.get().unwrap().as_ref().unwrap();
         assert_eq!(
             kind_address(&seeded.kind),
             kind_address(&encoder.impl_.kind)
         );
 
-        let again = LdpcEncoder::new(code);
+        let again = LdpcEncoder::new(code).unwrap();
         assert_eq!(
             kind_address(&again.impl_.kind),
             kind_address(&encoder.impl_.kind)

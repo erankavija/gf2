@@ -22,7 +22,7 @@ fn run() -> Result<(), String> {
         interrupt: Default::default(),
     };
 
-    let qpsk_spec = ModemSpec::<f32>::gray_square_qam(4);
+    let qpsk_spec = ModemSpec::<f32>::gray_square_qam(4).expect("a preset order");
     let qpsk_mapper = qpsk_spec.clone().preferred_mapper();
     let qpsk_demap = qpsk_spec.preferred_soft_demapper();
     let awgn_channel = ModemChannelAdapter::new(qpsk_mapper, qpsk_demap, DemapMethod::MaxLog);

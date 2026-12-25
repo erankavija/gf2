@@ -19,7 +19,7 @@ use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig};
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_batch_route_of};
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::tuning;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
@@ -38,7 +38,7 @@ const SIGMAS: [f64; 6] = [0.3, 0.6, 1.3, 0.55, 1.0, 0.66];
 
 /// The short-frame rate-1/2 codec with the iteration cap [`CAP`].
 fn codec() -> DvbT2Concat {
-    let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+    let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     codec.set_max_ldpc_iterations(CAP);
     codec
 }
@@ -88,7 +88,7 @@ fn the_batch_contract_holds() {
 #[test]
 fn the_decoder_reports_the_shape_of_the_codec_and_the_ldpc_granularity() {
     let codec = codec();
-    let decoder = DvbT2ConcatBatchDecoder::with_selectors(&codec, selectors(1));
+    let decoder = DvbT2ConcatBatchDecoder::with_selectors(codec.clone(), selectors(1));
     assert_eq!(decoder.frame_len(), codec.n_ldpc());
     assert_eq!(decoder.decoded_len(), codec.k_bch());
     assert_eq!(
@@ -138,7 +138,7 @@ fn the_decoder_takes_the_configuration_and_cap_of_the_codec() {
 
 #[test]
 fn the_default_constructor_reads_the_active_coding_section() {
-    let decoder = DvbT2ConcatBatchDecoder::new(&codec());
+    let decoder = DvbT2ConcatBatchDecoder::new(codec());
     assert_eq!(
         decoder.ldpc().selectors(),
         tuning::active().section.decode()
@@ -147,7 +147,7 @@ fn the_default_constructor_reads_the_active_coding_section() {
 
 #[test]
 fn normal_frames_round_trip_through_the_batch_decoder() {
-    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4).unwrap();
+    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_4);
     let bbframes: Vec<BitVec> = (0..2)
         .map(|seed| BitVec::random_seeded(codec.k_bch(), SEED + seed))
         .collect();
@@ -163,12 +163,12 @@ fn normal_frames_round_trip_through_the_batch_decoder() {
 }
 
 fn decode_with_shapes(frame_len: usize, words: usize, outcomes: usize) {
-    let mut decoder = DvbT2ConcatBatchDecoder::with_selectors(&codec(), selectors(1));
+    let mut decoder = DvbT2ConcatBatchDecoder::with_selectors(codec(), selectors(1));
     let frame = vec![Llr::zero(); frame_len];
     decoder.decode_batch(
         &[&frame, &frame],
         &mut vec![BitVec::new(); words],
-        &mut vec![DecodeOutcome::default(); outcomes],
+        &mut vec![DecodeIntoResult::default(); outcomes],
     );
 }
 
@@ -201,7 +201,7 @@ fn vv001_cr35_tp04_encodes_to_tp06_and_decodes_back() {
     ) else {
         return;
     };
-    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_5).unwrap();
+    let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate3_5);
     for (block, (bbframe, fecframe)) in tp04.iter().zip(&tp06).enumerate() {
         assert_eq!(codec.encode(bbframe), *fecframe, "block {block}");
     }

@@ -4,10 +4,10 @@
 
 use super::{bch_decode_ldpc_codeword, DvbT2Concat};
 use crate::bch::dvb_t2::DvbT2BchCode;
-use crate::ldpc::{DecodedWord, LdpcBatchDecoder};
+use crate::ldpc::LdpcBatchDecoder;
 use crate::llr::Llr;
 use crate::traits::block::BlockCode;
-use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
 use crate::tuning::{self, DecodeSelectors};
 use gf2_core::BitVec;
 use std::num::NonZeroUsize;
@@ -24,7 +24,7 @@ use std::num::NonZeroUsize;
 ///
 /// A frame's BBFRAME and LDPC iteration count equal those of
 /// [`DvbT2Concat::decode_soft_counted`] on the same LLRs, in either arm of its
-/// result. The frame's [`DecodeOutcome`] is that of the LDPC inner decode:
+/// result. The frame's [`DecodeIntoResult`] is that of the LDPC inner decode:
 /// `converged` is false where `decode_soft_counted` returns
 /// [`ConcatError::LdpcDecodeFailed`](super::ConcatError::LdpcDecodeFailed),
 /// and the decoded word is then that error's BBFRAME estimate. The outcome of
@@ -40,11 +40,11 @@ use std::num::NonZeroUsize;
 /// use gf2_coding::ldpc::dvb_t2::concat::{DvbT2Concat, DvbT2ConcatBatchDecoder};
 /// use gf2_coding::ldpc::dvb_t2::FrameSize;
 /// use gf2_coding::llr::Llr;
-/// use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+/// use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 /// use gf2_coding::CodeRate;
 /// use gf2_core::BitVec;
 ///
-/// let codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+/// let codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
 /// let bbframes: Vec<BitVec> = (0..3)
 ///     .map(|seed| BitVec::random_seeded(codec.k_bch(), seed))
 ///     .collect();
@@ -58,10 +58,10 @@ use std::num::NonZeroUsize;
 ///     })
 ///     .collect();
 ///
-/// let mut decoder = DvbT2ConcatBatchDecoder::new(&codec);
+/// let mut decoder = DvbT2ConcatBatchDecoder::new(codec);
 /// let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 /// let mut decoded = vec![BitVec::new(); views.len()];
-/// let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+/// let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 /// decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 ///
 /// assert_eq!(decoded, bbframes);
@@ -91,7 +91,7 @@ impl DvbT2ConcatBatchDecoder {
     ///
     /// As [`Self::with_selectors`], and as [`tuning::active`].
     #[must_use]
-    pub fn new(codec: &DvbT2Concat) -> Self {
+    pub fn new(codec: DvbT2Concat) -> Self {
         let selectors = tuning::active().section.decode().clone();
         Self::with_selectors(codec, selectors)
     }
@@ -102,25 +102,27 @@ impl DvbT2ConcatBatchDecoder {
     /// results and per-frame outcomes are identical on every route
     /// (`docs/reference/ldpc-decoder-numerical-contract.md`).
     ///
-    /// Construction clones both codes and allocates the workspace of an
-    /// [`LdpcBatchDecoder`] and one FECFRAME-length codeword per lane.
+    /// Construction moves both codes out of `codec` and allocates the workspace
+    /// of an [`LdpcBatchDecoder`] and one FECFRAME-length codeword per lane.
     ///
     /// # Panics
     ///
-    /// As [`LdpcBatchDecoder::with_selectors`] for
-    /// [`DecodedWord::Codeword`].
+    /// As [`LdpcBatchDecoder::with_selectors`].
     #[must_use]
-    pub fn with_selectors(codec: &DvbT2Concat, selectors: DecodeSelectors) -> Self {
-        let ldpc = LdpcBatchDecoder::with_selectors(
-            codec.ldpc_code.clone(),
-            codec.decoder_config,
-            codec.max_ldpc_iterations,
-            DecodedWord::Codeword,
-            selectors,
-        );
-        let codewords = vec![BitVec::with_capacity(codec.n_ldpc); ldpc.batch_granularity()];
+    pub fn with_selectors(codec: DvbT2Concat, selectors: DecodeSelectors) -> Self {
+        let DvbT2Concat {
+            bch_code,
+            ldpc_code,
+            decoder_config,
+            max_ldpc_iterations,
+            n_ldpc,
+            ..
+        } = codec;
+        let ldpc = LdpcBatchDecoder::with_selectors(ldpc_code, decoder_config, selectors)
+            .with_max_iterations(max_ldpc_iterations);
+        let codewords = vec![BitVec::with_capacity(n_ldpc); ldpc.batch_granularity()];
         Self {
-            bch_code: codec.bch_code.clone(),
+            bch_code,
             ldpc,
             codewords,
         }
@@ -175,7 +177,7 @@ impl BatchSoftDecoder for DvbT2ConcatBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
     }
@@ -184,7 +186,7 @@ impl BatchSoftDecoder for DvbT2ConcatBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         let n = self.frame_len();

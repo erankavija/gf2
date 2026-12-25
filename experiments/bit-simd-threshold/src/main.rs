@@ -100,8 +100,7 @@ impl Op {
 /// Installs the arm's resolve threshold as the process tuning.
 fn install_arm(arm: Arm) -> Result<(), String> {
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.bit_backend = BitBackendSelectors::try_new(Some(arm.resolve_threshold()))
-        .map_err(|error| error.to_string())?;
+    selectors.bit_backend = BitBackendSelectors::new(Some(arm.resolve_threshold()));
     let id = ProfileId::parse("bit-simd-threshold").map_err(|error| error.to_string())?;
     let prepared =
         PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })

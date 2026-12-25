@@ -186,7 +186,7 @@ use gf2_core::tuning::{self, CompiledProfileProvenance, PreparedEnvelope, Profil
 
 // Table family from redundancy 32 at any batch length; bit-sliced and fold
 // families from 64 messages per batch.
-let encode = EncodeSelectors::try_new(32, 1, 64, 64)?;
+let encode = EncodeSelectors::new(32, 1, 64, 64);
 let id = ProfileId::parse("bch-encode-local")?;
 let prepared = PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
     .insert(CodingTuning::from_selectors(CodingSelectors {
@@ -206,7 +206,7 @@ the family in that code's declared layout; no encode call forces a family.
 ### Route LDPC batch decoding
 
 `BatchSoftDecoder` decodes a batch of frames, each a slice of `f32` LLRs, into
-caller-provided `BitVec` words and `DecodeOutcome`s in input order. Its scope
+caller-provided `BitVec` words and `DecodeIntoResult`s in input order. Its scope
 is soft-decision whole-frame block decoding. `LdpcBatchDecoder` implements it
 for `gf2-coding`'s LDPC codes in waves of eight frames (`LANES`), each frame
 stopping as the single-frame decoder `LdpcDecoder` stops it. Each wave takes
@@ -279,22 +279,17 @@ trait
 `frames` built):
 
 ```rust
-let selectors = DecodeSelectors::try_new(1, usize::MAX, 1, 1)?
+let selectors = DecodeSelectors::new(1, usize::MAX, 1, 1)?
     .with_qc_route(QcRouteBounds::new(0, NonZeroUsize::MAX, 4, usize::MAX));
-let decoder = LdpcBatchDecoder::with_selectors(
-    code,
-    DecoderConfig::default(),
-    20,
-    DecodedWord::Codeword,
-    selectors,
-);
+let decoder = LdpcBatchDecoder::with_selectors(code, DecoderConfig::default(), selectors)
+    .with_max_iterations(20);
 assert!(matches!(decoder.batch_route(frames.len()), BatchRoute::Lane(_)));
 assert!(matches!(decoder.batch_route(3), BatchRoute::Qc(_)));
 
 let mut decoder: Box<dyn BatchSoftDecoder> = Box::new(decoder);
 let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 let mut decoded = vec![BitVec::new(); views.len()];
-let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 ```
 
@@ -321,7 +316,7 @@ sized by `RAYON_NUM_THREADS`, or a pool the caller installs.
 
 `PooledBatchDecoder` implements `BatchSoftDecoder` over one inner decoder per
 worker of the rayon pool current at construction and returns decoded words and
-`DecodeOutcome`s in input order. With `LdpcBatchDecoder` as the inner decoder, each worker decodes its waves
+`DecodeIntoResult`s in input order. With `LdpcBatchDecoder` as the inner decoder, each worker decodes its waves
 on the routes of [Route LDPC batch decoding](#route-ldpc-batch-decoding).
 `parallel` spreads the waves over the workers; without it the pool decodes on
 the calling thread.
@@ -335,18 +330,13 @@ builds the code and frames and runs this under `cargo run -p gf2-coding
 let rayon_pool = rayon::ThreadPoolBuilder::new().num_threads(8).build()?;
 let mut decoder = rayon_pool.install(|| {
     PooledBatchDecoder::new(|| {
-        LdpcBatchDecoder::new(
-            code.clone(),
-            DecoderConfig::default(),
-            50,
-            DecodedWord::Message,
-        )
+        LdpcBatchDecoder::new(code.clone()).with_decoded_word(DecodedWord::Message)
     })
 });
 
 let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 let mut decoded = vec![BitVec::new(); views.len()];
-let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 rayon_pool.install(|| decoder.decode_batch(&views, &mut decoded, &mut outcomes));
 ```
 
@@ -375,7 +365,7 @@ GPU paths run only where the caller selects them:
 The consumers handle HIP failures differently
 ([HIP backend](../concepts/acceleration-architecture.md#hip-backend)).
 `GpuGrayQamSoftDemapper::new` returns the `HipError` of a failed allocation or
-upload, and a failed demap launch panics. In `gf2-sim`, `strict_gpu` on the
+upload as `GpuDemapperError::Device`, and a failed demap launch panics. In `gf2-sim`, `strict_gpu` on the
 pipeline configuration, or `--strict-gpu`, makes device memory exhaustion
 fatal.
 

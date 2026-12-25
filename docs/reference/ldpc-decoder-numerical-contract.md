@@ -197,7 +197,7 @@ and the syndrome passes when every check has parity 0.
   iteration performed (the channel LLRs when none is performed), and the decoded codeword is their hard decision,
   whether or not the syndrome passes.
 
-The fields are those of `gf2_coding::ldpc::DecodeOutcome` and
+The fields are those of `gf2_coding::DecodeIntoResult` and
 `gf2_coding::DecoderResult`.
 
 ## Punctured, truncated and filler positions
@@ -298,8 +298,8 @@ the same bit patterns, so every rule below holds on either.
 - **State.** Each variable holds an `i8` belief $A_v$, initially $q_v$; each
   edge holds an `i8` check-to-variable message $\lambda_e$, initially 0.
 - **Layers.** A layer is a set of checks sharing no variable, updated at
-  once. `LayeredDecoder::new` takes a code with retained QC structure and
-  layers it by base row block in ascending order; a row block whose
+  once. `LayeredDecoder::new` and `with_config` take a code with retained QC
+  structure and layer it by base row block in ascending order; a row block whose
   circulants share a column block is split, each check, in lifted-row order,
   joining the first of the block's layers it shares no variable with.
   `LayeredDecoder::with_layers` takes an explicit partition in the given order.

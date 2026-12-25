@@ -32,7 +32,7 @@ fn test_gldpc_1024_encode_decode_pipeline() {
 
 #[test]
 fn test_nr5g_ldpc_1024_646_pipeline() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 646);
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 646).unwrap();
     let mut decoder = Nr5gRateMatchedDecoder::new(rm_code.clone());
     let channel = BpskAwgnChannel;
 
@@ -49,7 +49,7 @@ fn test_nr5g_ldpc_1024_646_pipeline() {
 #[test]
 fn test_gldpc_and_ldpc_matching_parameters() {
     let gldpc = QcGldpcCode::lentmaier_1024();
-    let ldpc = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 646);
+    let ldpc = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 646).unwrap();
 
     assert_eq!(gldpc.n(), 1024);
     assert_eq!(ldpc.n(), 1024);

@@ -29,7 +29,7 @@ fn bench_bcjr_batch(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("bcjr_drm_32_21");
     group.throughput(Throughput::Elements(BATCH as u64));
-    let cpu = BcjrDecoder::new(&h);
+    let cpu = BcjrDecoder::new(&h).unwrap();
     group.bench_function("cpu", |b| {
         b.iter(|| {
             for frame in &llrs {

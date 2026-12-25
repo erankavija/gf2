@@ -8,11 +8,11 @@ use crate::batch::route_selectors;
 use experiments_common::Sha256Digest;
 use experiments_common::{RepositoryRoot, RngAlgorithm, RngIdentity, RunIdentity, RunRecord};
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend,
-    LdpcBatchDecoder, LdpcCode, QuasiCyclicLdpc,
+    BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
+    LdpcCode, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 use rand_chacha::ChaCha20Rng;
@@ -199,7 +199,7 @@ struct Worker {
     decoders: Vec<LdpcBatchDecoder>,
     pool: Vec<Vec<Llr>>,
     decoded: Vec<BitVec>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
     iterations: Vec<usize>,
     /// Words of each route's first call.
     first_words: Vec<Vec<BitVec>>,
@@ -282,10 +282,9 @@ fn measure(config: &SweepConfig, cell: &Cell, code: &LdpcCode) -> Result<CellRes
             let decoder = LdpcBatchDecoder::with_selectors(
                 code.clone(),
                 decoder_config,
-                config.max_iterations,
-                DecodedWord::Codeword,
                 route_selectors(route),
-            );
+            )
+            .with_max_iterations(config.max_iterations);
             let taken = decoder.batch_route_with_workers(cell.frames, workers);
             if taken != route {
                 return Err(format!("{}: {route:?} takes {taken:?}", cell.id()));
@@ -297,7 +296,7 @@ fn measure(config: &SweepConfig, cell: &Cell, code: &LdpcCode) -> Result<CellRes
             decoders,
             pool: channel_frames(code, config, stream),
             decoded: vec![BitVec::new(); cell.frames],
-            outcomes: vec![DecodeOutcome::default(); cell.frames],
+            outcomes: vec![DecodeIntoResult::default(); cell.frames],
             iterations: vec![0; routes.len()],
             first_words: vec![Vec::new(); routes.len()],
         });

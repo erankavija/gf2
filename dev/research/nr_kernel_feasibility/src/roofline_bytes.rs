@@ -21,7 +21,7 @@ const TARGET_N: usize = 16896; // E (transmitted)
 const TARGET_K: usize = 8448; // K (transport block)
 
 fn main() {
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(BG, TARGET_N, TARGET_K);
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(BG, TARGET_N, TARGET_K).unwrap();
     let mother = rm.mother_code();
     let h = mother.tanner_matrix();
 

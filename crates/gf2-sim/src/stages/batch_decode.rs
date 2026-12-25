@@ -4,7 +4,7 @@
 
 use std::num::NonZeroUsize;
 
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 use gf2_coding::Llr;
 use gf2_core::BitVec;
 
@@ -20,11 +20,11 @@ use crate::stage::{ExecutionClass, Stage};
 /// erased stage downcasts to it without naming the decoder.
 #[derive(Default)]
 pub struct BatchDecodeScratch {
-    /// Per-frame [`DecodeOutcome::iterations`] of the most recent
+    /// Per-frame [`DecodeIntoResult::iterations`] of the most recent
     /// [`BatchDecode::process`] call, in input-frame order.
     pub iterations: Vec<u64>,
     decoder: Option<Box<dyn BatchSoftDecoder + Send + Sync>>,
-    outcomes: Vec<DecodeOutcome>,
+    outcomes: Vec<DecodeIntoResult>,
     /// Always empty between calls; holds the allocation of the frame views.
     frame_views: Vec<&'static [Llr]>,
 }
@@ -39,7 +39,7 @@ impl std::fmt::Debug for BatchDecodeScratch {
 
 #[cfg(all(test, feature = "hip"))]
 impl BatchDecodeScratch {
-    pub(crate) fn outcomes(&self) -> &[DecodeOutcome] {
+    pub(crate) fn outcomes(&self) -> &[DecodeIntoResult] {
         &self.outcomes
     }
 }
@@ -132,7 +132,7 @@ where
         scratch.outcomes.clear();
         scratch
             .outcomes
-            .resize(views.len(), DecodeOutcome::default());
+            .resize(views.len(), DecodeIntoResult::default());
 
         let workers = NonZeroUsize::new(
             rayon::current_thread_index().map_or(1, |_| rayon::current_num_threads()),
@@ -162,7 +162,7 @@ mod tests {
     use std::sync::Arc;
 
     use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
-    use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
+    use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
     use gf2_coding::traits::{
         DecoderResult, IterativeBatchDecoder, IterativeSoftDecoder, SoftDecoder,
     };
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn iterative_nr_decoder_matches_the_nr_decode_stage() {
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121));
+        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap());
         let algorithm = DecoderAlgorithm::NormalizedMinSum(0.75);
         let cap = 3;
         // Frame `f` has every `(f + 2)`-th LLR weakly negative on an all-zero
@@ -372,7 +372,10 @@ mod tests {
 
         let stage = BatchDecode::new(move || {
             IterativeBatchDecoder::new(
-                Nr5gRateMatchedDecoder::with_algorithm((*code).clone(), algorithm),
+                Nr5gRateMatchedDecoder::with_config(
+                    (*code).clone(),
+                    DecoderConfig::new(algorithm, true),
+                ),
                 cap,
             )
         });

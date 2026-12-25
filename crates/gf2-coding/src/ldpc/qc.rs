@@ -2,7 +2,10 @@
 //! each column block splits into lane segments that share one canonical
 //! accumulation order, so variable sums equal the canonical decoder's.
 
-use super::{DecodeOutcome, DecoderConfig, LaneBackend, LdpcCode, MinSumRule, QuasiCyclicLdpc};
+use super::{
+    DecodeIntoResult, DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcCode, MinSumRule,
+    QuasiCyclicLdpc,
+};
 use crate::llr::Llr;
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_qc::{QcAccumulation, QcBlock, QcKernels, QcSegment, QcTerm};
@@ -42,10 +45,48 @@ struct QcLayout {
     col_order: Option<(Vec<usize>, Vec<usize>)>,
 }
 
+/// Why a [`QcDecoder`] does not decode a code under a configuration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum QcDecoderError {
+    /// The code retains no quasi-cyclic structure.
+    MissingQuasiCyclicStructure,
+    /// The algorithm is not of the min-sum family.
+    UnsupportedAlgorithm {
+        /// The configured algorithm.
+        algorithm: DecoderAlgorithm,
+    },
+    /// A lifted check with a masked entry keeps exactly one edge. Its
+    /// canonical message is the zero LLR, which the masked rule does not give.
+    SingleEdgeCheck {
+        /// Base row block of the check.
+        row_block: usize,
+        /// The check's position in the row block.
+        lane: usize,
+    },
+}
+
+impl std::fmt::Display for QcDecoderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingQuasiCyclicStructure => {
+                write!(f, "the code retains no quasi-cyclic structure")
+            }
+            Self::UnsupportedAlgorithm { algorithm } => {
+                write!(f, "{algorithm:?} is not of the min-sum family")
+            }
+            Self::SingleEdgeCheck { row_block, lane } => write!(
+                f,
+                "masked check {lane} of row block {row_block} keeps a single edge"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for QcDecoderError {}
+
 impl QcLayout {
-    /// `None` when a lifted check with a masked entry keeps exactly one edge,
-    /// whose canonical output is the zero LLR rather than the masked rule's.
-    fn new(code: &QuasiCyclicLdpc) -> Option<Self> {
+    fn new(code: &QuasiCyclicLdpc) -> Result<Self, QcDecoderError> {
         let z = code.expansion_factor();
         let row_blocks = code.base_rows();
         let col_blocks = code.base_cols();
@@ -82,7 +123,7 @@ impl QcLayout {
                     .filter(|&&(edge, l)| l == lane && edges.contains(&edge))
                     .count();
                 if edges.len() - absent == 1 {
-                    return None;
+                    return Err(QcDecoderError::SingleEdgeCheck { row_block, lane });
                 }
             }
         }
@@ -179,7 +220,7 @@ impl QcLayout {
             .max()
             .unwrap_or(0);
 
-        Some(Self {
+        Ok(Self {
             z,
             row_blocks,
             col_blocks,
@@ -262,18 +303,36 @@ impl std::fmt::Debug for QcDecoder {
 }
 
 impl QcDecoder {
+    /// Prepares decoding under the default [`DecoderConfig`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_config`].
+    pub fn new(code: &LdpcCode) -> Result<Self, QcDecoderError> {
+        Self::with_config(code, DecoderConfig::default())
+    }
+
     /// Prepares flooding min-sum decoding from the code's retained QC structure.
     ///
-    /// Returns `None` without retained QC structure, for sum-product, or when
-    /// a lifted check with a masked entry has exactly one remaining edge.
     /// Uses AVX2 when the `simd` feature and host support it, otherwise
     /// portable code. Construction takes O(B + n·d log d + E) time and
     /// O(n + E) space, for B circulants, E lifted edges and column-block
     /// degree d.
-    #[must_use]
-    pub fn new(code: &LdpcCode, config: DecoderConfig) -> Option<Self> {
-        let rule = config.algorithm().min_sum_rule()?;
-        let layout = QcLayout::new(code.quasi_cyclic()?)?;
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`QcDecoderError`] without retained QC structure, for
+    /// sum-product, or when a lifted check with a masked entry has exactly one
+    /// remaining edge.
+    pub fn with_config(code: &LdpcCode, config: DecoderConfig) -> Result<Self, QcDecoderError> {
+        let algorithm = config.algorithm();
+        let rule = algorithm
+            .min_sum_rule()
+            .ok_or(QcDecoderError::UnsupportedAlgorithm { algorithm })?;
+        let structure = code
+            .quasi_cyclic()
+            .ok_or(QcDecoderError::MissingQuasiCyclicStructure)?;
+        let layout = QcLayout::new(structure)?;
         let messages = layout.base_edges() * layout.z();
         let (kernel, pack_signs, backend) = (
             QcKernels::portable(),
@@ -286,7 +345,7 @@ impl QcDecoder {
             .map_or((kernel, pack_signs, backend), |(fns, pack)| {
                 (fns, pack, LaneBackend::Avx2)
             });
-        Some(Self {
+        Ok(Self {
             channel: vec![0.0; layout.n()],
             belief: vec![0.0; layout.n()],
             check_to_var: vec![0.0; messages],
@@ -374,7 +433,7 @@ impl QcDecoder {
         llrs: &[Llr],
         max_iterations: usize,
         codeword: &mut BitVec,
-    ) -> DecodeOutcome {
+    ) -> DecodeIntoResult {
         assert_eq!(llrs.len(), self.layout.n(), "LLR length must equal n");
         match &self.layout.col_order {
             None => {
@@ -429,7 +488,7 @@ impl QcDecoder {
         }
         codeword.resize(self.layout.n(), false);
         codeword.write_bits(0, &self.words, self.layout.n());
-        DecodeOutcome {
+        DecodeIntoResult {
             iterations,
             converged: syndrome_check_passed,
             syndrome_check_passed,

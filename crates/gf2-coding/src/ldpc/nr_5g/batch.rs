@@ -2,17 +2,17 @@
 //! prepared onto the mother code and a batch decodes through
 //! [`LdpcBatchDecoder`].
 
-use super::Nr5gRateMatchedCode;
-use crate::ldpc::{BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder};
+use super::{default_config, Nr5gRateMatchedCode};
+use crate::ldpc::{BatchRoute, DecoderConfig, LdpcBatchDecoder};
 use crate::llr::Llr;
-use crate::traits::{BatchSoftDecoder, DecodeOutcome};
+use crate::traits::{BatchSoftDecoder, DecodeIntoResult};
 use crate::tuning::{self, DecodeSelectors};
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::LANES;
 use std::num::NonZeroUsize;
 
-/// Batch decoder of one rate-matched 5G NR LDPC code under one algorithm and
-/// iteration cap.
+/// Batch decoder of one rate-matched 5G NR LDPC code under one configuration
+/// and iteration cap.
 ///
 /// A frame is the `target_n` LLRs of one transmitted word. Each frame is
 /// prepared onto the mother code as [`Nr5gRateMatchedCode::prepare_llrs`]
@@ -25,9 +25,8 @@ use std::num::NonZeroUsize;
 /// frame is its `target_k` message bits.
 ///
 /// A frame's decoded word and outcome equal those of `decode_iterative` on a
-/// [`Nr5gRateMatchedDecoder`](super::Nr5gRateMatchedDecoder) built
-/// [`with_algorithm`](super::Nr5gRateMatchedDecoder::with_algorithm), on the
-/// same LLRs and cap, for every batch size, position and route, under the
+/// [`Nr5gRateMatchedDecoder`](super::Nr5gRateMatchedDecoder) of the same
+/// configuration, on the same LLRs and cap, for every batch size, position and route, under the
 /// batch clauses of `docs/reference/ldpc-decoder-numerical-contract.md`.
 ///
 /// The decoder owns the prepared LLRs and mother codewords of one wave beside
@@ -39,13 +38,13 @@ use std::num::NonZeroUsize;
 ///
 /// ```
 /// use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedBatchDecoder;
-/// use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
+/// use gf2_coding::ldpc::QuasiCyclicLdpc;
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
-/// use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+/// use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
 /// use gf2_core::BitVec;
 ///
-/// let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49);
+/// let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap();
 /// let messages: Vec<BitVec> = (0..11)
 ///     .map(|seed| BitVec::random_seeded(code.k(), seed))
 ///     .collect();
@@ -59,16 +58,12 @@ use std::num::NonZeroUsize;
 ///     })
 ///     .collect();
 ///
-/// let mut decoder = Nr5gRateMatchedBatchDecoder::new(
-///     code,
-///     DecoderAlgorithm::NormalizedMinSum(0.75),
-///     20,
-/// );
+/// let mut decoder = Nr5gRateMatchedBatchDecoder::new(code);
 /// assert_eq!((decoder.frame_len(), decoder.decoded_len()), (256, 49));
 ///
 /// let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
 /// let mut decoded = vec![BitVec::new(); views.len()];
-/// let mut outcomes = vec![DecodeOutcome::default(); views.len()];
+/// let mut outcomes = vec![DecodeIntoResult::default(); views.len()];
 /// decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 ///
 /// assert_eq!(decoded, messages);
@@ -93,52 +88,51 @@ impl std::fmt::Debug for Nr5gRateMatchedBatchDecoder {
 }
 
 impl Nr5gRateMatchedBatchDecoder {
-    /// Builds the decoder with the decode selectors of the process-wide
-    /// coding tuning section ([`tuning::active`]), read once here.
+    /// Builds the batch counterpart of
+    /// [`Nr5gRateMatchedDecoder::new`](super::Nr5gRateMatchedDecoder::new), with
+    /// the iteration cap [`SOFT_DECODE_MAX_ITERATIONS`](super::SOFT_DECODE_MAX_ITERATIONS).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::with_config`].
+    #[must_use]
+    pub fn new(rm_code: Nr5gRateMatchedCode) -> Self {
+        Self::with_config(rm_code, default_config())
+    }
+
+    /// Builds the decoder under `config`, with the decode selectors of the
+    /// process-wide coding tuning section ([`tuning::active`]), read once here.
     ///
     /// # Panics
     ///
     /// As [`Self::with_selectors`], and as [`tuning::active`].
     #[must_use]
-    pub fn new(
-        rm_code: Nr5gRateMatchedCode,
-        algorithm: DecoderAlgorithm,
-        max_iterations: usize,
-    ) -> Self {
+    pub fn with_config(rm_code: Nr5gRateMatchedCode, config: DecoderConfig) -> Self {
         let selectors = tuning::active().section.decode().clone();
-        Self::with_selectors(rm_code, algorithm, max_iterations, selectors)
+        Self::with_selectors(rm_code, config, selectors)
     }
 
-    /// Builds the decoder with the given decode selectors.
+    /// Builds the decoder under `config` with the given decode selectors.
     ///
     /// The builder selects a route for equivalence tests and benchmarks; decoded
     /// results and per-frame outcomes are identical on every route
     /// (`docs/reference/ldpc-decoder-numerical-contract.md`).
     ///
-    /// Every frame decodes under `algorithm` with early termination and the
-    /// iteration cap `max_iterations`; a cap of zero behaves as in
-    /// [`Nr5gRateMatchedDecoder`](super::Nr5gRateMatchedDecoder)'s
-    /// `decode_iterative`. Construction allocates the inner decoder of the
-    /// mother code and the buffers of one wave.
+    /// The iteration cap is [`SOFT_DECODE_MAX_ITERATIONS`](super::SOFT_DECODE_MAX_ITERATIONS) until
+    /// [`Self::with_max_iterations`] sets another. Construction allocates the
+    /// inner decoder of the mother code and the buffers of one wave.
     ///
     /// # Panics
     ///
-    /// Panics if `algorithm` carries a parameter [`DecoderConfig::new`]
-    /// rejects, and as [`LdpcBatchDecoder::with_selectors`].
+    /// Panics as [`LdpcBatchDecoder::with_selectors`].
     #[must_use]
     pub fn with_selectors(
         rm_code: Nr5gRateMatchedCode,
-        algorithm: DecoderAlgorithm,
-        max_iterations: usize,
+        config: DecoderConfig,
         selectors: DecodeSelectors,
     ) -> Self {
-        let inner = LdpcBatchDecoder::with_selectors(
-            rm_code.mother_code().clone(),
-            DecoderConfig::new(algorithm, true),
-            max_iterations,
-            DecodedWord::Codeword,
-            selectors,
-        );
+        let inner =
+            LdpcBatchDecoder::with_selectors(rm_code.mother_code().clone(), config, selectors);
         let full_n = rm_code.params().full_n;
         Self {
             inner,
@@ -146,6 +140,15 @@ impl Nr5gRateMatchedBatchDecoder {
             codewords: vec![BitVec::with_capacity(full_n); LANES],
             rm_code,
         }
+    }
+
+    /// Sets the iteration cap of every frame; a cap of zero behaves as in
+    /// [`Nr5gRateMatchedDecoder`](super::Nr5gRateMatchedDecoder)'s
+    /// `decode_iterative`.
+    #[must_use]
+    pub fn with_max_iterations(mut self, max_iterations: usize) -> Self {
+        self.inner = self.inner.with_max_iterations(max_iterations);
+        self
     }
 
     /// The rate-matched code.
@@ -216,7 +219,7 @@ impl BatchSoftDecoder for Nr5gRateMatchedBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
     ) {
         self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
     }
@@ -225,7 +228,7 @@ impl BatchSoftDecoder for Nr5gRateMatchedBatchDecoder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        outcomes: &mut [DecodeOutcome],
+        outcomes: &mut [DecodeIntoResult],
         workers: NonZeroUsize,
     ) {
         let n = self.frame_len();
@@ -280,7 +283,7 @@ mod tests {
     use super::*;
     use crate::channel::AwgnChannel;
     use crate::ldpc::nr_5g::Nr5gRateMatchedDecoder;
-    use crate::ldpc::{LaneBackend, QuasiCyclicLdpc};
+    use crate::ldpc::{DecoderAlgorithm, LaneBackend, QuasiCyclicLdpc};
     use crate::test_support::{bpsk_awgn_llrs, ldpc_batch_routes as routes};
     use crate::traits::block::BlockEncoder;
     use crate::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
@@ -311,7 +314,7 @@ mod tests {
         [(1, 600, 200, 0.9), (2, 256, 49, 1.0)]
             .into_iter()
             .map(|(base_graph, n, k, sigma)| {
-                let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k);
+                let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
                 let params = code.params();
                 assert!(params.num_punctured_systematic > 0, "bg{base_graph}");
                 assert!(params.num_punctured_parity > 0, "bg{base_graph}");
@@ -349,10 +352,10 @@ mod tests {
     ) -> Nr5gRateMatchedBatchDecoder {
         let decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
             case.code.clone(),
-            algorithm,
-            cap,
+            DecoderConfig::new(algorithm, true),
             selectors,
-        );
+        )
+        .with_max_iterations(cap);
         match backend {
             LaneBackend::Portable => decoder.with_portable_lanes(),
             LaneBackend::Avx2 => decoder,
@@ -374,7 +377,10 @@ mod tests {
         assert_eq!(decoder.max_iterations(), CAP);
         assert_eq!(decoder.batch_route(LANES), full_wave);
 
-        let mut single = Nr5gRateMatchedDecoder::with_algorithm(case.code.clone(), algorithm);
+        let mut single = Nr5gRateMatchedDecoder::with_config(
+            case.code.clone(),
+            DecoderConfig::new(algorithm, true),
+        );
         batch_soft_decoder_contract(
             &mut decoder,
             |llrs| single.decode_iterative(llrs, CAP),
@@ -415,8 +421,10 @@ mod tests {
             for (selectors, backend, _) in routes() {
                 let algorithm = DecoderAlgorithm::NormalizedMinSum(0.75);
                 let mut decoder = decoder_on(backend, &case, algorithm, 0, selectors);
-                let mut single =
-                    Nr5gRateMatchedDecoder::with_algorithm(case.code.clone(), algorithm);
+                let mut single = Nr5gRateMatchedDecoder::with_config(
+                    case.code.clone(),
+                    DecoderConfig::new(algorithm, true),
+                );
                 batch_soft_decoder_contract(
                     &mut decoder,
                     |llrs| single.decode_iterative(llrs, 0),
@@ -448,7 +456,7 @@ mod tests {
                 let algorithm = DecoderAlgorithm::NormalizedMinSum(0.75);
                 let mut decoder = decoder_on(backend, &case, algorithm, CAP, selectors);
                 let mut decoded = vec![BitVec::new(); FRAMES];
-                let mut outcomes = vec![DecodeOutcome::default(); FRAMES];
+                let mut outcomes = vec![DecodeIntoResult::default(); FRAMES];
                 decoder.decode_batch(&views, &mut decoded, &mut outcomes);
                 assert_eq!(decoded, messages, "{:?}", decoder.selectors());
                 assert!(outcomes.iter().all(|outcome| outcome.converged));
@@ -458,24 +466,23 @@ mod tests {
 
     #[test]
     fn the_default_constructor_reads_the_active_coding_section() {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49);
-        let decoder =
-            Nr5gRateMatchedBatchDecoder::new(code, DecoderAlgorithm::NormalizedMinSum(0.75), CAP);
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap();
+        let decoder = Nr5gRateMatchedBatchDecoder::new(code).with_max_iterations(CAP);
         assert_eq!(decoder.selectors(), tuning::active().section.decode());
     }
 
     fn decode_with_shapes(frame_len: usize, words: usize, outcomes: usize) {
         let mut decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
-            QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49),
-            DecoderAlgorithm::MinSum,
-            CAP,
+            QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap(),
+            DecoderConfig::new(DecoderAlgorithm::MinSum, true),
             DecodeSelectors::CONSERVATIVE,
-        );
+        )
+        .with_max_iterations(CAP);
         let frame = vec![Llr::zero(); frame_len];
         decoder.decode_batch(
             &[&frame, &frame],
             &mut vec![BitVec::new(); words],
-            &mut vec![DecodeOutcome::default(); outcomes],
+            &mut vec![DecodeIntoResult::default(); outcomes],
         );
     }
 

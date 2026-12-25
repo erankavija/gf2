@@ -13,6 +13,8 @@ pub mod density_evolution;
 pub(crate) mod dvb_t2_matrices;
 pub(crate) mod params;
 
-pub use bit_interleaver::{DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation};
+pub use bit_interleaver::{
+    DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation, UnsupportedModcodError,
+};
 pub use cell_mapper::{DvbT2CellDemux, DvbT2CellMapper};
 pub use params::{DvbParams, FrameSize};

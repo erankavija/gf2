@@ -331,7 +331,7 @@ fn main() {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
     let panel_width = CLASSICAL_CHECK_ORDER / 2;
-    selectors.ple = PleSelectors::try_new(
+    selectors.ple = PleSelectors::new(
         Some(panel_width),
         selectors.ple.scalar_base_max_cols(),
         panel_width,

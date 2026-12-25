@@ -58,8 +58,8 @@ pub fn unit_energy_n0_from_eb_n0_db(m: usize, rate: f64, eb_n0_db: EbN0Db) -> f6
 ///     DemapMethod, GrayQamMapper, ModemAwgnChannel, ModemSpec, ReferenceSoftDemapper,
 /// };
 ///
-/// let mapper = GrayQamMapper::<f32>::from_preset_order(4);
-/// let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+/// let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
+/// let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
 /// let channel = AwgnChannel::from_variance(0.25);
 /// let link = ModemAwgnChannel::new(mapper, demap, channel, DemapMethod::MaxLog);
 ///
@@ -373,9 +373,9 @@ mod tests {
 
     #[test]
     fn test_new_checks_bits_per_symbol_match() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
         let demapper = ConstDemapper {
-            spec: ModemSpec::gray_square_qam(4),
+            spec: ModemSpec::gray_square_qam(4).unwrap(),
         };
         let channel = AwgnChannel::from_variance(0.1);
         let link = ModemAwgnChannel::new(mapper, demapper, channel, DemapMethod::MaxLog);
@@ -387,9 +387,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "bits_per_symbol must match")]
     fn test_new_panics_on_bps_mismatch() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
         let demapper = ConstDemapper {
-            spec: ModemSpec::gray_square_qam(16),
+            spec: ModemSpec::gray_square_qam(16).unwrap(),
         };
         let channel = AwgnChannel::from_variance(0.1);
         let _ = ModemAwgnChannel::new(mapper, demapper, channel, DemapMethod::MaxLog);
@@ -398,9 +398,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "out_llrs.len() must equal bits.len()")]
     fn test_transmit_panics_on_length_mismatch() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
         let demapper = ConstDemapper {
-            spec: ModemSpec::gray_square_qam(4),
+            spec: ModemSpec::gray_square_qam(4).unwrap(),
         };
         let channel = AwgnChannel::from_variance(0.1);
         let link = ModemAwgnChannel::new(mapper, demapper, channel, DemapMethod::MaxLog);
@@ -413,9 +413,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "multiple of bits_per_symbol")]
     fn test_transmit_panics_on_non_multiple_bits() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
         let demapper = ConstDemapper {
-            spec: ModemSpec::gray_square_qam(4),
+            spec: ModemSpec::gray_square_qam(4).unwrap(),
         };
         let channel = AwgnChannel::from_variance(0.1);
         let link = ModemAwgnChannel::new(mapper, demapper, channel, DemapMethod::MaxLog);
@@ -427,9 +427,9 @@ mod tests {
 
     #[test]
     fn test_transmit_and_demap_constant_stub() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(16);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(16).unwrap();
         let demapper = ConstDemapper {
-            spec: ModemSpec::gray_square_qam(16),
+            spec: ModemSpec::gray_square_qam(16).unwrap(),
         };
         let channel = AwgnChannel::from_variance(0.1);
         let link = ModemAwgnChannel::new(mapper, demapper, channel, DemapMethod::MaxLog);
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn test_transmit_and_demap_low_noise_bpsk_roundtrip() {
         let spec = ModemSpec::<f32>::bpsk();
-        let mapper = GrayQamMapper::<f32>::from_preset_order(2);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(2).unwrap();
         let demapper = BpskSignDemapper { spec };
         let channel = AwgnChannel::from_variance(1e-6);
         let link = ModemAwgnChannel::new(mapper, demapper, channel, DemapMethod::MaxLog);
@@ -461,9 +461,9 @@ mod tests {
 
     #[test]
     fn test_accessors_return_correct_references() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
         let demapper = ConstDemapper {
-            spec: ModemSpec::gray_square_qam(4),
+            spec: ModemSpec::gray_square_qam(4).unwrap(),
         };
         let channel = AwgnChannel::from_variance(0.25);
         let link = ModemAwgnChannel::new(mapper, demapper, channel, DemapMethod::ExactLogMap);
@@ -508,8 +508,8 @@ mod property_tests {
             var in 0.01f64..5.0f64,
             n_sym in 1usize..32usize,
         ) {
-            let mapper = GrayQamMapper::<f32>::from_preset_order(4);
-            let demapper = ZeroDemapper { spec: ModemSpec::gray_square_qam(4) };
+            let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
+            let demapper = ZeroDemapper { spec: ModemSpec::gray_square_qam(4).unwrap() };
             let channel = AwgnChannel::from_variance(var);
             let link = ModemAwgnChannel::new(mapper, demapper, channel, DemapMethod::MaxLog);
             let bits: Vec<bool> = (0..n_sym * 2)
@@ -573,7 +573,7 @@ mod legacy_compat_tests {
             channel.transmit_and_demodulate(bits, EbN0Db(3.0), 1.0, rng)
         }
 
-        let mapper = GrayQamMapper::<f32>::from_preset_order(2); // BPSK label order = 2
+        let mapper = GrayQamMapper::<f32>::from_preset_order(2).unwrap(); // BPSK label order = 2
         let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::bpsk());
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
 
@@ -588,8 +588,8 @@ mod legacy_compat_tests {
 
     #[test]
     fn test_adapter_qpsk_high_snr_recovers_bits() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(4);
-        let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
+        let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
 
         let bits = BitVec::from_bytes_le(&[0b1011_0010, 0b0110_1100, 0b1111_0000, 0b0000_1111]);
@@ -619,12 +619,12 @@ mod legacy_compat_tests {
         assert!((sigma_sq_qpsk - 0.05).abs() < 1e-12);
         assert!((unit_energy_n0_from_eb_n0_db(2, rate, eb_n0_db) - 0.1).abs() < 1e-12);
 
-        let qpsk_mapper = GrayQamMapper::<f32>::from_preset_order(4);
-        let qpsk_demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4));
+        let qpsk_mapper = GrayQamMapper::<f32>::from_preset_order(4).unwrap();
+        let qpsk_demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::gray_square_qam(4).unwrap());
         let qpsk_adapter =
             ModemChannelAdapter::new(qpsk_mapper, qpsk_demap, DemapMethod::ExactLogMap);
 
-        let bpsk_mapper = GrayQamMapper::<f32>::from_preset_order(2);
+        let bpsk_mapper = GrayQamMapper::<f32>::from_preset_order(2).unwrap();
         let bpsk_demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::bpsk());
         let bpsk_adapter =
             ModemChannelAdapter::new(bpsk_mapper, bpsk_demap, DemapMethod::ExactLogMap);
@@ -644,7 +644,7 @@ mod legacy_compat_tests {
     #[test]
     #[should_panic(expected = "code rate must be in (0, 1]")]
     fn test_adapter_rejects_rate_above_one() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(2);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(2).unwrap();
         let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::bpsk());
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
         let bits = BitVec::from_bytes_le(&[0b0000_0001]);
@@ -655,7 +655,7 @@ mod legacy_compat_tests {
     #[test]
     #[should_panic(expected = "code rate must be in (0, 1]")]
     fn test_adapter_rejects_rate_zero() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(2);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(2).unwrap();
         let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::bpsk());
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
         let bits = BitVec::from_bytes_le(&[0b0000_0001]);
@@ -665,7 +665,7 @@ mod legacy_compat_tests {
 
     #[test]
     fn test_adapter_high_snr_bpsk_recovers_bits() {
-        let mapper = GrayQamMapper::<f32>::from_preset_order(2);
+        let mapper = GrayQamMapper::<f32>::from_preset_order(2).unwrap();
         let demap = ReferenceSoftDemapper::new(ModemSpec::<f32>::bpsk());
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
 

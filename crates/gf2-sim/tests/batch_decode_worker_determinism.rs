@@ -13,9 +13,9 @@ use std::sync::Arc;
 use gf2_coding::ldpc::dvb_t2::concat::{DvbT2Concat, DvbT2ConcatBatchDecoder};
 use gf2_coding::ldpc::dvb_t2::FrameSize;
 use gf2_coding::ldpc::nr_5g::{max_payload_for_lifting, Nr5gRateMatchedBatchDecoder};
-use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LaneBackend, QuasiCyclicLdpc};
 #[cfg(feature = "hip")]
-use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder};
+use gf2_coding::ldpc::LdpcBatchDecoder;
+use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend, QuasiCyclicLdpc};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::test_support::{ldpc_batch_route_of, ldpc_batch_routes};
 use gf2_coding::traits::block::BlockEncoder;
@@ -53,7 +53,7 @@ fn routes() -> Vec<Route> {
     ldpc_batch_routes()
         .into_iter()
         .map(|(selectors, backend, route)| {
-            let widened = DecodeSelectors::try_new(
+            let widened = DecodeSelectors::new(
                 selectors.lane_min_frames(),
                 selectors.lane_max_edges(),
                 WORKER_COUNTS[1],
@@ -102,7 +102,7 @@ fn decode_via_executor(stage: Box<dyn AnyStage>, llrs: &[Vec<Llr>], count: usize
     let pipeline = common::linear_pipeline(vec![stage], SEED, workers(count));
     let out = TopologyExecutor::run(
         &pipeline,
-        &Scheduler::from_pipeline(&pipeline),
+        &Scheduler::from_pipeline(&pipeline).unwrap(),
         Box::new(LlrBatch::new(llrs.to_vec())),
     )
     .expect("the decode pipeline runs")
@@ -204,7 +204,7 @@ fn assert_invariant(
 #[test]
 fn dvb_t2_decode_is_worker_and_route_invariant() {
     const SIGMAS: [f64; 6] = [0.3, 0.6, 1.3, 0.55, 1.0, 0.66];
-    let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+    let mut codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2);
     codec.set_max_ldpc_iterations(6);
     let codec = Arc::new(codec);
 
@@ -226,7 +226,8 @@ fn dvb_t2_decode_is_worker_and_route_invariant() {
             erase(on_backend(stage, route, DvbT2Decode::with_portable_lanes))
         },
         |route, workers| {
-            let decoder = DvbT2ConcatBatchDecoder::with_selectors(&codec, route.selectors.clone());
+            let decoder =
+                DvbT2ConcatBatchDecoder::with_selectors((*codec).clone(), route.selectors.clone());
             on_backend(decoder, route, DvbT2ConcatBatchDecoder::with_portable_lanes)
                 .ldpc()
                 .batch_route_with_workers(WAVE, workers)
@@ -241,7 +242,7 @@ fn nr_decode_is_worker_and_route_invariant() {
     const SIGMAS: [f64; 6] = [0.3, 0.7, 1.4, 0.65, 1.0, 0.75];
     let (z, max_iterations) = (16, 25);
     let k = max_payload_for_lifting(1, z);
-    let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(1, 2 * k, k));
+    let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(1, 2 * k, k).unwrap());
 
     let mut source = AwgnLlrSource::new(0x9e0c_d346);
     let sent: Vec<BitVec> = (0..LLR_FRAMES)
@@ -270,10 +271,10 @@ fn nr_decode_is_worker_and_route_invariant() {
         |route, workers| {
             let decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
                 (*code).clone(),
-                DecoderAlgorithm::NormalizedMinSum(0.75),
-                max_iterations,
+                DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true),
                 route.selectors.clone(),
-            );
+            )
+            .with_max_iterations(max_iterations);
             on_backend(
                 decoder,
                 route,
@@ -299,7 +300,7 @@ fn cpu_ldpc_decode_is_worker_and_route_invariant() {
         vec![9, 13, 0, 6, -1, 4],
     ];
     let code = gf2_coding::ldpc::LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16));
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
 
     let mut source = AwgnLlrSource::new(0x86d9_260e);
@@ -328,13 +329,9 @@ fn cpu_ldpc_decode_is_worker_and_route_invariant() {
             erase(on_backend(stage, route, CpuLdpcBp::with_portable_lanes))
         },
         |route, workers| {
-            let decoder = LdpcBatchDecoder::with_selectors(
-                code.clone(),
-                config,
-                20,
-                DecodedWord::Codeword,
-                route.selectors.clone(),
-            );
+            let decoder =
+                LdpcBatchDecoder::with_selectors(code.clone(), config, route.selectors.clone())
+                    .with_max_iterations(20);
             on_backend(decoder, route, LdpcBatchDecoder::with_portable_lanes)
                 .batch_route_with_workers(WAVE, workers)
         },
@@ -365,10 +362,10 @@ fn nr_chain_is_worker_and_route_invariant() {
             |code| {
                 let decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
                     (*code).clone(),
-                    DecoderAlgorithm::NormalizedMinSum(0.75),
-                    25,
+                    DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true),
                     route.selectors.clone(),
-                );
+                )
+                .with_max_iterations(25);
                 let decoder = on_backend(
                     decoder,
                     route,
@@ -391,7 +388,7 @@ fn nr_chain_is_worker_and_route_invariant() {
         );
         let out = TopologyExecutor::run(
             &pipeline,
-            &Scheduler::from_pipeline(&pipeline),
+            &Scheduler::from_pipeline(&pipeline).unwrap(),
             Box::new(BitPackedBatch::new(messages.clone())),
         )
         .expect("the 5G NR chain runs")
@@ -430,7 +427,7 @@ mod worker_context {
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};
 
-    use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+    use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
     use gf2_coding::Llr;
     use gf2_core::BitVec;
     use gf2_sim::batch::LlrBatch;
@@ -456,7 +453,7 @@ mod worker_context {
             &mut self,
             frames: &[&[Llr]],
             decoded: &mut [BitVec],
-            outcomes: &mut [DecodeOutcome],
+            outcomes: &mut [DecodeIntoResult],
         ) {
             self.decode_batch_with_workers(frames, decoded, outcomes, NonZeroUsize::MIN);
         }
@@ -465,7 +462,7 @@ mod worker_context {
             &mut self,
             frames: &[&[Llr]],
             decoded: &mut [BitVec],
-            outcomes: &mut [DecodeOutcome],
+            outcomes: &mut [DecodeIntoResult],
             workers: NonZeroUsize,
         ) {
             self.0.lock().unwrap().push(workers.get());
@@ -474,7 +471,7 @@ mod worker_context {
                 for llr in *frame {
                     word.push_bit(llr.hard_decision());
                 }
-                *outcome = DecodeOutcome::default();
+                *outcome = DecodeIntoResult::default();
             }
         }
     }

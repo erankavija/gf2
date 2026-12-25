@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use aff3ct_ldpc_gaps::bler_sweep::{run_point, slice_errors, NMS_SCALE, SLICE_FRAMES, WAVE_FRAMES};
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, LdpcDecoder, QuasiCyclicLdpc};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult, IterativeSoftDecoder};
 use gf2_coding::{LdpcCode, Llr};
 use gf2_core::BitVec;
 use gf2_sim::channels::es_n0_db_to_sigma_f64;
@@ -37,6 +37,7 @@ fn reference_errors(code: &LdpcCode, seed: u64, es_n0_db: EsN0Db) -> u64 {
 #[test]
 fn sweep_errors_match_single_frame_path_across_workers() {
     let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+        .unwrap()
         .mother_code()
         .clone();
     let mut seen_errors = false;
@@ -70,6 +71,7 @@ fn sweep_errors_match_single_frame_path_across_workers() {
 #[test]
 fn early_stop_does_not_depend_on_the_worker_count() {
     let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+        .unwrap()
         .mother_code()
         .clone();
     let counts = [1, 2, 3].map(|workers| {
@@ -107,7 +109,7 @@ impl BatchSoftDecoder for NoiseRecorder {
         &mut self,
         frames: &[&[Llr]],
         decoded: &mut [BitVec],
-        _outcomes: &mut [DecodeOutcome],
+        _outcomes: &mut [DecodeIntoResult],
     ) {
         decoded.fill(BitVec::zeros(16));
         // An LLR is 2(1 + sigma z)/sigma^2. Rounding z to 2^-10 removes the

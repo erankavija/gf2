@@ -8,7 +8,7 @@ use gf2_core::BitVec;
 #[test]
 fn test_hamming_7_4_full_workflow() {
     let code = LinearBlockCode::hamming(3);
-    let decoder = SyndromeTableDecoder::new(code);
+    let decoder = SyndromeTableDecoder::new(code).unwrap();
 
     let test_cases = vec![
         vec![false, false, false, false],
@@ -50,7 +50,7 @@ fn test_hamming_7_4_full_workflow() {
 #[test]
 fn test_hamming_15_11_full_workflow() {
     let code = LinearBlockCode::hamming(4);
-    let decoder = SyndromeTableDecoder::new(code);
+    let decoder = SyndromeTableDecoder::new(code).unwrap();
 
     let mut msg = BitVec::new();
     for i in 0..11 {
@@ -96,7 +96,7 @@ fn test_hamming_31_26_encoding_correctness() {
 fn test_multiple_errors_detection() {
     // Hamming codes can detect (but not always correct) 2 errors
     let code = LinearBlockCode::hamming(3);
-    let decoder = SyndromeTableDecoder::new(code.clone());
+    let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
 
     let mut msg = BitVec::new();
     for bit in [true, false, true, false] {
@@ -251,7 +251,7 @@ fn test_syndrome_uniqueness_for_single_errors() {
 #[test]
 fn test_decoder_table_construction() {
     let code = LinearBlockCode::hamming(3);
-    let decoder = SyndromeTableDecoder::new(code);
+    let decoder = SyndromeTableDecoder::new(code).unwrap();
 
     let mut msg = BitVec::new();
     for bit in [true, false, true, false] {
@@ -368,7 +368,7 @@ fn test_batch_encoding() {
         assert_eq!(syndrome.count_ones(), 0);
     }
 
-    let decoder = SyndromeTableDecoder::new(code.clone());
+    let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
     for (i, codeword) in codewords.iter().enumerate() {
         let decoded = decoder.decode(codeword);
         let mut expected = BitVec::new();

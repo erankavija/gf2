@@ -237,7 +237,7 @@ impl Decoder {
             Spec::Layered { cap, .. } => {
                 let config = spec.layered_config().expect("a layered spec");
                 let decoder =
-                    LayeredDecoder::new(code, config).expect("DVB-T2 retains QC structure");
+                    LayeredDecoder::with_config(code, config).expect("DVB-T2 retains QC structure");
                 Self::Layered(Box::new(decoder), cap)
             }
         }
@@ -461,7 +461,7 @@ fn main() {
         args.render()
     );
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::new(code.clone());
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let degrees = column_degrees(&code);
     let k = gf2_coding::traits::block::BlockCode::k(&encoder);
     let rate = encoder.rate();

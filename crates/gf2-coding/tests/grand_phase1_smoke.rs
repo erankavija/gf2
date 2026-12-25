@@ -38,7 +38,7 @@ fn test_fig3_ebch_product_encode_decode() {
         #[cfg(feature = "hip")]
         use_gpu_bcjr: false,
     };
-    let turbo = TurboDecoder::new(component, turbo_config);
+    let turbo = TurboDecoder::with_config(component, turbo_config).unwrap();
 
     let channel = BpskAwgnChannel;
     let mut rng = StdRng::seed_from_u64(12345);
@@ -67,7 +67,7 @@ fn test_fig3_ebch_product_encode_decode() {
 
 #[test]
 fn test_fig3_nr5g_ldpc_construction() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
     assert_eq!(rm_code.n(), 256);
     assert_eq!(rm_code.k(), 121);
     assert_eq!(rm_code.params().base_graph, 2);
@@ -76,7 +76,7 @@ fn test_fig3_nr5g_ldpc_construction() {
 
 #[test]
 fn test_fig3_nr5g_ldpc_encode_decode() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
     let mut decoder = Nr5gRateMatchedDecoder::new(rm_code.clone());
 
     let channel = BpskAwgnChannel;
@@ -107,7 +107,7 @@ fn test_fig3_nr5g_ldpc_encode_decode() {
 
 #[test]
 fn test_fig3_ldpc_simulation_runner() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
     let encoder = rm_code.clone();
     let mut decoder = Nr5gRateMatchedDecoder::new(rm_code);
     let channel = BpskAwgnChannel;
@@ -137,7 +137,7 @@ fn test_fig3_ldpc_simulation_runner() {
 
 #[test]
 fn test_fig1_nr5g_ldpc_construction() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 1024, 441);
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 1024, 441).unwrap();
     assert_eq!(rm_code.n(), 1024);
     assert_eq!(rm_code.k(), 441);
     assert_eq!(rm_code.params().base_graph, 2);
@@ -145,7 +145,7 @@ fn test_fig1_nr5g_ldpc_construction() {
 
 #[test]
 fn test_fig1_nr5g_ldpc_encode_decode() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 1024, 441);
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 1024, 441).unwrap();
     let mut decoder = Nr5gRateMatchedDecoder::new(rm_code.clone());
 
     let channel = BpskAwgnChannel;

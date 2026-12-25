@@ -425,7 +425,7 @@ impl StopRule {
 /// use rand::Rng as _;
 ///
 /// let code = LinearBlockCode::hamming(3);
-/// let decoder = SyndromeTableDecoder::new(code.clone());
+/// let decoder = SyndromeTableDecoder::new(code.clone()).unwrap();
 /// // Hard decisions on BPSK at this Es/N0 flip a bit with probability 0.05.
 /// let es_n0_db = EsN0Db(1.313);
 /// let crossover = 0.05;
@@ -1182,7 +1182,8 @@ mod tests {
             crate::EsN0Db(12.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
-        );
+        )
+        .unwrap();
         let mut ctx = WorkerCtx::new(1, POINT.into());
         ctx.reseek_to_frame(0);
         let start = ctx.current_word_pos();

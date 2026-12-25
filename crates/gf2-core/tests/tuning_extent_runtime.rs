@@ -74,7 +74,7 @@ support::fresh_tuning_test!(completed_extent_observations_report_consumed_values
     );
     assert_eq!(transposed.transpose(), matrix);
 
-    let installed = M4rmSelectors::try_new(Some(6), Some(5), Some(11)).unwrap();
+    let installed = M4rmSelectors::new(Some(6), Some(5), Some(11)).unwrap();
     for (index, n) in [512, 1024, 2048, 4096].into_iter().enumerate() {
         let route = m4rm_schedule_route(64, n);
         assert_eq!(route, m4rm_schedule_route_for_selectors(&installed, 64, n));

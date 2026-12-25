@@ -70,8 +70,8 @@ fn test_analysis_capture_integrates_with_uncoded_runner_bpsk() {
 
 #[test]
 fn test_analysis_capture_integrates_with_qam16_runner() {
-    let spec = ModemSpec::<f32>::gray_square_qam(16);
-    let mapper = GrayQamMapper::<f32>::from_preset_order(16);
+    let spec = ModemSpec::<f32>::gray_square_qam(16).unwrap();
+    let mapper = GrayQamMapper::<f32>::from_preset_order(16).unwrap();
     let demap = ReferenceSoftDemapper::new(spec);
     let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
     assert_eq!(adapter.batch_alignment(), 4, "16-QAM has 4 bits per symbol");
@@ -258,8 +258,8 @@ fn test_analysis_capture_retains_demap_method_tag() {
 #[test]
 #[should_panic(expected = "AnalysisCapture bits_per_symbol")]
 fn test_analysis_capture_mismatched_bits_per_symbol_panics() {
-    let spec = ModemSpec::<f32>::gray_square_qam(16);
-    let mapper = GrayQamMapper::<f32>::from_preset_order(16);
+    let spec = ModemSpec::<f32>::gray_square_qam(16).unwrap();
+    let mapper = GrayQamMapper::<f32>::from_preset_order(16).unwrap();
     let demapper = ReferenceSoftDemapper::new(spec);
     let channel = ModemChannelAdapter::new(mapper, demapper, DemapMethod::MaxLog);
 
