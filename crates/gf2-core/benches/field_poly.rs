@@ -177,7 +177,7 @@ fn make_interp_points(n: usize) -> Vec<(F, F)> {
 }
 
 fn bench_interpolate(c: &mut Criterion) {
-    use gf2_core::field::poly_interpolate::{interpolate, interpolate_fast};
+    use gf2_core::field::poly_interpolate::{interpolate_barycentric, interpolate_fast};
 
     let mut group = c.benchmark_group("field_poly_interpolate_fp65537");
     group.sample_size(10);
@@ -186,7 +186,7 @@ fn bench_interpolate(c: &mut Criterion) {
         let points = make_interp_points(n);
 
         group.bench_with_input(BenchmarkId::new("naive", n), &points, |b, pts| {
-            b.iter(|| black_box(interpolate(black_box(pts)).unwrap()));
+            b.iter(|| black_box(interpolate_barycentric(black_box(pts)).unwrap()));
         });
 
         group.bench_with_input(BenchmarkId::new("fast", n), &points, |b, pts| {

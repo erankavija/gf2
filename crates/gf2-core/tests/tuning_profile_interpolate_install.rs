@@ -6,8 +6,8 @@ use gf2_core::field::poly::{
     batch_evaluate_route, div_rem_auto_route, BatchEvaluateRoute, DivRemAutoRoute, FieldPoly,
 };
 use gf2_core::field::poly_interpolate::{
-    interpolate, interpolate_auto, interpolate_auto_two_adic, interpolate_fast,
-    interpolate_fast_two_adic, interpolate_route, InterpolateRoute,
+    interpolate, interpolate_barycentric, interpolate_fast, interpolate_fast_two_adic,
+    interpolate_route, interpolate_two_adic, InterpolateRoute,
 };
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -28,7 +28,7 @@ fn points(n: usize) -> Vec<(FP, FP)> {
 fn check_entries(max: usize) {
     for n in 0..=max {
         let pts = points(n);
-        let expected = interpolate(&pts).unwrap();
+        let expected = interpolate_barycentric(&pts).unwrap();
         let tree = n >= 2;
         assert_eq!(
             interpolate_route(n) == InterpolateRoute::SubproductTree,
@@ -36,8 +36,8 @@ fn check_entries(max: usize) {
             "{n}"
         );
         for l in [
-            interpolate_auto(&pts).unwrap(),
-            interpolate_auto_two_adic(&pts).unwrap(),
+            interpolate(&pts).unwrap(),
+            interpolate_two_adic(&pts).unwrap(),
             interpolate_fast(&pts).unwrap(),
             interpolate_fast_two_adic(&pts).unwrap(),
         ] {
@@ -75,9 +75,9 @@ support::fresh_tuning_test!(
         assert_eq!(div_rem_auto_route(2, 2), DivRemAutoRoute::Fast);
         check_entries(20);
         let large = points(65);
-        let l = interpolate_auto_two_adic(&large).unwrap();
+        let l = interpolate_two_adic(&large).unwrap();
         assert!(l.len() <= large.len());
-        assert_eq!(l, interpolate(&large).unwrap());
+        assert_eq!(l, interpolate_barycentric(&large).unwrap());
         assert_ne!(l, FieldPoly::new(vec![]));
     }
 );

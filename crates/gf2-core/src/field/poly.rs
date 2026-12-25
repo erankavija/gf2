@@ -419,7 +419,7 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// `O(n · k + k² log k)` field operations on the subproduct path and
+    /// `O(n · k + k²)` field operations on the subproduct path and
     /// `O(n · k)` on the Horner path, for `n = self.len()` and
     /// `k = points.len()`.
     pub fn batch_evaluate(&self, points: &[F]) -> Vec<F> {
@@ -1120,7 +1120,7 @@ pub(super) fn subproduct_tree<F: FiniteField>(
 ///
 /// # Complexity
 ///
-/// `O(n · k + k² log k)` field operations for `n = poly.len()` and
+/// `O(n · k + k²)` field operations for `n = poly.len()` and
 /// `k = points.len()`.
 pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[F]) -> Vec<F> {
     poly.with_points(points, |poly, points| {
@@ -1137,7 +1137,7 @@ pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[
 ///
 /// # Complexity
 ///
-/// `O(M(n) · log k + k² log k)` field operations, where `M(n)` is the
+/// `O(M(n) + k²)` field operations, where `M(n)` is the
 /// multiplication cost in [Newton division](FieldPoly::div_rem_fast).
 pub fn batch_evaluate_subproduct_two_adic<F: TwoAdicField>(
     poly: &FieldPoly<F>,
@@ -1779,7 +1779,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// `O(n · k)` on the Horner path; `O(M(n) log k + k² log k)` field
+    /// `O(n · k)` on the Horner path; `O(M(n) + k²)` field
     /// operations on the subproduct path, with `M(n)` as in [`Self::div_rem_fast`].
     pub fn batch_evaluate_two_adic(&self, points: &[F]) -> Vec<F> {
         match batch_evaluate_route(self.coeffs.len(), points.len()) {

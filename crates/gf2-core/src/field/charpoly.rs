@@ -3093,7 +3093,7 @@ mod tests {
             vals.push(m.det());
         }
         let pairs: Vec<(F, F)> = pts.iter().cloned().zip(vals.iter().cloned()).collect();
-        let p = crate::field::interpolate(&pairs)
+        let p = crate::field::interpolate_barycentric(&pairs)
             .expect("Lagrange interpolation must succeed at distinct points");
         assert_eq!(
             p,
