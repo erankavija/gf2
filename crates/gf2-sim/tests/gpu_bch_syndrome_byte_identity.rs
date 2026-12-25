@@ -26,6 +26,7 @@ use gf2_core::BitVec;
 use gf2_kernels_hip::{BchFieldTables, GpuBchSyndrome};
 use gf2_sim::test_support::SplitMix64;
 use rand::RngCore;
+use tuning_campaign_support::transport;
 
 fn below(rng: &mut SplitMix64, bound: usize) -> usize {
     (rng.next_u64() % bound as u64) as usize
@@ -94,27 +95,11 @@ fn cpu_syndromes(word: &BitVec, root: &Gf2mElement, count: usize) -> Vec<Gf2mEle
     syndromes
 }
 
-/// Set in the process that runs a test without a visible device.
-const DEVICE_HIDDEN: &str = "GF2_SIM_BCH_DEVICE_HIDDEN";
-
-fn device_hidden() -> bool {
-    std::env::var_os(DEVICE_HIDDEN).is_some()
-}
-
-/// Runs `test` of this binary in a process that sees no device.
-fn rerun_without_device(test: &str) {
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test])
-        .env("HIP_VISIBLE_DEVICES", "-1")
-        .env(DEVICE_HIDDEN, "1")
-        .output()
-        .expect("spawn the test binary");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{test} without a device: {stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+/// `true` in the child that runs `test` with every HIP device hidden.
+fn in_no_device_child(test: &str) -> bool {
+    let hidden = [("HIP_VISIBLE_DEVICES", "-1".to_owned())];
+    transport::in_libtest_child(module_path!(), test, &hidden)
+        .expect("the no-device child reports the device error")
 }
 
 /// The syndromes `S_1..=S_count` of each word from the device evaluator, which
@@ -140,7 +125,7 @@ fn device_syndromes(words: &[BitVec], root: &Gf2mElement, count: usize) -> Vec<V
         .collect()
 }
 
-fn run_syndrome_identity(frame_size: FrameSize, label: &str) {
+fn run_syndrome_identity(frame_size: FrameSize, label: &str, hidden: bool) {
     let code = dvb_t2_bch_code(frame_size, CodeRate::Rate1_2).expect("a standard configuration");
     let mother = code.mother().code();
     let t = mother.correction_radius();
@@ -152,7 +137,7 @@ fn run_syndrome_identity(frame_size: FrameSize, label: &str) {
         error_counts(t).map(|errors| lift(&code, &build_frame(&code, errors, &mut rng)));
 
     let evaluated = decoder.compute_syndromes_batch_gpu(&population);
-    if device_hidden() {
+    if hidden {
         assert!(matches!(evaluated, Err(BchError::Device(_))), "{label}");
         return;
     }
@@ -218,7 +203,7 @@ fn random_codeword(
     word
 }
 
-fn run_outcome_identity(frame_size: FrameSize, label: &str) {
+fn run_outcome_identity(frame_size: FrameSize, label: &str, hidden: bool) {
     let params = DvbBchParams::for_code(frame_size, CodeRate::Rate1_2);
     let code = mother_code(&params);
     let decoder = BinaryBchDecoder::new(&code);
@@ -252,7 +237,7 @@ fn run_outcome_identity(frame_size: FrameSize, label: &str) {
 
     let mut words = population.clone();
     let decoded = decoder.correct_batch_gpu(&mut words);
-    if device_hidden() {
+    if hidden {
         assert!(matches!(decoded, Err(BchError::Device(_))), "{label}");
         return;
     }
@@ -287,32 +272,24 @@ fn run_outcome_identity(frame_size: FrameSize, label: &str) {
 
 #[test]
 fn test_gpu_bch_syndrome_short_byte_identical_to_cpu() {
-    run_syndrome_identity(FrameSize::Short, "dvb-t2-short-r1/2-gf14");
-    if !device_hidden() {
-        rerun_without_device("test_gpu_bch_syndrome_short_byte_identical_to_cpu");
-    }
+    let hidden = in_no_device_child("test_gpu_bch_syndrome_short_byte_identical_to_cpu");
+    run_syndrome_identity(FrameSize::Short, "dvb-t2-short-r1/2-gf14", hidden);
 }
 
 #[test]
 fn test_gpu_bch_syndrome_normal_byte_identical_to_cpu() {
-    run_syndrome_identity(FrameSize::Normal, "dvb-t2-normal-r1/2-gf16");
-    if !device_hidden() {
-        rerun_without_device("test_gpu_bch_syndrome_normal_byte_identical_to_cpu");
-    }
+    let hidden = in_no_device_child("test_gpu_bch_syndrome_normal_byte_identical_to_cpu");
+    run_syndrome_identity(FrameSize::Normal, "dvb-t2-normal-r1/2-gf16", hidden);
 }
 
 #[test]
 fn test_gpu_assisted_decode_outcome_identical_to_cpu_gf14() {
-    run_outcome_identity(FrameSize::Short, "mother-gf14-t12");
-    if !device_hidden() {
-        rerun_without_device("test_gpu_assisted_decode_outcome_identical_to_cpu_gf14");
-    }
+    let hidden = in_no_device_child("test_gpu_assisted_decode_outcome_identical_to_cpu_gf14");
+    run_outcome_identity(FrameSize::Short, "mother-gf14-t12", hidden);
 }
 
 #[test]
 fn test_gpu_assisted_decode_outcome_identical_to_cpu_gf16() {
-    run_outcome_identity(FrameSize::Normal, "mother-gf16-t12");
-    if !device_hidden() {
-        rerun_without_device("test_gpu_assisted_decode_outcome_identical_to_cpu_gf16");
-    }
+    let hidden = in_no_device_child("test_gpu_assisted_decode_outcome_identical_to_cpu_gf16");
+    run_outcome_identity(FrameSize::Normal, "mother-gf16-t12", hidden);
 }

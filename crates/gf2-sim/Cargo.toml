@@ -25,6 +25,7 @@ ctrlc = "3" # SIGINT handler of the bundled binaries
 blake3 = "1" # for v2 checkpoint config_hash
 
 [dev-dependencies]
+tuning-campaign-support = { workspace = true }
 gf2-core = { path = "../gf2-core", features = ["test-support"] }
 # `test_support::ldpc_batch_routes` enumerates the decode routes the
 # batch-decode determinism suite runs.

@@ -97,6 +97,8 @@ the defaults. Constraints, each detailed in
 - The `hip` features require ROCm `hipcc`, and the linked GPU kernels are
   compiled for gfx1030. `gf2-kernels-hip` is outside the default Cargo
   workspace, and a build with `--workspace --all-features` requires ROCm.
+- A test run with a `hip` feature needs a gfx1030 device: its device tests open
+  it and fail when they cannot.
 
 Run a short DVB-T2 Es/N0 sweep and read the first point's frame error rate.
 The [runnable example](crates/gf2-sim/examples/dvb_t2_quickstart.rs) includes

@@ -7,31 +7,14 @@
 
 use gf2_algebra::packed::packed7::{ADD_LUT, MUL_LUT, SUB_LUT};
 use gf2_kernels_hip::permanent::{compute_lut_checksum_gpu, init_permanent_gf7_from_slices};
-use std::process::Command;
+use tuning_campaign_support::transport;
 
-/// Marks the re-executed child, which runs with every HIP device hidden.
-const CHILD_ROLE: &str = "GF2_F7_NO_DEVICE_CHILD";
-
-/// Runs `test_name` again in a child process with every HIP device hidden and
-/// returns whether the body ran (`true`, in the child) or the child exited
-/// normally (`false`, in the parent, after asserting success). The device mask
-/// is read once at runtime initialisation, so each no-device case needs its own
-/// process.
-fn in_no_device_child(test_name: &str) -> bool {
-    if std::env::var_os(CHILD_ROLE).is_some() {
-        return true;
-    }
-    let status = Command::new(std::env::current_exe().expect("test binary path"))
-        .args(["--exact", test_name])
-        .env(CHILD_ROLE, "1")
-        .env("HIP_VISIBLE_DEVICES", "-1")
-        .status()
-        .expect("spawn the no-device child");
-    assert!(
-        status.success(),
-        "the no-device child must exit normally with a non-zero HIP status, got {status}"
-    );
-    false
+/// `true` in the child that runs `test` with every HIP device hidden. The mask
+/// is read once at runtime initialisation, so each case needs its own process.
+fn in_no_device_child(test: &str) -> bool {
+    let hidden = [("HIP_VISIBLE_DEVICES", "-1".to_owned())];
+    transport::in_libtest_child(module_path!(), test, &hidden)
+        .expect("the no-device child returns the HIP status")
 }
 
 #[test]

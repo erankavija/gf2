@@ -7,7 +7,7 @@ use gf2_coding::drm::DrmCode;
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::{BlockEncoder, ParityCheckMatrixAccess};
 use gf2_core::BitVec;
-use gf2_kernels_hip::{extract_h_cols, host::device_mem_info, GpuBcjrBatch};
+use gf2_kernels_hip::{extract_h_cols, GpuBcjrBatch};
 
 #[test]
 fn test_gpu_cpu_hamming74_crosscheck() {
@@ -231,11 +231,6 @@ fn test_gpu_turbo_ebch16_convergence() {
         ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig,
     };
 
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_turbo_ebch16_convergence: no usable GPU");
-        return;
-    }
-
     let component = ExtendedBchComponent::ebch_16_11();
     let product = ProductCode::new(component.clone());
     let config = TurboDecoderConfig {
@@ -267,12 +262,7 @@ proptest! {
     #[test]
     fn prop_gpu_cpu_hamming74_equivalence(
         llrs in proptest::collection::vec(-10.0f32..10.0f32, 7..=7)
-    ) {
-        if gf2_kernels_hip::host::device_mem_info().is_err() {
-            eprintln!("skipping prop_gpu_cpu_hamming74_equivalence: no usable GPU (device_mem_info failed)");
-            return Ok(());
-        }
-        let h = gf2_core::bitmatrix![
+    ) {        let h = gf2_core::bitmatrix![
             1, 1, 0, 1, 1, 0, 0;
             1, 0, 1, 1, 0, 1, 0;
             0, 1, 1, 1, 0, 0, 1
@@ -306,10 +296,6 @@ proptest! {
 /// Batches of one frame, one below and at the capacity of the decoder.
 #[test]
 fn gpu_batches_match_serial_cpu() {
-    if gf2_kernels_hip::host::device_mem_info().is_err() {
-        eprintln!("skipping gpu_batches_match_serial_cpu: no usable GPU");
-        return;
-    }
     let h = DrmCode::drm_32_21().parity_check_matrix().unwrap();
     let cpu = BcjrDecoder::new(&h);
     let gpu = GpuBcjrBatch::new(&extract_h_cols(&h), 32, 21, 16, 0).unwrap();

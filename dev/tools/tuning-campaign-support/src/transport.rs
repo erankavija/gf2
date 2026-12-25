@@ -166,6 +166,24 @@ where
         .map_err(|error| format!("fresh tuning child {test}: {error}\n{}", diagnostics()))
 }
 
+/// Runs the body of the `#[test]` called `name` in `module` in a fresh child
+/// whose environment adds `env`, such as one that hides a device.
+///
+/// Returns `true` in that child, which goes on to run the body, and `false` in
+/// the caller once the child has passed.
+///
+/// # Errors
+///
+/// As [`run_libtest_child`] and [`child_case`].
+pub fn in_libtest_child(module: &str, name: &str, env: &[(&str, String)]) -> Result<bool, String> {
+    if child_case::<()>()?.is_some() {
+        write_result_line(io::stdout(), &()).map_err(|error| error.to_string())?;
+        return Ok(true);
+    }
+    run_libtest_child::<_, ()>(module, name, &(), env)?;
+    Ok(false)
+}
+
 /// The case of the running test when [`run_libtest_child`] started it, and
 /// `None` in an ordinary test run.
 ///

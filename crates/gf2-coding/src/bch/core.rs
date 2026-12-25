@@ -1906,10 +1906,6 @@ mod canonical_decoder_tests {
 
         use gf2_kernels_hip::HipError;
 
-        fn device_present() -> bool {
-            gf2_kernels_hip::host::device_mem_info().is_ok()
-        }
-
         fn weight_three_words(length: usize) -> Vec<BitVec> {
             let mut frames = Vec::new();
             for first in 0..length {
@@ -1962,10 +1958,6 @@ mod canonical_decoder_tests {
 
         #[test]
         fn device_syndromes_equal_the_cpu_evaluator() {
-            if !device_present() {
-                eprintln!("skipping device_syndromes_equal_the_cpu_evaluator: no usable GPU");
-                return;
-            }
             for code in codes() {
                 let decoder = BinaryBchDecoder::new(code);
                 let frames = population(code);
@@ -1993,12 +1985,6 @@ mod canonical_decoder_tests {
 
         #[test]
         fn gpu_assisted_correction_reports_the_cpu_outcomes() {
-            if !device_present() {
-                eprintln!(
-                    "skipping gpu_assisted_correction_reports_the_cpu_outcomes: no usable GPU"
-                );
-                return;
-            }
             let mut corrections = 0usize;
             for code in codes() {
                 let decoder = BinaryBchDecoder::new(code);
@@ -2038,12 +2024,6 @@ mod canonical_decoder_tests {
         /// rejects.
         #[test]
         fn a_candidate_failing_verification_is_uncorrectable_on_both_paths() {
-            if !device_present() {
-                eprintln!(
-                    "skipping a_candidate_failing_verification_is_uncorrectable_on_both_paths: no usable GPU"
-                );
-                return;
-            }
             let code = narrow_sense(4, 0b10011, 5);
             let decoder = BinaryBchDecoder::new(&code);
             let frames = weight_three_words(code.n());
@@ -2087,7 +2067,7 @@ mod canonical_decoder_tests {
         // These drive the host bookkeeping of `correct_batch_gpu` — the
         // candidates it applies before verification, and the recovery it runs
         // when a syndrome pass fails — with a synthesized `HipError` standing
-        // for the failure. They need no device, and so carry no skip.
+        // for the failure. They need no device.
 
         /// A batch's syndromes in the row-major layout the device pass returns,
         /// evaluated on the CPU: the device multiply is the CPU multiply, so

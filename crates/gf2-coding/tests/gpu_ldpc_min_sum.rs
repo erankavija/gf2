@@ -45,19 +45,6 @@ fn min_sum_host_device_contract_matches_cpu_on_signed_zero_and_nan() {
 
 #[test]
 fn device_min_sum_matches_cpu_on_signed_zero_and_nan() {
-    match gf2_kernels_hip::host::device_mem_info() {
-        Ok((free, total)) => {
-            eprintln!("device-memory free={free} total={total}");
-        }
-        Err(error) if std::env::var_os("GF2_REQUIRE_GPU").is_some() => {
-            panic!("GF2_REQUIRE_GPU is set but device discovery failed: {error}");
-        }
-        Err(error) => {
-            eprintln!("skipping device min-sum conformance: {error}");
-            return;
-        }
-    }
-
     let positive_nan = f32::from_bits(0x7fc0_0000);
     let negative_nan = f32::from_bits(0xffc0_0000);
     let cases = [

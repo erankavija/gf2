@@ -677,6 +677,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trybuild",
+ "tuning-campaign-support",
 ]
 
 [[package]]
