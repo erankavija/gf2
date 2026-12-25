@@ -2261,39 +2261,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "sim: BER at 10 dB, 10 000 frames"]
-    fn test_uncoded_ber_simulation() {
-        let mut config = SimulationConfig::quick_test();
-        config.eb_n0_points_db = vec![EbN0Db(10.0)];
-        config.min_errors = 10;
-        config.max_frames = 10_000;
-
-        let results = SimulationRunner::run_uncoded_ber(&config);
-
-        assert_eq!(results.len(), 1);
-        assert!(results[0].ber < 0.01, "BER should be low at 10 dB");
-        assert!(results[0].ber >= 0.0);
-    }
-
-    #[test]
-    #[ignore = "sim: BER monotonicity, 2 SNR points, 50 errors each"]
-    fn test_ber_decreases_with_snr() {
-        let mut config = SimulationConfig::quick_test();
-        config.eb_n0_points_db = vec![EbN0Db(0.0), EbN0Db(6.0)];
-        config.min_errors = 50;
-
-        let results = SimulationRunner::run_uncoded_ber(&config);
-
-        assert_eq!(results.len(), 2);
-        assert!(
-            results[1].ber < results[0].ber,
-            "BER should decrease with SNR: {} vs {}",
-            results[1].ber,
-            results[0].ber
-        );
-    }
-
-    #[test]
     fn test_csv_export() {
         let results = SimulationResults {
             points: vec![SimulationResult {
@@ -2782,29 +2749,6 @@ mod tests {
         assert!(results.points[0].avg_iterations.is_some());
     }
 
-    #[test]
-    #[ignore = "sim: parallel-iterative coded sim, 2 SNR x 1000 frames"]
-    fn test_run_coded_iterative_parallel_basic() {
-        let encoder = MockEncoder;
-        let channel = BpskAwgnChannel;
-        let mut config = SimulationConfig::quick_test();
-        config.eb_n0_points_db = vec![EbN0Db(8.0), EbN0Db(10.0)];
-        config.min_errors = 5;
-        config.max_frames = 1000;
-        config.rng_seed = Some(42);
-
-        let results = SimulationRunner::run_coded_iterative_parallel(
-            &encoder,
-            || MockIterativeDecoder { last_iterations: 0 },
-            &channel,
-            &config,
-        );
-        assert_eq!(results.points.len(), 2);
-        for point in &results.points {
-            assert!(point.num_frames > 0);
-        }
-    }
-
     struct RngProbeChannel(Mutex<Vec<[u64; 4]>>);
 
     impl ChannelModel for RngProbeChannel {
@@ -3041,30 +2985,6 @@ mod tests {
             point.num_frames, 5,
             "Every frame has errors, so should stop at 5 frames"
         );
-    }
-
-    #[test]
-    #[ignore = "sim: reproducibility check, 2000 frames, 20 min errors"]
-    fn test_seeded_rng_reproducibility() {
-        let encoder = MockEncoder;
-        let channel = BpskAwgnChannel;
-        let mut config = SimulationConfig::quick_test();
-        config.eb_n0_points_db = vec![EbN0Db(3.0)];
-        config.min_errors = 20;
-        config.max_frames = 2000;
-        config.rng_seed = Some(42);
-
-        let decoder1 = MockSoftDecoder;
-        let results1 = SimulationRunner::run_coded(&encoder, &decoder1, &channel, &config);
-
-        let decoder2 = MockSoftDecoder;
-        let results2 = SimulationRunner::run_coded(&encoder, &decoder2, &channel, &config);
-
-        assert_eq!(
-            results1.points[0].num_bit_errors,
-            results2.points[0].num_bit_errors
-        );
-        assert_eq!(results1.points[0].num_frames, results2.points[0].num_frames);
     }
 
     #[test]

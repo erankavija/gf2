@@ -3,8 +3,7 @@
 //! BPSK-AWGN sweep over three SNR points that checkpoints into the directory
 //! given as its first argument. SIGINT sets the sweep's interrupt token;
 //! `--interrupt-in-point <i>` sets it from another thread during the third
-//! frame of point `i`. `--no-heartbeat` drops the within-point heartbeat, and
-//! `--throttle` sleeps 20 ms per frame. It exits 0 after a complete run, 1 when
+//! frame of point `i`. `--no-heartbeat` drops the within-point heartbeat. It exits 0 after a complete run, 1 when
 //! interrupted, and 2 on a usage error or without the `sim-observability`
 //! feature; a rerun with the same directory resumes.
 
@@ -24,7 +23,6 @@ fn main() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::mpsc::{Receiver, Sender};
         use std::sync::{Arc, Mutex};
-        use std::time::Duration;
 
         /// The frame of the interrupt point at which the token is set.
         const INTERRUPT_FRAME: usize = 3;
@@ -39,13 +37,10 @@ fn main() {
             done: Mutex<Receiver<()>>,
         }
 
-        // `delay` keeps the run alive long enough for a test to deliver SIGINT.
-        struct ThrottledChannel {
-            inner: BpskAwgnChannel,
-            delay: Duration,
+        struct InterruptingChannel {
             trigger: Option<InterruptTrigger>,
         }
-        impl ChannelModel for ThrottledChannel {
+        impl ChannelModel for InterruptingChannel {
             fn transmit_and_demodulate<R: rand::Rng>(
                 &self,
                 bits: &BitVec,
@@ -53,19 +48,17 @@ fn main() {
                 rate: f64,
                 rng: &mut R,
             ) -> Vec<Llr> {
-                std::thread::sleep(self.delay);
                 if let Some(t) = self.trigger.as_ref().filter(|t| t.eb_n0_db == eb_n0_db) {
                     if t.frames.fetch_add(1, Ordering::SeqCst) + 1 == INTERRUPT_FRAME {
                         t.request.lock().unwrap().send(()).unwrap();
                         t.done.lock().unwrap().recv().unwrap();
                     }
                 }
-                self.inner
-                    .transmit_and_demodulate(bits, eb_n0_db, rate, rng)
+                BpskAwgnChannel.transmit_and_demodulate(bits, eb_n0_db, rate, rng)
             }
         }
 
-        const USAGE: &str = "Usage: sim_checkpoint_helper <checkpoint_dir> [--throttle] \
+        const USAGE: &str = "Usage: sim_checkpoint_helper <checkpoint_dir> \
                              [--no-heartbeat] [--interrupt-in-point <index>]";
         let mut args = std::env::args().skip(1);
         let Some(dir) = args.next() else {
@@ -73,10 +66,9 @@ fn main() {
             std::process::exit(2);
         };
         let ckpt_dir = PathBuf::from(dir);
-        let (mut throttle, mut heartbeat, mut interrupt_point) = (false, Some(5), None);
+        let (mut heartbeat, mut interrupt_point) = (Some(5), None);
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--throttle" => throttle = true,
                 "--no-heartbeat" => heartbeat = None,
                 "--interrupt-in-point" => {
                     interrupt_point = args.next().and_then(|i| i.parse::<u32>().ok());
@@ -118,11 +110,7 @@ fn main() {
                 done: Mutex::new(done),
             }
         });
-        let channel = ThrottledChannel {
-            inner: BpskAwgnChannel,
-            delay: Duration::from_millis(if throttle { 20 } else { 0 }),
-            trigger,
-        };
+        let channel = InterruptingChannel { trigger };
 
         let config = SimulationConfig {
             // Low SNR gives fast frame errors; point `i` is at `i` dB.
