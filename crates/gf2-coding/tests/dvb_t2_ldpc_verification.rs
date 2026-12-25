@@ -1,9 +1,10 @@
 //! DVB-T2 LDPC encoding and decoding against the first VV001-CR35 TP05 and
 //! TP06 blocks (`@/citation/DvbVerification2010`).
 
-mod common;
+#[path = "support/dvb_streams.rs"]
+mod dvb_streams;
 
-use common::stream_blocks;
+use dvb_streams::stream_blocks;
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::BlockEncoder;

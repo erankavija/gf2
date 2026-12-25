@@ -48,8 +48,9 @@ use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, Skinny
 #[allow(unused_imports)]
 use gf2_core::{gfp, gfpn};
 
-mod common;
-use common::{Fq2Fp7NegOne, Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
+use tower_fields::{Fq2Fp7NegOne, Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
 
 #[path = "support/carrier_families.rs"]
 mod carriers;
@@ -3750,7 +3751,7 @@ fn sextic_tower_reaches_compact_evaluation_on_every_pool() {
 
 #[test]
 fn scoped_general_fold_matches_signed_product() {
-    let [a, b] = common::signed_product();
+    let [a, b] = tower_fields::signed_product();
     let general = Routes::AUTOMATIC.with_karatsuba_fold(KaratsubaFold::General);
     let reference = general.on(&a) * &b;
     let ordinary = gemm(&a, &b);
@@ -3786,7 +3787,7 @@ fn external_panel_batch_opt_in_forwards_routes() {
     }
 
     const PRODUCT: PanelProductBatch<Fq2Fp7NegOne> = opt_in().unwrap();
-    let [a, b] = common::batch_product();
+    let [a, b] = tower_fields::batch_product();
     let pairs = [(&a, &b), (&b, &a)];
     let automatic = parallel_base_products(&pairs, true, None);
     assert_eq!(automatic, [b.clone(), b.clone()]);

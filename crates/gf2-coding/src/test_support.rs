@@ -3,8 +3,9 @@
 //! workspaces, kernel-selection controls, the LDPC lane backends of a build,
 //! basis-vector matrix oracles, the
 //! predeclared BCH conformance corpus with its seeded messages, the BCH and
-//! derived-code conformance cases, and a reader for the DVB-T2 reference
-//! streams (`@/citation/DvbVerification2010`).
+//! derived-code conformance cases, a reader for the DVB-T2 reference
+//! streams (`@/citation/DvbVerification2010`), and the Gray-QAM inputs of the
+//! GPU demapper test and benchmark.
 
 #![cfg(any(test, feature = "test-support"))]
 
@@ -21,6 +22,7 @@ use crate::error::CodeError;
 use crate::ldpc::QcRouteBounds;
 use crate::ldpc::{BatchRoute, LaneBackend, LdpcCode, LdpcEncoder, QuasiCyclicLdpc};
 use crate::llr::Llr;
+use crate::modem::{test_oracle::Lcg, ModemSpec};
 use crate::product::ExtendedBchComponent;
 use crate::traits::block::BatchEncoder;
 use crate::traits::block::{
@@ -2043,6 +2045,31 @@ pub fn pooled_decode(
             queries: outcome.queries,
         })
         .collect()
+}
+
+/// The modem of a constellation `order`: BPSK for 2, else square Gray QAM.
+pub fn spec_for_order(order: usize) -> ModemSpec<f32> {
+    if order == 2 {
+        ModemSpec::<f32>::bpsk()
+    } else {
+        ModemSpec::<f32>::gray_square_qam(order)
+    }
+}
+
+/// Generates `(rx_i, rx_q, noise_var)` of length `batch`. The `[-2, 2]`
+/// sample range per axis covers unit-average-energy Gray-QAM constellations
+/// up to `m = 8`.
+pub fn gen_batch(order: usize, batch: usize, seed: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let mut rng = Lcg::new(seed ^ (order as u64));
+    let mut rx_i = Vec::with_capacity(batch);
+    let mut rx_q = Vec::with_capacity(batch);
+    let mut nv = Vec::with_capacity(batch);
+    for _ in 0..batch {
+        rx_i.push(rng.next_unit_f32() * 2.0);
+        rx_q.push(rng.next_unit_f32() * 2.0);
+        nv.push(rng.next_positive_f32(0.05, 2.0));
+    }
+    (rx_i, rx_q, nv)
 }
 
 #[cfg(test)]

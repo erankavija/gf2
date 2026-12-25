@@ -11,8 +11,9 @@ use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gfp::Fp;
 use proptest::prelude::*;
 
-mod common;
-use common::{
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
+use tower_fields::{
     fq12_from_flat, fq12_to_flat, fq4_from_flat, fq4_to_flat, fq6_from_flat, fq6_to_flat,
     naive_cubic_mul, naive_quadratic_mul, Fq12Small, Fq2Large, Fq2Small, Fq4Large, Fq6Small,
 };

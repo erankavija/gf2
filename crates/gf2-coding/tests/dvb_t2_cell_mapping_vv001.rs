@@ -10,7 +10,8 @@
 //! available to this suite. Their mapping is checked against Tables 14(d) to
 //! 14(g) by the `cell_mapper` unit tests.
 
-mod common;
+#[path = "support/dvb_streams.rs"]
+mod dvb_streams;
 
 use gf2_coding::ldpc::dvb_t2::{
     DvbT2BitInterleaver, DvbT2CellMapper, DvbT2Modcod, DvbT2Modulation, FrameSize,
@@ -39,7 +40,8 @@ struct Block {
 /// The first FEC block, or `None` after a skip notice on a host without
 /// reference streams.
 fn first_block(test: &str) -> Option<Block> {
-    let [tp06, tp07a, tp07] = common::stream_blocks(test, "VV001-CR35", ["06", "07a", "07"], 1)?;
+    let [tp06, tp07a, tp07] =
+        dvb_streams::stream_blocks(test, "VV001-CR35", ["06", "07a", "07"], 1)?;
     let [tp08a] = dvb_stream_paths("VV001-CR35", ["08a"]);
     let [tp06, tp07a, tp07] = [tp06, tp07a, tp07].map(|mut blocks| blocks.remove(0));
     Some(Block {

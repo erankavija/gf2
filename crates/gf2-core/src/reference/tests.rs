@@ -15,9 +15,9 @@ use crate::{carrier_families as carriers, core_tuning as support};
 
 #[path = "../../tests/support/byte_products.rs"]
 mod byte_products;
-#[path = "../../tests/common/mod.rs"]
-mod common;
-#[path = "../../tests/common/tower_presentations.rs"]
+#[path = "../../tests/support/tower_fields.rs"]
+mod tower_fields;
+#[path = "../../tests/support/tower_presentations.rs"]
 #[allow(dead_code)]
 mod tower_presentations;
 
@@ -91,12 +91,12 @@ fn owned_products() {
     let [a, b] = carriers::binary_product();
     // In characteristic two, the signed fold uses addition for both signs.
     check_signed(&a, &b);
-    let [a, b] = common::signed_product();
+    let [a, b] = tower_fields::signed_product();
     check_signed(&a, &b);
     let (_, observed) =
         observe_gemm(|| gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation));
     assert_eq!(observed.signed_fold, Some(false));
-    let mut out = FieldMatrix::new(a.rows(), b.cols(), common::Fq2Fp7NegOne::zero());
+    let mut out = FieldMatrix::new(a.rows(), b.cols(), tower_fields::Fq2Fp7NegOne::zero());
     let (_, observed) = observe_gemm(|| {
         gemm_into_view_with_panel_threshold(
             &a,
@@ -125,7 +125,7 @@ fn flat_owned_panels_preserve_scoped_kernel_and_fold() {
 #[cfg(feature = "parallel")]
 #[test]
 fn parallel_panel_batch_forwards_routes() {
-    let [a, b] = common::batch_product();
+    let [a, b] = tower_fields::batch_product();
     let pairs = [(&a, &b), (&b, &a)];
     let product: crate::field::panel_gemm::PanelProductBatch<_> = parallel_base_products;
     for (routes, signed) in [(Routes::AUTOMATIC, true), (GENERAL, false)] {

@@ -2,7 +2,8 @@
 //! only on the RREF fallback path, which no DVB-T2 code takes, so these tests
 //! fill it through [`EncodingCache::get_or_compute`].
 
-mod common;
+#[path = "support/dvb_streams.rs"]
+mod dvb_streams;
 
 use gf2_coding::ldpc::encoding::{CacheKey, EncodingCache, RuEncodingMatrices};
 use gf2_coding::ldpc::LdpcCode;

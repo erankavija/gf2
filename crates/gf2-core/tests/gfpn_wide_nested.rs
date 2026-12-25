@@ -7,8 +7,9 @@ use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ExtConfig, QuadraticExt, QuadraticExtWide};
 
-mod common;
-use common::{Fp65537Ext4, Fq2Large as Fq2, Fq4Large as Fq4};
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
+use tower_fields::{Fp65537Ext4, Fq2Large as Fq2, Fq4Large as Fq4};
 
 /// Compiles only if the types match.
 #[test]

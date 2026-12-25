@@ -9,14 +9,14 @@
 # produced them. If a tower construction ever changes (e.g., a different
 # non-residue), rerun this script and paste the output into the test file.
 #
-# Tower chains (must match `tests/common/mod.rs` exactly):
+# Tower chains (must match `tests/support/tower_fields.rs` exactly):
 #
 #   GF(65537⁴) = Fp<65537>[u]/(u²−3)[w]/(w²−u)
 #   GF(7⁶)    = Fp<7>[u]/(u²−3)[v]/(v³−u)
 #   GF(7¹²)   = Fp<7>[u]/(u²−3)[v]/(v³−u)[z]/(z²−(v+1))
 #
 # Coefficient tuple order: "innermost Fp component varies fastest", matching
-# the `fq{4,6,12}_from_flat` helpers in `tests/common/mod.rs`. Concretely:
+# the `fq{4,6,12}_from_flat` helpers in `tests/support/tower_fields.rs`. Concretely:
 #
 #   Fq4  flat[0..4]  = (u_coeff_of_w0, 1_coeff_of_w0, u_coeff_of_w1, 1_coeff_of_w1)
 #                      i.e., (c00, c01, c10, c11) in the Rust helper.

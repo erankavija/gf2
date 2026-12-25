@@ -2,7 +2,8 @@
 //! TP06 and TP07a blocks of DVB-T2 reference streams
 //! (`@/citation/DvbVerification2010`).
 
-mod common;
+#[path = "support/dvb_streams.rs"]
+mod dvb_streams;
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::{
     DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation,
@@ -129,7 +130,7 @@ mod host_data {
     use super::*;
 
     fn assert_interleaves(stream: &str, rate: CodeRate, modulation: DvbT2Modulation) {
-        let [tp06, tp07a] = common::required_stream_blocks(stream, ["06", "07a"], 2);
+        let [tp06, tp07a] = dvb_streams::required_stream_blocks(stream, ["06", "07a"], 2);
         let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
         let interleaver = DvbT2BitInterleaver::new(modcod);
         for (block, (fecframe, interleaved)) in tp06.iter().zip(&tp07a).enumerate() {

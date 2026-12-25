@@ -3,14 +3,15 @@
 //! `@/citation/Etsi2015` and on the VV001-CR35 TP04 and TP06 streams
 //! (`@/citation/DvbVerification2010`) under `$DVB_TEST_VECTORS_PATH`.
 
-mod common;
 #[path = "support/dvb_t2_concat_batch.rs"]
 mod concat_batch;
+#[path = "support/dvb_streams.rs"]
+mod dvb_streams;
 
-use common::stream_blocks;
 use concat_batch::{
     assert_batch_decodes_as_single_frame, decoder_on, routes, selectors, single_frame_result,
 };
+use dvb_streams::stream_blocks;
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::dvb_t2::concat::{DvbT2Concat, DvbT2ConcatBatchDecoder};
 use gf2_coding::ldpc::dvb_t2::FrameSize;

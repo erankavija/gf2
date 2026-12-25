@@ -12,7 +12,8 @@
 //! coordinates. Codewords therefore need the layout's coordinate map before
 //! they can be compared with an encoder result in user coordinates.
 
-mod common;
+#[path = "support/dvb_streams.rs"]
+mod dvb_streams;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -1011,7 +1012,7 @@ fn first_difference(
 
 #[test]
 fn the_mother_code_encodes_vv001_tp04_to_the_parity_of_tp05() {
-    let Some([tp04, tp05]) = common::stream_blocks(
+    let Some([tp04, tp05]) = dvb_streams::stream_blocks(
         "the_mother_code_encodes_vv001_tp04_to_the_parity_of_tp05",
         "VV001-CR35",
         ["04", "05"],

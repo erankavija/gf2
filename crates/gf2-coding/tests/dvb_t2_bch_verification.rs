@@ -1,9 +1,10 @@
 //! The DVB-T2 outer BCH code and its decoder against the first VV001-CR35
 //! TP04 BBFRAMEs and TP05 BCH codewords (`@/citation/DvbVerification2010`).
 
-mod common;
+#[path = "support/dvb_streams.rs"]
+mod dvb_streams;
 
-use common::stream_blocks;
+use dvb_streams::stream_blocks;
 use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbT2BchCode, DvbT2BchDecoder, FrameSize};
 use gf2_coding::bch::BchDecodeOutcome;
 use gf2_coding::traits::block::{BatchEncoder, BlockEncoder};
