@@ -16,8 +16,8 @@ use gf2_coding::grand::OrbGrandConfig;
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::product::{
-    ChasePyndiahConfig, ChasePyndiahDecoder, ExtendedBchComponent, ProductCode, TurboDecoder,
-    TurboDecoderConfig,
+    ChasePyndiahConfig, ChasePyndiahDecoder, ComponentEngine, ExtendedBchComponent, ProductCode,
+    TurboDecoder, TurboDecoderConfig,
 };
 use gf2_coding::simulation::{
     BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationResult, SimulationResults,
@@ -262,6 +262,7 @@ impl SnrRange {
 
 /// Turbo decoder parameters embedded in a product-code curve.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TurboConfig {
     /// Frames per worker in a parallel product batch. By default, divide the
     /// outstanding frame-error target among workers, rounding up with at least
@@ -287,12 +288,10 @@ struct TurboConfig {
     no_early_termination: Option<bool>,
     /// Use Pyndiah-style extrinsic: L_E = L_APP - L_Ch (not subtracting L_A).
     pyndiah_extrinsic: Option<bool>,
-    /// Use BCJR trellis decoder instead of SOGRAND for component SISO.
-    use_bcjr: Option<bool>,
-    /// Use GPU-accelerated batch BCJR via HIP/ROCm.
-    #[cfg(feature = "hip")]
-    use_gpu_bcjr: Option<bool>,
-    /// Use Chase-Pyndiah decoder instead of SOGRAND/BCJR turbo decoder.
+    /// Component SISO decoder.
+    #[serde(default)]
+    engine: ComponentEngine,
+    /// Use the Chase-Pyndiah decoder in place of `engine`.
     chase_pyndiah: Option<ChasePyndiahToml>,
 }
 
@@ -684,9 +683,7 @@ fn build_turbo_decoder_config(turbo_cfg: &TurboConfig) -> TurboDecoderConfig {
         list_bler_threshold: turbo_cfg.list_bler_threshold,
         no_early_termination: turbo_cfg.no_early_termination.unwrap_or(false),
         pyndiah_extrinsic: turbo_cfg.pyndiah_extrinsic.unwrap_or(false),
-        use_bcjr: turbo_cfg.use_bcjr.unwrap_or(false),
-        #[cfg(feature = "hip")]
-        use_gpu_bcjr: turbo_cfg.use_gpu_bcjr.unwrap_or(false),
+        engine: turbo_cfg.engine,
     }
 }
 
@@ -749,10 +746,7 @@ where
         if let Some(clamp) = turbo_cfg.extrinsic_clamp {
             check_bound("extrinsic_clamp", clamp)?;
         }
-        let bcjr = turbo_cfg.use_bcjr.unwrap_or(false);
-        #[cfg(feature = "hip")]
-        let bcjr = bcjr || turbo_cfg.use_gpu_bcjr.unwrap_or(false);
-        if !bcjr {
+        if turbo_cfg.engine == ComponentEngine::Sogrand {
             check_list_size(turbo_cfg.list_size)?;
         }
         let decoder = TurboDecoder::with_config(component, build_turbo_decoder_config(turbo_cfg))
@@ -1223,6 +1217,7 @@ max_frames = 1000
         assert!((turbo.alpha - 0.5).abs() < f32::EPSILON);
         assert_eq!(turbo.list_size, 4);
         assert_eq!(turbo.max_queries, 1_000_000);
+        assert_eq!(turbo.engine, ComponentEngine::Sogrand);
 
         let gldpc = &config.curve[3];
         assert_eq!(gldpc.curve_type, CurveType::Gldpc);
@@ -1544,6 +1539,42 @@ max_frames = 1
     }
 
     #[test]
+    fn a_component_decoder_without_queries_reports_its_iterations() {
+        let turbo = "turbo = { max_iterations = 2, alpha = 0.5, list_size = 2, max_queries = 200";
+        for (extra, counts_queries) in [
+            ("", true),
+            (", engine = \"bcjr\"", false),
+            (", chase_pyndiah = {}", false),
+        ] {
+            let campaign: CampaignConfig = toml::from_str(&format!(
+                "campaign = {{ name = \"queries\", output_dir = \"ignored\" }}\n\
+                 [[curve]]\nname = \"queries\"\ntype = \"product\"\n\
+                 component = \"ebch_16_11\"\n{turbo}{extra} }}\n\
+                 snr = {{ start = 4.0, stop = 4.0, step = 1.0 }}\n\
+                 min_errors = 5\nmax_frames = 2\n"
+            ))
+            .unwrap();
+            for parallel in [false, true] {
+                let output_dir = scratch("gf2-sim-runner-queries");
+                let results = run_curve(
+                    &campaign.curve[0],
+                    output_dir.to_str().unwrap(),
+                    parallel,
+                    42,
+                    &Default::default(),
+                )
+                .unwrap();
+                let point = &results.points[0];
+                let iterations = point.avg_iterations.unwrap() * point.num_frames as f64;
+                let per_bit = iterations / point.num_bits as f64;
+                let reported = point.avg_queries_per_bit.unwrap();
+                assert_eq!(reported > per_bit, counts_queries, "{extra}: {reported}");
+                assert_eq!(reported == per_bit, !counts_queries, "{extra}: {reported}");
+            }
+        }
+    }
+
+    #[test]
     fn a_rician_product_curve_runs_every_point() {
         let toml_str = r#"
 [campaign]
@@ -1685,7 +1716,7 @@ taps = 4
     fn a_decoder_that_cannot_be_built_is_an_error_of_the_curve() {
         let component = CrcCode::new(50, 28, (1 << 22) | 1).unwrap();
         let turbo_cfg: TurboConfig = toml::from_str(
-            "max_iterations = 1\nalpha = 0.5\nlist_size = 1\nmax_queries = 1\nuse_bcjr = true",
+            "max_iterations = 1\nalpha = 0.5\nlist_size = 1\nmax_queries = 1\nengine = \"bcjr\"",
         )
         .unwrap();
         let config = SimulationConfig {

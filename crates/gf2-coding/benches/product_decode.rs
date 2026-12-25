@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
 use gf2_coding::llr::Llr;
-use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
+use gf2_coding::product::{
+    ComponentEngine, ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig,
+};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
@@ -40,7 +42,7 @@ fn bench_product_decode(c: &mut Criterion) {
         ..TurboDecoderConfig::default()
     };
     let bcjr = TurboDecoderConfig {
-        use_bcjr: true,
+        engine: ComponentEngine::Bcjr,
         ..sogrand.clone()
     };
     for (name, component) in [

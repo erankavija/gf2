@@ -83,7 +83,7 @@ or worker count preserves seeded results.
 
 | File | Content |
 |---|---|
-| `<name>.csv` | One row per finished point: `eb_n0_db`, `ber`, `bler`, bit and frame counts, `avg_iterations`, `avg_queries_per_bit`, `rng_seed`. Appended as each point finishes and rewritten in configured point order when the curve ends. |
+| `<name>.csv` | One row per finished point: `eb_n0_db`, `ber`, `bler`, bit and frame counts, `avg_iterations`, `avg_queries_per_bit`, `rng_seed`. Appended as each point finishes and rewritten in configured point order when the curve ends. `avg_queries_per_bit` counts decoder iterations for a decoder that issues no queries. |
 | `<name>.json` | The same rows as a JSON array, written when the curve ends. |
 | `<name>.progress.jsonl` | Progress and `point_complete` records, one JSON object per line. Absent for product-code curves run with `--parallel`. |
 
