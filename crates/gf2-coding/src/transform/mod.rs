@@ -10,9 +10,9 @@ pub use coordinate_map::CoordinateMap;
 
 use crate::error::CodeError;
 use crate::traits::block::{
-    batch_outputs, validate_batch, validate_check_columns, validate_symbol_field, BatchEncoder,
-    BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix,
-    SymbolSequence,
+    batch_outputs, validate_batch, validate_check_columns, validate_length, validate_matrix_shape,
+    validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder, GeneratorMatrixAccess,
+    ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
 };
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{FieldIdentity, FieldVec, FiniteField};
@@ -216,18 +216,8 @@ where
         message: &Self::Symbols,
         codeword: &mut Self::Symbols,
     ) -> Result<(), CodeError> {
-        if message.len() != self.k() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.k(),
-                actual: message.len(),
-            });
-        }
-        if codeword.len() != self.n() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.n(),
-                actual: codeword.len(),
-            });
-        }
+        validate_length(self.k(), message.len())?;
+        validate_length(self.n(), codeword.len())?;
 
         let zero = self.symbol_zero();
         let mut mother_codeword = C::Symbols::zeroed(self.mother.n(), &zero);
@@ -396,14 +386,7 @@ where
     type GeneratorMatrix = C::GeneratorMatrix;
 
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        if out.rows() != self.k() || out.cols() != self.n() {
-            return Err(CodeError::ShapeMismatch {
-                expected_rows: self.k(),
-                expected_cols: self.n(),
-                actual_rows: out.rows(),
-                actual_cols: out.cols(),
-            });
-        }
+        validate_matrix_shape(out, self.k(), self.n())?;
 
         let mother_generator = self.mother.generator_matrix()?;
         let packed = (&mother_generator as &dyn Any)
@@ -846,12 +829,7 @@ where
     /// constraints, so the returned word is a mother codeword and is zero at
     /// every position in [`Self::shortened_positions`].
     pub fn extend_codeword(&self, codeword: &C::Symbols) -> Result<C::Symbols, CodeError> {
-        if codeword.len() != self.n() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.n(),
-                actual: codeword.len(),
-            });
-        }
+        validate_length(self.n(), codeword.len())?;
 
         let mut extended = C::Symbols::zeroed(self.mother.n(), &self.symbol_zero());
         for derived_position in 0..self.n() {
@@ -947,18 +925,8 @@ where
         message: &Self::Symbols,
         codeword: &mut Self::Symbols,
     ) -> Result<(), CodeError> {
-        if message.len() != self.k() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.k(),
-                actual: message.len(),
-            });
-        }
-        if codeword.len() != self.n() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.n(),
-                actual: codeword.len(),
-            });
-        }
+        validate_length(self.k(), message.len())?;
+        validate_length(self.n(), codeword.len())?;
 
         let zero = self.symbol_zero();
         validate_symbol_field(&zero, message)?;
@@ -1415,14 +1383,7 @@ where
     /// Returns [`CodeError::ShapeMismatch`] for an incorrectly sized output
     /// and propagates mother materialization errors.
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        if out.rows() != self.k() || out.cols() != self.n() {
-            return Err(CodeError::ShapeMismatch {
-                expected_rows: self.k(),
-                expected_cols: self.n(),
-                actual_rows: out.rows(),
-                actual_cols: out.cols(),
-            });
-        }
+        validate_matrix_shape(out, self.k(), self.n())?;
 
         match &self.data {
             ShortenedData::RankDerived { generator } => {
@@ -1778,18 +1739,8 @@ where
         message: &Self::Symbols,
         codeword: &mut Self::Symbols,
     ) -> Result<(), CodeError> {
-        if message.len() != self.k() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.k(),
-                actual: message.len(),
-            });
-        }
-        if codeword.len() != self.n() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.n(),
-                actual: codeword.len(),
-            });
-        }
+        validate_length(self.k(), message.len())?;
+        validate_length(self.n(), codeword.len())?;
 
         encode_rank(&self.generator, &self.symbol_zero(), message, codeword)
     }
@@ -1876,14 +1827,7 @@ where
     type GeneratorMatrix = C::GeneratorMatrix;
 
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        if out.rows() != self.k() || out.cols() != self.n() {
-            return Err(CodeError::ShapeMismatch {
-                expected_rows: self.k(),
-                expected_cols: self.n(),
-                actual_rows: out.rows(),
-                actual_cols: out.cols(),
-            });
-        }
+        validate_matrix_shape(out, self.k(), self.n())?;
 
         self.generator
             .generator_matrix_into(out, &self.symbol_zero())
@@ -2354,18 +2298,8 @@ mod tests {
             message: &Self::Symbols,
             codeword: &mut Self::Symbols,
         ) -> Result<(), CodeError> {
-            if message.len() != self.k() {
-                return Err(CodeError::BufferLengthMismatch {
-                    expected: self.k(),
-                    actual: message.len(),
-                });
-            }
-            if codeword.len() != self.n() {
-                return Err(CodeError::BufferLengthMismatch {
-                    expected: self.n(),
-                    actual: codeword.len(),
-                });
-            }
+            validate_length(self.k(), message.len())?;
+            validate_length(self.n(), codeword.len())?;
 
             for column in 0..self.n() {
                 let mut value = self.zero.zero_like();
