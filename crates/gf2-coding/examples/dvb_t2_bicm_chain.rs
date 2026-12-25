@@ -30,7 +30,7 @@ fn main() {
     );
 
     let modcod = DvbT2Modcod::new(frame_size, code_rate, modulation);
-    let interleaver = DvbT2BitInterleaver::new(modcod);
+    let interleaver = DvbT2BitInterleaver::new(modcod).unwrap();
     println!(
         "Interleaver: Nc={} Nr={} frame_bits={}",
         interleaver.num_columns(),

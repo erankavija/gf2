@@ -41,7 +41,7 @@ impl DvbT2Modulation {
 /// MODCOD selector for the DVB-T2 bit interleaver.
 ///
 /// Selects the interleaver parameters `(Nc, Nr, twist[], K_ldpc, Q_ldpc)`.
-/// [`DvbT2BitInterleaver::new`] panics on a code rate other than 1/2, 2/3,
+/// [`DvbT2BitInterleaver::new`] refuses a code rate other than 1/2, 2/3,
 /// 3/4, or 3/5 with the Normal frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DvbT2Modcod {
@@ -63,6 +63,27 @@ impl DvbT2Modcod {
         }
     }
 }
+
+/// A MODCOD whose code rate and frame size the bit interleaver does not
+/// implement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedModcodError {
+    /// The refused MODCOD.
+    pub modcod: DvbT2Modcod,
+}
+
+impl std::fmt::Display for UnsupportedModcodError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the bit interleaver does not support {:?} with a {:?} frame \
+             (supported: Rate1_2, Rate2_3, Rate3_4, and Rate3_5 with a Normal frame)",
+            self.modcod.code_rate, self.modcod.frame_size
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedModcodError {}
 
 /// Interleaver configuration from `@/citation/Etsi2015` §6.1.3, Tables 9
 /// and 10.
@@ -95,23 +116,13 @@ impl std::fmt::Debug for InterleaverConfig {
 
 impl InterleaverConfig {
     /// Derive interleaver parameters from a MODCOD descriptor.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `modcod.code_rate` is not one of Rate1_2, Rate2_3,
-    /// Rate3_4, or Rate3_5 (Normal frame only).
-    fn from_modcod(modcod: DvbT2Modcod) -> Self {
+    fn from_modcod(modcod: DvbT2Modcod) -> Result<Self, UnsupportedModcodError> {
         match (modcod.code_rate, modcod.frame_size) {
-            (CodeRate::Rate1_2 | CodeRate::Rate2_3 | CodeRate::Rate3_4, _) => {}
-            (CodeRate::Rate3_5, FrameSize::Normal) => {}
-            (CodeRate::Rate3_5, FrameSize::Short) => {
-                panic!("DvbT2BitInterleaver: Rate3_5 Short frame is unsupported")
+            (CodeRate::Rate1_2 | CodeRate::Rate2_3 | CodeRate::Rate3_4, _)
+            | (CodeRate::Rate3_5, FrameSize::Normal) => {}
+            (CodeRate::Rate3_5, FrameSize::Short) | (CodeRate::Rate4_5 | CodeRate::Rate5_6, _) => {
+                return Err(UnsupportedModcodError { modcod });
             }
-            (other, _) => panic!(
-                "DvbT2BitInterleaver: code rate {:?} is unsupported \
-                 (supported: Rate1_2, Rate2_3, Rate3_4, Rate3_5 Normal)",
-                other
-            ),
         }
 
         // Tables 9 and 10; Nc differs from η_mod (bits per cell).
@@ -141,13 +152,13 @@ impl InterleaverConfig {
             (params.k, params.step_size)
         };
 
-        InterleaverConfig {
+        Ok(InterleaverConfig {
             nc,
             nr,
             twist,
             k_ldpc,
             q_ldpc,
-        }
+        })
     }
 }
 
@@ -205,22 +216,22 @@ impl DvbT2BitInterleaver {
     /// Precomputes the forward and inverse permutation tables for `modcod`
     /// in O(Nc · Nr) time and space; both are the identity for QPSK.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `modcod.code_rate` is not one of `Rate1_2`, `Rate2_3`,
-    /// `Rate3_4`, or `Rate3_5` (Normal frame only).
-    pub fn new(modcod: DvbT2Modcod) -> Self {
-        let config = InterleaverConfig::from_modcod(modcod);
+    /// Returns [`UnsupportedModcodError`] if `modcod.code_rate` is not one of
+    /// `Rate1_2`, `Rate2_3`, `Rate3_4`, or `Rate3_5` (Normal frame only).
+    pub fn new(modcod: DvbT2Modcod) -> Result<Self, UnsupportedModcodError> {
+        let config = InterleaverConfig::from_modcod(modcod)?;
         let n = config.nc * config.nr;
 
         // §6.1.3 covers "16-QAM, 64-QAM and 256-QAM" only.
         if modcod.modulation == DvbT2Modulation::Qpsk {
             let identity: Vec<usize> = (0..n).collect();
-            return DvbT2BitInterleaver {
+            return Ok(DvbT2BitInterleaver {
                 config,
                 forward: identity.clone(),
                 inverse: identity,
-            };
+            });
         }
 
         let nc = config.nc;
@@ -255,11 +266,11 @@ impl DvbT2BitInterleaver {
             forward[src] = out;
         }
 
-        DvbT2BitInterleaver {
+        Ok(DvbT2BitInterleaver {
             config,
             forward,
             inverse,
-        }
+        })
     }
 
     /// Total number of bits in one FECFRAME (Nc × Nr).
@@ -385,7 +396,7 @@ mod tests {
     #[test]
     fn test_roundtrip_zeros() {
         for modcod in in_scope_modcods() {
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let input = BitVec::zeros(il.frame_bits());
             let interleaved = il.interleave(&input);
             let recovered = il.deinterleave(&interleaved);
@@ -396,7 +407,7 @@ mod tests {
     #[test]
     fn test_roundtrip_ones() {
         for modcod in in_scope_modcods() {
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
             let input = bitvec_from_bools((0..n).map(|_| true));
             let interleaved = il.interleave(&input);
@@ -408,7 +419,7 @@ mod tests {
     #[test]
     fn test_roundtrip_random_pattern() {
         for modcod in in_scope_modcods() {
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
 
             let input = BitVec::random_seeded(n, 0xDEAD_BEEF_CAFE_1234);
@@ -428,7 +439,7 @@ mod tests {
         for &rate in &[CodeRate::Rate1_2, CodeRate::Rate2_3, CodeRate::Rate3_4] {
             for &modulation in &[DvbT2Modulation::Qam16, DvbT2Modulation::Qam64] {
                 let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
-                let il = DvbT2BitInterleaver::new(modcod);
+                let il = DvbT2BitInterleaver::new(modcod).unwrap();
                 let n = il.frame_bits();
 
                 let input = BitVec::random_seeded(n, 0x1234_5678_9ABC_DEF0);
@@ -448,7 +459,7 @@ mod tests {
         for &rate in &[CodeRate::Rate1_2, CodeRate::Rate2_3, CodeRate::Rate3_4] {
             for &modulation in &[DvbT2Modulation::Qam16, DvbT2Modulation::Qam64] {
                 let modcod = DvbT2Modcod::new(FrameSize::Short, rate, modulation);
-                let il = DvbT2BitInterleaver::new(modcod);
+                let il = DvbT2BitInterleaver::new(modcod).unwrap();
                 let n = il.frame_bits();
 
                 let input = BitVec::random_seeded(n, 0xABCD_EF01_2345_6789);
@@ -467,7 +478,7 @@ mod tests {
     fn test_roundtrip_rate3_4_normal() {
         for &modulation in &[DvbT2Modulation::Qam16, DvbT2Modulation::Qam64] {
             let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate3_4, modulation);
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
             assert_eq!(n, 64800, "Rate3_4 Normal frame must be 64800 bits");
 
@@ -486,7 +497,7 @@ mod tests {
     fn test_roundtrip_rate3_4_short() {
         for &modulation in &[DvbT2Modulation::Qam16, DvbT2Modulation::Qam64] {
             let modcod = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate3_4, modulation);
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
             assert_eq!(n, 16200, "Rate3_4 Short frame must be 16200 bits");
 
@@ -504,7 +515,7 @@ mod tests {
     #[test]
     fn test_deinterleave_llrs_index_tagging() {
         for modcod in in_scope_modcods() {
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
 
             let original_llrs: Vec<Llr> = (0..n).map(|i| Llr::new(i as f32)).collect();
@@ -535,7 +546,7 @@ mod tests {
     #[test]
     fn test_deinterleave_llrs_roundtrip() {
         for modcod in in_scope_modcods() {
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
 
             let original: Vec<Llr> = (0..n).map(|i| Llr::new((i % 127) as f32 - 63.0)).collect();
@@ -570,7 +581,7 @@ mod tests {
                     DvbT2Modulation::Qam64,
                 ] {
                     let modcod = DvbT2Modcod::new(fs, rate, modulation);
-                    let il = DvbT2BitInterleaver::new(modcod);
+                    let il = DvbT2BitInterleaver::new(modcod).unwrap();
                     assert_eq!(
                         il.frame_bits(),
                         expected_n,
@@ -584,17 +595,29 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "unsupported")]
-    fn test_out_of_scope_rate_panics() {
-        let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate4_5, DvbT2Modulation::Qam16);
-        DvbT2BitInterleaver::new(modcod);
+    fn new_rejects_exactly_the_unsupported_rates() {
+        use CodeRate::{Rate1_2, Rate2_3, Rate3_4, Rate3_5, Rate4_5, Rate5_6};
+        for frame_size in [FrameSize::Normal, FrameSize::Short] {
+            for rate in [Rate1_2, Rate3_5, Rate2_3, Rate3_4, Rate4_5, Rate5_6] {
+                let supported = match rate {
+                    Rate1_2 | Rate2_3 | Rate3_4 => true,
+                    Rate3_5 => frame_size == FrameSize::Normal,
+                    Rate4_5 | Rate5_6 => false,
+                };
+                let modcod = DvbT2Modcod::new(frame_size, rate, DvbT2Modulation::Qam16);
+                assert_eq!(
+                    DvbT2BitInterleaver::new(modcod).err(),
+                    (!supported).then_some(UnsupportedModcodError { modcod })
+                );
+            }
+        }
     }
 
     #[test]
     #[should_panic(expected = "expected")]
     fn test_interleave_wrong_length_panics() {
         let modcod = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate1_2, DvbT2Modulation::Qpsk);
-        let il = DvbT2BitInterleaver::new(modcod);
+        let il = DvbT2BitInterleaver::new(modcod).unwrap();
         let wrong = BitVec::zeros(100);
         il.interleave(&wrong);
     }
@@ -603,7 +626,7 @@ mod tests {
     #[should_panic(expected = "expected")]
     fn test_deinterleave_wrong_length_panics() {
         let modcod = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate1_2, DvbT2Modulation::Qpsk);
-        let il = DvbT2BitInterleaver::new(modcod);
+        let il = DvbT2BitInterleaver::new(modcod).unwrap();
         let wrong = BitVec::zeros(50);
         il.deinterleave(&wrong);
     }
@@ -612,7 +635,7 @@ mod tests {
     #[should_panic(expected = "expected")]
     fn test_deinterleave_llrs_wrong_length_panics() {
         let modcod = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate1_2, DvbT2Modulation::Qpsk);
-        let il = DvbT2BitInterleaver::new(modcod);
+        let il = DvbT2BitInterleaver::new(modcod).unwrap();
         let wrong = vec![Llr::zero(); 10];
         il.deinterleave_llrs(&wrong);
     }
@@ -624,7 +647,7 @@ mod tests {
         for &fs in &[FrameSize::Normal, FrameSize::Short] {
             for &rate in &[CodeRate::Rate1_2, CodeRate::Rate3_4] {
                 let modcod = DvbT2Modcod::new(fs, rate, DvbT2Modulation::Qpsk);
-                let il = DvbT2BitInterleaver::new(modcod);
+                let il = DvbT2BitInterleaver::new(modcod).unwrap();
                 let n = il.frame_bits();
 
                 let input = BitVec::random_seeded(n, 0xC0FFEE_DEADBEEF);
@@ -658,7 +681,7 @@ mod tests {
             DvbT2Modulation::Qam64,
         ] {
             let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, modulation);
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
 
             for &pos in offsets {
@@ -687,7 +710,7 @@ mod tests {
             DvbT2Modulation::Qam64,
         ] {
             let modcod = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate1_2, modulation);
-            let il = DvbT2BitInterleaver::new(modcod);
+            let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
 
             for &pos in offsets {

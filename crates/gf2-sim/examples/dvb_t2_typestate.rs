@@ -33,7 +33,7 @@ fn main() {
         .build()
         .expect("r1/2 16-QAM Normal is an in-scope MODCOD");
 
-    let scheduler = Scheduler::from_pipeline(&pipeline);
+    let scheduler = Scheduler::from_pipeline(&pipeline).unwrap();
     let c = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, FRAMES)
         .expect("stage-driven sweep runs end-to-end");
 

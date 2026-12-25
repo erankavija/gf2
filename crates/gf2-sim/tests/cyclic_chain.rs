@@ -20,7 +20,7 @@ fn test_cyclic_chain_is_rejected() {
     // edge in either direction.
     let codec = Arc::new(DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2).unwrap());
     let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate1_2, DvbT2Modulation::Qam16);
-    let interleaver = Arc::new(DvbT2BitInterleaver::new(modcod));
+    let interleaver = Arc::new(DvbT2BitInterleaver::new(modcod).unwrap());
 
     let mut chain = Chain::new();
     let enc = chain.add(erase(DvbT2Encode::new(codec)));

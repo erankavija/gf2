@@ -57,7 +57,8 @@ pub struct StageId(pub u32);
 ///     DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
 ///     DemapMethod::ExactLogMap,
 ///     DEFAULT_DEMAP_NOISE_VAR,
-/// );
+/// )
+/// .unwrap();
 ///
 /// let mut chain = Chain::new();
 /// let mut ids = Vec::new();

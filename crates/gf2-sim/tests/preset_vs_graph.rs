@@ -170,7 +170,8 @@ fn assert_preset_matches_graph(rate: CodeRate, modulation: DvbT2Modulation, seed
             decoder_config(),
             DemapMethod::ExactLogMap,
             expected_demap_n0(ES_N0_DB),
-        );
+        )
+        .unwrap();
         f.codec.k_bch()
     };
     let bbframe = common::random_bbframe(k_bch, seed);

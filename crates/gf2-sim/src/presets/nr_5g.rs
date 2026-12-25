@@ -968,7 +968,7 @@ mod tests {
             msg.push_bit(i % 3 == 1);
         }
 
-        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7);
+        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7).unwrap();
         let out = TopologyExecutor::run(
             &pipeline,
             &sched,

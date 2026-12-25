@@ -311,7 +311,8 @@ impl Scheduler {
                     demap,
                 } => {
                     let template =
-                        DvbT2BicmFrameSim::new(rate, modulation, es_n0_db, decoder, demap);
+                        DvbT2BicmFrameSim::new(rate, modulation, es_n0_db, decoder, demap)
+                            .map_err(|error| SweepError::Stage(error.into()))?;
                     self.run_point_checkpointed(
                         pipeline,
                         &template,
@@ -712,14 +713,14 @@ mod tests {
 
     #[test]
     fn test_drain_ok_on_idle_tally_without_gpu() {
-        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7);
+        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7).unwrap();
         let tally = StreamInFlight::new(2);
         assert!(sched.drain_for_checkpoint(&tally).is_ok());
     }
 
     #[test]
     fn test_drain_refuses_in_flight_batches() {
-        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7);
+        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7).unwrap();
         let tally = StreamInFlight::new(2);
         tally.enqueued(1);
         let err = sched
@@ -830,7 +831,7 @@ mod tests {
             interrupt: Default::default(),
         };
         let pipeline = Pipeline::from_parts(vec![], vec![], config);
-        let sched = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0);
+        let sched = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
         let err = sched
             .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
             .expect_err("no RunPlan must be an error");
@@ -868,7 +869,7 @@ mod tests {
         pipeline.config_mut().es_n0_points_db = vec![EsN0Db(9.0)];
         pipeline.config_mut().max_frames = 1;
 
-        let sched = Scheduler::from_pipeline(&pipeline);
+        let sched = Scheduler::from_pipeline(&pipeline).unwrap();
         let err = sched
             .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
             .expect_err("missing checkpoint_dir must be an error");
@@ -910,7 +911,7 @@ mod tests {
         pipeline.config_mut().es_n0_points_db = vec![];
         pipeline.config_mut().max_frames = 1;
 
-        let sched = Scheduler::from_pipeline(&pipeline);
+        let sched = Scheduler::from_pipeline(&pipeline).unwrap();
         let sweep = sched
             .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
             .expect("empty-points sweep must succeed");
@@ -952,7 +953,7 @@ mod tests {
         pipeline.config_mut().target_errors = 0;
         pipeline.config_mut().heartbeat_every_frames = 0;
 
-        let sched = Scheduler::from_pipeline(&pipeline);
+        let sched = Scheduler::from_pipeline(&pipeline).unwrap();
         let frames_observed = std::sync::atomic::AtomicU64::new(0);
         let sweep = sched
             .run_sweep_checkpointed(&pipeline, false, &|_snr, _g| {

@@ -1186,11 +1186,11 @@ mod tests {
                 .unwrap()
                 .write(&ckpt)
                 .unwrap();
-            let outcome = crate::Scheduler::from_pipeline(&pipeline).run_sweep_checkpointed(
-                &pipeline,
-                true,
-                &|_, _| panic!("a refused resume simulates no frame"),
-            );
+            let outcome = crate::Scheduler::from_pipeline(&pipeline)
+                .unwrap()
+                .run_sweep_checkpointed(&pipeline, true, &|_, _| {
+                    panic!("a refused resume simulates no frame")
+                });
             match outcome {
                 Err(SweepError::Load(FatalError::BuildError(BuildError::ConfigHashMismatch {
                     loaded,

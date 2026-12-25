@@ -102,7 +102,7 @@ fn decode_via_executor(stage: Box<dyn AnyStage>, llrs: &[Vec<Llr>], count: usize
     let pipeline = common::linear_pipeline(vec![stage], SEED, workers(count));
     let out = TopologyExecutor::run(
         &pipeline,
-        &Scheduler::from_pipeline(&pipeline),
+        &Scheduler::from_pipeline(&pipeline).unwrap(),
         Box::new(LlrBatch::new(llrs.to_vec())),
     )
     .expect("the decode pipeline runs")
@@ -387,7 +387,7 @@ fn nr_chain_is_worker_and_route_invariant() {
         );
         let out = TopologyExecutor::run(
             &pipeline,
-            &Scheduler::from_pipeline(&pipeline),
+            &Scheduler::from_pipeline(&pipeline).unwrap(),
             Box::new(BitPackedBatch::new(messages.clone())),
         )
         .expect("the 5G NR chain runs")

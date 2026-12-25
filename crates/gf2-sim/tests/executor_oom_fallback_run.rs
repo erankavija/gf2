@@ -43,7 +43,8 @@ fn cpu_only() -> WorkerCounters {
         ES_N0,
         decoder_config(),
         DemapMethod::ExactLogMap,
-    );
+    )
+    .unwrap();
     run_snr_point(
         SEED,
         ES_N0.into(),
@@ -140,7 +141,7 @@ fn build_gpu_pipeline_with_oom_injection(
     let cfg = pipeline.config_mut();
     cfg.inject_gpu_oom_modulus = Some(oom_modulus);
     cfg.diagnostic_dump_dir = Some(dump_dir.to_path_buf());
-    let scheduler = Scheduler::from_pipeline(&pipeline);
+    let scheduler = Scheduler::from_pipeline(&pipeline).unwrap();
     assert!(scheduler.gpu_active());
     (pipeline, scheduler)
 }

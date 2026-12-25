@@ -1181,7 +1181,8 @@ mod tests {
             crate::EsN0Db(12.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
-        );
+        )
+        .unwrap();
         let mut ctx = WorkerCtx::new(1, POINT.into());
         ctx.reseek_to_frame(0);
         let start = ctx.current_word_pos();

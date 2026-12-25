@@ -25,7 +25,7 @@ fn two_worker_sweep_matches_the_one_worker_frame_kernel() {
     let decoder = DecoderConfig::new(DecoderAlgorithm::SumProduct, true);
     let demap = DemapMethod::ExactLogMap;
 
-    let template = DvbT2BicmFrameSim::new(rate, modulation, ES_N0, decoder, demap);
+    let template = DvbT2BicmFrameSim::new(rate, modulation, ES_N0, decoder, demap).unwrap();
     let direct = run_snr_point(
         SEED,
         ES_N0.into(),

@@ -21,7 +21,7 @@ mod imp {
     use gf2_kernels_hip::{GpuGrayQamDemapper as KernelGpuDemapper, HipError};
 
     use crate::batch::{LlrBatch, SymbolBatch};
-    use crate::error::StageError;
+    use crate::error::{BuildError, StageError};
     use crate::gpu::map_hip_error;
     use crate::stage::{ExecutionClass, Stage};
     use crate::stages::GrayQamDemapCore;
@@ -142,17 +142,23 @@ mod imp {
         /// Constructs a GPU Gray-QAM demap stage on device 0. `noise_var` is
         /// the per-symbol total complex AWGN noise variance (`N0 = 2 sigma^2`).
         ///
+        /// # Errors
+        ///
+        /// Returns [`BuildError::UnsupportedModulation`] if `modulation` is not
+        /// 16-QAM or 64-QAM.
+        ///
         /// # Panics
         ///
-        /// Panics if `modulation` is not 16-QAM or 64-QAM, or if `noise_var` is
-        /// not finite and strictly positive.
-        #[must_use]
-        pub fn new(modulation: DvbT2Modulation, method: DemapMethod, noise_var: f32) -> Self {
+        /// Panics if `noise_var` is not finite and strictly positive.
+        pub fn new(
+            modulation: DvbT2Modulation,
+            method: DemapMethod,
+            noise_var: f32,
+        ) -> Result<Self, BuildError> {
+            if !matches!(modulation, DvbT2Modulation::Qam16 | DvbT2Modulation::Qam64) {
+                return Err(BuildError::UnsupportedModulation { modulation });
+            }
             let m = bits_per_symbol(modulation);
-            assert!(
-                m == 4 || m == 6,
-                "GpuGrayQamDemapper: only 16-QAM (m=4) and 64-QAM (m=6) are supported, got m={m}"
-            );
             assert!(
                 noise_var.is_finite() && noise_var > 0.0,
                 "GpuGrayQamDemapper: noise_var must be finite and > 0, got {noise_var}"
@@ -164,7 +170,7 @@ mod imp {
                 .iter()
                 .map(|&l| l as f32)
                 .collect();
-            Self {
+            Ok(Self {
                 modulation,
                 method,
                 m: m as u8,
@@ -172,7 +178,7 @@ mod imp {
                 noise_var,
                 device_id: 0,
                 fallback,
-            }
+            })
         }
 
         /// Targets a non-default HIP device for the device demapper.
@@ -322,7 +328,8 @@ mod imp {
 
         #[test]
         fn test_new_qam16_m_and_pam_levels() {
-            let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+            let stage =
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
             assert_eq!(stage.m(), 4);
             // 16-QAM has 2 bits/axis → 4 PAM levels.
             assert_eq!(stage.pam_levels().len(), 4);
@@ -330,40 +337,50 @@ mod imp {
 
         #[test]
         fn test_new_qam64_m_and_pam_levels() {
-            let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam64, DemapMethod::MaxLog, 0.5);
+            let stage =
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam64, DemapMethod::MaxLog, 0.5).unwrap();
             assert_eq!(stage.m(), 6);
             // 64-QAM has 3 bits/axis → 8 PAM levels.
             assert_eq!(stage.pam_levels().len(), 8);
         }
 
         #[test]
-        #[should_panic(expected = "only 16-QAM")]
-        fn test_new_rejects_qpsk() {
-            let _ = GpuGrayQamDemapper::new(DvbT2Modulation::Qpsk, DemapMethod::MaxLog, 0.25);
+        fn test_new_rejects_qpsk_and_qam256() {
+            for refused in [DvbT2Modulation::Qpsk, DvbT2Modulation::Qam256] {
+                let stage = GpuGrayQamDemapper::new(refused, DemapMethod::MaxLog, 0.25);
+                assert!(matches!(
+                    stage.err(),
+                    Some(BuildError::UnsupportedModulation { modulation }) if modulation == refused
+                ));
+            }
         }
 
         #[test]
         #[should_panic(expected = "noise_var must be finite and > 0")]
         fn test_new_rejects_nonpositive_noise_var() {
-            let _ = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.0);
+            let _ =
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.0).unwrap();
         }
 
         #[test]
         fn test_max_log_is_gpu_only() {
-            let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+            let stage =
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
             assert_eq!(stage.execution_class(), ExecutionClass::GpuOnly);
         }
 
         #[test]
         fn test_exact_log_map_is_cpu_only() {
             let stage =
-                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::ExactLogMap, 0.25);
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::ExactLogMap, 0.25)
+                    .unwrap();
             assert_eq!(stage.execution_class(), ExecutionClass::CpuOnly);
         }
 
         #[test]
         fn test_cpu_fallback_has_same_parameters() {
-            let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam64, DemapMethod::MaxLog, 0.7);
+            let stage =
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam64, DemapMethod::MaxLog, 0.7).unwrap();
             let fb = stage.cpu_fallback().expect("GPU stage has a CPU fallback");
             assert_eq!(fb.bits_per_symbol(), 6);
             assert_eq!(fb.method(), DemapMethod::MaxLog);
@@ -373,7 +390,8 @@ mod imp {
         #[test]
         fn test_exact_log_map_process_matches_cpu_fallback_no_gpu() {
             let stage =
-                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::ExactLogMap, 0.3);
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::ExactLogMap, 0.3)
+                    .unwrap();
             let i = vec![vec![0.4_f32, -0.7, 0.1, 0.9]];
             let q = vec![vec![-0.2_f32, 0.6, -0.5, 0.3]];
             let input = SymbolBatch::new(i, q);
@@ -397,14 +415,16 @@ mod imp {
         /// A missing device shows on one GPU that the setting reaches the kernel.
         #[test]
         fn test_build_demapper_targets_the_configured_device() {
-            let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+            let stage =
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
             assert!(stage.build_demapper(1).is_ok());
             assert!(stage.on_device(i32::MAX).build_demapper(1).is_err());
         }
 
         #[test]
         fn test_process_on_stream_matches_process() {
-            let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+            let stage =
+                GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
             let n = 48usize;
             let i: Vec<f32> = (0..n).map(|k| 0.09 * k as f32 - 2.0).collect();
             let q: Vec<f32> = (0..n).map(|k| 1.7 - 0.06 * k as f32).collect();

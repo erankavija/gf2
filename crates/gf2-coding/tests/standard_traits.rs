@@ -123,7 +123,8 @@ fn debug_of_nested_tables_omits_contents() {
         FrameSize::Normal,
         CodeRate::Rate3_5,
         DvbT2Modulation::Qam64,
-    ));
+    ))
+    .unwrap();
     let stats = PerBitLlrStats::new(6).with_histogram(HistogramConfig {
         min: -20.0,
         max: 20.0,

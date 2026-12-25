@@ -34,7 +34,7 @@ fn sweep(
     config.max_frames = max_frames;
     config.heartbeat_every_frames = heartbeat;
     config.checkpoint_dir = Some(dir.to_path_buf());
-    let scheduler = Scheduler::from_pipeline(&pipeline);
+    let scheduler = Scheduler::from_pipeline(&pipeline).unwrap();
     assert!(scheduler.gpu_active());
     (pipeline, scheduler)
 }
@@ -175,7 +175,7 @@ fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
 
     let seed = pipeline.config().seed;
     for (workers, seed) in [(2, seed), (1, seed + 1)] {
-        let other = Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, seed);
+        let other = Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, seed).unwrap();
         assert!(other.gpu_active());
         assert_ne!(
             other.checkpoint_hash(&pipeline),
@@ -184,7 +184,7 @@ fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
     }
     // Completed CPU/GPU batches in the prefix are aligned, so only the
     // effective routing identity can reject a CPU-degraded scheduler here.
-    let degraded = Scheduler::new(NonZeroUsize::MIN, false, seed);
+    let degraded = Scheduler::new(NonZeroUsize::MIN, false, seed).unwrap();
     let before = std::fs::read(checkpoint_path(dir.path(), 0)).unwrap();
     let error = degraded
         .run_sweep_checkpointed(&pipeline, true, &|_, _| {

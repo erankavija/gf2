@@ -80,7 +80,7 @@ fn check_modulation(modulation: DvbT2Modulation, seed: u64) {
         &mut cpu_llrs,
     );
 
-    let stage = GpuGrayQamDemapper::new(modulation, DemapMethod::MaxLog, noise_var);
+    let stage = GpuGrayQamDemapper::new(modulation, DemapMethod::MaxLog, noise_var).unwrap();
     let batch = SymbolBatch::new(vec![rx_i.clone()], vec![rx_q.clone()]);
     let gpu_out = stage.process(&batch, &mut ()).expect("gpu demap");
     let gpu_llrs = &gpu_out.frames[0];

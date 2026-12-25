@@ -21,7 +21,7 @@ fn hybrid_sweep_matches_the_cpu_sweep() {
     let config = pipeline.config_mut();
     config.max_frames = FRAMES;
     config.parallelism = NonZeroUsize::MIN;
-    assert!(Scheduler::from_pipeline(&pipeline).gpu_active());
+    assert!(Scheduler::from_pipeline(&pipeline).unwrap().gpu_active());
     let one_worker = pipeline.run().expect("one-worker hybrid sweep");
     pipeline.config_mut().parallelism = NonZeroUsize::new(3).unwrap();
     let three_workers = pipeline.run().expect("three-worker hybrid sweep");
@@ -43,7 +43,7 @@ fn fallback_batch_of_several_frames_matches_the_cpu_sweep() {
     config.max_frames = 6;
     config.parallelism = NonZeroUsize::MIN;
     config.inject_gpu_oom_modulus = Some(1);
-    assert!(Scheduler::from_pipeline(&pipeline).gpu_active());
+    assert!(Scheduler::from_pipeline(&pipeline).unwrap().gpu_active());
     let fallback = pipeline.run().expect("fallback sweep").per_point[0];
     pipeline.config_mut().gpu_enabled = false;
     let cpu = pipeline.run().expect("CPU sweep").per_point[0];
@@ -63,7 +63,7 @@ fn error_target_stops_the_hybrid_sweep_where_it_stops_the_cpu_sweep() {
     let config = pipeline.config_mut();
     config.max_frames = 24;
     config.target_errors = 3;
-    assert!(Scheduler::from_pipeline(&pipeline).gpu_active());
+    assert!(Scheduler::from_pipeline(&pipeline).unwrap().gpu_active());
     let hybrid = pipeline.run().expect("hybrid sweep");
     pipeline.config_mut().gpu_enabled = false;
     let cpu = pipeline.run().expect("CPU sweep");
@@ -79,7 +79,7 @@ fn device_stage_graph_point_equals_the_point_of_a_sweep() {
     let [p, q] = [EsN0Db(4.5), EsN0Db(4.0)];
     let mut graph = dvb_t2_waterfall_sweep(&[p], true);
     let frames = graph.config().max_frames as usize;
-    let scheduler = Scheduler::from_pipeline(&graph);
+    let scheduler = Scheduler::from_pipeline(&graph).unwrap();
     assert!(scheduler.gpu_active());
     let staged = TopologyExecutor::run_dvb_t2_snr_point(&graph, &scheduler, frames).unwrap();
     assert!(staged.total_bit_errors > 0);

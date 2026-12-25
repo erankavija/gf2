@@ -45,7 +45,8 @@ fn assert_factory_roundtrip(rate: CodeRate, modulation: DvbT2Modulation, seed: u
         DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
         DemapMethod::ExactLogMap,
         DEFAULT_DEMAP_NOISE_VAR,
-    );
+    )
+    .unwrap();
 
     let bbframe = common::random_bbframe(stages.codec.k_bch(), seed);
     let input: Box<dyn TypedBatch> = Box::new(BitPackedBatch::new(vec![bbframe.clone()]));
@@ -71,7 +72,7 @@ fn assert_noiseless_roundtrip(rate: CodeRate, modulation: DvbT2Modulation, seed:
     concat.set_decoder_config(DecoderConfig::new(DecoderAlgorithm::SumProduct, true));
     let codec = Arc::new(concat);
     let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
-    let interleaver = Arc::new(DvbT2BitInterleaver::new(modcod));
+    let interleaver = Arc::new(DvbT2BitInterleaver::new(modcod).unwrap());
     let mapper = Arc::new(DvbT2CellMapper::new(modcod));
 
     let encode = DvbT2Encode::new(codec.clone());

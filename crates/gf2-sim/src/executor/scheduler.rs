@@ -27,7 +27,7 @@ use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 
 use crate::config::PipelineConfig;
-use crate::error::StageError;
+use crate::error::{BuildError, StageError};
 use crate::executor::results::{SimulationResults, SnrPointResult};
 use crate::frame_sim::DvbT2BicmFrameSim;
 use crate::parallel::{run_snr_point_range, try_run_snr_point_range, WorkerCounters};
@@ -81,16 +81,23 @@ impl Scheduler {
     /// degrades to the CPU path. Without the `hip` feature a `gpu_enabled`
     /// request logs a `tracing::warn!` and runs the CPU-only path.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the rayon thread-pool cannot be created (an OS resource fault).
-    #[must_use]
-    pub fn new(parallelism: NonZeroUsize, gpu_enabled: bool, seed: u64) -> Self {
+    /// Returns [`BuildError::WorkerPool`] if the operating system refuses a
+    /// worker thread.
+    pub fn new(
+        parallelism: NonZeroUsize,
+        gpu_enabled: bool,
+        seed: u64,
+    ) -> Result<Self, BuildError> {
         let rayon_pool = rayon::ThreadPoolBuilder::new()
             .num_threads(parallelism.get())
             .thread_name(|i| format!("gf2-sim-sched-{i}"))
             .build()
-            .expect("rayon thread pool");
+            .map_err(|source| BuildError::WorkerPool {
+                threads: parallelism.get(),
+                source,
+            })?;
 
         #[cfg(feature = "hip")]
         let hip_pool = if gpu_enabled {
@@ -116,19 +123,22 @@ impl Scheduler {
             );
         }
 
-        Self {
+        Ok(Self {
             rayon_pool,
             #[cfg(feature = "hip")]
             hip_pool,
             gpu_enabled,
             parallelism,
             seed,
-        }
+        })
     }
 
     /// Builds a scheduler from a [`Pipeline`]'s config.
-    #[must_use]
-    pub fn from_pipeline(pipeline: &Pipeline) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new).
+    pub fn from_pipeline(pipeline: &Pipeline) -> Result<Self, BuildError> {
         let cfg = pipeline.config();
         Self::new(cfg.parallelism, cfg.gpu_enabled, cfg.seed)
     }
@@ -281,7 +291,7 @@ impl Scheduler {
                 });
             }
         };
-        let template = DvbT2BicmFrameSim::new(rate, modulation, es_n0_db, decoder, demap);
+        let template = DvbT2BicmFrameSim::new(rate, modulation, es_n0_db, decoder, demap)?;
 
         #[cfg(feature = "hip")]
         if self.gpu_active() {
@@ -557,7 +567,7 @@ mod tests {
 
     #[test]
     fn test_scheduler_cpu_only_runs_without_gpu() {
-        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7);
+        let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 7).unwrap();
         assert!(!sched.gpu_active());
     }
 
@@ -565,6 +575,7 @@ mod tests {
     fn test_run_rejects_missing_run_plan() {
         let pipeline = crate::graph::Chain::new().build().expect("empty chain");
         let err = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0)
+            .unwrap()
             .run(&pipeline)
             .expect_err("no RunPlan must be an error");
         assert!(

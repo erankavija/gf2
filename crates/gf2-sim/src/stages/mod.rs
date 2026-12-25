@@ -27,7 +27,8 @@ use gf2_coding::{CodeRate, Llr};
 use gf2_core::BitVec;
 
 use crate::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
-use crate::error::StageError;
+use crate::error::{BuildError, StageError};
+use crate::presets::dvb_t2::invalid_modcod;
 use crate::stage::{erase, AnyStage, ExecutionClass, Stage};
 use batch_decode::{BatchDecode, BatchDecodeScratch};
 
@@ -591,11 +592,14 @@ pub struct DvbT2BicmStages {
 /// complex AWGN noise variance (`N0 = 2 sigma^2`) the soft demapper assumes;
 /// a chain with no channel passes [`DEFAULT_DEMAP_NOISE_VAR`].
 ///
+/// # Errors
+///
+/// Returns [`BuildError::InvalidModcod`] if the codec or the bit interleaver
+/// does not support `rate`.
+///
 /// # Panics
 ///
-/// Panics if the `(FrameSize::Normal, rate)` pair cannot construct a codec, if
-/// `rate` / `modulation` is unsupported by the bit interleaver, or if
-/// `demap_noise_var` is not finite and strictly positive (per
+/// Panics if `demap_noise_var` is not finite and strictly positive (per
 /// [`DvbT2CellDemap::with_noise_var`]).
 pub fn dvb_t2_bicm_stages(
     rate: CodeRate,
@@ -603,14 +607,15 @@ pub fn dvb_t2_bicm_stages(
     decoder: DecoderConfig,
     demap: DemapMethod,
     demap_noise_var: f32,
-) -> DvbT2BicmStages {
-    let mut concat = DvbT2Concat::new(FrameSize::Normal, rate)
-        .expect("DVB-T2 Normal-frame codec construction must succeed for in-scope rates");
+) -> Result<DvbT2BicmStages, BuildError> {
+    let mut concat =
+        DvbT2Concat::new(FrameSize::Normal, rate).map_err(|_| invalid_modcod(rate, modulation))?;
     concat.set_decoder_config(decoder);
     let codec = Arc::new(concat);
 
     let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
-    let interleaver = Arc::new(DvbT2BitInterleaver::new(modcod));
+    let interleaver =
+        Arc::new(DvbT2BitInterleaver::new(modcod).map_err(|_| invalid_modcod(rate, modulation))?);
     let cell_mapper = Arc::new(DvbT2CellMapper::new(modcod));
 
     let forward: Vec<Box<dyn AnyStage>> = vec![
@@ -628,13 +633,13 @@ pub fn dvb_t2_bicm_stages(
         erase(DvbT2Decode::new(codec.clone())),
     ];
 
-    DvbT2BicmStages {
+    Ok(DvbT2BicmStages {
         forward,
         inverse,
         codec,
         interleaver,
         cell_mapper,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -648,6 +653,22 @@ mod tests {
     /// Noise deviations of consecutive frames, from clean to undecodable, so
     /// that a wave holds frames of each kind.
     const SIGMAS: [f64; 6] = [0.3, 0.6, 1.3, 0.55, 1.0, 0.66];
+
+    #[test]
+    fn the_factory_rejects_a_rate_the_interleaver_does_not_support() {
+        let result = dvb_t2_bicm_stages(
+            CodeRate::Rate4_5,
+            DvbT2Modulation::Qam16,
+            DecoderConfig::default(),
+            DemapMethod::MaxLog,
+            DEFAULT_DEMAP_NOISE_VAR,
+        );
+        assert!(matches!(
+            result.err(),
+            Some(BuildError::InvalidModcod { rate, modulation })
+                if (rate.as_str(), modulation.as_str()) == ("4/5", "16-QAM")
+        ));
+    }
 
     /// The short-frame rate-1/2 codec (`@/citation/Etsi2015`) with a low
     /// iteration cap.
@@ -720,7 +741,8 @@ mod tests {
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
             DEFAULT_DEMAP_NOISE_VAR,
-        );
+        )
+        .unwrap();
         assert_eq!(s.forward.len(), 3);
         assert_eq!(s.inverse.len(), 3);
         assert_eq!(s.codec.n_ldpc(), 64800);
@@ -735,7 +757,8 @@ mod tests {
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
             DEFAULT_DEMAP_NOISE_VAR,
-        );
+        )
+        .unwrap();
         use crate::batch::HardDecisionBatch;
         use std::any::TypeId;
         let bitpacked = TypeId::of::<BitPackedBatch>();

@@ -196,7 +196,8 @@ pub fn build_dvb_t2_graph_chain(
     seed: u64,
     parallelism: std::num::NonZeroUsize,
 ) -> gf2_sim::pipeline::Pipeline {
-    let factory = gf2_sim::stages::dvb_t2_bicm_stages(rate, modulation, decoder, demap, demap_n0);
+    let factory =
+        gf2_sim::stages::dvb_t2_bicm_stages(rate, modulation, decoder, demap, demap_n0).unwrap();
     let channel = gf2_sim::stage::erase(gf2_sim::channels::Awgn::new(
         gf2_sim::EsN0Db(f64::from(es_n0_db)),
         modulation.bits_per_cell(),

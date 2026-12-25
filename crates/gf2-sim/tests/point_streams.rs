@@ -67,6 +67,7 @@ fn resumed_point_has_the_counts_of_a_single_point_run() {
     let interrupted = nr_sweep(&[q, p], Some(dir.path().to_path_buf()));
     let interrupt = std::sync::Arc::clone(&interrupted.config().interrupt);
     let partial = Scheduler::from_pipeline(&interrupted)
+        .unwrap()
         .run_sweep_checkpointed(&interrupted, false, &|point, frame| {
             if (point, frame) == (1, 5) {
                 interrupt.store(true, Ordering::SeqCst);
@@ -88,9 +89,12 @@ fn stage_graph_point_equals_the_point_of_a_sweep() {
     let [p, q] = [EsN0Db(4.5), EsN0Db(4.0)];
     let mut graph = dvb_t2_waterfall_sweep(&[p], false);
     let frames = graph.config().max_frames as usize;
-    let staged =
-        TopologyExecutor::run_dvb_t2_snr_point(&graph, &Scheduler::from_pipeline(&graph), frames)
-            .unwrap();
+    let staged = TopologyExecutor::run_dvb_t2_snr_point(
+        &graph,
+        &Scheduler::from_pipeline(&graph).unwrap(),
+        frames,
+    )
+    .unwrap();
     assert!(staged.total_bit_errors > 0);
     graph.config_mut().es_n0_points_db = vec![q, p];
     let sweep = graph.run().unwrap();

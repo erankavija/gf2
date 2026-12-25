@@ -114,7 +114,7 @@ fn test_cpu_ldpc_bp_is_its_own_fallback() {
 
 #[test]
 fn test_gpu_gray_qam_demapper_max_log_cpu_fallback_is_some() {
-    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
 
     let fb = stage
         .cpu_fallback()
@@ -138,7 +138,7 @@ fn test_gpu_gray_qam_demapper_max_log_cpu_fallback_is_some() {
 
 #[test]
 fn test_gpu_gray_qam_demapper_max_log_execution_class_is_gpu_only() {
-    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam64, DemapMethod::MaxLog, 0.5);
+    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam64, DemapMethod::MaxLog, 0.5).unwrap();
     assert_eq!(
         stage.execution_class(),
         ExecutionClass::GpuOnly,
@@ -148,7 +148,7 @@ fn test_gpu_gray_qam_demapper_max_log_execution_class_is_gpu_only() {
 
 #[test]
 fn test_cpu_gray_qam_demapper_is_its_own_fallback() {
-    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
     let fb = stage
         .cpu_fallback()
         .expect("GpuGrayQamDemapper has a CpuGrayQamDemapper fallback");
@@ -165,7 +165,8 @@ fn test_cpu_gray_qam_demapper_is_its_own_fallback() {
 
 #[test]
 fn test_gpu_gray_qam_demapper_exact_log_map_is_cpu_only_with_fallback() {
-    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::ExactLogMap, 0.3);
+    let stage =
+        GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::ExactLogMap, 0.3).unwrap();
     assert_eq!(
         stage.execution_class(),
         ExecutionClass::CpuOnly,
@@ -183,7 +184,7 @@ fn test_gpu_gray_qam_demapper_exact_log_map_is_cpu_only_with_fallback() {
 
 #[test]
 fn test_gpu_gray_qam_demapper_qam64_max_log_fallback_m() {
-    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam64, DemapMethod::MaxLog, 0.7);
+    let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam64, DemapMethod::MaxLog, 0.7).unwrap();
     let fb = stage
         .cpu_fallback()
         .expect("GpuGrayQamDemapper (64-QAM MaxLog) must have a CPU fallback");

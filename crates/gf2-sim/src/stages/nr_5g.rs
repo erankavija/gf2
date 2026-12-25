@@ -163,6 +163,10 @@ pub struct NrGrayQamMap {
 
 impl NrGrayQamMap {
     /// Builds a Gray-QAM map stage for `q_m` bits per QAM symbol.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `q_m` is not one of 1, 2, 4, 6 and 8.
     pub fn new(q_m: usize) -> Self {
         Self {
             core: GrayQamMapCore::new(q_m),
@@ -200,6 +204,10 @@ pub struct NrGrayQamDemap {
 
 impl NrGrayQamDemap {
     /// Builds an NR Gray-QAM demap stage with [`DEFAULT_DEMAP_NOISE_VAR`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `q_m` is not one of 1, 2, 4, 6 and 8.
     pub fn new(q_m: usize, method: DemapMethod) -> Self {
         Self::with_noise_var(q_m, method, DEFAULT_DEMAP_NOISE_VAR)
     }
@@ -209,7 +217,8 @@ impl NrGrayQamDemap {
     ///
     /// # Panics
     ///
-    /// Panics if `noise_var` is not strictly positive and finite.
+    /// Panics if `q_m` is not one of 1, 2, 4, 6 and 8, or if `noise_var` is not
+    /// strictly positive and finite.
     pub fn with_noise_var(q_m: usize, method: DemapMethod, noise_var: f32) -> Self {
         Self {
             core: GrayQamDemapCore::new(q_m, method, noise_var, "NrGrayQamDemap"),

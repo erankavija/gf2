@@ -39,7 +39,7 @@ fn demap_n0(es_n0_db: EsN0Db) -> f32 {
 }
 
 fn scheduler(workers: usize) -> Scheduler {
-    Scheduler::new(NonZeroUsize::new(workers).unwrap(), false, SEED)
+    Scheduler::new(NonZeroUsize::new(workers).unwrap(), false, SEED).unwrap()
 }
 
 fn build_preset() -> Pipeline {
@@ -65,7 +65,8 @@ fn build_graph_scrambled() -> Pipeline {
         decoder_config(),
         DemapMethod::ExactLogMap,
         demap_n0(ES_N0_DB),
-    );
+    )
+    .unwrap();
 
     let mut chain = Chain::new();
     let mut inv_ids = Vec::new();
@@ -290,7 +291,8 @@ fn test_fan_out_double_demap_both_branches_execute() {
         decoder_config(),
         DemapMethod::ExactLogMap,
         demap_n0(ES_N0_DB),
-    );
+    )
+    .unwrap();
     let k = factory.codec.k_bch();
     let n = factory.codec.n_ldpc();
 
@@ -359,7 +361,8 @@ fn test_fan_in_two_demap_branches_feed_one_decoder() {
         decoder_config(),
         DemapMethod::ExactLogMap,
         demap_n0(ES_N0_DB),
-    );
+    )
+    .unwrap();
     let k = factory.codec.k_bch();
     let codec = factory.codec.clone();
     let interleaver = factory.interleaver.clone();
@@ -832,7 +835,7 @@ mod gpu {
     use gf2_sim::{BuildError, FatalError, RecoverableError};
 
     fn gpu_scheduler(workers: usize) -> Scheduler {
-        Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, SEED)
+        Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, SEED).unwrap()
     }
 
     /// A GpuOnly stage type the executor has no stream-aware dispatch for.
@@ -1003,7 +1006,8 @@ mod gpu {
 
     #[test]
     fn test_gpu_demap_routes_on_worker_stream_byte_identical() {
-        let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+        let stage =
+            GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
         let i: Vec<f32> = (0..40).map(|k| 0.09 * k as f32 - 1.8).collect();
         let q: Vec<f32> = (0..40).map(|k| 1.6 - 0.08 * k as f32).collect();
         let input = SymbolBatch::new(vec![i.clone(), i], vec![q.clone(), q]);

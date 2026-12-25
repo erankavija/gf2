@@ -69,7 +69,7 @@ fn test_interleaver_maps_vv001_tp06_to_tp07a() {
     let Some(block) = first_block("test_interleaver_maps_vv001_tp06_to_tp07a") else {
         return;
     };
-    let interleaver = DvbT2BitInterleaver::new(VV001);
+    let interleaver = DvbT2BitInterleaver::new(VV001).unwrap();
     assert_eq!(interleaver.interleave(&block.tp06), block.tp07a);
     assert_eq!(interleaver.deinterleave(&block.tp07a), block.tp06);
 }
