@@ -4,6 +4,7 @@
 
 use gf2_coding::gldpc::{GldpcDecoder, GldpcDecoderConfig, QcGldpcCode};
 use gf2_coding::grand::OrbGrandConfig;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedCode, Nr5gRateMatchedDecoder};
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
@@ -33,7 +34,7 @@ fn product(config: &SimulationConfig) -> SimulationResults {
 }
 
 fn ldpc_decoder() -> (Nr5gRateMatchedCode, Nr5gRateMatchedDecoder) {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 32, 8).unwrap();
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 32, 8).unwrap();
     (code.clone(), Nr5gRateMatchedDecoder::new(code))
 }
 

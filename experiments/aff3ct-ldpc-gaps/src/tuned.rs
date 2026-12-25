@@ -4,6 +4,7 @@
 use crate::arm;
 use crate::batch::{probe_stages, run_with_policy, ArmPolicy, CellContext, STAGE_PROBES};
 use crate::driver::CellRun;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     decide_batch_route, BatchRoute, DecoderConfig, EdgeLayout, LaneBackend, LaneCapability,
     LdpcBatchDecoder, LdpcCode, QcCapability, QuasiCyclicLdpc,
@@ -170,7 +171,9 @@ impl ArmPolicy for TunedProfile {
     /// The arm retains the NR BG1 Z=384 structure on the code it decodes
     /// only when the lifted matrix equals the corpus matrix exactly.
     fn prepare_code(&self, mut code: LdpcCode, corpus: &str) -> Result<LdpcCode, String> {
-        if !code.attach_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 384)) && corpus == QC_CORPUS {
+        if !code.attach_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, 384))
+            && corpus == QC_CORPUS
+        {
             return Err(format!(
                 "the parity-check matrix of {corpus} differs from NR BG1 Z=384"
             ));
@@ -311,6 +314,7 @@ mod tests {
     use crate::driver::CellRun;
     use crate::reference::{config, Gf2Worker};
     use crate::workload::Threads;
+    use gf2_coding::ldpc::nr_5g::NrBaseGraph;
     use gf2_coding::ldpc::{
         BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcBatchDecoder, LdpcCode,
         LdpcDecoder, QuasiCyclicLdpc,
@@ -353,7 +357,7 @@ mod tests {
     }
 
     fn nr_corpus_code() -> LdpcCode {
-        LdpcCode::nr_5g(1, 384).without_quasi_cyclic()
+        LdpcCode::nr_5g(NrBaseGraph::Bg1, 384).without_quasi_cyclic()
     }
 
     fn committed_decoder(code: LdpcCode, config: DecoderConfig, cap: usize) -> LdpcBatchDecoder {
@@ -412,10 +416,10 @@ mod tests {
         let prepared = policy.prepare_code(nr_corpus_code(), QC_CORPUS).unwrap();
         assert_eq!(
             prepared.quasi_cyclic(),
-            Some(&QuasiCyclicLdpc::nr_5g(1, 384))
+            Some(&QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, 384))
         );
 
-        let qc = QuasiCyclicLdpc::nr_5g(1, 384);
+        let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, 384);
         let mut edges = qc.to_edges();
         edges.pop();
         let altered = LdpcCode::from_edges(qc.expanded_rows(), qc.expanded_cols(), &edges);
@@ -564,7 +568,7 @@ mod tests {
     #[test]
     fn the_qc_route_satisfies_the_batch_contract_under_the_installed_envelope() {
         install_envelope(ENVELOPE).expect("install");
-        let code = LdpcCode::nr_5g(1, 384);
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 384);
         let nms = config(0.75, true);
         let mut single = LdpcDecoder::with_config(code.clone(), nms);
         let frames = nr_frames(&code, LANES);

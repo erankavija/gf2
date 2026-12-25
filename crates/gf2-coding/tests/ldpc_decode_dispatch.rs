@@ -2,6 +2,7 @@
 //! tuning profile, with its route decided by the decode selector family
 //! alone. A code of `@/citation/Etsi2015` widens the edge counts.
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
     LdpcCode, LdpcDecoder, QcRouteBounds,
@@ -165,11 +166,15 @@ fn lane_selectors() -> DecodeSelectors {
 /// 5G NR codes at lifting sizes below one AVX2 vector, with a remainder modulo
 /// eight, and the largest, and the codes of [`codes`].
 fn qc_codes() -> Vec<LdpcCode> {
-    let codes: Vec<LdpcCode> = [(1, 384), (1, 13), (2, 6)]
-        .into_iter()
-        .map(|(graph, z)| LdpcCode::nr_5g(graph, z))
-        .chain(codes())
-        .collect();
+    let codes: Vec<LdpcCode> = [
+        (NrBaseGraph::Bg1, 384),
+        (NrBaseGraph::Bg1, 13),
+        (NrBaseGraph::Bg2, 6),
+    ]
+    .into_iter()
+    .map(|(graph, z)| LdpcCode::nr_5g(graph, z))
+    .chain(codes())
+    .collect();
     assert!(codes.iter().all(|code| code.quasi_cyclic().is_some()));
     codes
 }
@@ -293,7 +298,7 @@ fn each_qc_bound_moves_its_region_to_the_route_without_qc() {
 }
 
 fn nr_bg1_z384() -> LdpcCode {
-    LdpcCode::nr_5g(1, 384)
+    LdpcCode::nr_5g(NrBaseGraph::Bg1, 384)
 }
 
 #[test]
@@ -331,7 +336,7 @@ fn every_wave_of_a_longer_batch_takes_the_qc_route() {
 /// equal the single-frame decoder under every min-sum rule.
 #[test]
 fn qc_waves_decode_as_the_single_frame_decoder() {
-    let code = LdpcCode::nr_5g(1, 26);
+    let code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 26);
     let frames: Vec<Vec<Llr>> = (0..LANES + 1)
         .map(|seed| {
             (0..code.n())

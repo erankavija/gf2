@@ -2,7 +2,9 @@
 //! witnesses for the standard-code universe (@/issue/f970febd).
 
 use super::dvb_t2::{concat::DEFAULT_MAX_LDPC_ITERATIONS, dvb_t2_matrices::CODE_TABLES, FrameSize};
-use super::nr_5g::{self, all_lifting_sizes, kb_for_z_selection, SOFT_DECODE_MAX_ITERATIONS};
+use super::nr_5g::{
+    self, all_lifting_sizes, kb_for_z_selection, NrBaseGraph, SOFT_DECODE_MAX_ITERATIONS,
+};
 use crate::bch::CodeRate;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -81,49 +83,6 @@ impl Ord for ReducedRational {
 impl PartialOrd for ReducedRational {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
-    }
-}
-
-/// NR base-graph identity, independent of lifting size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum NrBaseGraph {
-    /// Base graph 1.
-    Bg1,
-    /// Base graph 2.
-    Bg2,
-}
-
-impl NrBaseGraph {
-    /// The graph number accepted by the NR constructors.
-    pub fn number(self) -> u8 {
-        match self {
-            Self::Bg1 => 1,
-            Self::Bg2 => 2,
-        }
-    }
-
-    /// Number of systematic base columns K_b in the mother code.
-    pub fn systematic_columns(self) -> usize {
-        match self {
-            Self::Bg1 => nr_5g::bg1::BG1_KB,
-            Self::Bg2 => nr_5g::bg2::BG2_KB,
-        }
-    }
-
-    /// Number of base columns, including parity.
-    pub fn columns(self) -> usize {
-        match self {
-            Self::Bg1 => nr_5g::bg1::BG1_COLS,
-            Self::Bg2 => nr_5g::bg2::BG2_COLS,
-        }
-    }
-
-    pub(crate) fn from_number(number: u8) -> Self {
-        match number {
-            1 => Self::Bg1,
-            2 => Self::Bg2,
-            _ => panic!("base_graph must be 1 or 2"),
-        }
     }
 }
 
@@ -360,7 +319,7 @@ impl FloodingWitness {
             }
             Self::Nr5gRateMatched { base_graph, n, k } => {
                 assert!(n > k, "n must exceed k");
-                let z = nr_5g::select_lifting_factor(base_graph.number(), n, k)
+                let z = nr_5g::select_lifting_factor(base_graph, n, k)
                     .expect("no valid lifting factor");
                 assert!(
                     k >= 2 * z,
@@ -417,7 +376,7 @@ pub fn flooding_profile_universe() -> &'static [FloodingProfileEntry] {
             for k in 1..=max_k {
                 let mut previous = 0;
                 for z in lifting.iter().copied().map(usize::from) {
-                    if kb_for_z_selection(bg.number(), k) * z < k {
+                    if kb_for_z_selection(bg, k) * z < k {
                         continue;
                     }
                     // This z is selected precisely when the preceding eligible z

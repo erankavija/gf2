@@ -3,11 +3,11 @@
 use gf2_coding::ldpc::dvb_t2::{concat::DEFAULT_MAX_LDPC_ITERATIONS, FrameSize};
 use gf2_coding::ldpc::flooding_profile::{
     flooding_default_caps, flooding_profile_universe, ColumnFractions, FloodingProfile,
-    FloodingWitness, NrBaseGraph, NrFloodingProfile, ReducedRational as Rational,
-    NR_KEY_RESOLUTION,
+    FloodingWitness, NrFloodingProfile, ReducedRational as Rational, NR_KEY_RESOLUTION,
 };
 use gf2_coding::ldpc::nr_5g::{
-    all_lifting_sizes, kb_for_z_selection, NrRateMatchError, SOFT_DECODE_MAX_ITERATIONS,
+    all_lifting_sizes, kb_for_z_selection, NrBaseGraph, NrRateMatchError,
+    SOFT_DECODE_MAX_ITERATIONS,
 };
 use gf2_coding::ldpc::{LdpcCode, QuasiCyclicLdpc};
 use gf2_coding::CodeRate;
@@ -39,7 +39,7 @@ fn constructors_attach_profiles_without_inferring_raw_matrices() {
     let qc = QuasiCyclicLdpc::new(vec![vec![0, 0]], 2);
     assert_eq!(LdpcCode::from_quasi_cyclic(&qc).flooding_profile(), None);
     for bg in NR_GRAPHS {
-        let code = LdpcCode::nr_5g(bg.number(), 2);
+        let code = LdpcCode::nr_5g(bg, 2);
         let p = nr(profile(&code));
         assert_eq!(p.base_graph(), bg);
         assert_eq!(p.punctured_systematic_columns(), 0);
@@ -60,7 +60,7 @@ fn constructors_attach_profiles_without_inferring_raw_matrices() {
             );
         }
     }
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
     let p = nr(profile(rm.mother_code()));
     assert_eq!(rm.params().lifting_factor, 22);
     assert_eq!(p.filler_start(), r(121, 22));
@@ -72,7 +72,11 @@ fn constructors_attach_profiles_without_inferring_raw_matrices() {
 fn fractions_match_prepared_llrs_at_bit_granularity() {
     use gf2_coding::ldpc::nr_5g::FILLER_LLR;
     use gf2_coding::llr::Llr;
-    for (bg, n, k) in [(2, 256, 121), (1, 100, 40), (1, 128, 44)] {
+    for (bg, n, k) in [
+        (NrBaseGraph::Bg2, 256, 121),
+        (NrBaseGraph::Bg1, 100, 40),
+        (NrBaseGraph::Bg1, 128, 44),
+    ] {
         let code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).unwrap();
         let p = nr(profile(code.mother_code()));
         let z = code.params().lifting_factor;
@@ -133,8 +137,8 @@ fn boundary_extremes_partition_every_column() {
 #[test]
 fn equal_reduced_boundaries_have_equal_identity_and_fractions() {
     assert_eq!(r(12, 22), r(6, 11));
-    let a = QuasiCyclicLdpc::nr_5g_rate_matched(1, 100, 43).unwrap();
-    let b = QuasiCyclicLdpc::nr_5g_rate_matched(1, 200, 86).unwrap();
+    let a = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 100, 43).unwrap();
+    let b = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 200, 86).unwrap();
     assert_ne!(a.params().lifting_factor, b.params().lifting_factor);
     assert_eq!(profile(a.mother_code()), profile(b.mother_code()));
     for col in 0..NrBaseGraph::Bg1.columns() {
@@ -175,9 +179,9 @@ fn build(witness: FloodingWitness) -> LdpcCode {
         FloodingWitness::Nr5gMother {
             base_graph,
             lifting_factor,
-        } => LdpcCode::nr_5g(base_graph.number(), lifting_factor),
+        } => LdpcCode::nr_5g(base_graph, lifting_factor),
         FloodingWitness::Nr5gRateMatched { base_graph, n, k } => {
-            QuasiCyclicLdpc::nr_5g_rate_matched(base_graph.number(), n, k)
+            QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k)
                 .unwrap()
                 .mother_code()
                 .clone()
@@ -187,7 +191,7 @@ fn build(witness: FloodingWitness) -> LdpcCode {
 
 #[test]
 fn rate_matching_rejects_payload_below_punctured_section() {
-    for bg in [1, 2] {
+    for bg in NR_GRAPHS {
         assert_eq!(
             QuasiCyclicLdpc::nr_5g_rate_matched(bg, 10, 1).err(),
             Some(NrRateMatchError::MessageTooShort {
@@ -201,7 +205,7 @@ fn rate_matching_rejects_payload_below_punctured_section() {
 #[test]
 fn rate_matching_accepts_payload_at_punctured_section_boundary() {
     use gf2_coding::llr::Llr;
-    for bg in [1, 2] {
+    for bg in NR_GRAPHS {
         let code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, 10, 4).unwrap();
         assert_eq!(code.params().lifting_factor, 2);
         let llrs = code.prepare_llrs(&[Llr::new(1.0); 10]);
@@ -211,7 +215,7 @@ fn rate_matching_accepts_payload_at_punctured_section_boundary() {
 
 #[test]
 fn qc_constructor_provenance_transfers_to_code() {
-    let qc = QuasiCyclicLdpc::nr_5g(1, 2);
+    let qc = QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, 2);
     let raw = QuasiCyclicLdpc::new(qc.base_matrix().unwrap(), 2);
     assert_eq!(qc, raw, "QC equality compares structure");
     let rows: Vec<_> = (0..qc.expanded_rows()).collect();
@@ -234,9 +238,9 @@ fn qc_constructor_provenance_transfers_to_code() {
         None
     );
 
-    let mut code = LdpcCode::nr_5g(1, 2);
+    let mut code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 2);
     assert!(code.attach_quasi_cyclic(&qc));
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
     for code in [&code, rm.mother_code()] {
         let rebuilt = LdpcCode::from_quasi_cyclic(code.quasi_cyclic().unwrap());
         assert_eq!(rebuilt.flooding_profile(), None);
@@ -257,7 +261,7 @@ fn mother_witness_rejects_truncated_lifting_size() {
 #[test]
 #[should_panic(expected = "not a valid 5G NR lifting size")]
 fn max_payload_rejects_truncated_lifting_size() {
-    gf2_coding::ldpc::nr_5g::max_payload_for_lifting(1, usize::from(u16::MAX) + 3);
+    gf2_coding::ldpc::nr_5g::max_payload_for_lifting(NrBaseGraph::Bg1, usize::from(u16::MAX) + 3);
 }
 
 /// The constructors attach the profile their witness derives: every DVB-T2
@@ -300,10 +304,7 @@ fn universe_witnesses_are_accepted_and_reproduce_keys() {
             let z = all_lifting_sizes()
                 .into_iter()
                 .map(usize::from)
-                .find(|&z| {
-                    kb_for_z_selection(base_graph.number(), k) * z >= k
-                        && k + (nb - kb - 2) * z >= n
-                })
+                .find(|&z| kb_for_z_selection(base_graph, k) * z >= k && k + (nb - kb - 2) * z >= n)
                 .expect("witness selects a lifting size");
             assert!(n > k && k >= 2 * z && k <= kb * z);
             let expected = NrFloodingProfile::new(
@@ -334,7 +335,7 @@ fn universe_covers_constructor_selection_boundaries() {
         let nb = bg.columns();
         for z in all_lifting_sizes().into_iter().map(usize::from) {
             for k in [2 * z, kb * z, 121, 192, 193, 560, 561, 640, 641] {
-                if kb_for_z_selection(bg.number(), k) * z < k || k < 2 * z {
+                if kb_for_z_selection(bg, k) * z < k || k < 2 * z {
                     continue;
                 }
                 for n in [k + 1, k + (nb - kb - 2) * z] {
@@ -345,8 +346,7 @@ fn universe_covers_constructor_selection_boundaries() {
                     };
                     assert!(
                         keys.contains(&witness.profile().table_key()),
-                        "BG{} n={n} k={k}",
-                        bg.number()
+                        "{bg:?} n={n} k={k}"
                     );
                 }
             }
@@ -398,9 +398,7 @@ fn universe_covers_all_small_accepted_rate_matching_inputs() {
             for n in k + 1..=k + (nb - kb - 2) * 16 {
                 let z = *lifting
                     .iter()
-                    .find(|&&z| {
-                        kb_for_z_selection(bg.number(), k) * z >= k && k + (nb - kb - 2) * z >= n
-                    })
+                    .find(|&&z| kb_for_z_selection(bg, k) * z >= k && k + (nb - kb - 2) * z >= n)
                     .unwrap();
                 if k < 2 * z {
                     continue;
@@ -411,11 +409,7 @@ fn universe_covers_all_small_accepted_rate_matching_inputs() {
                     r(k as u32, z as u32),
                     r((kb * z + n - k + 2 * z) as u32, z as u32),
                 ));
-                assert!(
-                    keys.contains(&p.table_key()),
-                    "BG{} n={n} k={k}",
-                    bg.number()
-                );
+                assert!(keys.contains(&p.table_key()), "{bg:?} n={n} k={k}");
             }
         }
     }

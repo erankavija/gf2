@@ -205,7 +205,7 @@ impl Arm for SrsranArm {
         unsafe {
             gf2_srsran_nr_encode(
                 self.handle,
-                i32::from(c.base_graph),
+                i32::from(c.base_graph.number()),
                 self.z,
                 c.k as i32,
                 c.n as i32,
@@ -295,7 +295,7 @@ fn row(cell: &Cell, workers: usize, arm: &str, fps: f64, gf2_fps: Option<f64>) {
     let ratio = gf2_fps.map_or("-".to_owned(), |g| format!("{:.2}", g / fps));
     println!(
         "| BG{} n={} k={} Z={} | {workers} | {arm} | {fps:.0} | {:.1} | {ratio} |",
-        cell.spec.base_graph,
+        cell.spec.base_graph.number(),
         cell.spec.n,
         cell.spec.k,
         cell.z,
@@ -333,7 +333,7 @@ fn nr() {
             messages: messages.clone(),
             expected,
         };
-        let bg = i32::from(spec.base_graph);
+        let bg = i32::from(spec.base_graph.number());
 
         // SAFETY: a table lookup for a valid (bg, z).
         let k_ldpc = unsafe { gf2_srsran_nr_k_ldpc(bg, z as i32) } as usize;

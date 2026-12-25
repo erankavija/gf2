@@ -5,6 +5,7 @@
 
 mod common;
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_sim::EsN0Db;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -230,7 +231,7 @@ const BATCH_WORKERS: usize = 2;
 const BATCH_HEARTBEAT: u64 = 43;
 
 fn batch_code() -> LdpcCode {
-    QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+    QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121)
         .unwrap()
         .mother_code()
         .clone()

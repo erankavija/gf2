@@ -6,6 +6,7 @@
 //! each lane backend of the build, on the single-frame route and on the QC route.
 
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedBatchDecoder;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcBatchDecoder,
     LdpcCode, LdpcDecoder, QuasiCyclicLdpc,
@@ -59,7 +60,7 @@ fn codes() -> Vec<(&'static str, LdpcCode)> {
             "dvb-t2-short-r12",
             LdpcCode::dvb_t2_short(gf2_coding::CodeRate::Rate1_2),
         ),
-        ("nr-bg1-z8", LdpcCode::nr_5g(1, 8)),
+        ("nr-bg1-z8", LdpcCode::nr_5g(NrBaseGraph::Bg1, 8)),
     ]
 }
 
@@ -155,7 +156,7 @@ fn construction_and_workspace_growth_are_counted_separately() {
 
 #[test]
 fn decoding_after_reset_allocates_nothing() {
-    let code = LdpcCode::nr_5g(2, 8);
+    let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 8);
     let llrs = channel_llrs(code.n(), 29);
     let config = DecoderConfig::new(DecoderAlgorithm::MinSum, true);
     let mut decoder = LdpcDecoder::with_config(code.clone(), config);
@@ -248,7 +249,7 @@ fn steady_state_batch_decoding_allocates_nothing() {
 fn steady_state_rate_matched_batch_decoding_allocates_nothing() {
     const FRAMES: usize = 9;
     let routes = ldpc_batch_routes();
-    for (base_graph, n, k) in [(1, 600, 200), (2, 256, 49)] {
+    for (base_graph, n, k) in [(NrBaseGraph::Bg1, 600, 200), (NrBaseGraph::Bg2, 256, 49)] {
         let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
         let params = code.params();
         assert!(
@@ -285,7 +286,7 @@ fn steady_state_rate_matched_batch_decoding_allocates_nothing() {
                 decoder.decode_batch(&views, &mut decoded, &mut outcomes);
 
                 let context =
-                    format!("nr-bg{base_graph}-n{n}-k{k}, {algorithm:?}, {selectors:?}, {route:?}");
+                    format!("nr-{base_graph:?}-n{n}-k{k}, {algorithm:?}, {selectors:?}, {route:?}");
                 for repeat in 0..2 {
                     let (_, counts) =
                         count(|| decoder.decode_batch(&views, &mut decoded, &mut outcomes));
@@ -345,7 +346,7 @@ fn owning_entry_points_allocate_what_they_return() {
 
 #[test]
 fn the_qc_route_allocates_nothing_after_a_first_decode() {
-    let code = LdpcCode::nr_5g(2, 6);
+    let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 6);
     let frames: Vec<Vec<Llr>> = (0..4u64).map(|f| channel_llrs(code.n(), 41 + f)).collect();
     let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
     let selectors = DecodeSelectors::CONSERVATIVE;

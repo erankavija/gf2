@@ -13,10 +13,11 @@
 //!
 //! Run: `GF2_ROOFLINE_MBPS=<throughput-Mbps> cargo run --release --bin roofline_bytes`
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 
 // Canonical config (receipt: target/benchmarks/gf2-sim/5g-nr-realtime.md).
-const BG: u8 = 1;
+const BG: NrBaseGraph = NrBaseGraph::Bg1;
 const TARGET_N: usize = 16896; // E (transmitted)
 const TARGET_K: usize = 8448; // K (transport block)
 
@@ -47,7 +48,7 @@ fn main() {
     assert_eq!(sum_check_deg, e, "row degrees must sum to E");
     assert_eq!(sum_var_deg, e, "col degrees must sum to E");
 
-    println!("# Roofline byte-count probe — BG{BG} i_LS=1 Z=384 r1/2 (canonical)");
+    println!("# Roofline byte-count probe — BG{} i_LS=1 Z=384 r1/2 (canonical)", BG.number());
     println!("variable nodes  n (full_n) = {n}");
     println!("check nodes     m          = {m}");
     println!("Tanner edges    E (nnz H)  = {e}");

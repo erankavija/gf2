@@ -7,6 +7,7 @@
 use crate::batch::route_selectors;
 use experiments_common::Sha256Digest;
 use experiments_common::{RepositoryRoot, RngAlgorithm, RngIdentity, RunIdentity, RunRecord};
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
     LdpcCode, QuasiCyclicLdpc,
@@ -133,9 +134,9 @@ pub fn build_code(name: &str) -> Result<LdpcCode, String> {
         None => {
             let parsed = name.strip_prefix("nr-bg").and_then(|rest| {
                 let (graph, z) = rest.split_once("-z")?;
-                let (graph, z) = (graph.parse::<u8>().ok()?, z.parse::<u16>().ok()?);
-                (matches!(graph, 1 | 2) && gf2_coding::ldpc::nr_5g::is_valid_lifting_size(z))
-                    .then_some((graph, usize::from(z)))
+                let graph = NrBaseGraph::from_number(graph.parse().ok()?)?;
+                let z = z.parse::<u16>().ok()?;
+                gf2_coding::ldpc::nr_5g::is_valid_lifting_size(z).then_some((graph, usize::from(z)))
             });
             let (graph, z) = parsed.ok_or_else(|| format!("unknown sweep code {name}"))?;
             LdpcCode::nr_5g(graph, z)

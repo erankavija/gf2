@@ -4,10 +4,10 @@ use gf2_coding::ldpc::density_evolution::{
     ChannelMix, CheckType, DeConfig, DeError, EdgeType, Ensemble, VariableType,
 };
 use gf2_coding::ldpc::flooding_profile::{
-    flooding_profile_universe, FloodingProfile, NrBaseGraph, NrFloodingProfile, ReducedRational,
+    flooding_profile_universe, FloodingProfile, NrFloodingProfile, ReducedRational,
 };
 use gf2_coding::ldpc::nr_5g::{
-    density_evolution::ensemble, lifting::LIFTING_SIZE_SETS, shift_table, FILLER_LLR,
+    density_evolution::ensemble, lifting::LIFTING_SIZE_SETS, shift_table, NrBaseGraph, FILLER_LLR,
 };
 use gf2_coding::ldpc::{LdpcCode, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
@@ -28,7 +28,7 @@ fn config() -> DeConfig {
 fn nr_base_graph_support_is_independent_of_the_lifting_set() {
     for base_graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
         let mask = |i_ls| {
-            shift_table(base_graph.number(), i_ls)
+            shift_table(base_graph, i_ls)
                 .into_iter()
                 .flatten()
                 .map(|shift| shift >= 0)
@@ -54,7 +54,7 @@ fn profiles_without_a_physical_effective_rate_are_rejected() {
 }
 
 fn rounded_high_rate_profile() -> NrFloodingProfile {
-    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 122, 121).unwrap();
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 122, 121).unwrap();
     let exact = nr_profile(code.mother_code());
     assert_eq!(code.params().lifting_factor, 22);
     assert_eq!(exact.filler_start(), ReducedRational::new(121, 22));
@@ -89,7 +89,7 @@ fn high_snr_can_leave_a_rounded_rate_one_profile_unbracketed() {
 #[test]
 fn nr_populations_match_the_constructor_channel_states() {
     for (n, k, fractional) in [(256, 121, true), (122, 121, true), (24, 12, false)] {
-        let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, n, k).unwrap();
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, n, k).unwrap();
         let profile = nr_profile(code.mother_code());
         let z = code.params().lifting_factor;
         assert_eq!(profile.filler_start().denominator() != 1, fractional);
@@ -158,7 +158,7 @@ fn nr_populations_match_the_constructor_channel_states() {
 #[test]
 fn an_unpunctured_mother_profile_has_a_threshold() {
     let config = config();
-    let code = LdpcCode::nr_5g(2, 2);
+    let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 2);
     let ensemble = ensemble(nr_profile(&code)).unwrap();
     let threshold = ensemble.threshold(&config, 0.75).unwrap();
     let width = threshold.passing_eb_n0_db.0 - threshold.failing_eb_n0_db.0;

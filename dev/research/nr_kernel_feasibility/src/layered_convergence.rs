@@ -29,6 +29,7 @@
 //!                NR5G_LAYERS_PER_BASE_ROW (debug), NR5G_SANITY (1 = high-SNR
 //!                cross-check layered vs flooding hard outputs, then exit).
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::BlockEncoder;
@@ -38,7 +39,7 @@ use gf2_core::BitVec;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
-const BG: u8 = 1;
+const BG: NrBaseGraph = NrBaseGraph::Bg1;
 const TARGET_N: usize = 16896;
 const TARGET_K: usize = 8448;
 const Z: usize = 384;
@@ -255,7 +256,7 @@ fn main() {
     let h = mother.tanner_matrix().clone();
     let layered = LayeredDecoder::new(&h, NMS_ALPHA);
 
-    println!("# Layered vs flooding convergence — BG{BG} i_LS=1 Z={Z} r1/2");
+    println!("# Layered vs flooding convergence — BG{} i_LS=1 Z={Z} r1/2", BG.number());
     println!(
         "blocks={blocks} esn0_db={esn0_db} sigma={sigma:.5} max_iters={max_iters} seed={seed:#x}"
     );

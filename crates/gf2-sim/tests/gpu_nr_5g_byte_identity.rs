@@ -4,6 +4,7 @@
 
 #![cfg(feature = "hip")]
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::Llr;
 use gf2_core::BitVec;
@@ -46,7 +47,7 @@ fn assert_batch_byte_identical(
 
 #[test]
 fn gpu_nr_5g_smoke_byte_identical_to_cpu() {
-    let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap());
+    let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap());
     let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
     let max_iterations = 25usize;
     let dec = GpuNr5gDecoder::new(code.clone(), config, max_iterations);
