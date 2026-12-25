@@ -8,6 +8,10 @@ use gf2_core::{BitMatrix, BitVec};
 
 use super::{ProductCode, ProductComponent, TurboDecoderResult};
 
+/// Largest `p` whose `2^p` candidate codewords a `Vec` can address.
+const MAX_CANDIDATE_BITS: usize =
+    (isize::MAX as usize / std::mem::size_of::<Vec<bool>>()).ilog2() as usize;
+
 /// Configuration for the Chase-Pyndiah turbo product code decoder.
 #[derive(Clone, Debug)]
 pub struct ChasePyndiahConfig {
@@ -16,7 +20,10 @@ pub struct ChasePyndiahConfig {
 
     /// Number of least reliable positions to flip in the Chase search.
     ///
-    /// The search generates 2^p candidate codewords per component decode.
+    /// The search generates and holds 2^p candidate codewords per component
+    /// decode. [`ChasePyndiahDecoder::with_config`] refuses a `p` above the
+    /// component code length or, on a 64-bit target, above 58, the most
+    /// candidates a `Vec` can address.
     pub p: usize,
 
     /// Per-half-iteration extrinsic scaling schedule.
@@ -45,6 +52,49 @@ impl Default for ChasePyndiahConfig {
             alpha: vec![0.0, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0, 1.0],
             beta: vec![0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.2, 1.2],
         }
+    }
+}
+
+/// Why a [`ChasePyndiahDecoder`] cannot be built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChasePyndiahError {
+    /// The component code has no parity-check matrix, or one with more than 32
+    /// rows.
+    Component(CodeError),
+    /// The Chase search flips more positions than the decoder allows.
+    TooManyPositions {
+        /// Requested [`ChasePyndiahConfig::p`].
+        p: usize,
+        /// Largest `p` for the component code.
+        limit: usize,
+    },
+}
+
+impl std::fmt::Display for ChasePyndiahError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Component(error) => write!(f, "component code: {error}"),
+            Self::TooManyPositions { p, limit } => write!(
+                f,
+                "Chase search depth p = {p} exceeds the limit {limit} of the component code"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ChasePyndiahError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Component(error) => Some(error),
+            Self::TooManyPositions { .. } => None,
+        }
+    }
+}
+
+impl From<CodeError> for ChasePyndiahError {
+    fn from(error: CodeError) -> Self {
+        Self::Component(error)
     }
 }
 
@@ -115,7 +165,7 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
     /// # Errors
     ///
     /// As [`Self::with_config`].
-    pub fn new(component: C) -> Result<Self, CodeError> {
+    pub fn new(component: C) -> Result<Self, ChasePyndiahError> {
         Self::with_config(component, ChasePyndiahConfig::default())
     }
 
@@ -123,10 +173,16 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
     ///
     /// # Errors
     ///
-    /// Returns [`CodeError::TooManyParityChecks`] if the parity-check matrix
-    /// has more than 32 rows, since syndrome bitmasks are stored as `u32`, and
-    /// the component's error if it has no parity-check matrix.
-    pub fn with_config(component: C, config: ChasePyndiahConfig) -> Result<Self, CodeError> {
+    /// Returns [`ChasePyndiahError::Component`] with
+    /// [`CodeError::TooManyParityChecks`] if the parity-check matrix has more
+    /// than 32 rows, since syndrome bitmasks are stored as `u32`, or with the
+    /// component's error if it has no parity-check matrix. Returns
+    /// [`ChasePyndiahError::TooManyPositions`] if `config.p` exceeds the limit
+    /// [`ChasePyndiahConfig::p`] states.
+    pub fn with_config(
+        component: C,
+        config: ChasePyndiahConfig,
+    ) -> Result<Self, ChasePyndiahError> {
         let n = component.n();
         let k = component.k();
         let h = component.parity_check_matrix()?;
@@ -136,7 +192,13 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
             return Err(CodeError::TooManyParityChecks {
                 checks: n_checks,
                 limit,
-            });
+            }
+            .into());
+        }
+
+        let limit = n.min(MAX_CANDIDATE_BITS);
+        if config.p > limit {
+            return Err(ChasePyndiahError::TooManyPositions { p: config.p, limit });
         }
 
         let h_cols: Vec<u32> = (0..n)
@@ -300,7 +362,7 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
     fn chase_pyndiah_siso(&self, input: &[f32], beta: f32) -> Vec<f32> {
         let n = self.n;
         let k = self.k;
-        let p = self.config.p.min(n);
+        let p = self.config.p;
 
         let hard: Vec<bool> = input
             .iter()
@@ -447,11 +509,38 @@ mod tests {
         let component = crate::drm::DrmCode::new(6, 31);
         assert_eq!(
             ChasePyndiahDecoder::new(component).err(),
-            Some(CodeError::TooManyParityChecks {
-                checks: 33,
-                limit: 32
-            })
+            Some(ChasePyndiahError::Component(
+                CodeError::TooManyParityChecks {
+                    checks: 33,
+                    limit: 32
+                }
+            ))
         );
+    }
+
+    /// The length bounds `p` for the short code, the storage of the `2^p`
+    /// candidates for the long one.
+    #[test]
+    fn a_search_depth_above_the_limit_is_refused() {
+        let build = |component, p| {
+            let config = ChasePyndiahConfig {
+                p,
+                ..ChasePyndiahConfig::default()
+            };
+            ChasePyndiahDecoder::with_config(component, config).err()
+        };
+        for (component, limit) in [
+            (ExtendedBchComponent::ebch_16_11(), 16),
+            (ExtendedBchComponent::ebch_64_57(), MAX_CANDIDATE_BITS),
+        ] {
+            assert_eq!(build(component.clone(), limit), None);
+            for p in [limit + 1, usize::MAX] {
+                assert_eq!(
+                    build(component.clone(), p),
+                    Some(ChasePyndiahError::TooManyPositions { p, limit })
+                );
+            }
+        }
     }
 
     #[test]

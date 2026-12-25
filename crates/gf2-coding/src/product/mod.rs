@@ -5,7 +5,7 @@
 
 pub mod chase_pyndiah;
 
-pub use chase_pyndiah::{ChasePyndiahConfig, ChasePyndiahDecoder};
+pub use chase_pyndiah::{ChasePyndiahConfig, ChasePyndiahDecoder, ChasePyndiahError};
 
 use crate::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
 use crate::bcjr::BcjrDecoder;

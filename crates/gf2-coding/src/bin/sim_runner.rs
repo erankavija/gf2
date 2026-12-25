@@ -1501,6 +1501,12 @@ max_frames = 1
                 format!("{turbo} extrinsic_clamp = -1.0,"),
                 "extrinsic_clamp",
             ),
+            (
+                PRODUCT,
+                turbo,
+                format!("{turbo} chase_pyndiah = {{ p = 17 }},"),
+                "p = 17",
+            ),
             (GLDPC, variant, sogrand("list_size = 0"), "list_size"),
             (
                 GLDPC,
