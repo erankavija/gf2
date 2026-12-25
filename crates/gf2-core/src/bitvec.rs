@@ -804,6 +804,9 @@ impl BitVec {
     ///
     /// Returns `None` if the bit vector is empty or contains only zeros.
     pub fn find_first_one(&self) -> Option<usize> {
+        if let Some(&word) = self.data.first().filter(|&&word| word != 0) {
+            return Some(word.trailing_zeros() as usize);
+        }
         if let Some(fns) = structural_fns(self.data.len(), BIT_OP_VECTOR_WORDS) {
             return (fns.find_first_one_fn)(&self.data).filter(|&pos| pos < self.len_bits);
         }
