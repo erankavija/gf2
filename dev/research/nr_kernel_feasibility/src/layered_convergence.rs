@@ -29,7 +29,7 @@
 //!                NR5G_LAYERS_PER_BASE_ROW (debug), NR5G_SANITY (1 = high-SNR
 //!                cross-check layered vs flooding hard outputs, then exit).
 
-use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
+use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::IterativeSoftDecoder;
@@ -275,9 +275,9 @@ fn main() {
         let sane_sigma = (1.0 / (2.0 * 10f64.powf(2.0 / 10.0))).sqrt() as f32; // Es/N0=+2 dB
         let mut ok = 0usize;
         let n_sanity = 50usize;
-        let mut flood = gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder::with_algorithm(
+        let mut flood = gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder::with_config(
             rm.clone(),
-            DecoderAlgorithm::NormalizedMinSum(NMS_ALPHA),
+            DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(NMS_ALPHA), true),
         );
         for _ in 0..n_sanity {
             let msg = random_msg(&mut rng);
@@ -302,9 +302,9 @@ fn main() {
     }
 
     // ---- Main sweep: measure BLER + mean iterations for both schedules ----
-    let mut flood = gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder::with_algorithm(
+    let mut flood = gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder::with_config(
         rm.clone(),
-        DecoderAlgorithm::NormalizedMinSum(NMS_ALPHA),
+        DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(NMS_ALPHA), true),
     );
 
     let mut lay_block_errs = 0usize;

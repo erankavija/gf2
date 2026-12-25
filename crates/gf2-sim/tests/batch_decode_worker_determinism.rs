@@ -13,9 +13,9 @@ use std::sync::Arc;
 use gf2_coding::ldpc::dvb_t2::concat::{DvbT2Concat, DvbT2ConcatBatchDecoder};
 use gf2_coding::ldpc::dvb_t2::FrameSize;
 use gf2_coding::ldpc::nr_5g::{max_payload_for_lifting, Nr5gRateMatchedBatchDecoder};
-use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LaneBackend, QuasiCyclicLdpc};
 #[cfg(feature = "hip")]
-use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder};
+use gf2_coding::ldpc::LdpcBatchDecoder;
+use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend, QuasiCyclicLdpc};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::test_support::{ldpc_batch_route_of, ldpc_batch_routes};
 use gf2_coding::traits::block::BlockEncoder;
@@ -270,10 +270,10 @@ fn nr_decode_is_worker_and_route_invariant() {
         |route, workers| {
             let decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
                 (*code).clone(),
-                DecoderAlgorithm::NormalizedMinSum(0.75),
-                max_iterations,
+                DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true),
                 route.selectors.clone(),
-            );
+            )
+            .with_max_iterations(max_iterations);
             on_backend(
                 decoder,
                 route,
@@ -328,13 +328,9 @@ fn cpu_ldpc_decode_is_worker_and_route_invariant() {
             erase(on_backend(stage, route, CpuLdpcBp::with_portable_lanes))
         },
         |route, workers| {
-            let decoder = LdpcBatchDecoder::with_selectors(
-                code.clone(),
-                config,
-                20,
-                DecodedWord::Codeword,
-                route.selectors.clone(),
-            );
+            let decoder =
+                LdpcBatchDecoder::with_selectors(code.clone(), config, route.selectors.clone())
+                    .with_max_iterations(20);
             on_backend(decoder, route, LdpcBatchDecoder::with_portable_lanes)
                 .batch_route_with_workers(WAVE, workers)
         },
@@ -365,10 +361,10 @@ fn nr_chain_is_worker_and_route_invariant() {
             |code| {
                 let decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
                     (*code).clone(),
-                    DecoderAlgorithm::NormalizedMinSum(0.75),
-                    25,
+                    DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true),
                     route.selectors.clone(),
-                );
+                )
+                .with_max_iterations(25);
                 let decoder = on_backend(
                     decoder,
                     route,

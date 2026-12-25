@@ -237,7 +237,7 @@ impl Decoder {
             Spec::Layered { cap, .. } => {
                 let config = spec.layered_config().expect("a layered spec");
                 let decoder =
-                    LayeredDecoder::new(code, config).expect("DVB-T2 retains QC structure");
+                    LayeredDecoder::with_config(code, config).expect("DVB-T2 retains QC structure");
                 Self::Layered(Box::new(decoder), cap)
             }
         }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gf2_coding::ldpc::nr_5g::interleaver::{deinterleave_llrs, interleave_bits};
 use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedCode};
-use gf2_coding::ldpc::DecoderAlgorithm;
+use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::tuning::{self, DecodeSelectors};
@@ -338,10 +338,10 @@ impl Nr5gDecode {
         let factory: DecoderFactory = Box::new(move || {
             let decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
                 (*shared).clone(),
-                algorithm,
-                max_iterations,
+                DecoderConfig::new(algorithm, true),
                 chosen.clone(),
-            );
+            )
+            .with_max_iterations(max_iterations);
             if portable {
                 decoder.with_portable_lanes()
             } else {
@@ -429,7 +429,10 @@ mod tests {
         ] {
             let stage = Nr5gDecode::with_algorithm(code.clone(), algorithm, cap);
             let mut scratch = BatchDecodeScratch::default();
-            let mut single = Nr5gRateMatchedDecoder::with_algorithm((*code).clone(), algorithm);
+            let mut single = Nr5gRateMatchedDecoder::with_config(
+                (*code).clone(),
+                DecoderConfig::new(algorithm, true),
+            );
             for count in [0, 1, WAVE - 3, WAVE, 2 * WAVE + 3] {
                 let frames = noisy_frames(&code, count);
                 let out = stage

@@ -1,8 +1,6 @@
 //! Parallel LDPC batch decoding: a `PooledBatchDecoder` over `LdpcBatchDecoder`.
 
-use gf2_coding::ldpc::{
-    DecodedWord, DecoderConfig, LdpcBatchDecoder, LdpcCode, LdpcEncoder, QuasiCyclicLdpc,
-};
+use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcEncoder, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
 use gf2_coding::traits::block::BlockEncoder;
@@ -34,12 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rayon_pool = rayon::ThreadPoolBuilder::new().num_threads(8).build()?;
     let mut decoder = rayon_pool.install(|| {
         PooledBatchDecoder::new(|| {
-            LdpcBatchDecoder::new(
-                code.clone(),
-                DecoderConfig::default(),
-                50,
-                DecodedWord::Message,
-            )
+            LdpcBatchDecoder::new(code.clone())
+                .with_max_iterations(50)
+                .with_decoded_word(DecodedWord::Message)
         })
     });
 

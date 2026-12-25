@@ -452,7 +452,7 @@ pub const FILLER_LLR: f32 = 15.0;
 ///
 /// The [`SoftDecoder`] entry points use [`Nr5gRateMatchedDecoder::new`]'s
 /// configuration and [`SOFT_DECODE_MAX_ITERATIONS`]. A
-/// [`Nr5gRateMatchedDecoder`] can select another algorithm or scale.
+/// [`Nr5gRateMatchedDecoder`] can select another [`DecoderConfig`].
 ///
 /// # Examples
 ///
@@ -662,8 +662,11 @@ impl SoftDecoder for Nr5gRateMatchedCode {
 /// [`LdpcDecoder::decode_to_codeword`] accept a caller-selected cap.
 pub const SOFT_DECODE_MAX_ITERATIONS: usize = 50;
 
-/// Default normalized min-sum scaling factor for check-to-variable messages.
-const DEFAULT_NMS_SCALE: f32 = 0.75;
+/// The configuration of the rate-matched decoders' `new`: normalized min-sum
+/// at 0.75 with early termination.
+fn default_config() -> DecoderConfig {
+    DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true)
+}
 
 /// Iterative BP decoder for rate-matched 5G NR LDPC codes.
 ///
@@ -693,31 +696,11 @@ impl Nr5gRateMatchedDecoder {
     ///
     /// O(nnz(H)) for building the inner decoder's Tanner graph adjacency.
     pub fn new(rm_code: Nr5gRateMatchedCode) -> Self {
-        Self::with_scale(rm_code, DEFAULT_NMS_SCALE)
+        Self::with_config(rm_code, default_config())
     }
 
-    /// Creates a decoder with a custom min-sum scaling factor; `scale = 1.0`
-    /// selects plain min-sum.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `scale` is not finite or lies outside `(0.0, 1.0]`.
-    pub fn with_scale(rm_code: Nr5gRateMatchedCode, scale: f32) -> Self {
-        let algorithm = if (scale - 1.0).abs() < f32::EPSILON {
-            DecoderAlgorithm::MinSum
-        } else {
-            DecoderAlgorithm::NormalizedMinSum(scale)
-        };
-        Self::with_algorithm(rm_code, algorithm)
-    }
-
-    /// Creates a decoder with a specific BP algorithm variant.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `algorithm` carries a parameter [`DecoderConfig::new`] rejects.
-    pub fn with_algorithm(rm_code: Nr5gRateMatchedCode, algorithm: DecoderAlgorithm) -> Self {
-        let config = DecoderConfig::new(algorithm, true);
+    /// Creates a decoder with the given mother-code decoder configuration.
+    pub fn with_config(rm_code: Nr5gRateMatchedCode, config: DecoderConfig) -> Self {
         let inner = LdpcDecoder::with_config(rm_code.mother_code.clone(), config);
         Self { rm_code, inner }
     }

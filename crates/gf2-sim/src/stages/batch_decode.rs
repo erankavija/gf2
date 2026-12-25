@@ -148,7 +148,7 @@ mod tests {
     use std::sync::Arc;
 
     use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
-    use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
+    use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
     use gf2_coding::traits::{
         DecoderResult, IterativeBatchDecoder, IterativeSoftDecoder, SoftDecoder,
     };
@@ -358,7 +358,10 @@ mod tests {
 
         let stage = BatchDecode::new(move || {
             IterativeBatchDecoder::new(
-                Nr5gRateMatchedDecoder::with_algorithm((*code).clone(), algorithm),
+                Nr5gRateMatchedDecoder::with_config(
+                    (*code).clone(),
+                    DecoderConfig::new(algorithm, true),
+                ),
                 cap,
             )
         });

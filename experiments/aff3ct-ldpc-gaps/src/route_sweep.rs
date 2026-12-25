@@ -8,8 +8,8 @@ use crate::batch::route_selectors;
 use experiments_common::Sha256Digest;
 use experiments_common::{RepositoryRoot, RngAlgorithm, RngIdentity, RunIdentity, RunRecord};
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend,
-    LdpcBatchDecoder, LdpcCode, QuasiCyclicLdpc,
+    BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
+    LdpcCode, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
@@ -282,10 +282,9 @@ fn measure(config: &SweepConfig, cell: &Cell, code: &LdpcCode) -> Result<CellRes
             let decoder = LdpcBatchDecoder::with_selectors(
                 code.clone(),
                 decoder_config,
-                config.max_iterations,
-                DecodedWord::Codeword,
                 route_selectors(route),
-            );
+            )
+            .with_max_iterations(config.max_iterations);
             let taken = decoder.batch_route_with_workers(cell.frames, workers);
             if taken != route {
                 return Err(format!("{}: {route:?} takes {taken:?}", cell.id()));

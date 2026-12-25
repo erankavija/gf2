@@ -12,8 +12,8 @@ use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::nr_5g::FILLER_LLR;
 use gf2_coding::ldpc::QcRouteBounds;
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend,
-    LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
+    BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
+    LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_lane_backends, ldpc_zero_syndrome};
@@ -98,13 +98,8 @@ impl Route {
     ///
     /// Panics when the build or the host lacks the backend of the route.
     fn decoder(self, code: &LdpcCode, config: DecoderConfig, cap: usize) -> LdpcBatchDecoder {
-        let decoder = LdpcBatchDecoder::with_selectors(
-            code.clone(),
-            config,
-            cap,
-            DecodedWord::Codeword,
-            self.selectors(),
-        );
+        let decoder = LdpcBatchDecoder::with_selectors(code.clone(), config, self.selectors())
+            .with_max_iterations(cap);
         match self {
             Route::Lane(backend) | Route::LaneFromFourFrames(backend) | Route::Qc(backend) => {
                 assert!(ldpc_lane_backends().contains(&backend));
@@ -657,10 +652,9 @@ fn detected_lane_decoder() -> LdpcBatchDecoder {
     LdpcBatchDecoder::with_selectors(
         LdpcCode::from_edges(48, 96, &regular_edges()),
         DecoderConfig::default(),
-        CAP,
-        DecodedWord::Codeword,
         Route::Lane(LaneBackend::detected()).selectors(),
     )
+    .with_max_iterations(CAP)
 }
 
 #[cfg(feature = "simd")]

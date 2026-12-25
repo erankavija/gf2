@@ -3,7 +3,7 @@
 
 use aff3ct_ldpc_gaps::batch::{config, route_selectors, BatchRoute};
 use aff3ct_ldpc_gaps::wave_cost::{iteration_order, ArmSet, WaveCounts};
-use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcDecoder};
+use gf2_coding::ldpc::{LdpcBatchDecoder, LdpcCode, LdpcDecoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{
     ldpc_batch_code, ldpc_batch_frames, ldpc_lane_backends, LDPC_BATCH_CAP,
@@ -19,10 +19,9 @@ fn lane_decoder(code: &LdpcCode, route: BatchRoute, cap: usize) -> LdpcBatchDeco
     let decoder = LdpcBatchDecoder::with_selectors(
         code.clone(),
         config(NORMALIZATION, true),
-        cap,
-        DecodedWord::Codeword,
         route_selectors(route),
-    );
+    )
+    .with_max_iterations(cap);
     match route {
         BatchRoute::Lane(gf2_coding::ldpc::LaneBackend::Portable) => decoder.with_portable_lanes(),
         _ => decoder,

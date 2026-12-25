@@ -14,8 +14,8 @@ use std::sync::{Mutex, OnceLock};
 
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::{
-    decide_batch_route, BatchRoute, DecodedWord, DecoderConfig, LaneBackend, LaneCapability,
-    LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcCapability,
+    decide_batch_route, BatchRoute, DecoderConfig, LaneBackend, LaneCapability, LdpcBatchDecoder,
+    LdpcCode, LdpcDecoder, QcCapability,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
@@ -1100,12 +1100,8 @@ fn execute_case(case: CodingCase, case_json: CanonicalJson) -> Result<ChildResul
             return Err("dedicated pool does not have the declared width".to_owned());
         }
         let new_decoder = || {
-            LdpcBatchDecoder::new(
-                built.code.clone(),
-                decoder_config(),
-                MAX_ITERATIONS,
-                DecodedWord::Codeword,
-            )
+            LdpcBatchDecoder::with_config(built.code.clone(), decoder_config())
+                .with_max_iterations(MAX_ITERATIONS)
         };
         let direct = new_decoder();
         if direct.selectors() != &selectors {

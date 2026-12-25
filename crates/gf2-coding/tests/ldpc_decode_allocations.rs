@@ -194,13 +194,10 @@ fn steady_state_batch_decoding_allocates_nothing() {
                 };
                 for (selectors, backend, full_wave) in setups {
                     let config = DecoderConfig::new(algorithm, true);
-                    let mut decoder = LdpcBatchDecoder::with_selectors(
-                        code.clone(),
-                        config,
-                        1,
-                        word,
-                        selectors.clone(),
-                    );
+                    let mut decoder =
+                        LdpcBatchDecoder::with_selectors(code.clone(), config, selectors.clone())
+                            .with_max_iterations(1)
+                            .with_decoded_word(word);
                     if *backend == LaneBackend::Portable {
                         decoder = decoder.with_portable_lanes();
                     }
@@ -269,10 +266,10 @@ fn steady_state_rate_matched_batch_decoding_allocates_nothing() {
             for (selectors, backend, full_wave) in &routes {
                 let mut decoder = Nr5gRateMatchedBatchDecoder::with_selectors(
                     code.clone(),
-                    algorithm,
-                    2,
+                    DecoderConfig::new(algorithm, true),
                     selectors.clone(),
-                );
+                )
+                .with_max_iterations(2);
                 if *backend == LaneBackend::Portable {
                     decoder = decoder.with_portable_lanes();
                 }
@@ -356,8 +353,9 @@ fn the_qc_route_allocates_nothing_after_a_first_decode() {
     let mut outcomes = vec![DecodeOutcome::default(); views.len()];
     let mut posteriors = vec![Llr::zero(); views.len() * code.n()];
     for word in [DecodedWord::Codeword, DecodedWord::Message] {
-        let mut decoder =
-            LdpcBatchDecoder::with_selectors(code.clone(), config, 2, word, selectors.clone());
+        let mut decoder = LdpcBatchDecoder::with_selectors(code.clone(), config, selectors.clone())
+            .with_max_iterations(2)
+            .with_decoded_word(word);
         let mut decoded = vec![BitVec::new(); views.len()];
         decoder.decode_batch(&views, &mut decoded, &mut outcomes);
         assert!(matches!(decoder.last_wave_route(), Some(BatchRoute::Qc(_))));

@@ -18,7 +18,6 @@ use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 #[cfg(feature = "parallel")]
 use gf2_coding::CodeRate;
 #[cfg(feature = "parallel")]
-use gf2_coding::DecoderConfig;
 #[cfg(feature = "parallel")]
 use gf2_core::BitVec;
 
@@ -53,12 +52,9 @@ fn bench_ldpc_encode_quick(c: &mut Criterion) {
 #[cfg(feature = "parallel")]
 fn message_pool(code: &LdpcCode, max_iterations: usize) -> PooledBatchDecoder<LdpcBatchDecoder> {
     PooledBatchDecoder::new(|| {
-        LdpcBatchDecoder::new(
-            code.clone(),
-            DecoderConfig::default(),
-            max_iterations,
-            DecodedWord::Message,
-        )
+        LdpcBatchDecoder::new(code.clone())
+            .with_max_iterations(max_iterations)
+            .with_decoded_word(DecodedWord::Message)
     })
 }
 

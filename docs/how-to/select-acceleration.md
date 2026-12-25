@@ -281,13 +281,8 @@ trait
 ```rust
 let selectors = DecodeSelectors::new(1, usize::MAX, 1, 1)?
     .with_qc_route(QcRouteBounds::new(0, NonZeroUsize::MAX, 4, usize::MAX));
-let decoder = LdpcBatchDecoder::with_selectors(
-    code,
-    DecoderConfig::default(),
-    20,
-    DecodedWord::Codeword,
-    selectors,
-);
+let decoder = LdpcBatchDecoder::with_selectors(code, DecoderConfig::default(), selectors)
+    .with_max_iterations(20);
 assert!(matches!(decoder.batch_route(frames.len()), BatchRoute::Lane(_)));
 assert!(matches!(decoder.batch_route(3), BatchRoute::Qc(_)));
 
@@ -335,12 +330,7 @@ builds the code and frames and runs this under `cargo run -p gf2-coding
 let rayon_pool = rayon::ThreadPoolBuilder::new().num_threads(8).build()?;
 let mut decoder = rayon_pool.install(|| {
     PooledBatchDecoder::new(|| {
-        LdpcBatchDecoder::new(
-            code.clone(),
-            DecoderConfig::default(),
-            50,
-            DecodedWord::Message,
-        )
+        LdpcBatchDecoder::new(code.clone()).with_decoded_word(DecodedWord::Message)
     })
 });
 

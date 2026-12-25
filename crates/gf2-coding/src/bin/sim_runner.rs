@@ -16,7 +16,7 @@ use gf2_coding::fading::{QpskRicianChannelModel, RicianConfig};
 use gf2_coding::gldpc::{GldpcDecoder, GldpcDecoderConfig, QcGldpcCode};
 use gf2_coding::grand::OrbGrandConfig;
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
-use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
+use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::product::{
     ChasePyndiahConfig, ChasePyndiahDecoder, ExtendedBchComponent, ProductCode, TurboDecoder,
     TurboDecoderConfig,
@@ -439,13 +439,20 @@ fn run_curve(
                 let rm_f = rm_code.clone();
                 SimulationRunner::run_coded_iterative_parallel(
                     &rm_code,
-                    move || Nr5gRateMatchedDecoder::with_algorithm(rm_f.clone(), algorithm),
+                    move || {
+                        Nr5gRateMatchedDecoder::with_config(
+                            rm_f.clone(),
+                            DecoderConfig::new(algorithm, true),
+                        )
+                    },
                     &channel,
                     &config,
                 )
             } else {
-                let mut decoder =
-                    Nr5gRateMatchedDecoder::with_algorithm(rm_code.clone(), algorithm);
+                let mut decoder = Nr5gRateMatchedDecoder::with_config(
+                    rm_code.clone(),
+                    DecoderConfig::new(algorithm, true),
+                );
                 SimulationRunner::run_coded_iterative(&rm_code, &mut decoder, &channel, &config)
             }
         }
@@ -530,59 +537,32 @@ fn run_curve(
                 other => return Err(format!("unknown gldpc variant: {other}")),
             };
 
-            let make_decoder = |code: QcGldpcCode| -> GldpcDecoder {
-                if let Some(sc) = &curve.sogrand {
-                    let orb_config = OrbGrandConfig {
+            let decoder_config = curve.sogrand.as_ref().map_or_else(
+                || GldpcDecoderConfig::for_code(&code),
+                |sc| GldpcDecoderConfig {
+                    component: OrbGrandConfig {
                         list_size: sc.list_size,
                         max_queries: sc.max_queries,
                         even_code: sc.even_code,
                         ..OrbGrandConfig::default()
-                    };
-                    let dec_config = GldpcDecoderConfig {
-                        alpha: sc.alpha,
-                        llr_saturation: sc.llr_saturation,
-                    };
-                    GldpcDecoder::with_config(code, orb_config, dec_config)
-                } else {
-                    GldpcDecoder::new(code)
-                }
-            };
+                    },
+                    alpha: sc.alpha,
+                    llr_saturation: sc.llr_saturation,
+                },
+            );
+            let decoder_code = code.clone();
+            let make_decoder =
+                move || GldpcDecoder::with_config(decoder_code.clone(), decoder_config.clone());
 
             if parallel {
-                let code_f = code.clone();
-                let sogrand_cfg = curve.sogrand.as_ref().map(|s| {
-                    (
-                        s.list_size,
-                        s.max_queries,
-                        s.even_code,
-                        s.alpha,
-                        s.llr_saturation,
-                    )
-                });
                 SimulationRunner::run_coded_iterative_parallel(
                     &code,
-                    move || {
-                        if let Some((ls, mq, ec, alpha, llr_sat)) = sogrand_cfg {
-                            let orb_config = OrbGrandConfig {
-                                list_size: ls,
-                                max_queries: mq,
-                                even_code: ec,
-                                ..OrbGrandConfig::default()
-                            };
-                            let dec_config = GldpcDecoderConfig {
-                                alpha,
-                                llr_saturation: llr_sat,
-                            };
-                            GldpcDecoder::with_config(code_f.clone(), orb_config, dec_config)
-                        } else {
-                            GldpcDecoder::new(code_f.clone())
-                        }
-                    },
+                    make_decoder,
                     &channel,
                     &config,
                 )
             } else {
-                let mut decoder = make_decoder(code.clone());
+                let mut decoder = make_decoder();
                 SimulationRunner::run_coded_iterative(&code, &mut decoder, &channel, &config)
             }
         }
@@ -639,7 +619,7 @@ where
 
     if let Some(cp_toml) = &turbo_cfg.chase_pyndiah {
         let cp_config = build_chase_pyndiah_config(cp_toml);
-        let cp_decoder = ChasePyndiahDecoder::new(decoder_component, cp_config).unwrap();
+        let cp_decoder = ChasePyndiahDecoder::with_config(decoder_component, cp_config).unwrap();
         SimulationRunner::run_with_decoder(
             &product,
             |llrs| cp_decoder.decode(llrs).into(),
@@ -648,7 +628,7 @@ where
         )
     } else {
         let turbo_config = build_turbo_decoder_config(turbo_cfg);
-        let turbo = TurboDecoder::new(decoder_component, turbo_config).unwrap();
+        let turbo = TurboDecoder::with_config(decoder_component, turbo_config).unwrap();
         SimulationRunner::run_with_decoder(
             &product,
             |llrs| turbo.decode(llrs).into(),
@@ -721,11 +701,15 @@ where
         let workers = 1usize;
         let make_decoder = || -> ProductDecodeFn {
             if let Some(ref cp) = cp_cfg {
-                let dec = ChasePyndiahDecoder::new(decoder_comp.clone(), cp.clone()).unwrap();
+                let dec =
+                    ChasePyndiahDecoder::with_config(decoder_comp.clone(), cp.clone()).unwrap();
                 Box::new(move |llrs| dec.decode(llrs).into())
             } else {
-                let dec = TurboDecoder::new(decoder_comp.clone(), turbo_cfg_inner.clone().unwrap())
-                    .unwrap();
+                let dec = TurboDecoder::with_config(
+                    decoder_comp.clone(),
+                    turbo_cfg_inner.clone().unwrap(),
+                )
+                .unwrap();
                 Box::new(move |llrs| dec.decode(llrs).into())
             }
         };

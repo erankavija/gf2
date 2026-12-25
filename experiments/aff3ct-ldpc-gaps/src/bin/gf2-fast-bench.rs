@@ -11,7 +11,7 @@ use aff3ct_ldpc_gaps::batch::{
     FrameDecoder, FrameWorker, LaneBackend, LAYERED_ITERATION_CAP,
 };
 use aff3ct_ldpc_gaps::fast::{self, FastCell, ITERATION_CAP, NORMALIZATION};
-use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode};
+use gf2_coding::ldpc::{LdpcBatchDecoder, LdpcCode};
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::process::ExitCode;
@@ -89,12 +89,10 @@ impl Route {
                 }
                 Ok(Box::new(worker))
             }
-            Self::Default => batch_worker(LdpcBatchDecoder::new(
-                code.clone(),
-                decoder_config,
-                cap,
-                DecodedWord::Codeword,
-            )),
+            Self::Default => batch_worker(
+                LdpcBatchDecoder::with_config(code.clone(), decoder_config)
+                    .with_max_iterations(cap),
+            ),
             Self::Layered(backend) => {
                 let worker = layered_worker(code, corpus, batch, backend == LaneBackend::Portable)?;
                 let running = worker.decoder().backend();

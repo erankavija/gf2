@@ -3,7 +3,7 @@ use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcDecoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
-use gf2_coding::{CodeRate, DecoderConfig};
+use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 
 fn bench_decode_cached_neighbors(c: &mut Criterion) {
@@ -27,12 +27,9 @@ fn bench_decode_batch(c: &mut Criterion) {
 
     let frames: Vec<&[Llr]> = batch.iter().map(Vec::as_slice).collect();
     let mut decoder = PooledBatchDecoder::new(|| {
-        LdpcBatchDecoder::new(
-            code.clone(),
-            DecoderConfig::default(),
-            50,
-            DecodedWord::Message,
-        )
+        LdpcBatchDecoder::new(code.clone())
+            .with_max_iterations(50)
+            .with_decoded_word(DecodedWord::Message)
     });
     let mut decoded = vec![BitVec::new(); frames.len()];
     let mut outcomes = vec![DecodeOutcome::default(); frames.len()];

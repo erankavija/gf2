@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use bch_workloads::{binary_messages, build, BINARY_ROWS};
 use gf2_coding::bch::encode::{EncodeFamily, SystematicKernel};
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode,
-    LdpcDecoder, QcRouteBounds,
+    BatchRoute, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode, LdpcDecoder,
+    QcRouteBounds,
 };
 use gf2_coding::traits::{block::BatchEncoder, BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::tuning::DecodeSelectors;
@@ -142,16 +142,14 @@ fn ldpc(check: bool) {
                 let mut reference = None;
                 for (arm, selectors) in [("default", None), ("lane", Some(&lane))] {
                     let decoder = || match selectors {
-                        None => {
-                            LdpcBatchDecoder::new(code.clone(), config, 10, DecodedWord::Codeword)
-                        }
+                        None => LdpcBatchDecoder::with_config(code.clone(), config)
+                            .with_max_iterations(10),
                         Some(selectors) => LdpcBatchDecoder::with_selectors(
                             code.clone(),
                             config,
-                            10,
-                            DecodedWord::Codeword,
                             selectors.clone(),
-                        ),
+                        )
+                        .with_max_iterations(10),
                     };
                     let mut states: Vec<_> = (0..width.get())
                         .map(|_| State {

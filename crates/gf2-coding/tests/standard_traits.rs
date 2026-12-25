@@ -66,7 +66,7 @@ fn layered_decoder_clone_returns_the_same_decisions_and_iterations() {
     let code = small_qc();
     let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let mut rng = StdRng::seed_from_u64(11);
-    let mut original = LayeredDecoder::new(&code, LayeredConfig::nr_5g()).unwrap();
+    let mut original = LayeredDecoder::with_config(&code, LayeredConfig::nr_5g()).unwrap();
     // Cloned after a decode, so the copy carries workspace state.
     let mut warmed = vec![Llr::new(0.5); code.n()];
     warmed[3] = Llr::new(-4.0);
@@ -94,7 +94,7 @@ fn layered_decoder_clone_returns_the_same_decisions_and_iterations() {
 #[test]
 fn debug_of_matrix_holders_omits_contents() {
     let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 96));
-    let layered = LayeredDecoder::new(&code, LayeredConfig::nr_5g()).unwrap();
+    let layered = LayeredDecoder::with_config(&code, LayeredConfig::nr_5g()).unwrap();
     let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let decoder = LdpcDecoder::new(code.clone());
     for text in [
@@ -143,14 +143,10 @@ fn debug_of_nested_tables_omits_contents() {
 #[test]
 fn debug_of_schedules_and_constellations_omits_contents() {
     use gf2_coding::modem::ModemSpec;
-    use gf2_coding::product::chase_pyndiah::{ChasePyndiahConfig, ChasePyndiahDecoder};
+    use gf2_coding::product::chase_pyndiah::ChasePyndiahDecoder;
     use gf2_coding::product::ExtendedBchComponent;
 
-    let decoder = ChasePyndiahDecoder::new(
-        ExtendedBchComponent::ebch_16_11(),
-        ChasePyndiahConfig::default(),
-    )
-    .unwrap();
+    let decoder = ChasePyndiahDecoder::new(ExtendedBchComponent::ebch_16_11()).unwrap();
     assert_bounded(&decoder, Some(16));
 
     let spec = ModemSpec::<f32>::gray_square_qam(256);
@@ -266,8 +262,7 @@ fn debug_of_ldpc_types_is_bounded() {
     use gf2_coding::ldpc::encoding::RuEncodingMatrices;
     use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedDecoder};
     use gf2_coding::ldpc::{
-        DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LdpcBatchDecoder, QcCirculant,
-        QcDecoder,
+        DecoderAlgorithm, DecoderConfig, EdgeLayout, LdpcBatchDecoder, QcCirculant, QcDecoder,
     };
     use gf2_coding::pooled::PooledBatchDecoder;
     use gf2_coding::traits::block::BatchEncoder;
@@ -276,12 +271,7 @@ fn debug_of_ldpc_types_is_bounded() {
     let nr = LdpcCode::nr_5g(2, 32);
     let n = nr.n();
     assert_bounded(
-        &LdpcBatchDecoder::new(
-            nr.clone(),
-            DecoderConfig::default(),
-            20,
-            DecodedWord::Codeword,
-        ),
+        &LdpcBatchDecoder::new(nr.clone()).with_max_iterations(20),
         Some(n),
     );
     assert_bounded(
@@ -289,10 +279,7 @@ fn debug_of_ldpc_types_is_bounded() {
         Some(4000),
     );
     assert_bounded(&QuasiCyclicLdpc::nr_5g(2, 384), Some(384));
-    assert_bounded(
-        &QcDecoder::new(&nr, DecoderConfig::default()).unwrap(),
-        Some(32),
-    );
+    assert_bounded(&QcDecoder::new(&nr).unwrap(), Some(32));
     assert_bounded(&EdgeLayout::from_parity_check(nr.tanner_matrix()), Some(n));
     assert_bounded(&nr.encode_workspace().unwrap(), Some(n));
     let dvb = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
@@ -309,7 +296,11 @@ fn debug_of_ldpc_types_is_bounded() {
     assert_bounded(&rm, Some(2048));
     assert_bounded(&Nr5gRateMatchedDecoder::new(rm.clone()), Some(2048));
     assert_bounded(
-        &Nr5gRateMatchedBatchDecoder::new(rm, DecoderAlgorithm::MinSum, 20),
+        &Nr5gRateMatchedBatchDecoder::with_config(
+            rm,
+            DecoderConfig::new(DecoderAlgorithm::MinSum, true),
+        )
+        .with_max_iterations(20),
         Some(2048),
     );
 
@@ -382,9 +373,7 @@ fn debug_of_codes_channels_and_grand_is_bounded() {
     use gf2_coding::bcjr::BcjrDecoder;
     use gf2_coding::fading::BitInterleaver;
     use gf2_coding::gldpc::{BchComponentCode, GldpcDecoder, QcGldpcCode};
-    use gf2_coding::grand::{
-        OrbGrand, OrbGrandConfig, OrbGrandResult, ScoredCodeword, SisoResult, SoGrand,
-    };
+    use gf2_coding::grand::{OrbGrand, OrbGrandResult, ScoredCodeword, SisoResult, SoGrand};
     use gf2_coding::llr::ReliabilityPermutation;
     use gf2_coding::{ConvolutionalDecoder, SyndromeTableDecoder};
 
@@ -408,14 +397,8 @@ fn debug_of_codes_channels_and_grand_is_bounded() {
         Some(1024),
     );
 
-    assert_bounded(
-        &OrbGrand::new(h.clone(), OrbGrandConfig::default()),
-        Some(2047),
-    );
-    assert_bounded(
-        &SoGrand::new(OrbGrand::new(h, OrbGrandConfig::default())),
-        Some(2047),
-    );
+    assert_bounded(&OrbGrand::new(&h), Some(2047));
+    assert_bounded(&SoGrand::new(OrbGrand::new(&h)), Some(2047));
     let scored = ScoredCodeword {
         codeword: BitVec::zeros(4000),
         noise_log_probability: -1.0,
@@ -596,9 +579,7 @@ fn debug_of_osd_types_is_bounded() {
 
 #[test]
 fn debug_of_erased_product_and_transform_types_is_bounded() {
-    use gf2_coding::product::{
-        ExtendedBchComponent, TurboDecoder, TurboDecoderConfig, TurboDecoderResult,
-    };
+    use gf2_coding::product::{ExtendedBchComponent, TurboDecoder, TurboDecoderResult};
     use gf2_coding::traits::{
         ErasedBlockCode, ErasedBlockEncoder, ErasedGeneratorMatrixAccess, ErasedMatrix,
         ErasedParityCheckMatrixAccess, ErasedSymbols,
@@ -622,10 +603,7 @@ fn debug_of_erased_product_and_transform_types_is_bounded() {
 
     let component = ExtendedBchComponent::ebch_64_57();
     assert_bounded(&component, Some(63));
-    assert_bounded(
-        &TurboDecoder::new(component, TurboDecoderConfig::default()).unwrap(),
-        Some(64),
-    );
+    assert_bounded(&TurboDecoder::new(component).unwrap(), Some(64));
     let turbo_result = TurboDecoderResult {
         decoded_bits: BitVec::zeros(4000),
         iterations: 1,

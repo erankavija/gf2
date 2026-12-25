@@ -4,7 +4,7 @@
 
 use super::{bch_decode_ldpc_codeword, DvbT2Concat};
 use crate::bch::dvb_t2::DvbT2BchCode;
-use crate::ldpc::{DecodedWord, LdpcBatchDecoder};
+use crate::ldpc::LdpcBatchDecoder;
 use crate::llr::Llr;
 use crate::traits::block::BlockCode;
 use crate::traits::{BatchSoftDecoder, DecodeOutcome};
@@ -107,17 +107,15 @@ impl DvbT2ConcatBatchDecoder {
     ///
     /// # Panics
     ///
-    /// As [`LdpcBatchDecoder::with_selectors`] for
-    /// [`DecodedWord::Codeword`].
+    /// As [`LdpcBatchDecoder::with_selectors`].
     #[must_use]
     pub fn with_selectors(codec: &DvbT2Concat, selectors: DecodeSelectors) -> Self {
         let ldpc = LdpcBatchDecoder::with_selectors(
             codec.ldpc_code.clone(),
             codec.decoder_config,
-            codec.max_ldpc_iterations,
-            DecodedWord::Codeword,
             selectors,
-        );
+        )
+        .with_max_iterations(codec.max_ldpc_iterations);
         let codewords = vec![BitVec::with_capacity(codec.n_ldpc); ldpc.batch_granularity()];
         Self {
             bch_code: codec.bch_code.clone(),

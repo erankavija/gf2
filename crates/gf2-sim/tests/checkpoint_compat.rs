@@ -242,13 +242,9 @@ fn batch_decoder_factory(
     let (selectors, backend, _) = case.clone();
     move || {
         let cfg = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-        let decoder = LdpcBatchDecoder::with_selectors(
-            code.clone(),
-            cfg,
-            BATCH_MAX_ITER,
-            DecodedWord::Message,
-            selectors.clone(),
-        );
+        let decoder = LdpcBatchDecoder::with_selectors(code.clone(), cfg, selectors.clone())
+            .with_max_iterations(BATCH_MAX_ITER)
+            .with_decoded_word(DecodedWord::Message);
         match backend {
             LaneBackend::Portable => decoder.with_portable_lanes(),
             LaneBackend::Avx2 => {

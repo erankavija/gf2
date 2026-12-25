@@ -13,7 +13,7 @@ use gf2_coding::ldpc::nr_5g::{
     Nr5gRateMatchedDecoder,
 };
 use gf2_coding::ldpc::QcRouteBounds;
-use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LaneBackend, QuasiCyclicLdpc};
+use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
@@ -330,10 +330,10 @@ fn batch_decoder(
 ) -> Nr5gRateMatchedBatchDecoder {
     Nr5gRateMatchedBatchDecoder::with_selectors(
         rm.clone(),
-        DecoderAlgorithm::NormalizedMinSum(0.75),
-        50,
+        DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true),
         selectors,
     )
+    .with_max_iterations(50)
 }
 
 /// The number of frames in one wave of the batch decoder.

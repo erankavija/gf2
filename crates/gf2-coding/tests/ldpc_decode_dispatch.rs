@@ -3,8 +3,8 @@
 //! alone. A code of `@/citation/Etsi2015` widens the edge counts.
 
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend,
-    LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcRouteBounds,
+    BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
+    LdpcCode, LdpcDecoder, QcRouteBounds,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{ldpc_batch_code, ldpc_lane_backends, LDPC_BATCH_CAP};
@@ -43,25 +43,17 @@ fn decoder(
     algorithm: DecoderAlgorithm,
     selectors: DecodeSelectors,
 ) -> LdpcBatchDecoder {
-    LdpcBatchDecoder::with_selectors(
-        code.clone(),
-        DecoderConfig::new(algorithm, true),
-        LDPC_BATCH_CAP,
-        DecodedWord::Codeword,
-        selectors,
-    )
+    LdpcBatchDecoder::with_selectors(code.clone(), DecoderConfig::new(algorithm, true), selectors)
+        .with_max_iterations(LDPC_BATCH_CAP)
 }
 
 #[test]
 fn without_installation_qc_codes_take_the_qc_route_and_others_the_single_frame_route() {
     for code in codes() {
         for algorithm in ALGORITHMS {
-            let decoder = LdpcBatchDecoder::new(
-                code.clone(),
-                DecoderConfig::new(algorithm, true),
-                LDPC_BATCH_CAP,
-                DecodedWord::Codeword,
-            );
+            let decoder =
+                LdpcBatchDecoder::with_config(code.clone(), DecoderConfig::new(algorithm, true))
+                    .with_max_iterations(LDPC_BATCH_CAP);
             assert_eq!(decoder.selectors(), &DecodeSelectors::CONSERVATIVE);
             let expected = if code.quasi_cyclic().is_some()
                 && !matches!(algorithm, DecoderAlgorithm::SumProduct)
@@ -353,13 +345,9 @@ fn qc_waves_decode_as_the_single_frame_decoder() {
         let mut single = LdpcDecoder::with_config(code.clone(), config);
         for backend in ldpc_lane_backends() {
             for (count, frames) in [(1, 1), (12, LANES), (12, LANES + 1)] {
-                let mut decoder = LdpcBatchDecoder::with_selectors(
-                    code.clone(),
-                    config,
-                    3,
-                    DecodedWord::Codeword,
-                    lane_selectors(),
-                );
+                let mut decoder =
+                    LdpcBatchDecoder::with_selectors(code.clone(), config, lane_selectors())
+                        .with_max_iterations(3);
                 if backend == LaneBackend::Portable {
                     decoder = decoder.with_portable_lanes();
                 }

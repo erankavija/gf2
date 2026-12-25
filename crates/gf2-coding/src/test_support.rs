@@ -2010,19 +2010,16 @@ pub fn pooled_decode(
     blocks: &[Vec<crate::llr::Llr>],
     cap: usize,
 ) -> Vec<crate::DecoderResult> {
-    use crate::ldpc::{DecodedWord, DecoderConfig, LdpcBatchDecoder};
+    use crate::ldpc::{DecodedWord, LdpcBatchDecoder};
     use crate::llr::Llr;
     use crate::pooled::PooledBatchDecoder;
     use crate::traits::{BatchSoftDecoder, DecodeOutcome};
     use gf2_core::BitVec;
 
     let mut pool = PooledBatchDecoder::new(|| {
-        LdpcBatchDecoder::new(
-            code.clone(),
-            DecoderConfig::default(),
-            cap,
-            DecodedWord::Message,
-        )
+        LdpcBatchDecoder::new(code.clone())
+            .with_max_iterations(cap)
+            .with_decoded_word(DecodedWord::Message)
     });
     let views: Vec<&[Llr]> = blocks.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); blocks.len()];

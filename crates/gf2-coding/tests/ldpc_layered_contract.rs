@@ -37,7 +37,7 @@ impl Case {
     fn decoder(&self, config: LayeredConfig) -> LayeredDecoder {
         match &self.layers {
             Some(layers) => LayeredDecoder::with_layers(&self.code, layers, config).unwrap(),
-            None => LayeredDecoder::new(&self.code, config).unwrap(),
+            None => LayeredDecoder::with_config(&self.code, config).unwrap(),
         }
     }
 }
@@ -568,7 +568,7 @@ fn layer_partitions_are_validated() {
     );
     assert!(err((0..m).map(|c| vec![c]).collect()).is_none());
     assert_eq!(
-        LayeredDecoder::new(
+        LayeredDecoder::with_config(
             &LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 2), (1, 3)]),
             config
         )

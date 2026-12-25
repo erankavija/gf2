@@ -600,7 +600,7 @@ pub struct TurboDecoderConfig {
     /// into a single GPU kernel launch. Requires the `hip` feature and an AMD
     /// GPU with ROCm. Takes precedence over `use_bcjr`. A recoverable HIP
     /// failure selects the CPU BCJR decoder, which decodes to the same output;
-    /// [`TurboDecoder::new`] and [`TurboDecoder::try_decode`] return the
+    /// [`TurboDecoder::with_config`] and [`TurboDecoder::try_decode`] return the
     /// other HIP failures.
     #[cfg(feature = "hip")]
     pub use_gpu_bcjr: bool,
@@ -694,6 +694,15 @@ impl<C: ProductComponent> std::fmt::Debug for TurboDecoder<C> {
 }
 
 impl<C: ProductComponent + Clone> TurboDecoder<C> {
+    /// Creates a turbo decoder with the default [`TurboDecoderConfig`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_config`].
+    pub fn new(component: C) -> Result<Self, TurboDecoderError> {
+        Self::with_config(component, TurboDecoderConfig::default())
+    }
+
     /// Creates a turbo decoder for the given component code, with the SISO
     /// engine (SOGRAND, BCJR, or GPU-BCJR) selected by `config`.
     ///
@@ -711,7 +720,10 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     /// # Panics
     ///
     /// Panics for SOGRAND with a zero list size.
-    pub fn new(component: C, config: TurboDecoderConfig) -> Result<Self, TurboDecoderError> {
+    pub fn with_config(
+        component: C,
+        config: TurboDecoderConfig,
+    ) -> Result<Self, TurboDecoderError> {
         let h = component.parity_check_matrix()?;
         #[cfg(feature = "hip")]
         if config.use_gpu_bcjr {
@@ -747,7 +759,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 list_bler_stop_threshold: config.list_bler_threshold,
                 one_line_intercept: OneLineIntercept::Auto,
             };
-            let orbgrand = OrbGrand::new(h, orb_config);
+            let orbgrand = OrbGrand::with_config(&h, orb_config);
             SisoEngine::SoGrand(SoGrand::new(orbgrand))
         };
         Ok(Self::with_engine(component, config, siso))
@@ -1485,7 +1497,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
         assert_eq!(decoder.sogrand().n(), 16);
         assert_eq!(decoder.config().max_iterations, 5);
     }
@@ -1498,7 +1510,7 @@ mod tests {
             use_bcjr: true,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
         assert_eq!(decoder.bcjr().n(), 16);
         assert_eq!(decoder.bcjr().k(), 11);
     }
@@ -1512,7 +1524,7 @@ mod tests {
             use_bcjr: true,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1540,7 +1552,7 @@ mod tests {
             use_bcjr: true,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let mut msg = BitVec::zeros(product.k());
         msg.set(0, true);
@@ -1581,7 +1593,7 @@ mod tests {
             use_bcjr: true,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1608,7 +1620,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1637,7 +1649,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let mut msg = BitVec::zeros(product.k());
         msg.set(0, true);
@@ -1676,7 +1688,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1696,7 +1708,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1720,7 +1732,7 @@ mod tests {
                 no_early_termination,
                 ..TurboDecoderConfig::default()
             };
-            TurboDecoder::new(component.clone(), config)
+            TurboDecoder::with_config(component.clone(), config)
                 .unwrap()
                 .decode(&llrs)
         };
@@ -1735,7 +1747,7 @@ mod tests {
     fn test_decode_wrong_llr_length_panics() {
         let component = ExtendedBchComponent::ebch_16_11();
         let config = TurboDecoderConfig::default();
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
         let llrs: Vec<Llr> = vec![Llr::new(1.0); 100];
         decoder.decode(&llrs);
     }
@@ -1750,7 +1762,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs_high: Vec<Llr> = vec![Llr::new(10.0); product.n()];
         let result_high = decoder.decode(&llrs_high);
@@ -1776,7 +1788,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1802,7 +1814,8 @@ mod tests {
             list_bler_threshold: None,
             ..TurboDecoderConfig::default()
         };
-        let decoder_no_thresh = TurboDecoder::new(component.clone(), config_no_thresh).unwrap();
+        let decoder_no_thresh =
+            TurboDecoder::with_config(component.clone(), config_no_thresh).unwrap();
 
         let config_with_thresh = TurboDecoderConfig {
             max_iterations: 20,
@@ -1811,7 +1824,7 @@ mod tests {
             list_bler_threshold: Some(0.5),
             ..TurboDecoderConfig::default()
         };
-        let decoder_with_thresh = TurboDecoder::new(component, config_with_thresh).unwrap();
+        let decoder_with_thresh = TurboDecoder::with_config(component, config_with_thresh).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
 
@@ -1846,7 +1859,7 @@ mod tests {
             use_bcjr: true,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(3.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1864,7 +1877,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1888,7 +1901,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let mut msg = BitVec::zeros(product.k());
         msg.set(0, true);
@@ -1926,7 +1939,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -1950,7 +1963,7 @@ mod tests {
             max_queries: 10_000,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(component, config).unwrap();
+        let decoder = TurboDecoder::with_config(component, config).unwrap();
 
         let mut msg = BitVec::zeros(product.k());
         msg.set(0, true);
@@ -2007,7 +2020,7 @@ mod tests {
                 max_queries: 10_000,
                 ..TurboDecoderConfig::default()
             };
-            let decoder = TurboDecoder::new(component.clone(), config).unwrap();
+            let decoder = TurboDecoder::with_config(component.clone(), config).unwrap();
             let result = decoder.decode(&llrs);
 
             let mut bit_errors = 0;
@@ -2147,14 +2160,20 @@ mod additional_component_tests {
             ..TurboDecoderConfig::default()
         };
         let component = |checks: usize| crate::drm::DrmCode::new(6, 64 - checks);
-        assert_eq!(TurboDecoder::new(component(21), cpu).err(), refused(21, 20));
+        assert_eq!(
+            TurboDecoder::with_config(component(21), cpu).err(),
+            refused(21, 20)
+        );
         #[cfg(feature = "hip")]
         {
             let gpu = TurboDecoderConfig {
                 use_gpu_bcjr: true,
                 ..TurboDecoderConfig::default()
             };
-            assert_eq!(TurboDecoder::new(component(12), gpu).err(), refused(12, 11));
+            assert_eq!(
+                TurboDecoder::with_config(component(12), gpu).err(),
+                refused(12, 11)
+            );
         }
     }
 
@@ -2222,7 +2241,7 @@ mod additional_component_tests {
                 use_gpu_bcjr: true,
                 ..TurboDecoderConfig::default()
             };
-            let cpu = TurboDecoder::new(
+            let cpu = TurboDecoder::with_config(
                 component.clone(),
                 TurboDecoderConfig {
                     use_bcjr: true,

@@ -35,7 +35,7 @@ fn retains_the_qc_relation_across_clones_and_reports_absence() {
     let unstructured = LdpcCode::from_edges(qc.expanded_rows(), qc.expanded_cols(), &qc.to_edges());
     assert!(unstructured.quasi_cyclic().is_none());
     assert_eq!(
-        QcDecoder::new(&unstructured, DecoderConfig::default()).err(),
+        QcDecoder::new(&unstructured).err(),
         Some(QcDecoderError::MissingQuasiCyclicStructure)
     );
     let detached = code.clone().without_quasi_cyclic();
@@ -47,7 +47,7 @@ fn retains_the_qc_relation_across_clones_and_reports_absence() {
             .eq(detached.tanner_matrix().row_iter(row)));
     }
     assert_eq!(
-        QcDecoder::new(
+        QcDecoder::with_config(
             &code,
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true)
         )
@@ -179,7 +179,7 @@ fn assert_contract_on(
             let config = DecoderConfig::new(algorithm, stopping);
             for backend in ldpc_lane_backends() {
                 let mut canonical = LdpcDecoder::with_config(code.clone(), config);
-                let mut candidate = QcDecoder::new(code, config).unwrap();
+                let mut candidate = QcDecoder::with_config(code, config).unwrap();
                 if backend == LaneBackend::Portable {
                     candidate = candidate.with_portable_kernel();
                 }
@@ -315,7 +315,7 @@ fn qc_calls_satisfy_the_shared_frame_contract() {
                 for cap in [0, 4] {
                     let config = DecoderConfig::new(algorithm, stopping);
                     let mut single = LdpcDecoder::with_config(code.clone(), config);
-                    let mut decoder = QcDecoder::new(&code, config).unwrap();
+                    let mut decoder = QcDecoder::with_config(&code, config).unwrap();
                     if backend == LaneBackend::Portable {
                         decoder = decoder.with_portable_kernel();
                     }
@@ -341,7 +341,7 @@ fn zero_cap_copies_the_current_frame_after_a_nonzero_decode() {
     let code = LdpcCode::from_quasi_cyclic(&small_qc(9));
     for backend in ldpc_lane_backends() {
         for stopping in [true, false] {
-            let mut decoder = QcDecoder::new(
+            let mut decoder = QcDecoder::with_config(
                 &code,
                 DecoderConfig::new(DecoderAlgorithm::MinSum, stopping),
             )
@@ -443,7 +443,7 @@ fn a_masked_rotated_edge_contributes_no_parity() {
         ],
     );
     let code = LdpcCode::from_quasi_cyclic(&qc);
-    let mut decoder = QcDecoder::new(&code, DecoderConfig::default()).unwrap();
+    let mut decoder = QcDecoder::new(&code).unwrap();
     // Row 3 would wrap to variable 8. Only variable 3 decides its parity here.
     let mut frame = vec![Llr::new(1.0); code.n()];
     frame[8] = Llr::new(-1.0);
@@ -474,7 +474,7 @@ fn a_masked_check_left_with_one_edge_has_no_qc_decoder() {
     );
     let code = LdpcCode::from_quasi_cyclic(&qc);
     assert_eq!(
-        QcDecoder::new(&code, DecoderConfig::default()).err(),
+        QcDecoder::new(&code).err(),
         Some(QcDecoderError::SingleEdgeCheck {
             row_block: 0,
             lane: 2

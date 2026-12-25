@@ -5,9 +5,11 @@
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::gldpc::{self, GldpcDecoder, QcGldpcCode};
 use gf2_coding::grand::{OrbGrand, OrbGrandConfig};
-use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedCode, Nr5gRateMatchedDecoder};
+use gf2_coding::ldpc::nr_5g::{
+    Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedCode, Nr5gRateMatchedDecoder,
+};
 use gf2_coding::ldpc::{
-    DecoderAlgorithm, DecoderConfig, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
+    DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
     SOFT_DECODE_MAX_ITERATIONS,
 };
 use gf2_coding::linear::LinearBlockCode;
@@ -123,7 +125,7 @@ fn orbgrand_default_path_satisfies_the_batch_contract() {
             max_queries: 6,
             ..OrbGrandConfig::default()
         };
-        OrbGrand::new(code.parity_check_matrix().unwrap(), config)
+        OrbGrand::with_config(&code.parity_check_matrix().unwrap(), config)
     };
     let frames = frame_set(&code);
     // The query budget separates found codewords from exhausted searches.
@@ -203,7 +205,9 @@ fn rate_matched_nr_decoder_default_path_outcome_is_the_iterative_result() {
         DecoderAlgorithm::OffsetMinSum(0.5),
         DecoderAlgorithm::SumProduct,
     ] {
-        let decoder = || Nr5gRateMatchedDecoder::with_algorithm(code.clone(), algorithm);
+        let decoder = || {
+            Nr5gRateMatchedDecoder::with_config(code.clone(), DecoderConfig::new(algorithm, true))
+        };
         assert_default_outcome_is_the_iterative_result(
             &code,
             decoder(),
@@ -211,7 +215,12 @@ fn rate_matched_nr_decoder_default_path_outcome_is_the_iterative_result() {
             SOFT_DECODE_MAX_ITERATIONS,
         );
     }
-    let decoder = || Nr5gRateMatchedDecoder::with_scale(code.clone(), 0.6);
+    let decoder = || {
+        Nr5gRateMatchedDecoder::with_config(
+            code.clone(),
+            DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.6), true),
+        )
+    };
     let mut used = decoder();
     used.decode_iterative(
         &noiseless_frame(&code.encode(&BitVec::zeros(code.k())).unwrap()),
@@ -283,6 +292,33 @@ fn ldpc_shared_reference_decode_preserves_the_last_mutable_decode() {
     assert_eq!(decoder.decode_soft_with_result(&frames[1]), expected);
     assert_eq!(decoder.posterior_llrs(), posterior);
     assert_eq!(decoder.last_iteration_count(), 1);
+}
+
+/// The batch decoders' `new` decodes as the single-frame decoders' `new` does.
+#[test]
+fn default_batch_decoders_decode_as_the_default_single_frame_decoders() {
+    // Two noisy words per deviation cover the waves of both decoders.
+    let sigmas = SIGMAS.repeat(2);
+    let code = ldpc_batch_code();
+    let encoder = LdpcEncoder::new(code.clone()).unwrap();
+    let frames = noisy_frames(&random_codewords(&encoder, sigmas.len()), &sigmas);
+    let single = LdpcDecoder::new(code.clone());
+    batch_soft_decoder_contract(
+        &mut LdpcBatchDecoder::new(code),
+        |llrs| single.decode_soft_with_result(llrs),
+        &frames,
+        ConvergenceMix::Any,
+    );
+
+    let code = nr_code();
+    let frames = noisy_frames(&random_codewords(&code, sigmas.len()), &sigmas);
+    let single = Nr5gRateMatchedDecoder::new(code.clone());
+    batch_soft_decoder_contract(
+        &mut Nr5gRateMatchedBatchDecoder::new(code),
+        |llrs| single.decode_soft_with_result(llrs),
+        &frames,
+        ConvergenceMix::Any,
+    );
 }
 
 /// Both soft entry points decode the transmitted word on a correctable noisy
@@ -382,12 +418,7 @@ fn orbgrand_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
     let positions: Vec<_> = (0..code.k()).collect();
     assert_decode_soft_decodes(
         &code,
-        || {
-            OrbGrand::new(
-                code.parity_check_matrix().unwrap(),
-                OrbGrandConfig::default(),
-            )
-        },
+        || OrbGrand::new(&code.parity_check_matrix().unwrap()),
         |frame| hard_decisions(frame, &positions),
     );
 }

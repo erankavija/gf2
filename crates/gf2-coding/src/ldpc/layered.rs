@@ -614,6 +614,16 @@ impl std::fmt::Debug for LayeredDecoder {
 }
 
 impl LayeredDecoder {
+    /// Creates a decoder with the configuration [`LayeredConfig::for_code`]
+    /// derives, layered as in [`Self::with_config`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_config`].
+    pub fn new(code: &LdpcCode) -> Result<Self, LayerError> {
+        Self::with_config(code, LayeredConfig::for_code(code))
+    }
+
     /// Layers a code with retained QC structure by base-matrix row block, in
     /// ascending order.
     ///
@@ -630,7 +640,7 @@ impl LayeredDecoder {
     ///
     /// Returns [`LayerError::MissingQuasiCyclicStructure`] without that
     /// structure; [`Self::with_layers`] takes such a code.
-    pub fn new(code: &LdpcCode, config: LayeredConfig) -> Result<Self, LayerError> {
+    pub fn with_config(code: &LdpcCode, config: LayeredConfig) -> Result<Self, LayerError> {
         let qc = code
             .quasi_cyclic()
             .ok_or(LayerError::MissingQuasiCyclicStructure)?;

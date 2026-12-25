@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::QcRouteBounds;
 use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderConfig, LaneBackend, LdpcBatchDecoder, LdpcCode, LdpcDecoder,
-    LdpcEncoder, QuasiCyclicLdpc,
+    BatchRoute, DecoderConfig, LaneBackend, LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder,
+    QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
@@ -215,12 +215,11 @@ fn lane_decoder() -> LdpcBatchDecoder {
     LdpcBatchDecoder::with_selectors(
         code(),
         DecoderConfig::default(),
-        CAP,
-        DecodedWord::Codeword,
         DecodeSelectors::new(1, usize::MAX, 24, 1)
             .unwrap()
             .with_qc_route(QcRouteBounds::CLOSED),
     )
+    .with_max_iterations(CAP)
 }
 
 #[test]

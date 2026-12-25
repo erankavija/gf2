@@ -82,7 +82,7 @@ fn point(
                 scope.spawn(|| {
                     let config = DecoderConfig::new(algorithm, true);
                     let mut flooding = LdpcDecoder::with_config(code.clone(), config);
-                    let mut layered = LayeredDecoder::new(code, layered).unwrap();
+                    let mut layered = LayeredDecoder::with_config(code, layered).unwrap();
                     let mut word = BitVec::new();
                     loop {
                         let chunk = next.fetch_add(1, Ordering::Relaxed);

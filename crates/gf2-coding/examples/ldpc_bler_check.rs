@@ -1,7 +1,7 @@
 //! Block error rate of the rate-matched 5G NR (256,121) code at 3 dB under normalized min-sum
 //! (α = 0.75) and plain min-sum (scale 1.0).
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
-use gf2_coding::ldpc::QuasiCyclicLdpc;
+use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner};
 use gf2_coding::EbN0Db;
 
@@ -10,7 +10,10 @@ fn main() {
     println!("Code: n={}, k={}", rm_code.n(), rm_code.k());
 
     let mut decoder_nms = Nr5gRateMatchedDecoder::new(rm_code.clone());
-    let mut decoder_min_sum = Nr5gRateMatchedDecoder::with_scale(rm_code.clone(), 1.0);
+    let mut decoder_min_sum = Nr5gRateMatchedDecoder::with_config(
+        rm_code.clone(),
+        DecoderConfig::new(DecoderAlgorithm::MinSum, true),
+    );
 
     let channel = BpskAwgnChannel;
     let config = SimulationConfig {

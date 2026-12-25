@@ -389,7 +389,8 @@ fn product_counts_equal_a_reversed_frame_by_frame_evaluation() {
             max_queries: 10,
             ..TurboDecoderConfig::default()
         };
-        let decoder = TurboDecoder::new(ExtendedBchComponent::ebch_16_11(), config).unwrap();
+        let decoder =
+            TurboDecoder::with_config(ExtendedBchComponent::ebch_16_11(), config).unwrap();
         count_bit_errors(&message, &decoder.decode(&llrs).decoded_bits)
     };
     for (point, expected) in SWEEP_COUNTS.into_iter().enumerate().rev() {

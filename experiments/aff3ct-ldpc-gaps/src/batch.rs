@@ -9,8 +9,8 @@ use gf2_coding::ldpc::DecoderAlgorithm;
 use gf2_coding::ldpc::QcRouteBounds;
 pub use gf2_coding::ldpc::{BatchRoute, LaneBackend};
 use gf2_coding::ldpc::{
-    DecodedWord, DecoderConfig, LayeredConfig, LayeredDecoder, LdpcBatchDecoder, LdpcCode,
-    QcDecoder, QuasiCyclicLdpc,
+    DecoderConfig, LayeredConfig, LayeredDecoder, LdpcBatchDecoder, LdpcCode, QcDecoder,
+    QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
@@ -327,7 +327,7 @@ pub fn qc_worker(
     batch: usize,
     portable: bool,
 ) -> Result<FrameWorker<QcDecoder>, String> {
-    let decoder = QcDecoder::new(code, config).map_err(|error| error.to_string())?;
+    let decoder = QcDecoder::with_config(code, config).map_err(|error| error.to_string())?;
     let decoder = if portable {
         decoder.with_portable_kernel()
     } else {
@@ -364,7 +364,7 @@ pub fn layered_worker(
         "nr-bg1-r12" => LayeredConfig::nr_5g(),
         other => return Err(format!("no layered configuration for {other}")),
     };
-    let decoder = LayeredDecoder::new(code, config).map_err(|error| error.to_string())?;
+    let decoder = LayeredDecoder::with_config(code, config).map_err(|error| error.to_string())?;
     let decoder = if portable {
         decoder.with_portable_kernel()
     } else {
@@ -550,13 +550,9 @@ impl ArmPolicy for BatchRoute {
         batch: usize,
     ) -> Result<LdpcBatchDecoder, String> {
         let route = *self;
-        let decoder = LdpcBatchDecoder::with_selectors(
-            code.clone(),
-            config,
-            cap,
-            DecodedWord::Codeword,
-            route_selectors(route),
-        );
+        let decoder =
+            LdpcBatchDecoder::with_selectors(code.clone(), config, route_selectors(route))
+                .with_max_iterations(cap);
         let decoder = match route {
             BatchRoute::Lane(LaneBackend::Portable) | BatchRoute::Qc(LaneBackend::Portable) => {
                 decoder.with_portable_lanes()

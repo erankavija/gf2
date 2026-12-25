@@ -17,8 +17,7 @@
 #[cfg(feature = "hip")]
 mod imp {
     use gf2_coding::ldpc::{
-        DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LdpcBatchDecoder, LdpcCode,
-        LdpcDecoder,
+        DecoderAlgorithm, DecoderConfig, EdgeLayout, LdpcBatchDecoder, LdpcCode, LdpcDecoder,
     };
     use gf2_coding::tuning::{self, DecodeSelectors};
     use gf2_coding::Llr;
@@ -127,13 +126,9 @@ mod imp {
         ) -> Self {
             let (shared, chosen) = (code.clone(), selectors.clone());
             let factory: DecoderFactory = Box::new(move || {
-                let decoder = LdpcBatchDecoder::with_selectors(
-                    shared.clone(),
-                    config,
-                    max_iterations,
-                    DecodedWord::Codeword,
-                    chosen.clone(),
-                );
+                let decoder =
+                    LdpcBatchDecoder::with_selectors(shared.clone(), config, chosen.clone())
+                        .with_max_iterations(max_iterations);
                 if portable {
                     decoder.with_portable_lanes()
                 } else {
@@ -709,7 +704,7 @@ mod imp {
             let cap = stage.max_iterations;
             stage.stage = BatchDecode::new(Box::new(move || {
                 on_build(count.fetch_add(1, Ordering::Relaxed));
-                LdpcBatchDecoder::new(code.clone(), config, cap, DecodedWord::Codeword)
+                LdpcBatchDecoder::with_config(code.clone(), config).with_max_iterations(cap)
             }));
             builds
         }
@@ -817,13 +812,9 @@ mod imp {
                 .unwrap()
                 .with_qc_route(gf2_coding::ldpc::QcRouteBounds::CLOSED);
             for portable in [false, true] {
-                let decoder = LdpcBatchDecoder::with_selectors(
-                    code.clone(),
-                    config,
-                    cap,
-                    DecodedWord::Codeword,
-                    every_wave.clone(),
-                );
+                let decoder =
+                    LdpcBatchDecoder::with_selectors(code.clone(), config, every_wave.clone())
+                        .with_max_iterations(cap);
                 let decoder = if portable {
                     decoder.with_portable_lanes()
                 } else {

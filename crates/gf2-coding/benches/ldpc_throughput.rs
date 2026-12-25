@@ -7,7 +7,7 @@ use gf2_coding::pooled::PooledBatchDecoder;
 use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
-use gf2_coding::{CodeRate, DecoderConfig};
+use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 
 fn bench_ldpc_encode_single(c: &mut Criterion) {
@@ -84,12 +84,9 @@ fn bench_ldpc_decode_batch(c: &mut Criterion) {
     let llrs: Vec<Llr> = (0..code.n()).map(|_| Llr::new(10.0f32)).collect();
 
     let mut decoder = PooledBatchDecoder::new(|| {
-        LdpcBatchDecoder::new(
-            code.clone(),
-            DecoderConfig::default(),
-            50,
-            DecodedWord::Message,
-        )
+        LdpcBatchDecoder::new(code.clone())
+            .with_max_iterations(50)
+            .with_decoded_word(DecodedWord::Message)
     });
 
     let mut group = c.benchmark_group("ldpc_decode_batch");

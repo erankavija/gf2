@@ -7,9 +7,7 @@
 //! timing, both arms must decode each frame to the same word and outcome.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use gf2_coding::ldpc::{
-    DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode, QcDecoder,
-};
+use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode, QcDecoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::CodeRate;
@@ -42,14 +40,11 @@ impl State {
         let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(FACTOR), true);
         let worker = match arm {
             "qc" => Worker::Qc(Box::new(
-                QcDecoder::new(code, config).expect("DVB-T2 QC structure"),
+                QcDecoder::with_config(code, config).expect("DVB-T2 QC structure"),
             )),
-            _ => Worker::Current(Box::new(LdpcBatchDecoder::new(
-                code.clone(),
-                config,
-                CAP,
-                DecodedWord::Codeword,
-            ))),
+            _ => Worker::Current(Box::new(
+                LdpcBatchDecoder::with_config(code.clone(), config).with_max_iterations(CAP),
+            )),
         };
         Self {
             worker,

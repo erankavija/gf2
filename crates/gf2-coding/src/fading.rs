@@ -695,7 +695,7 @@ impl ChannelModel for QpskRicianChannelModel {
 #[cfg(test)]
 mod channel_model_tests {
     use super::*;
-    use crate::grand::{OrbGrand, OrbGrandConfig};
+    use crate::grand::OrbGrand;
     use crate::simulation::{SimulationConfig, SimulationRunner};
     use crate::test_support::generic_ebch_16_11;
     use crate::traits::block::ParityCheckMatrixAccess;
@@ -743,7 +743,7 @@ mod channel_model_tests {
         let h = ebch
             .parity_check_matrix()
             .expect("extended BCH parity matrix");
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
 
         let channel = QpskRicianChannelModel::new(generic_rician_config());
 
@@ -846,14 +846,14 @@ mod modem_framework_calibration_tests {
 
     #[test]
     fn test_interleaver_composes() {
-        use crate::grand::{OrbGrand, OrbGrandConfig};
+        use crate::grand::OrbGrand;
         use crate::simulation::{SimulationConfig, SimulationRunner};
 
         let ebch = generic_ebch_16_11();
         let h = ebch
             .parity_check_matrix()
             .expect("extended BCH parity matrix");
-        let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+        let decoder = OrbGrand::new(&h);
         let channel = QpskRicianChannelModel::new(generic_rician_config());
 
         let mut config = SimulationConfig::quick_test();

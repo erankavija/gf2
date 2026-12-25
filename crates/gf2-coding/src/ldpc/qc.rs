@@ -303,6 +303,15 @@ impl std::fmt::Debug for QcDecoder {
 }
 
 impl QcDecoder {
+    /// Prepares decoding under the default [`DecoderConfig`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_config`].
+    pub fn new(code: &LdpcCode) -> Result<Self, QcDecoderError> {
+        Self::with_config(code, DecoderConfig::default())
+    }
+
     /// Prepares flooding min-sum decoding from the code's retained QC structure.
     ///
     /// Uses AVX2 when the `simd` feature and host support it, otherwise
@@ -315,7 +324,7 @@ impl QcDecoder {
     /// Returns a [`QcDecoderError`] without retained QC structure, for
     /// sum-product, or when a lifted check with a masked entry has exactly one
     /// remaining edge.
-    pub fn new(code: &LdpcCode, config: DecoderConfig) -> Result<Self, QcDecoderError> {
+    pub fn with_config(code: &LdpcCode, config: DecoderConfig) -> Result<Self, QcDecoderError> {
         let algorithm = config.algorithm();
         let rule = algorithm
             .min_sum_rule()

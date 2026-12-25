@@ -556,6 +556,8 @@ impl ParityCheckMatrixAccess for QcGldpcCode {
 /// Configuration for the GLDPC BP decoder.
 #[derive(Debug, Clone)]
 pub struct GldpcDecoderConfig {
+    /// ORBGRAND configuration of the component SOGRAND check nodes.
+    pub component: OrbGrandConfig,
     /// Extrinsic information scaling factor (damping).
     /// Applied to check-to-variable messages: `ext *= alpha`.
     pub alpha: f32,
@@ -564,9 +566,25 @@ pub struct GldpcDecoderConfig {
     pub llr_saturation: f32,
 }
 
-impl Default for GldpcDecoderConfig {
-    fn default() -> Self {
+impl GldpcDecoderConfig {
+    /// The default configuration of `code`: `alpha` 0.7, saturation 25, and
+    /// check nodes with a list of 4 and 100 000 queries, in even-code mode
+    /// when the component has an all-ones parity check.
+    #[must_use]
+    pub fn for_code(code: &QcGldpcCode) -> Self {
+        let n_c = code.component().n();
+        let even_code = code
+            .component()
+            .h_rows
+            .iter()
+            .any(|row| row.len() == n_c && (0..n_c).all(|i| row.contains(&i)));
         Self {
+            component: OrbGrandConfig {
+                list_size: 4,
+                even_code,
+                max_queries: 100_000,
+                ..OrbGrandConfig::default()
+            },
             alpha: 0.7,
             llr_saturation: 25.0,
         }
@@ -586,9 +604,6 @@ pub const SOFT_DECODE_MAX_ITERATIONS: usize = 50;
 pub struct GldpcDecoder {
     code: QcGldpcCode,
     config: GldpcDecoderConfig,
-    /// Configuration of `component_sogrand`, from which `decode_soft` builds
-    /// its own decoder.
-    orbgrand_config: OrbGrandConfig,
     /// Current posterior beliefs for each variable node.
     beliefs: Vec<Llr>,
     /// Check-to-variable messages: check_to_var[check][position] -> Llr.
@@ -615,46 +630,22 @@ impl std::fmt::Debug for GldpcDecoder {
 
 impl GldpcDecoder {
     /// Creates a GLDPC decoder for the given code, with SOGRAND check nodes
-    /// and the default [`GldpcDecoderConfig`].
+    /// and the configuration [`GldpcDecoderConfig::for_code`] derives.
     pub fn new(code: QcGldpcCode) -> Self {
-        // An all-ones parity-check row makes the component an even code.
-        let n_c = code.component().n();
-        let is_even = code
-            .component()
-            .h_rows
-            .iter()
-            .any(|row| row.len() == n_c && (0..n_c).all(|i| row.contains(&i)));
-
-        let orbgrand_config = OrbGrandConfig {
-            list_size: 4,
-            even_code: is_even,
-            max_queries: 100_000,
-            ..OrbGrandConfig::default()
-        };
-        Self::with_config(code, orbgrand_config, GldpcDecoderConfig::default())
+        let config = GldpcDecoderConfig::for_code(&code);
+        Self::with_config(code, config)
     }
 
-    /// Creates a GLDPC decoder with a custom ORBGRAND configuration for the
-    /// component SOGRAND check node decoder and the default
-    /// [`GldpcDecoderConfig`].
-    pub fn with_sogrand_config(code: QcGldpcCode, orbgrand_config: OrbGrandConfig) -> Self {
-        Self::with_config(code, orbgrand_config, GldpcDecoderConfig::default())
-    }
-
-    /// Creates a GLDPC decoder with custom ORBGRAND and decoder configurations.
+    /// Creates a GLDPC decoder with the given configuration.
     ///
     /// # Panics
     ///
-    /// Panics if `orbgrand_config.list_size` is zero.
-    pub fn with_config(
-        code: QcGldpcCode,
-        orbgrand_config: OrbGrandConfig,
-        decoder_config: GldpcDecoderConfig,
-    ) -> Self {
+    /// Panics if `config.component.list_size` is zero.
+    pub fn with_config(code: QcGldpcCode, config: GldpcDecoderConfig) -> Self {
         let n = code.n();
 
         let h_matrix = code.component().h_matrix();
-        let orbgrand = OrbGrand::new(h_matrix, orbgrand_config.clone());
+        let orbgrand = OrbGrand::with_config(&h_matrix, config.component.clone());
         let component_sogrand = SoGrand::new(orbgrand);
 
         let check_to_var: Vec<Vec<Llr>> = code
@@ -683,8 +674,7 @@ impl GldpcDecoder {
 
         Self {
             code,
-            config: decoder_config,
-            orbgrand_config,
+            config,
             beliefs: vec![Llr::zero(); n],
             check_to_var,
             var_to_check,
@@ -769,12 +759,8 @@ impl SoftDecoder for GldpcDecoder {
     ///
     /// Panics as [`Self::decode_iterative`] does.
     fn decode_soft_with_result(&self, llrs: &[Llr]) -> DecoderResult {
-        Self::with_config(
-            self.code.clone(),
-            self.orbgrand_config.clone(),
-            self.config.clone(),
-        )
-        .decode_iterative(llrs, SOFT_DECODE_MAX_ITERATIONS)
+        Self::with_config(self.code.clone(), self.config.clone())
+            .decode_iterative(llrs, SOFT_DECODE_MAX_ITERATIONS)
     }
 }
 
@@ -955,7 +941,7 @@ mod tests {
     fn test_sogrand_siso_extrinsic_for_valid_codeword() {
         let comp = BchComponentCode::new(7, 4, 1);
         let h = comp.h_matrix();
-        let orbgrand = OrbGrand::new(h, OrbGrandConfig::default());
+        let orbgrand = OrbGrand::new(&h);
         let sogrand = SoGrand::new(orbgrand);
 
         let llrs: Vec<Llr> = vec![Llr::new(5.0); 7];

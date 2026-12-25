@@ -28,13 +28,13 @@ use std::sync::{Arc, OnceLock};
 /// Decode a 5G NR mother-code frame from channel log-likelihood ratios.
 ///
 /// ```
-/// use gf2_coding::ldpc::{LayeredConfig, LayeredDecoder, LdpcCode, LdpcEncoder};
+/// use gf2_coding::ldpc::{LayeredDecoder, LdpcCode, LdpcEncoder};
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
 /// use gf2_core::BitVec;
 ///
 /// let code = LdpcCode::nr_5g(2, 8);
-/// let mut decoder = LayeredDecoder::new(&code, LayeredConfig::for_code(&code)).unwrap();
+/// let mut decoder = LayeredDecoder::new(&code).unwrap();
 /// let encoder = LdpcEncoder::new(code.clone()).unwrap();
 /// let mut message = BitVec::zeros(code.k());
 /// message.set(0, true);
@@ -1080,6 +1080,10 @@ impl LdpcDecoder {
     /// [`DecoderAlgorithm::MinSum`] with early termination enabled.
     pub fn new(code: LdpcCode) -> Self {
         Self::with_config(code, DecoderConfig::default())
+    }
+
+    pub(super) fn code(&self) -> &LdpcCode {
+        &self.code
     }
 
     /// Creates a new LDPC decoder with the given configuration.
@@ -2728,8 +2732,10 @@ mod algorithm_tests {
             .count();
         assert_eq!(nms_errors, 0, "NMS should have zero bit errors");
 
-        let mut sp_decoder =
-            Nr5gRateMatchedDecoder::with_algorithm(rm_code.clone(), DecoderAlgorithm::SumProduct);
+        let mut sp_decoder = Nr5gRateMatchedDecoder::with_config(
+            rm_code.clone(),
+            DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
+        );
         let sp_result = sp_decoder.decode_iterative(&channel_llrs, 50);
 
         let sp_errors = (0..target_k)

@@ -75,6 +75,16 @@ impl<C: ProductComponent> std::fmt::Debug for ChasePyndiahDecoder<C> {
 }
 
 impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
+    /// Creates a Chase-Pyndiah decoder with the default
+    /// [`ChasePyndiahConfig`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_config`].
+    pub fn new(component: C) -> Result<Self, CodeError> {
+        Self::with_config(component, ChasePyndiahConfig::default())
+    }
+
     /// Creates a Chase-Pyndiah decoder for the given component code.
     ///
     /// # Errors
@@ -82,7 +92,7 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
     /// Returns [`CodeError::TooManyParityChecks`] if the parity-check matrix
     /// has more than 32 rows, since syndrome bitmasks are stored as `u32`, and
     /// the component's error if it has no parity-check matrix.
-    pub fn new(component: C, config: ChasePyndiahConfig) -> Result<Self, CodeError> {
+    pub fn with_config(component: C, config: ChasePyndiahConfig) -> Result<Self, CodeError> {
         let n = component.n();
         let k = component.k();
         let h = component.parity_check_matrix()?;
@@ -393,7 +403,7 @@ mod tests {
     fn a_component_with_more_than_32_checks_is_refused() {
         let component = crate::drm::DrmCode::new(6, 31);
         assert_eq!(
-            ChasePyndiahDecoder::new(component, ChasePyndiahConfig::default()).err(),
+            ChasePyndiahDecoder::new(component).err(),
             Some(CodeError::TooManyParityChecks {
                 checks: 33,
                 limit: 32
@@ -405,7 +415,7 @@ mod tests {
     #[should_panic(expected = "reliability magnitude cannot be NaN")]
     fn test_siso_uses_canonical_reliability_input_contract() {
         let component = ExtendedBchComponent::ebch_16_11();
-        let decoder = ChasePyndiahDecoder::new(component, ChasePyndiahConfig::default()).unwrap();
+        let decoder = ChasePyndiahDecoder::new(component).unwrap();
 
         let mut input = vec![1.0; 16];
         input[0] = f32::NAN;
@@ -415,7 +425,7 @@ mod tests {
     #[test]
     fn test_extract_message_uses_canonical_hard_decision_for_signed_zero_and_infinity() {
         let component = ExtendedBchComponent::ebch_16_11();
-        let decoder = ChasePyndiahDecoder::new(component, ChasePyndiahConfig::default()).unwrap();
+        let decoder = ChasePyndiahDecoder::new(component).unwrap();
 
         let mut matrix = vec![vec![f32::INFINITY; 16]; 16];
         matrix[0][0] = -0.0;
@@ -430,8 +440,7 @@ mod tests {
     #[test]
     fn test_syndrome_check_valid_codeword() {
         let component = ExtendedBchComponent::ebch_16_11();
-        let decoder =
-            ChasePyndiahDecoder::new(component.clone(), ChasePyndiahConfig::default()).unwrap();
+        let decoder = ChasePyndiahDecoder::new(component.clone()).unwrap();
 
         let mut msg = BitVec::with_capacity(11);
         for i in 0..11 {
@@ -455,7 +464,7 @@ mod tests {
     #[test]
     fn test_chase_search_noiseless() {
         let component = ExtendedBchComponent::ebch_16_11();
-        let decoder = ChasePyndiahDecoder::new(
+        let decoder = ChasePyndiahDecoder::with_config(
             component.clone(),
             ChasePyndiahConfig {
                 p: 3,
@@ -484,7 +493,7 @@ mod tests {
             p: 3,
             ..ChasePyndiahConfig::default()
         };
-        let decoder = ChasePyndiahDecoder::new(component, config).unwrap();
+        let decoder = ChasePyndiahDecoder::with_config(component, config).unwrap();
 
         let llrs: Vec<Llr> = vec![Llr::new(8.0); product.n()];
         let result = decoder.decode(&llrs);
@@ -507,7 +516,7 @@ mod tests {
             p: 4,
             ..ChasePyndiahConfig::default()
         };
-        let decoder = ChasePyndiahDecoder::new(component.clone(), config(8)).unwrap();
+        let decoder = ChasePyndiahDecoder::with_config(component.clone(), config(8)).unwrap();
 
         let mut message = BitVec::zeros(21);
         (0..21).step_by(2).for_each(|i| message.set(i, true));
@@ -522,7 +531,7 @@ mod tests {
             assert!(output.iter().zip(&input).all(|(w, x)| w * x > 0.0));
         }
 
-        let once = ChasePyndiahDecoder::new(component.clone(), config(1)).unwrap();
+        let once = ChasePyndiahDecoder::with_config(component.clone(), config(1)).unwrap();
         assert!(once.decode(&[Llr::new(4.0); 1024]).converged);
 
         let mut scattered = vec![Llr::new(3.0); 1024];

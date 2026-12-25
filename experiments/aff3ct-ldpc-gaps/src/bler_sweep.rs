@@ -36,12 +36,11 @@ pub const WAVE_FRAMES: u64 = 64 * SLICE_FRAMES;
 #[must_use]
 pub fn sweep_decoder(code: LdpcCode, max_iter: usize) -> Box<dyn BatchSoftDecoder> {
     let cfg = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(NMS_SCALE), true);
-    Box::new(LdpcBatchDecoder::new(
-        code,
-        cfg,
-        max_iter,
-        DecodedWord::Message,
-    ))
+    Box::new(
+        LdpcBatchDecoder::with_config(code, cfg)
+            .with_max_iterations(max_iter)
+            .with_decoded_word(DecodedWord::Message),
+    )
 }
 
 /// Counts the frame errors among the all-zero-codeword frames `frames` of the

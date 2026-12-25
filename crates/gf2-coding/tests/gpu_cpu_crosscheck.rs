@@ -238,7 +238,7 @@ fn test_gpu_turbo_ebch16_convergence() {
         use_gpu_bcjr: true,
         ..TurboDecoderConfig::default()
     };
-    let decoder = TurboDecoder::new(component, config).unwrap();
+    let decoder = TurboDecoder::with_config(component, config).unwrap();
 
     // All-zero codeword with high-confidence LLRs
     let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
