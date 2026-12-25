@@ -262,6 +262,46 @@ fn product_decoders_report_a_valid_word_after_their_last_iteration() {
     }
 }
 
+/// The documented panic of the [`SoftDecoder`] contract, in every implementer.
+#[test]
+fn every_soft_decoder_panics_on_a_wrong_llr_length() {
+    let hamming = LinearBlockCode::hamming(4);
+    let [sogrand, bcjr] = turbo_decoders();
+    let decoders: [(&str, Box<dyn SoftDecoder>); 9] = [
+        ("LDPC", Box::new(LdpcDecoder::new(ldpc_batch_code()))),
+        ("GLDPC", Box::new(GldpcDecoder::new(gldpc_code()))),
+        ("rate-matched code", Box::new(nr_code())),
+        (
+            "rate-matched decoder",
+            Box::new(Nr5gRateMatchedDecoder::new(nr_code())),
+        ),
+        (
+            "ORBGRAND",
+            Box::new(OrbGrand::new(&hamming.parity_check_matrix().unwrap())),
+        ),
+        (
+            "OSD",
+            Box::new(GeneratorMatrixOsdDecoder::new(hamming, OsdConfig::new(1))),
+        ),
+        ("turbo SOGRAND", Box::new(sogrand)),
+        ("turbo BCJR", Box::new(bcjr)),
+        ("Chase-Pyndiah", Box::new(chase_pyndiah_decoder())),
+    ];
+    for (name, decoder) in &decoders {
+        for length in [decoder.n() - 1, decoder.n() + 1] {
+            let llrs = vec![Llr::new(1.0); length];
+            let panics = |decode: &dyn Fn()| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).is_err()
+            };
+            assert!(
+                panics(&|| drop(decoder.decode_soft(&llrs)))
+                    && panics(&|| drop(decoder.decode_soft_with_result(&llrs))),
+                "{name} at {length} LLRs"
+            );
+        }
+    }
+}
+
 /// Asserts that the per-frame path of `decoder` reports the word and metadata
 /// of `reference` at `cap`, over the frames of `encoder` at one converging and
 /// one capped noise deviation.
