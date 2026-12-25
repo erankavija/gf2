@@ -1,6 +1,6 @@
-//! Identity of an accelerator device.
+//! Identity of a HIP device.
 
-/// Index of a device among those the accelerator runtime makes visible.
+/// Index of a device among those the HIP runtime makes visible.
 ///
 /// The default is device 0. The runtime checks an index when a call selects
 /// the device, so a value may name a device the host lacks.

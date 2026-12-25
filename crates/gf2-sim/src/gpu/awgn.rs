@@ -24,8 +24,7 @@
 #[cfg(feature = "hip")]
 mod imp {
     use crate::EsN0Db;
-    use gf2_core::compute::DeviceId;
-    use gf2_kernels_hip::host::HipStream;
+    use gf2_kernels_hip::host::{DeviceId, HipStream};
     use gf2_kernels_hip::{GpuChaChaAwgn, HipError};
 
     use crate::batch::SymbolBatch;

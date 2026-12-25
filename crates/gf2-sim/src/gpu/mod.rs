@@ -11,8 +11,7 @@ pub mod nr_5g_ldpc;
 
 #[cfg(feature = "hip")]
 mod imp {
-    use gf2_core::compute::DeviceId;
-    use gf2_kernels_hip::host::{GfxTarget, HipStreamPool, PinnedHostBuffer};
+    use gf2_kernels_hip::host::{DeviceId, GfxTarget, HipStreamPool, PinnedHostBuffer};
     use gf2_kernels_hip::HipError;
 
     use crate::error::{FatalError, RecoverableError, StageError};

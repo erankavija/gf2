@@ -8,8 +8,7 @@
 
 use std::time::Instant;
 
-use gf2_core::compute::DeviceId;
-use gf2_kernels_hip::host::HipStream;
+use gf2_kernels_hip::host::{DeviceId, HipStream};
 use gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch;
 
 use crate::batch::{HardDecisionBatch, LlrBatch};

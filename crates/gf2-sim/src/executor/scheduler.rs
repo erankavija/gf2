@@ -112,7 +112,7 @@ impl Scheduler {
         #[cfg(feature = "hip")]
         let hip_pool = if gpu_enabled {
             match gf2_kernels_hip::host::HipStreamPool::new(
-                gf2_core::compute::DeviceId::default(),
+                gf2_kernels_hip::host::DeviceId::default(),
                 parallelism.get(),
             ) {
                 Ok(pool) => Some(pool),
@@ -214,12 +214,10 @@ impl Scheduler {
     /// `target_errors`, `max_frames`, `seed`, `parallelism`, `gpu_enabled`,
     /// `strict_gpu`).
     ///
-    /// GPU stage errors are handled via
-    /// [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback):
-    /// a recoverable OOM substitutes the `CpuLdpcBp` fallback
-    /// (with a `tracing::warn!`), unless `strict_gpu` is set (promotion to
-    /// [`FatalError::OutOfMemory`](crate::FatalError::OutOfMemory)). Fatal
-    /// errors write a JSON diagnostic dump to the configured
+    /// GPU stage errors are handled via `dispatch_with_fallback`: a recoverable
+    /// OOM substitutes the `CpuLdpcBp` fallback (with a `tracing::warn!`),
+    /// unless `strict_gpu` is set (promotion to `FatalError::OutOfMemory`).
+    /// Fatal errors write a JSON diagnostic dump to the configured
     /// `diagnostic_dump_dir` and propagate.
     ///
     /// # Errors

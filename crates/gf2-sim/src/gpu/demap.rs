@@ -17,8 +17,7 @@ mod imp {
     use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
     use gf2_coding::modem::{DemapMethod, FastGrayQamDemapper};
     use gf2_coding::Llr;
-    use gf2_core::compute::DeviceId;
-    use gf2_kernels_hip::host::HipStream;
+    use gf2_kernels_hip::host::{DeviceId, HipStream};
     use gf2_kernels_hip::{GpuGrayQamDemapper as KernelGpuDemapper, GpuGrayQamError, HipError};
 
     use crate::batch::{LlrBatch, SymbolBatch};

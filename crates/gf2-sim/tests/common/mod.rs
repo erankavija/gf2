@@ -11,12 +11,16 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
-use gf2_sim::error::{FatalError, RecoverableError, StageError};
+#[cfg(feature = "hip")]
+use gf2_sim::error::RecoverableError;
+use gf2_sim::error::{FatalError, StageError};
 use gf2_sim::executor::{SimulationResults, SnrPointResult};
 use gf2_sim::parallel::WorkerCounters;
 use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{BatchSize, ExecutionClass, Stage};
-use gf2_sim::{DeviceId, EsN0Db, Pipeline};
+#[cfg(feature = "hip")]
+use gf2_sim::DeviceId;
+use gf2_sim::{EsN0Db, Pipeline};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 
@@ -405,6 +409,7 @@ impl Stage<TinyBatch, TinyBatch> for Identity {
 
 /// Wraps a stage and returns `RecoverableError::OutOfMemory` on the
 /// `trigger_on`th `process` call (1-indexed); other calls pass through.
+#[cfg(feature = "hip")]
 pub struct OomInjector<I, O, S: Stage<I, O>> {
     inner: S,
     call_count: Arc<AtomicU64>,
@@ -414,6 +419,7 @@ pub struct OomInjector<I, O, S: Stage<I, O>> {
     _marker: std::marker::PhantomData<fn(I) -> O>,
 }
 
+#[cfg(feature = "hip")]
 impl<I, O, S: Stage<I, O> + Clone> OomInjector<I, O, S> {
     /// Wraps `inner`; the injected error reports device 0 and 1 GiB requested.
     ///
@@ -445,6 +451,7 @@ impl<I, O, S: Stage<I, O> + Clone> OomInjector<I, O, S> {
     }
 }
 
+#[cfg(feature = "hip")]
 impl<I, O, S> Stage<I, O> for OomInjector<I, O, S>
 where
     I: Send + Sync + std::any::Any,

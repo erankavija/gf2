@@ -1,14 +1,18 @@
-//! OOM auto-fallback dispatch and hard-fail diagnostic dump:
-//! [`dispatch_with_fallback`] wraps every GPU stage invocation in the hybrid
-//! scheduler loop and the topology executor's `GpuOnly` arm.
+//! OOM auto-fallback dispatch and hard-fail diagnostic dump, compiled under the
+//! `hip` feature: `dispatch_with_fallback` wraps every GPU stage invocation in
+//! the hybrid scheduler loop and the topology executor's `GpuOnly` arm.
 
 use std::num::NonZeroU64;
 use std::path::PathBuf;
+#[cfg(feature = "hip")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gf2_core::compute::DeviceId;
+#[cfg(feature = "hip")]
+use gf2_kernels_hip::host::DeviceId;
+#[cfg(feature = "hip")]
 use serde::Serialize;
 
+#[cfg(feature = "hip")]
 use crate::error::{FatalError, RecoverableError, StageError};
 
 /// Failure-mode parameters threaded through GPU stage dispatch, built from the
@@ -30,7 +34,7 @@ pub(crate) struct FailurePolicy<'p> {
     /// (the topology executor keys each one-frame dispatch on its global
     /// frame index; the scheduler hybrid loop keys each batch on the batch's
     /// FIRST global frame index), driving the production
-    /// [`dispatch_with_fallback`] path. Mirrors
+    /// `dispatch_with_fallback` path. Mirrors
     /// [`PipelineConfig::inject_gpu_oom_modulus`](crate::PipelineConfig::inject_gpu_oom_modulus).
     pub(crate) inject_gpu_oom_modulus: Option<NonZeroU64>,
 }
@@ -55,6 +59,7 @@ pub(crate) fn injects_oom_at(modulus: Option<NonZeroU64>, g: u64) -> bool {
 /// Context passed to [`dispatch_with_fallback`] for tracing and diagnostics.
 /// Carries the per-batch identifiers that appear in the `tracing::warn!` /
 /// `tracing::error!` events and in the JSON dump.
+#[cfg(feature = "hip")]
 #[derive(Debug, Clone, Copy)]
 pub struct FaultContext {
     /// The batch identifier (global frame index or batch sequence number).
@@ -68,6 +73,7 @@ pub struct FaultContext {
 }
 
 /// JSON record written per hard-fail event into `diagnostic_dump_dir`.
+#[cfg(feature = "hip")]
 #[derive(Debug, Serialize)]
 struct DiagnosticDump {
     /// Event kind: always `"hard_fail"` for this record.
@@ -89,6 +95,7 @@ struct DiagnosticDump {
 /// and rename. A failed write (permission error, full filesystem) is logged
 /// with `tracing::error!` and otherwise ignored: the run aborts on the stage
 /// error, not on the dump I/O error.
+#[cfg(feature = "hip")]
 fn write_diagnostic_dump(fatal: &FatalError, ctx: FaultContext, dump_dir: &std::path::Path) {
     let timestamp_ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -220,6 +227,7 @@ pub fn default_dump_dir() -> PathBuf {
 /// # Complexity
 ///
 /// `O(1)` bookkeeping plus the fallback stage call when invoked.
+#[cfg(feature = "hip")]
 pub fn dispatch_with_fallback<T, F>(
     gpu_result: Result<T, StageError>,
     run_fallback: F,
@@ -309,6 +317,65 @@ where
 }
 
 #[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn test_injects_oom_at_none_never_fires() {
+        assert!(!injects_oom_at(None, 0));
+        assert!(!injects_oom_at(None, 100));
+    }
+
+    #[test]
+    fn test_injects_oom_at_modulus_logic() {
+        assert!(injects_oom_at(NonZeroU64::new(1), 0));
+        assert!(injects_oom_at(NonZeroU64::new(1), 7));
+        assert!(injects_oom_at(NonZeroU64::new(3), 0));
+        assert!(injects_oom_at(NonZeroU64::new(3), 3));
+        assert!(injects_oom_at(NonZeroU64::new(3), 6));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 1));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 2));
+        assert!(!injects_oom_at(NonZeroU64::new(3), 5));
+    }
+
+    #[test]
+    fn test_failure_policy_injects_oom_at_delegates() {
+        let tmp = std::path::Path::new("/tmp");
+        let policy = FailurePolicy {
+            strict_gpu: false,
+            dump_dir: tmp,
+            inject_gpu_oom_modulus: NonZeroU64::new(4),
+        };
+        assert!(policy.injects_oom_at(0));
+        assert!(policy.injects_oom_at(4));
+        assert!(!policy.injects_oom_at(1));
+        let silent = FailurePolicy {
+            strict_gpu: false,
+            dump_dir: tmp,
+            inject_gpu_oom_modulus: None,
+        };
+        assert!(!silent.injects_oom_at(0));
+    }
+
+    #[test]
+    fn test_default_dump_dir_is_non_empty() {
+        let dir = default_dump_dir();
+        assert!(
+            dir.to_str().is_some_and(|s| !s.is_empty()),
+            "default_dump_dir must return a non-empty path"
+        );
+        assert!(
+            dir.to_str().unwrap().contains("diagnostic-dumps"),
+            "default_dump_dir should contain 'diagnostic-dumps'"
+        );
+        assert!(
+            dir.starts_with(std::env::temp_dir()),
+            "default_dump_dir should be under the system temporary directory"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "hip"))]
 mod tests {
     use super::*;
     use crate::error::{FatalError, RecoverableError, StageError};
@@ -514,43 +581,6 @@ mod tests {
             "TypeMismatch must pass through unchanged"
         );
         assert!(!dir.exists());
-    }
-
-    #[test]
-    fn test_injects_oom_at_none_never_fires() {
-        assert!(!injects_oom_at(None, 0));
-        assert!(!injects_oom_at(None, 100));
-    }
-
-    #[test]
-    fn test_injects_oom_at_modulus_logic() {
-        assert!(injects_oom_at(NonZeroU64::new(1), 0));
-        assert!(injects_oom_at(NonZeroU64::new(1), 7));
-        assert!(injects_oom_at(NonZeroU64::new(3), 0));
-        assert!(injects_oom_at(NonZeroU64::new(3), 3));
-        assert!(injects_oom_at(NonZeroU64::new(3), 6));
-        assert!(!injects_oom_at(NonZeroU64::new(3), 1));
-        assert!(!injects_oom_at(NonZeroU64::new(3), 2));
-        assert!(!injects_oom_at(NonZeroU64::new(3), 5));
-    }
-
-    #[test]
-    fn test_failure_policy_injects_oom_at_delegates() {
-        let tmp = std::path::Path::new("/tmp");
-        let policy = FailurePolicy {
-            strict_gpu: false,
-            dump_dir: tmp,
-            inject_gpu_oom_modulus: NonZeroU64::new(4),
-        };
-        assert!(policy.injects_oom_at(0));
-        assert!(policy.injects_oom_at(4));
-        assert!(!policy.injects_oom_at(1));
-        let silent = FailurePolicy {
-            strict_gpu: false,
-            dump_dir: tmp,
-            inject_gpu_oom_modulus: None,
-        };
-        assert!(!silent.injects_oom_at(0));
     }
 
     #[test]

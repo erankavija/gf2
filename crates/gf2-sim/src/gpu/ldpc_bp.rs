@@ -21,9 +21,8 @@ mod imp {
     };
     use gf2_coding::tuning::{self, DecodeSelectors};
     use gf2_coding::Llr;
-    use gf2_core::compute::DeviceId;
     use gf2_core::BitVec;
-    use gf2_kernels_hip::host::HipStream;
+    use gf2_kernels_hip::host::{DeviceId, HipStream};
     use gf2_kernels_hip::launch_ldpc_bp::{GpuBpAlgorithm, LdpcGraphLayout, LdpcStreamScratch};
     use gf2_kernels_hip::GpuLdpcBp as KernelGpuLdpcBp;
     use std::sync::Mutex;

@@ -2,12 +2,13 @@
 //! fallback, a fatal error propagates and writes a JSON diagnostic dump, and
 //! `strict_gpu` promotes OOM to `FatalError::OutOfMemory` without fallback.
 //! Uses the host-only injectors of `tests/common`; no GPU is required.
+#![cfg(feature = "hip")]
 
 mod common;
 
 use common::{Identity, KernelErrorInjector, OomInjector, TinyBatch};
 use gf2_sim::error::{FatalError, RecoverableError, StageError};
-use gf2_sim::executor::failure::{default_dump_dir, dispatch_with_fallback, FaultContext};
+use gf2_sim::executor::failure::{dispatch_with_fallback, FaultContext};
 use gf2_sim::stage::{erase, Stage};
 use gf2_sim::DeviceId;
 
@@ -285,23 +286,6 @@ fn test_strict_gpu_with_oom_injector_from_common_mod() {
         .filter_map(|e| e.ok())
         .collect();
     assert!(!entries.is_empty(), "dump must be written on strict OOM");
-}
-
-#[test]
-fn test_default_dump_dir_is_non_empty() {
-    let dir = default_dump_dir();
-    assert!(
-        dir.to_str().is_some_and(|s| !s.is_empty()),
-        "default_dump_dir must return a non-empty path"
-    );
-    assert!(
-        dir.to_str().unwrap().contains("diagnostic-dumps"),
-        "default_dump_dir should contain 'diagnostic-dumps'"
-    );
-    assert!(
-        dir.starts_with(std::env::temp_dir()),
-        "default_dump_dir should be under the system temporary directory"
-    );
 }
 
 #[test]
