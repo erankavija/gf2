@@ -1,9 +1,9 @@
 //! Sparse matrices over a generic [`FiniteField`]: Compressed-Sparse-Row
-//! ([`SparseFieldMatrix<F>`]) and Compressed-Sparse-Column
-//! ([`SparseFieldMatrixCsc<F>`]) storage with conversions, element access,
+//! ([`SpFieldMatrix<F>`]) and Compressed-Sparse-Column
+//! ([`SpFieldMatrixCsc<F>`]) storage with conversions, element access,
 //! matrix–vector and matrix–matrix products, and reduced row-echelon form.
 //! The field-generic counterpart of [`crate::sparse::SpBitMatrix`];
-//! duplicate triplets sum where the GF(2) type cancels them. Rows and
+//! duplicate coordinates sum where the GF(2) type cancels them. Rows and
 //! columns stay in natural order.
 //!
 //! Products and elimination over a runtime [binary field](crate::gf2m::Gf2mField)
@@ -114,7 +114,7 @@ pub enum SparseProductPacking {
 ///
 /// Over a runtime field, results carry the handle described at
 /// [`ResourcePolicy`].
-pub struct SparseFieldMatrix<F: FiniteField> {
+pub struct SpFieldMatrix<F: FiniteField> {
     rows: usize,
     cols: usize,
     /// Length `rows + 1`. Row `r` owns indices `row_ptr[r]..row_ptr[r + 1]`.
@@ -132,7 +132,7 @@ pub struct SparseFieldMatrix<F: FiniteField> {
     products: std::sync::OnceLock<std::sync::Arc<MatrixProducts>>,
 }
 
-impl<F: FiniteField> Clone for SparseFieldMatrix<F> {
+impl<F: FiniteField> Clone for SpFieldMatrix<F> {
     fn clone(&self) -> Self {
         Self {
             rows: self.rows,
@@ -156,9 +156,9 @@ struct MatrixProducts {
     flat_convolution: std::sync::OnceLock<Option<convolution::FlatPacking>>,
 }
 
-impl<F: FiniteField> std::fmt::Debug for SparseFieldMatrix<F> {
+impl<F: FiniteField> std::fmt::Debug for SpFieldMatrix<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SparseFieldMatrix")
+        f.debug_struct("SpFieldMatrix")
             .field("rows", &self.rows)
             .field("cols", &self.cols)
             .field("row_ptr", &self.row_ptr)
@@ -168,9 +168,9 @@ impl<F: FiniteField> std::fmt::Debug for SparseFieldMatrix<F> {
     }
 }
 
-impl<F: FiniteField> Eq for SparseFieldMatrix<F> {}
+impl<F: FiniteField> Eq for SpFieldMatrix<F> {}
 
-impl<F: FiniteField> PartialEq for SparseFieldMatrix<F> {
+impl<F: FiniteField> PartialEq for SpFieldMatrix<F> {
     fn eq(&self, other: &Self) -> bool {
         self.shape() == other.shape() && self.as_raw_parts() == other.as_raw_parts()
     }
@@ -182,7 +182,7 @@ impl<F: FiniteField> PartialEq for SparseFieldMatrix<F> {
 /// All stored values are non-zero and per-column row indices are sorted
 /// ascending.
 #[derive(Debug, PartialEq, Eq)]
-pub struct SparseFieldMatrixCsc<F: FiniteField> {
+pub struct SpFieldMatrixCsc<F: FiniteField> {
     rows: usize,
     cols: usize,
     /// Length `cols + 1`. Column `c` owns indices `col_ptr[c]..col_ptr[c + 1]`.
@@ -193,7 +193,7 @@ pub struct SparseFieldMatrixCsc<F: FiniteField> {
     values: Vec<F>,
 }
 
-impl<F: FiniteField> Clone for SparseFieldMatrixCsc<F> {
+impl<F: FiniteField> Clone for SpFieldMatrixCsc<F> {
     fn clone(&self) -> Self {
         Self {
             rows: self.rows,
@@ -328,7 +328,7 @@ fn zero_witness<F: FiniteField>(from_values: &[F]) -> F {
         z
     } else {
         panic!(
-            "SparseFieldMatrix: no zero witness available; \
+            "SpFieldMatrix: no zero witness available; \
              use F: ConstField or build the matrix with at least one non-zero entry"
         );
     }
@@ -344,7 +344,7 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
         z
     } else {
         panic!(
-            "SparseFieldMatrix: no zero witness available; \
+            "SpFieldMatrix: no zero witness available; \
              use F: ConstField or provide at least one non-zero operand"
         );
     }
@@ -705,7 +705,7 @@ pub(crate) mod log_products {
     }
 
     #[cfg(not(verify_lean))]
-    impl<F: FiniteField> SparseFieldMatrix<F> {
+    impl<F: FiniteField> SpFieldMatrix<F> {
         fn log_witness(&self) -> Option<&F> {
             if matches!(self.cached_logs(), Some(None)) {
                 return None;
@@ -1048,7 +1048,7 @@ pub(crate) mod log_products {
     #[test]
     fn prime_fields_keep_native_products() {
         use crate::gfp::Fp;
-        let matrix = SparseFieldMatrix::<Fp<3>>::identity(2);
+        let matrix = SpFieldMatrix::<Fp<3>>::identity(2);
         assert!(Fp::<3>::zero().presentation_coordinates().is_some());
         assert!(matrix
             .table_product(&FieldVec::from(vec![Fp::<3>::one(); 2]), false, false)
@@ -1059,7 +1059,7 @@ pub(crate) mod log_products {
     #[test]
     fn public_products_prepare_the_csr_logs() {
         use crate::gfpn::quotient::Gf9;
-        let matrix = SparseFieldMatrix::<Gf9>::identity(2);
+        let matrix = SpFieldMatrix::<Gf9>::identity(2);
         let x = FieldVec::from(vec![Gf9::one(); 2]);
         let b = FieldMatrix::from_rows(vec![x.clone(); 2]);
         assert_eq!(matrix.matmat(&b), b);
@@ -1094,7 +1094,7 @@ pub(crate) mod log_products {
         }
 
         fn assert_route<F: FiniteField>(one: F, coordinates: Option<MatvecCoordinates>) {
-            let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, one.clone())]);
+            let matrix = SpFieldMatrix::from_coo(2, 2, [(0, 0, one.clone())]);
             let x = FieldVec::from(vec![one.clone(), one.clone()]);
             let expected = FieldVec::from(vec![one.clone(), one.zero_like()]);
             assert_eq!(matrix.matvec(&x), expected);
@@ -1118,8 +1118,8 @@ pub(crate) mod log_products {
 
         fn table_taken<F: FiniteField>(
             routes: Routes,
-            a: &SparseFieldMatrix<F>,
-            b: &SparseFieldMatrix<F>,
+            a: &SpFieldMatrix<F>,
+            b: &SpFieldMatrix<F>,
         ) -> bool {
             MATMUL_TABLE.take();
             MATMUL_PACKED.take();
@@ -1130,8 +1130,8 @@ pub(crate) mod log_products {
         }
 
         fn packed_taken<F: FiniteField>(
-            a: &SparseFieldMatrix<F>,
-            b: &SparseFieldMatrix<F>,
+            a: &SpFieldMatrix<F>,
+            b: &SpFieldMatrix<F>,
         ) -> Option<PackedMatmulRoute> {
             MATMUL_PACKED.take();
             assert_eq!(a.matmul(b), a.matmul_generic(b));
@@ -1143,8 +1143,8 @@ pub(crate) mod log_products {
             expected: bool,
         ) {
             let x = ConstQuotient::<D, C>::one();
-            let a = SparseFieldMatrix::from_triplets(1, overlap, (0..overlap).map(|k| (0, k, x)));
-            let b = SparseFieldMatrix::from_triplets(overlap, 1, (0..overlap).map(|k| (k, 0, x)));
+            let a = SpFieldMatrix::from_coo(1, overlap, (0..overlap).map(|k| (0, k, x)));
+            let b = SpFieldMatrix::from_coo(overlap, 1, (0..overlap).map(|k| (k, 0, x)));
             assert_eq!(
                 packed_taken(&a, &b),
                 expected.then_some(PackedMatmulRoute::Convolution),
@@ -1156,10 +1156,10 @@ pub(crate) mod log_products {
 
         /// `rows × 1` ones times a `1 × 2` row: `2·rows` pairs against
         /// `rows + 2` cold logs.
-        fn column_times_row<F: FiniteField>(one: &F, rows: usize) -> [SparseFieldMatrix<F>; 2] {
+        fn column_times_row<F: FiniteField>(one: &F, rows: usize) -> [SpFieldMatrix<F>; 2] {
             [
-                SparseFieldMatrix::from_triplets(rows, 1, (0..rows).map(|r| (r, 0, one.clone()))),
-                SparseFieldMatrix::from_triplets(1, 2, [(0, 0, one.clone()), (0, 1, one.clone())]),
+                SpFieldMatrix::from_coo(rows, 1, (0..rows).map(|r| (r, 0, one.clone()))),
+                SpFieldMatrix::from_coo(1, 2, [(0, 0, one.clone()), (0, 1, one.clone())]),
             ]
         }
 
@@ -1196,10 +1196,10 @@ pub(crate) mod log_products {
             [gf243, table_taken(routes, &a, &b)]
         }
 
-        fn mixed_fixture<F: FiniteField>(generator: &F) -> [SparseFieldMatrix<F>; 2] {
+        fn mixed_fixture<F: FiniteField>(generator: &F) -> [SpFieldMatrix<F>; 2] {
             // High powers wrap the log sum; opposite signs cancel a collision.
             let power = |e: usize| (0..e).fold(generator.one_like(), |acc, _| acc * generator);
-            let a = SparseFieldMatrix::from_triplets(
+            let a = SpFieldMatrix::from_coo(
                 5,
                 4,
                 [
@@ -1212,7 +1212,7 @@ pub(crate) mod log_products {
                     (4, 3, generator.one_like()),
                 ],
             );
-            let b = SparseFieldMatrix::from_triplets(
+            let b = SpFieldMatrix::from_coo(
                 4,
                 6,
                 [
@@ -1230,7 +1230,7 @@ pub(crate) mod log_products {
         }
 
         fn assert_matmat_route<F: FiniteField>(one: F, decoder: Option<MatmatDecoder>) {
-            let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, one.clone())]);
+            let matrix = SpFieldMatrix::from_coo(2, 2, [(0, 0, one.clone())]);
             let rhs = FieldMatrix::new(2, 2, one.clone());
             let mut expected = FieldMatrix::new(2, 2, one.zero_like());
             expected.set(0, 0, one.clone());
@@ -1328,7 +1328,7 @@ pub(crate) mod log_products {
                 install_table_budget(usize::MAX);
                 let one = ConstGf125::one();
                 let z = ConstGf125::indeterminate();
-                let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, z), (0, 1, one)]);
+                let matrix = SpFieldMatrix::from_coo(2, 2, [(0, 0, z), (0, 1, one)]);
                 let x = FieldVec::from(vec![z, one]);
                 let b = FieldMatrix::from_rows(vec![x.clone(), vec![one, z].into()]);
                 let fixed = (matrix.matvec(&x), matrix.matmat(&b));
@@ -1387,7 +1387,7 @@ pub(crate) mod log_products {
                 let [a, b] = column_times_row(&y, 3);
                 assert!(table_taken(routes, &a, &b));
                 let one = ConstGf125::one();
-                let square = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, one)]);
+                let square = SpFieldMatrix::from_coo(1, 1, [(0, 0, one)]);
                 assert!(table_taken(routes, &square, &square), "aliased logs");
                 let field = ConstGf125::runtime_field().unwrap();
                 let [a, b] = column_times_row(&field.element(vec![Fp::one()]).unwrap(), 1);
@@ -1396,14 +1396,14 @@ pub(crate) mod log_products {
 
                 // Drop-free carriers have a fixed field. Supply the logs of the
                 // same singleton in a different field to exercise incompatibility.
-                let foreign = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, Gf9::one())]);
+                let foreign = SpFieldMatrix::from_coo(1, 1, [(0, 0, Gf9::one())]);
                 assert!(table_taken(routes, &foreign, &foreign));
                 let mut rhs = square.clone();
                 rhs.products = foreign.products;
                 assert!(!table_taken(routes, &square, &rhs));
                 let [a, b] = column_times_row(&Fp::<3>::one(), 200);
                 assert!(!table_taken(routes, &a, &b));
-                let empty = SparseFieldMatrix::<ConstGf125>::zeros(2, 2);
+                let empty = SpFieldMatrix::<ConstGf125>::zeros(2, 2);
                 let [a, _] = column_times_row(&ConstGf125::one(), 2);
                 assert!(!table_taken(routes, &a.transpose().to_sparse(), &empty));
                 assert!(!table_taken(routes, &empty, &empty));
@@ -1477,7 +1477,7 @@ pub(crate) mod log_products {
                 let x = ConstQuotient::<2, Gf251Squared>::new([Fp::new(125); 2]);
                 let fold_bound = (2 + 125) * 125 * 125;
                 let overlap = i32::MAX as usize / fold_bound + 1;
-                let a = SparseFieldMatrix::from_triplets(
+                let a = SpFieldMatrix::from_coo(
                     301,
                     overlap,
                     (0..overlap)
@@ -1486,7 +1486,7 @@ pub(crate) mod log_products {
                 );
                 // Row zero exceeds the convolution capacity at column zero.
                 // The other rows visit 300 × 251 pairs, covering cold logs and the period.
-                let b = SparseFieldMatrix::from_triplets(
+                let b = SpFieldMatrix::from_coo(
                     overlap,
                     251,
                     (0..overlap)
@@ -1536,7 +1536,7 @@ pub(crate) mod log_products {
                 // Charged once, n² − n ≥ 124 first holds at n = 12; charged
                 // twice, n = 12 would need 170 pairs against 155.
                 let arrow = |n: usize| {
-                    SparseFieldMatrix::from_triplets(
+                    SpFieldMatrix::from_coo(
                         n,
                         n,
                         (0..n)
@@ -1563,7 +1563,7 @@ pub(crate) mod log_products {
     }
 }
 
-impl<F: FiniteField> SparseFieldMatrix<F> {
+impl<F: FiniteField> SpFieldMatrix<F> {
     /// Creates a structurally empty `rows × cols` sparse matrix (no stored
     /// non-zeros).
     ///
@@ -1624,12 +1624,12 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     pub fn get(&self, row: usize, col: usize) -> F {
         assert!(
             row < self.rows,
-            "SparseFieldMatrix::get: row {row} out of bounds (rows={})",
+            "SpFieldMatrix::get: row {row} out of bounds (rows={})",
             self.rows
         );
         assert!(
             col < self.cols,
-            "SparseFieldMatrix::get: col {col} out of bounds (cols={})",
+            "SpFieldMatrix::get: col {col} out of bounds (cols={})",
             self.cols
         );
         let start = self.row_ptr[row];
@@ -1654,7 +1654,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     pub fn row_iter(&self, row: usize) -> impl ExactSizeIterator<Item = (usize, &F)> + '_ {
         assert!(
             row < self.rows,
-            "SparseFieldMatrix::row_iter: row {row} out of bounds (rows={})",
+            "SpFieldMatrix::row_iter: row {row} out of bounds (rows={})",
             self.rows
         );
         let start = self.row_ptr[row];
@@ -1672,10 +1672,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         (&self.row_ptr, &self.col_idx, &self.values)
     }
 
-    /// Builds a sparse matrix from an arbitrary triplet stream, canonicalising
-    /// the result: duplicate `(row, col)` pairs are **summed** (field
-    /// arithmetic), explicit zeros are dropped, and column indices are sorted
-    /// ascending within each row.
+    /// Builds a CSR matrix from COO entries `(row, col, value)` in any order,
+    /// canonicalising the result: duplicate `(row, col)` pairs are **summed**
+    /// (field arithmetic), entries that are or sum to zero are dropped, and
+    /// column indices are sorted ascending within each row.
     ///
     /// # Panics
     ///
@@ -1685,19 +1685,19 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// O(nnz log(nnz/rows)) from the per-row sort, plus O(nnz) for the
     /// duplicate-merge and zero-drop pass.
-    pub fn from_triplets<I>(rows: usize, cols: usize, triplets: I) -> Self
+    pub fn from_coo<I>(rows: usize, cols: usize, entries: I) -> Self
     where
         I: IntoIterator<Item = (usize, usize, F)>,
     {
         let mut per_row: Vec<Vec<(usize, F)>> = (0..rows).map(|_| Vec::new()).collect();
-        for (r, c, v) in triplets {
+        for (r, c, v) in entries {
             assert!(
                 r < rows,
-                "SparseFieldMatrix::from_triplets: row {r} out of bounds (rows={rows})"
+                "SpFieldMatrix::from_coo: row {r} out of bounds (rows={rows})"
             );
             assert!(
                 c < cols,
-                "SparseFieldMatrix::from_triplets: col {c} out of bounds (cols={cols})"
+                "SpFieldMatrix::from_coo: col {c} out of bounds (cols={cols})"
             );
             per_row[r].push((c, v));
         }
@@ -1806,13 +1806,13 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         out
     }
 
-    /// Converts this CSR matrix to a [`SparseFieldMatrixCsc`] of the same
+    /// Converts this CSR matrix to a [`SpFieldMatrixCsc`] of the same
     /// shape.
     ///
     /// # Complexity
     ///
     /// O(nnz + rows + cols).
-    pub fn to_csc(&self) -> SparseFieldMatrixCsc<F> {
+    pub fn to_csc(&self) -> SpFieldMatrixCsc<F> {
         let nnz = self.values.len();
         let mut counts = vec![0usize; self.cols];
         for &c in &self.col_idx {
@@ -1848,7 +1848,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             }
         }
 
-        SparseFieldMatrixCsc {
+        SpFieldMatrixCsc {
             rows: self.rows,
             cols: self.cols,
             col_ptr,
@@ -1994,8 +1994,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
     /// Internal conversions of one operand keep its preparation mark.
     #[cfg(not(verify_lean))]
-    fn map_values<G: FiniteField>(&self, map: impl FnOnce(&[F]) -> Vec<G>) -> SparseFieldMatrix<G> {
-        SparseFieldMatrix {
+    fn map_values<G: FiniteField>(&self, map: impl FnOnce(&[F]) -> Vec<G>) -> SpFieldMatrix<G> {
+        SpFieldMatrix {
             rows: self.rows,
             cols: self.cols,
             row_ptr: self.row_ptr.clone(),
@@ -2011,8 +2011,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     fn into_mapped_values<G: FiniteField>(
         self,
         map: impl FnOnce(Vec<F>) -> Vec<G>,
-    ) -> SparseFieldMatrix<G> {
-        SparseFieldMatrix {
+    ) -> SpFieldMatrix<G> {
+        SpFieldMatrix {
             rows: self.rows,
             cols: self.cols,
             row_ptr: self.row_ptr,
@@ -2063,7 +2063,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         assert_eq!(
             x.len(),
             self.cols,
-            "SparseFieldMatrix::matvec: x.len() ({}) != cols ({})",
+            "SpFieldMatrix::matvec: x.len() ({}) != cols ({})",
             x.len(),
             self.cols
         );
@@ -2164,7 +2164,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         assert_eq!(
             x.len(),
             self.rows,
-            "SparseFieldMatrix::matvec_transpose: x.len() ({}) != rows ({})",
+            "SpFieldMatrix::matvec_transpose: x.len() ({}) != rows ({})",
             x.len(),
             self.rows
         );
@@ -2246,7 +2246,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         assert_eq!(
             self.cols,
             b.rows(),
-            "SparseFieldMatrix::matmat: A.cols ({}) != B.rows ({})",
+            "SpFieldMatrix::matmat: A.cols ({}) != B.rows ({})",
             self.cols,
             b.rows()
         );
@@ -2306,7 +2306,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             z
         } else {
             panic!(
-                "SparseFieldMatrix::matmat: no zero witness; use F: ConstField \
+                "SpFieldMatrix::matmat: no zero witness; use F: ConstField \
                  or supply at least one non-zero operand"
             );
         };
@@ -2384,7 +2384,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
     /// Returns the dense transpose of this matrix as an owned
     /// [`FieldMatrix<F>`], the `Owned` type the [`MatrixLike<F>`] contract
-    /// fixes for both sparse layouts. [`SparseFieldMatrix::to_csc`] flips
+    /// fixes for both sparse layouts. [`SpFieldMatrix::to_csc`] flips
     /// the layout instead.
     ///
     /// # Complexity
@@ -2466,7 +2466,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         record_sparse_carrier::<F>();
         assert_eq!(
             self.cols, other.rows,
-            "SparseFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
+            "SpFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
             self.cols, other.rows
         );
         if self.rows == 0 || other.cols == 0 {
@@ -2954,7 +2954,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 if !value.is_one() {
                     let inv = value
                         .inv()
-                        .expect("SparseFieldMatrix::rref: non-zero pivot must invert in a field");
+                        .expect("SpFieldMatrix::rref: non-zero pivot must invert in a field");
                     scale_row(choice, pivot, &inv, batch, fields);
                 }
                 eliminate(pivot, unused, fields);
@@ -3011,7 +3011,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     }
 }
 
-impl<F: FiniteField> SparseFieldMatrixCsc<F> {
+impl<F: FiniteField> SpFieldMatrixCsc<F> {
     /// Creates a structurally empty CSC matrix.
     ///
     /// # Complexity
@@ -3065,12 +3065,12 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
     pub fn get(&self, row: usize, col: usize) -> F {
         assert!(
             row < self.rows,
-            "SparseFieldMatrixCsc::get: row {row} out of bounds (rows={})",
+            "SpFieldMatrixCsc::get: row {row} out of bounds (rows={})",
             self.rows
         );
         assert!(
             col < self.cols,
-            "SparseFieldMatrixCsc::get: col {col} out of bounds (cols={})",
+            "SpFieldMatrixCsc::get: col {col} out of bounds (cols={})",
             self.cols
         );
         let start = self.col_ptr[col];
@@ -3095,7 +3095,7 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
     pub fn col_iter(&self, col: usize) -> impl ExactSizeIterator<Item = (usize, &F)> + '_ {
         assert!(
             col < self.cols,
-            "SparseFieldMatrixCsc::col_iter: col {col} out of bounds (cols={})",
+            "SpFieldMatrixCsc::col_iter: col {col} out of bounds (cols={})",
             self.cols
         );
         let start = self.col_ptr[col];
@@ -3111,7 +3111,7 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
     /// # Complexity
     ///
     /// O(nnz + rows + cols).
-    pub fn to_csr(&self) -> SparseFieldMatrix<F> {
+    pub fn to_csr(&self) -> SpFieldMatrix<F> {
         let nnz = self.values.len();
         let mut counts = vec![0usize; self.rows];
         for &r in &self.row_idx {
@@ -3142,7 +3142,7 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
                 next[r] += 1;
             }
         }
-        SparseFieldMatrix {
+        SpFieldMatrix {
             prepared: false,
             one_handle: Default::default(),
             products: Default::default(),
@@ -3170,46 +3170,46 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
     }
 }
 
-impl<F: FiniteField> MatrixLike<F> for SparseFieldMatrix<F> {
+impl<F: FiniteField> MatrixLike<F> for SpFieldMatrix<F> {
     type Owned = FieldMatrix<F>;
 
     #[inline]
     fn rows(&self) -> usize {
-        SparseFieldMatrix::rows(self)
+        SpFieldMatrix::rows(self)
     }
 
     #[inline]
     fn cols(&self) -> usize {
-        SparseFieldMatrix::cols(self)
+        SpFieldMatrix::cols(self)
     }
 
     #[inline]
     fn get(&self, row: usize, col: usize) -> F {
-        SparseFieldMatrix::get(self, row, col)
+        SpFieldMatrix::get(self, row, col)
     }
 
     #[inline]
     fn transpose(&self) -> Self::Owned {
-        SparseFieldMatrix::transpose(self)
+        SpFieldMatrix::transpose(self)
     }
 }
 
-impl<F: FiniteField> MatrixLike<F> for SparseFieldMatrixCsc<F> {
+impl<F: FiniteField> MatrixLike<F> for SpFieldMatrixCsc<F> {
     type Owned = FieldMatrix<F>;
 
     #[inline]
     fn rows(&self) -> usize {
-        SparseFieldMatrixCsc::rows(self)
+        SpFieldMatrixCsc::rows(self)
     }
 
     #[inline]
     fn cols(&self) -> usize {
-        SparseFieldMatrixCsc::cols(self)
+        SpFieldMatrixCsc::cols(self)
     }
 
     #[inline]
     fn get(&self, row: usize, col: usize) -> F {
-        SparseFieldMatrixCsc::get(self, row, col)
+        SpFieldMatrixCsc::get(self, row, col)
     }
 
     #[inline]
@@ -3263,35 +3263,35 @@ mod tests {
     #[test]
     fn test_roundtrip_from_dense_to_dense_fp7() {
         let m = dense_random_fp::<7>(5, 7, 0.4, 0xAAA);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         assert_eq!(s.to_dense(), m);
     }
 
     #[test]
     fn test_roundtrip_from_dense_to_dense_fp65521() {
         let m = dense_random_fp::<65521>(4, 9, 0.3, 0xBBB);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         assert_eq!(s.to_dense(), m);
     }
 
     #[test]
     fn test_roundtrip_from_dense_to_dense_m31() {
         let m = dense_random_fp::<M31>(8, 8, 0.2, 0xCCC);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         assert_eq!(s.to_dense(), m);
     }
 
     #[test]
     fn test_roundtrip_from_dense_to_dense_g8() {
         let m = dense_random_g8(6, 10, 0.3, 0xDDD);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         assert_eq!(s.to_dense(), m);
     }
 
     #[test]
     fn test_csr_csc_roundtrip_fp7() {
         let m = dense_random_fp::<7>(6, 5, 0.5, 0xE1);
-        let csr = SparseFieldMatrix::from_dense(&m);
+        let csr = SpFieldMatrix::from_dense(&m);
         let csc = csr.to_csc();
         let csr_back = csc.to_csr();
         assert_eq!(csr, csr_back);
@@ -3301,7 +3301,7 @@ mod tests {
     #[test]
     fn test_csr_csc_roundtrip_g8() {
         let m = dense_random_g8(7, 4, 0.4, 0xE2);
-        let csr = SparseFieldMatrix::from_dense(&m);
+        let csr = SpFieldMatrix::from_dense(&m);
         let csc = csr.to_csc();
         assert_eq!(csc.to_dense(), m);
         assert_eq!(csc.to_csr(), csr);
@@ -3310,7 +3310,7 @@ mod tests {
     #[test]
     fn test_matvec_matches_dense_fp7() {
         let m = dense_random_fp::<7>(8, 11, 0.3, 0x11);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let x = random_fp_vec::<7>(11, 0x22);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
@@ -3318,7 +3318,7 @@ mod tests {
     #[test]
     fn test_matvec_matches_dense_fp65521() {
         let m = dense_random_fp::<65521>(6, 7, 0.25, 0x33);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let x = random_fp_vec::<65521>(7, 0x44);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
@@ -3326,7 +3326,7 @@ mod tests {
     #[test]
     fn test_matvec_matches_dense_m31() {
         let m = dense_random_fp::<M31>(9, 13, 0.2, 0x55);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let x = random_fp_vec::<M31>(13, 0x66);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
@@ -3334,7 +3334,7 @@ mod tests {
     #[test]
     fn test_matvec_matches_dense_g8() {
         let m = dense_random_g8(5, 12, 0.35, 0x77);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let x = random_gf2m_wide_1_vec::<Poly11b>(12, 0x88);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
@@ -3342,7 +3342,7 @@ mod tests {
     #[test]
     fn test_matvec_transpose_matches_dense_fp7() {
         let m = dense_random_fp::<7>(6, 9, 0.4, 0x99);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let x = random_fp_vec::<7>(6, 0xAA);
         assert_eq!(s.matvec_transpose(&x), m.matvec_transpose(&x));
     }
@@ -3350,7 +3350,7 @@ mod tests {
     #[test]
     fn test_matvec_transpose_matches_dense_fp65521() {
         let m = dense_random_fp::<65521>(5, 8, 0.3, 0xBB);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let x = random_fp_vec::<65521>(5, 0xCC);
         assert_eq!(s.matvec_transpose(&x), m.matvec_transpose(&x));
     }
@@ -3358,7 +3358,7 @@ mod tests {
     #[test]
     fn test_matvec_transpose_matches_dense_m31() {
         let m = dense_random_fp::<M31>(7, 10, 0.25, 0xDD);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let x = random_fp_vec::<M31>(7, 0xEE);
         assert_eq!(s.matvec_transpose(&x), m.matvec_transpose(&x));
     }
@@ -3366,7 +3366,7 @@ mod tests {
     #[test]
     fn test_matvec_transpose_matches_dense_g8() {
         let m = dense_random_g8(4, 11, 0.35, 0xFF);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let x = random_gf2m_wide_1_vec::<Poly11b>(4, 0x101);
         assert_eq!(s.matvec_transpose(&x), m.matvec_transpose(&x));
     }
@@ -3375,7 +3375,7 @@ mod tests {
     fn test_matmat_matches_dense_fp7() {
         let a = dense_random_fp::<7>(5, 8, 0.3, 0x201);
         let b = dense_random_fp::<7>(8, 4, 0.5, 0x202);
-        let s = SparseFieldMatrix::from_dense(&a);
+        let s = SpFieldMatrix::from_dense(&a);
         let got = s.matmat(&b);
         let expected: FieldMatrix<F7> = (&a * &b).into();
         assert_eq!(got, expected);
@@ -3385,7 +3385,7 @@ mod tests {
     fn test_matmat_matches_dense_fp65521() {
         let a = dense_random_fp::<65521>(4, 6, 0.25, 0x203);
         let b = dense_random_fp::<65521>(6, 3, 0.6, 0x204);
-        let s = SparseFieldMatrix::from_dense(&a);
+        let s = SpFieldMatrix::from_dense(&a);
         let expected: FieldMatrix<Fp<65521>> = (&a * &b).into();
         assert_eq!(s.matmat(&b), expected);
     }
@@ -3394,7 +3394,7 @@ mod tests {
     fn test_matmat_matches_dense_m31() {
         let a = dense_random_fp::<M31>(6, 7, 0.2, 0x205);
         let b = dense_random_fp::<M31>(7, 5, 0.4, 0x206);
-        let s = SparseFieldMatrix::from_dense(&a);
+        let s = SpFieldMatrix::from_dense(&a);
         let expected: FieldMatrix<Fp<M31>> = (&a * &b).into();
         assert_eq!(s.matmat(&b), expected);
     }
@@ -3403,14 +3403,14 @@ mod tests {
     fn test_matmat_matches_dense_g8() {
         let a = dense_random_g8(4, 6, 0.3, 0x207);
         let b = dense_random_g8(6, 5, 0.4, 0x208);
-        let s = SparseFieldMatrix::from_dense(&a);
+        let s = SpFieldMatrix::from_dense(&a);
         let expected: FieldMatrix<_> = (&a * &b).into();
         assert_eq!(s.matmat(&b), expected);
     }
 
     #[test]
-    fn test_from_triplets_sums_duplicates() {
-        let s = SparseFieldMatrix::<F7>::from_triplets(
+    fn test_from_coo_sums_duplicates() {
+        let s = SpFieldMatrix::<F7>::from_coo(
             2,
             2,
             [
@@ -3425,29 +3425,23 @@ mod tests {
     }
 
     #[test]
-    fn test_from_triplets_drops_zero_sum() {
+    fn test_from_coo_drops_zero_sum() {
         // 3 + 4 ≡ 0 (mod 7) — the (0, 0) cell must disappear.
-        let s = SparseFieldMatrix::<F7>::from_triplets(
-            2,
-            2,
-            [(0usize, 0usize, F7::new(3)), (0, 0, F7::new(4))],
-        );
+        let s =
+            SpFieldMatrix::<F7>::from_coo(2, 2, [(0usize, 0usize, F7::new(3)), (0, 0, F7::new(4))]);
         assert_eq!(s.nnz(), 0);
     }
 
     #[test]
-    fn test_from_triplets_drops_explicit_zeros() {
-        let s = SparseFieldMatrix::<F7>::from_triplets(
-            2,
-            2,
-            [(0usize, 0usize, F7::new(0)), (1, 1, F7::new(2))],
-        );
+    fn test_from_coo_drops_explicit_zeros() {
+        let s =
+            SpFieldMatrix::<F7>::from_coo(2, 2, [(0usize, 0usize, F7::new(0)), (1, 1, F7::new(2))]);
         assert_eq!(s.nnz(), 1);
     }
 
     #[test]
-    fn test_from_triplets_sorts_within_row() {
-        let s = SparseFieldMatrix::<F7>::from_triplets(
+    fn test_from_coo_sorts_within_row() {
+        let s = SpFieldMatrix::<F7>::from_coo(
             1,
             4,
             [
@@ -3462,20 +3456,20 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "out of bounds")]
-    fn test_from_triplets_oob_row_panics() {
-        let _ = SparseFieldMatrix::<F7>::from_triplets(2, 2, [(5usize, 0usize, F7::new(1))]);
+    fn test_from_coo_oob_row_panics() {
+        let _ = SpFieldMatrix::<F7>::from_coo(2, 2, [(5usize, 0usize, F7::new(1))]);
     }
 
     #[test]
     fn test_identity_matvec_fp7() {
-        let id = SparseFieldMatrix::<F7>::identity(5);
+        let id = SpFieldMatrix::<F7>::identity(5);
         let x = random_fp_vec::<7>(5, 0x301);
         assert_eq!(id.matvec(&x), x);
     }
 
     #[test]
     fn test_empty_0x0() {
-        let s: SparseFieldMatrix<F7> = SparseFieldMatrix::zeros(0, 0);
+        let s: SpFieldMatrix<F7> = SpFieldMatrix::zeros(0, 0);
         assert_eq!(s.shape(), (0, 0));
         assert_eq!(s.nnz(), 0);
         let d = s.to_dense();
@@ -3484,7 +3478,7 @@ mod tests {
 
     #[test]
     fn test_all_zero_mxn() {
-        let s: SparseFieldMatrix<F7> = SparseFieldMatrix::zeros(4, 7);
+        let s: SpFieldMatrix<F7> = SpFieldMatrix::zeros(4, 7);
         assert_eq!(s.shape(), (4, 7));
         assert_eq!(s.nnz(), 0);
         let d = s.to_dense();
@@ -3504,13 +3498,13 @@ mod tests {
 
     #[test]
     fn test_single_nonzero() {
-        let s = SparseFieldMatrix::<F7>::from_triplets(3, 3, [(1usize, 2usize, F7::new(4))]);
+        let s = SpFieldMatrix::<F7>::from_coo(3, 3, [(1usize, 2usize, F7::new(4))]);
         assert_eq!(s.nnz(), 1);
         assert_eq!(s.get(1, 2), F7::new(4));
         assert_eq!(s.get(0, 0), F7::new(0));
         let m = s.to_dense();
         assert_eq!(m.get(1, 2), F7::new(4));
-        let s2 = SparseFieldMatrix::from_dense(&m);
+        let s2 = SpFieldMatrix::from_dense(&m);
         assert_eq!(s2, s);
     }
 
@@ -3520,7 +3514,7 @@ mod tests {
         for i in 0..5 {
             m.set(i, i, F7::new((i as u64 + 1) % 7));
         }
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         assert_eq!(s.nnz(), m.diag().iter().filter(|v| !v.is_zero()).count());
         assert_eq!(s.to_dense(), m);
     }
@@ -3533,7 +3527,7 @@ mod tests {
                 m.set(r, c, F7::new(((r * 7 + c + 1) as u64) % 7 + 1));
             }
         }
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         assert_eq!(s.nnz(), 3 * 4);
         assert_eq!(s.to_dense(), m);
         let x = random_fp_vec::<7>(4, 0x501);
@@ -3543,7 +3537,7 @@ mod tests {
     #[test]
     fn test_very_wide_matrix() {
         let n = 10_000usize;
-        let s = SparseFieldMatrix::<F7>::from_triplets(
+        let s = SpFieldMatrix::<F7>::from_coo(
             1,
             n,
             [
@@ -3566,7 +3560,7 @@ mod tests {
         for r in 0..rows {
             triplets.push((r, r % 5, F7::new(((r as u64) % 6) + 1)));
         }
-        let s = SparseFieldMatrix::<F7>::from_triplets(rows, 5, triplets);
+        let s = SpFieldMatrix::<F7>::from_coo(rows, 5, triplets);
         assert_eq!(s.shape(), (rows, 5));
         let m = s.to_dense();
         let x = random_fp_vec::<7>(5, 0x701);
@@ -3576,7 +3570,7 @@ mod tests {
     #[test]
     fn test_transpose_matches_dense_transpose() {
         let m = dense_random_fp::<7>(4, 6, 0.4, 0x801);
-        let s = SparseFieldMatrix::from_dense(&m);
+        let s = SpFieldMatrix::from_dense(&m);
         let t = s.transpose();
         assert_eq!(t, m.transpose());
     }
@@ -3584,21 +3578,21 @@ mod tests {
     #[test]
     fn test_matrixlike_transpose_csc_matches_dense() {
         let m = dense_random_fp::<7>(4, 5, 0.4, 0x802);
-        let csc = SparseFieldMatrix::from_dense(&m).to_csc();
-        let t = <SparseFieldMatrixCsc<F7> as MatrixLike<F7>>::transpose(&csc);
+        let csc = SpFieldMatrix::from_dense(&m).to_csc();
+        let t = <SpFieldMatrixCsc<F7> as MatrixLike<F7>>::transpose(&csc);
         assert_eq!(t, m.transpose());
     }
 
     #[test]
     fn test_matrixlike_csr_basic() {
         let m = dense_random_fp::<7>(3, 4, 0.4, 0x901);
-        let s = SparseFieldMatrix::from_dense(&m);
-        assert_eq!(<SparseFieldMatrix<F7> as MatrixLike<F7>>::rows(&s), 3);
-        assert_eq!(<SparseFieldMatrix<F7> as MatrixLike<F7>>::cols(&s), 4);
+        let s = SpFieldMatrix::from_dense(&m);
+        assert_eq!(<SpFieldMatrix<F7> as MatrixLike<F7>>::rows(&s), 3);
+        assert_eq!(<SpFieldMatrix<F7> as MatrixLike<F7>>::cols(&s), 4);
         for r in 0..3 {
             for c in 0..4 {
                 assert_eq!(
-                    <SparseFieldMatrix<F7> as MatrixLike<F7>>::get(&s, r, c),
+                    <SpFieldMatrix<F7> as MatrixLike<F7>>::get(&s, r, c),
                     m.get(r, c)
                 );
             }
@@ -3608,19 +3602,19 @@ mod tests {
     #[test]
     fn test_matrixlike_csc_basic() {
         let m = dense_random_fp::<65521>(3, 4, 0.4, 0x902);
-        let s = SparseFieldMatrix::from_dense(&m).to_csc();
+        let s = SpFieldMatrix::from_dense(&m).to_csc();
         assert_eq!(
-            <SparseFieldMatrixCsc<F65521> as MatrixLike<F65521>>::rows(&s),
+            <SpFieldMatrixCsc<F65521> as MatrixLike<F65521>>::rows(&s),
             3
         );
         assert_eq!(
-            <SparseFieldMatrixCsc<F65521> as MatrixLike<F65521>>::cols(&s),
+            <SpFieldMatrixCsc<F65521> as MatrixLike<F65521>>::cols(&s),
             4
         );
         for r in 0..3 {
             for c in 0..4 {
                 assert_eq!(
-                    <SparseFieldMatrixCsc<F65521> as MatrixLike<F65521>>::get(&s, r, c),
+                    <SpFieldMatrixCsc<F65521> as MatrixLike<F65521>>::get(&s, r, c),
                     m.get(r, c)
                 );
             }
@@ -3635,33 +3629,33 @@ mod tests {
         assert_eq!(s.to_dense(), m);
     }
 
-    fn sparse_from_dense_g8(m: &FieldMatrix<G8>) -> SparseFieldMatrix<G8> {
-        SparseFieldMatrix::from_dense(m)
+    fn sparse_from_dense_g8(m: &FieldMatrix<G8>) -> SpFieldMatrix<G8> {
+        SpFieldMatrix::from_dense(m)
     }
 
     #[test]
     fn test_matmul_identity_left_fp7() {
-        let id = SparseFieldMatrix::<F7>::identity(4);
+        let id = SpFieldMatrix::<F7>::identity(4);
         let m = dense_random_fp::<7>(4, 5, 0.4, 0x1001);
-        let a = SparseFieldMatrix::from_dense(&m);
+        let a = SpFieldMatrix::from_dense(&m);
         assert_eq!(id.matmul(&a).to_dense(), m);
     }
 
     #[test]
     fn test_matmul_identity_right_fp7() {
         let m = dense_random_fp::<7>(5, 4, 0.4, 0x1002);
-        let a = SparseFieldMatrix::from_dense(&m);
-        let id = SparseFieldMatrix::<F7>::identity(4);
+        let a = SpFieldMatrix::from_dense(&m);
+        let id = SpFieldMatrix::<F7>::identity(4);
         assert_eq!(a.matmul(&id).to_dense(), m);
     }
 
     #[test]
     fn test_matmul_matches_dense_fp7() {
         let a_dense = dense_random_fp::<7>(5, 7, 0.3, 0x1100);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         for cols in [0, 1, 63, 64, 65] {
             let b_dense = dense_random_fp::<7>(7, cols, 0.4, 0x1101);
-            let b = SparseFieldMatrix::from_dense(&b_dense);
+            let b = SpFieldMatrix::from_dense(&b_dense);
             let expected: FieldMatrix<F7> = (&a_dense * &b_dense).into();
             assert_eq!(a.matmul(&b).to_dense(), expected);
         }
@@ -3671,8 +3665,8 @@ mod tests {
     fn test_matmul_matches_dense_fp65521() {
         let a_dense = dense_random_fp::<65521>(6, 5, 0.25, 0x1110);
         let b_dense = dense_random_fp::<65521>(5, 7, 0.35, 0x1111);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
-        let b = SparseFieldMatrix::from_dense(&b_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
+        let b = SpFieldMatrix::from_dense(&b_dense);
         let expected: FieldMatrix<F65521> = (&a_dense * &b_dense).into();
         assert_eq!(a.matmul(&b).to_dense(), expected);
     }
@@ -3681,8 +3675,8 @@ mod tests {
     fn test_matmul_matches_dense_m31() {
         let a_dense = dense_random_fp::<M31>(7, 6, 0.2, 0x1120);
         let b_dense = dense_random_fp::<M31>(6, 8, 0.3, 0x1121);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
-        let b = SparseFieldMatrix::from_dense(&b_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
+        let b = SpFieldMatrix::from_dense(&b_dense);
         let expected: FieldMatrix<Fp<M31>> = (&a_dense * &b_dense).into();
         assert_eq!(a.matmul(&b).to_dense(), expected);
     }
@@ -3699,8 +3693,8 @@ mod tests {
 
     #[test]
     fn test_matmul_empty_inner() {
-        let a = SparseFieldMatrix::<F7>::zeros(3, 0);
-        let b = SparseFieldMatrix::<F7>::zeros(0, 4);
+        let a = SpFieldMatrix::<F7>::zeros(3, 0);
+        let b = SpFieldMatrix::<F7>::zeros(0, 4);
         let c = a.matmul(&b);
         assert_eq!(c.shape(), (3, 4));
         assert_eq!(c.nnz(), 0);
@@ -3708,9 +3702,9 @@ mod tests {
 
     #[test]
     fn test_matmul_empty_rows() {
-        let a = SparseFieldMatrix::<F7>::zeros(0, 3);
+        let a = SpFieldMatrix::<F7>::zeros(0, 3);
         let b_dense = dense_random_fp::<7>(3, 5, 0.4, 0x1201);
-        let b = SparseFieldMatrix::from_dense(&b_dense);
+        let b = SpFieldMatrix::from_dense(&b_dense);
         let c = a.matmul(&b);
         assert_eq!(c.shape(), (0, 5));
         assert_eq!(c.nnz(), 0);
@@ -3719,8 +3713,8 @@ mod tests {
     #[test]
     fn test_matmul_empty_cols() {
         let a_dense = dense_random_fp::<7>(4, 3, 0.4, 0x1202);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
-        let b = SparseFieldMatrix::<F7>::zeros(3, 0);
+        let a = SpFieldMatrix::from_dense(&a_dense);
+        let b = SpFieldMatrix::<F7>::zeros(3, 0);
         let c = a.matmul(&b);
         assert_eq!(c.shape(), (4, 0));
         assert_eq!(c.nnz(), 0);
@@ -3729,16 +3723,10 @@ mod tests {
     #[test]
     fn test_matmul_zero_drops_in_fp7() {
         // a = [[1, 1]], b = [[3], [4]]: c = [[3 + 4]] ≡ [[0]] (mod 7).
-        let a = SparseFieldMatrix::<F7>::from_triplets(
-            1,
-            2,
-            [(0usize, 0usize, F7::new(1)), (0, 1, F7::new(1))],
-        );
-        let b = SparseFieldMatrix::<F7>::from_triplets(
-            2,
-            1,
-            [(0usize, 0usize, F7::new(3)), (1, 0, F7::new(4))],
-        );
+        let a =
+            SpFieldMatrix::<F7>::from_coo(1, 2, [(0usize, 0usize, F7::new(1)), (0, 1, F7::new(1))]);
+        let b =
+            SpFieldMatrix::<F7>::from_coo(2, 1, [(0usize, 0usize, F7::new(3)), (1, 0, F7::new(4))]);
         let c = a.matmul(&b);
         assert_eq!(c.shape(), (1, 1));
         assert_eq!(c.nnz(), 0);
@@ -3749,8 +3737,8 @@ mod tests {
     fn test_matmul_canonical_csr_invariants() {
         let a_dense = dense_random_fp::<7>(6, 5, 0.4, 0x1301);
         let b_dense = dense_random_fp::<7>(5, 8, 0.5, 0x1302);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
-        let b = SparseFieldMatrix::from_dense(&b_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
+        let b = SpFieldMatrix::from_dense(&b_dense);
         let c = a.matmul(&b);
         let (rp, ci, vs) = c.as_raw_parts();
         assert_eq!(rp.len(), c.rows() + 1);
@@ -3769,14 +3757,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "A.cols")]
     fn test_matmul_dim_mismatch_panics() {
-        let a = SparseFieldMatrix::<F7>::zeros(2, 3);
-        let b = SparseFieldMatrix::<F7>::zeros(4, 2);
+        let a = SpFieldMatrix::<F7>::zeros(2, 3);
+        let b = SpFieldMatrix::<F7>::zeros(4, 2);
         let _ = a.matmul(&b);
     }
 
     #[test]
     fn test_rref_identity_g8() {
-        let id = SparseFieldMatrix::<G8>::identity(5);
+        let id = SpFieldMatrix::<G8>::identity(5);
         let r = id.rref();
         assert_eq!(r, id);
     }
@@ -3811,7 +3799,7 @@ mod tests {
     #[test]
     fn test_rref_matches_dense_fp7() {
         let a_dense = dense_random_fp::<7>(5, 7, 0.4, 0x2010);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let got = a.rref();
         let expected = a_dense.rref().0;
         assert_eq!(got.to_dense(), expected);
@@ -3820,7 +3808,7 @@ mod tests {
     #[test]
     fn test_rref_matches_dense_fp65521() {
         let a_dense = dense_random_fp::<65521>(4, 6, 0.35, 0x2011);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let got = a.rref();
         let expected = a_dense.rref().0;
         assert_eq!(got.to_dense(), expected);
@@ -3845,7 +3833,7 @@ mod tests {
     #[test]
     fn test_rref_matches_dense_g16() {
         let a_dense = dense_random_g16(4, 6, 0.35, 0x2020);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let got = a.rref();
         let expected = a_dense.rref().0;
         assert_eq!(got.to_dense(), expected);
@@ -3853,7 +3841,7 @@ mod tests {
 
     #[test]
     fn test_rref_empty_matrix() {
-        let a: SparseFieldMatrix<F7> = SparseFieldMatrix::zeros(0, 0);
+        let a: SpFieldMatrix<F7> = SpFieldMatrix::zeros(0, 0);
         let r = a.rref();
         assert_eq!(r.shape(), (0, 0));
         assert_eq!(r.nnz(), 0);
@@ -3861,7 +3849,7 @@ mod tests {
 
     #[test]
     fn test_rref_zero_rows() {
-        let a: SparseFieldMatrix<F7> = SparseFieldMatrix::zeros(4, 3);
+        let a: SpFieldMatrix<F7> = SpFieldMatrix::zeros(4, 3);
         let r = a.rref();
         assert_eq!(r.shape(), (4, 3));
         assert_eq!(r.nnz(), 0);
@@ -3870,7 +3858,7 @@ mod tests {
     #[test]
     fn test_rref_canonical_csr_invariants() {
         let a_dense = dense_random_fp::<7>(6, 6, 0.4, 0x2101);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let r = a.rref();
         let (rp, ci, vs) = r.as_raw_parts();
         assert_eq!(rp.len(), r.rows() + 1);
@@ -3898,7 +3886,7 @@ mod tests {
     #[test]
     fn test_rref_idempotent_fp7() {
         let a_dense = dense_random_fp::<7>(5, 6, 0.45, 0x2201);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let r1 = a.rref();
         let r2 = r1.rref();
         assert_eq!(r1, r2);
@@ -3965,7 +3953,7 @@ mod tests {
 
     #[test]
     fn test_rref_markowitz_1x1_single_entry_fp7() {
-        let a = SparseFieldMatrix::<F7>::from_triplets(1, 1, [(0usize, 0usize, F7::new(3))]);
+        let a = SpFieldMatrix::<F7>::from_coo(1, 1, [(0usize, 0usize, F7::new(3))]);
         let r = a.rref();
         let expected = direct_rref_reference_fp(&a.to_dense());
         assert_eq!(r.to_dense(), expected);
@@ -3974,7 +3962,7 @@ mod tests {
     #[test]
     fn test_rref_markowitz_tall_deficient_fp7() {
         let a_dense = dense_random_fp::<7>(8, 4, 0.3, 0x5CE1_BAE0);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let r = a.rref();
         let expected = direct_rref_reference_fp(&a_dense);
         assert_eq!(r.to_dense(), expected);
@@ -3983,7 +3971,7 @@ mod tests {
     #[test]
     fn test_rref_markowitz_wide_fp7() {
         let a_dense = dense_random_fp::<7>(4, 12, 0.25, 0x5CE1_BAE1);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let r = a.rref();
         let expected = direct_rref_reference_fp(&a_dense);
         assert_eq!(r.to_dense(), expected);
@@ -3993,7 +3981,7 @@ mod tests {
     #[test]
     fn test_rref_markowitz_word_boundary_n64_fp7() {
         let a_dense = dense_random_fp::<7>(64, 64, 1.0 / 64.0, 0x5CE1_BAE2);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let r = a.rref();
         let expected = direct_rref_reference_fp(&a_dense);
         assert_eq!(r.to_dense(), expected);
@@ -4002,7 +3990,7 @@ mod tests {
     #[test]
     fn test_rref_markowitz_word_boundary_n65_fp65521() {
         let a_dense = dense_random_fp::<65521>(65, 65, 0.05, 0x5CE1_BAE3);
-        let a = SparseFieldMatrix::from_dense(&a_dense);
+        let a = SpFieldMatrix::from_dense(&a_dense);
         let r = a.rref();
         let expected = direct_rref_reference_fp(&a_dense);
         assert_eq!(r.to_dense(), expected);
@@ -4022,7 +4010,7 @@ mod tests {
             ] {
                 for &density in &[0.0_f64, 0.05, 0.25, 0.5, 0.9] {
                     let a_dense = dense_random_fp::<7>(rows, cols, density, seed ^ 0xF1AB_CAFE);
-                    let a = SparseFieldMatrix::from_dense(&a_dense);
+                    let a = SpFieldMatrix::from_dense(&a_dense);
                     let got = a.rref();
                     let expected = direct_rref_reference_fp(&a_dense);
                     assert_eq!(
@@ -4043,7 +4031,7 @@ mod tests {
             for &(rows, cols) in &[(4usize, 4usize), (8, 8), (16, 16), (8, 20)] {
                 for &density in &[0.05_f64, 0.3, 0.7] {
                     let a_dense = dense_random_fp::<65521>(rows, cols, density, seed ^ 0xCAFE_F1AB);
-                    let a = SparseFieldMatrix::from_dense(&a_dense);
+                    let a = SpFieldMatrix::from_dense(&a_dense);
                     let got = a.rref();
                     let expected = direct_rref_reference_fp(&a_dense);
                     assert_eq!(

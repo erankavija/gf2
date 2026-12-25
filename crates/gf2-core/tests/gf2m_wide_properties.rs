@@ -1,6 +1,7 @@
 //! Wide binary-field properties and carry-less product checks.
 
 mod tests {
+    use gf2_core::field::FiniteField;
     use gf2_core::gf2m::wide::clmul_wide_slice_portable;
     #[cfg(feature = "test-support")]
     use gf2_core::gf2m::ScalarDispatch;
@@ -329,11 +330,11 @@ mod tests {
             fn prop_inverse_roundtrip_m256(xs in any_4_words()) {
                 let a = Gf2mWide::<4, Gf2m256TestConfig>::new(xs);
                 if !a.is_zero() {
-                    let inv = a.inverse().unwrap();
+                    let inv = a.inv().unwrap();
                     prop_assert!((a * inv).is_one(),
                         "inverse roundtrip failed for a={:?}", a);
                 } else {
-                    prop_assert!(a.inverse().is_none());
+                    prop_assert!(a.inv().is_none());
                 }
             }
         }
@@ -348,7 +349,7 @@ mod tests {
             let mut product = [0u64; 8];
             clmul_wide_slice_portable::<4>(a.words(), b.words(), &mut product);
             let reduced = reference_reduce_wide::<4, 8>(&product, &Gf2m256TestConfig::MODULUS, 256);
-            Gf2mWide::<4, Gf2m256TestConfig>::from_words(reduced)
+            Gf2mWide::<4, Gf2m256TestConfig>::from_words_unchecked(reduced)
         }
 
         fn scalar_reference_mul_m571(
@@ -359,7 +360,7 @@ mod tests {
             clmul_wide_slice_portable::<9>(a.words(), b.words(), &mut product);
             let reduced =
                 reference_reduce_wide::<9, 18>(&product, &Gf2m571TestConfig::MODULUS, 571);
-            Gf2mWide::<9, Gf2m571TestConfig>::from_words(reduced)
+            Gf2mWide::<9, Gf2m571TestConfig>::from_words_unchecked(reduced)
         }
 
         proptest! {

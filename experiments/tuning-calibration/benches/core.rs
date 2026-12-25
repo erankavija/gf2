@@ -6515,9 +6515,7 @@ mod campaign_owner {
                 ExtentFixture::M4rm(banks) => {
                     digest_bit_matrix(&scalar_m4rm_oracle(&banks[bank].0, &banks[rhs].1))
                 }
-                ExtentFixture::Dot(banks) => {
-                    digest_dot_result(banks[bank].0.dot_product(&banks[rhs].1))
-                }
+                ExtentFixture::Dot(banks) => digest_dot_result(banks[bank].0.dot(&banks[rhs].1)),
             };
             outputs.push(output);
         }
@@ -8090,7 +8088,7 @@ mod campaign_owner {
             + 1;
         let lhs = FieldVec::from(vec![field.element(3); length]);
         let rhs = FieldVec::from(vec![field.element(5); length]);
-        let oracle = lhs.dot_product(&rhs);
+        let oracle = lhs.dot(&rhs);
         let mut dot = Vec::new();
         for candidate in DotChunkCandidate::ALL {
             gf2_core::field::vec::reset_max_effective_dot_chunk_len();

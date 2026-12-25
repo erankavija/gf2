@@ -909,7 +909,7 @@ fn binary_field_id_from_modulus(modulus: ModulusId) -> Result<FieldId, FieldErro
 /// # Errors
 ///
 /// [`FieldError::NonMonicModulus`] when the defining polynomial has no term
-/// of degree `field.degree()`, which violates the contract of
+/// of degree `field.extension_degree()`, which violates the contract of
 /// [`Gf2mField_::new`].
 pub(crate) fn gf2m_field_id<V: UintExt>(field: &Gf2mField_<V>) -> Result<FieldId, FieldError> {
     binary_field_id_from_modulus(gf2m_modulus_id(field)?)
@@ -921,9 +921,9 @@ pub(crate) fn gf2m_field_id<V: UintExt>(field: &Gf2mField_<V>) -> Result<FieldId
 /// # Errors
 ///
 /// [`FieldError::NonMonicModulus`] when the polynomial has no term of degree
-/// `field.degree()`, which violates the contract of [`Gf2mField_::new`].
+/// `field.extension_degree()`, which violates the contract of [`Gf2mField_::new`].
 fn gf2m_modulus_id<V: UintExt>(field: &Gf2mField_<V>) -> Result<ModulusId, FieldError> {
-    let degree = field.degree();
+    let degree = field.extension_degree();
     let tail = field.modulus_tail();
     let mut coefficients = Vec::with_capacity(degree + 1);
     for i in 0..degree {
@@ -1093,7 +1093,7 @@ impl<V: UintExt> FieldIdentity for Gf2mElement_<V> {
 
     fn from_prime_coords(&self, coords: &[u64]) -> Result<Self, FieldError> {
         let field = self.field();
-        let degree = field.degree();
+        let degree = field.extension_degree();
         if coords.len() != degree {
             return Err(FieldError::CoordinateCountMismatch {
                 expected: degree,

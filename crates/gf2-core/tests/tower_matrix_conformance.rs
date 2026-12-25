@@ -5,7 +5,7 @@ use gf2_core::bench_seed::{
 };
 use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix};
 use gf2_core::field::panel_gemm::PanelThreshold;
-use gf2_core::field::sparse_matrix::{SparseFieldMatrix, SparseProductPacking};
+use gf2_core::field::sparse_matrix::{SpFieldMatrix, SparseProductPacking};
 use gf2_core::field::{
     ConstField, FieldIdentity, FieldPoly, FieldVec, FiniteField, FlatPresentation, FlatShape,
 };
@@ -47,8 +47,8 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(routes: Routes, embed: 
         let (ta, tb) = (mapped(&a), mapped(&b));
         assert_eq!(reference::gemm(routes, &ta, &tb), mapped(&gemm(&a, &b)));
         let (s, ts) = (
-            SparseFieldMatrix::from_dense(&a),
-            SparseFieldMatrix::from_dense(&ta),
+            SpFieldMatrix::from_dense(&a),
+            SpFieldMatrix::from_dense(&ta),
         );
         let x = FieldVec::from((0..n).map(|i| b.get(i, 0)).collect::<Vec<_>>());
         assert_eq!(
@@ -56,8 +56,8 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(routes: Routes, embed: 
             s.matvec(&x).map(|&v| embed(v))
         );
         assert_eq!(routes.on(&ts).matmat(&tb), mapped(&s.matmat(&b)));
-        let rhs = SparseFieldMatrix::from_dense(&tb);
-        let product = mapped(&s.matmul(&SparseFieldMatrix::from_dense(&b)).to_dense()).to_sparse();
+        let rhs = SpFieldMatrix::from_dense(&tb);
+        let product = mapped(&s.matmul(&SpFieldMatrix::from_dense(&b)).to_dense()).to_sparse();
         let reduced = mapped(&s.rref().to_dense()).to_sparse();
         assert_eq!(routes.on(&ts).matmul(&rhs), product);
         assert_eq!(routes.on(&ts).rref(), reduced);
@@ -105,9 +105,9 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(routes: Routes, embed: 
         assert_eq!(routes.on(&ta).charpoly(), polynomial(a.charpoly()));
         assert_eq!(routes.on(&ta).minpoly(), polynomial(a.minpoly()));
     }
-    let a = SparseFieldMatrix::from_triplets(1, 2, [(0, 0, T::one()), (0, 1, T::one())]);
-    let b = SparseFieldMatrix::from_triplets(2, 1, [(0, 0, T::one()), (1, 0, -T::one())]);
-    assert_eq!(routes.on(&a).matmul(&b), SparseFieldMatrix::zeros(1, 1));
+    let a = SpFieldMatrix::from_coo(1, 2, [(0, 0, T::one()), (0, 1, T::one())]);
+    let b = SpFieldMatrix::from_coo(2, 1, [(0, 0, T::one()), (1, 0, -T::one())]);
+    assert_eq!(routes.on(&a).matmul(&b), SpFieldMatrix::zeros(1, 1));
 
     for rank in [2, 3] {
         let a = field_matrix_with_rank_from_seed(&F::zero(), 3, 3, rank, 23);
@@ -293,7 +293,7 @@ fn goldilocks_tower_without_field_identity(routes: Routes) {
     let b = FieldMatrix::new(65, 1, z);
     let expected = (0..65).fold(T::zero(), |s, j| s + a.get(0, j) * z);
     assert_eq!(reference::gemm(routes, &a, &b).get(0, 0), expected);
-    let sparse = SparseFieldMatrix::from_dense(&a);
+    let sparse = SpFieldMatrix::from_dense(&a);
     assert_eq!(
         routes.on(&sparse).matvec(&FieldVec::from(vec![z; 65]))[0],
         expected

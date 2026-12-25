@@ -192,6 +192,7 @@ impl<F: FieldIdentity> QuotientField<F> {
     ///     Fp::<5>::zero(),
     ///     FieldPoly::new(vec![Fp::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]),
     /// )?;
+    /// assert_eq!(valid.extension_degree(), 3);
     /// assert_eq!(valid.order()?, 125);
     ///
     /// let reducible = FieldPoly::new(vec![Fp::<5>::new(4), Fp::new(0), Fp::new(1)]);
@@ -381,6 +382,12 @@ impl<F: FieldIdentity> QuotientField<F> {
             self.params.base_zero.one_like(),
         ])
         .expect("the quotient indeterminate uses canonical base coefficients")
+    }
+
+    /// Returns the absolute degree over the prime field, the base degree
+    /// times $r$.
+    pub fn extension_degree(&self) -> usize {
+        self.params.absolute_degree
     }
 
     /// Returns the field order $|B|^r$.
@@ -2356,7 +2363,7 @@ mod tests {
         let value = ConstQuotient::<R, P62Config>::new([Base::new(P62 - 1); R]);
         for len in [kmax - 1, kmax, kmax + 1] {
             let a = FieldVec::from(vec![value; len]);
-            assert_eq!(a.dot_product(&a), reduced_dot(a.as_slice(), a.as_slice()));
+            assert_eq!(a.dot(&a), reduced_dot(a.as_slice(), a.as_slice()));
         }
     }
 
@@ -2398,7 +2405,7 @@ mod tests {
         assert!(Fp::<P62>::max_unreduced_additions() < 17);
         assert_eq!(F::max_unreduced_additions(), 1);
         let a = FieldVec::from(vec![F::new([Fp::new(P62 - 1); 17]); 3]);
-        assert_eq!(a.dot_product(&a), reduced_dot(a.as_slice(), a.as_slice()));
+        assert_eq!(a.dot(&a), reduced_dot(a.as_slice(), a.as_slice()));
     }
 
     fn assert_wide_pairings<const R: usize, C: ConstQuotientConfig<R>>(
@@ -2443,7 +2450,7 @@ mod tests {
     #[test]
     fn const_quotient_linear_algebra_matches_reduced_reference() {
         use crate::field::matrix::{gemm, FieldMatrix};
-        use crate::field::sparse_matrix::SparseFieldMatrix;
+        use crate::field::sparse_matrix::SpFieldMatrix;
         use crate::field::FieldVec;
 
         type F = ConstQuotient<4, P62Config>;
@@ -2479,12 +2486,12 @@ mod tests {
                         .collect(),
                 )
             };
-            let sparse = SparseFieldMatrix::from_dense(&a);
+            let sparse = SpFieldMatrix::from_dense(&a);
             let expected_vec: FieldVec<F> = (0..3)
                 .map(|i| (0..len).fold(F::zero(), |acc, j| acc + a[(i, j)] * x[j]))
                 .collect();
             if len > 0 {
-                assert_eq!(x.dot_product(&x), reduced_dot(x.as_slice(), x.as_slice()));
+                assert_eq!(x.dot(&x), reduced_dot(x.as_slice(), x.as_slice()));
             }
             assert_eq!(a.matvec(&x), expected_vec);
             assert_eq!(sparse.matvec(&x), expected_vec);

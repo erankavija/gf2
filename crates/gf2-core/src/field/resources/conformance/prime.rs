@@ -8,7 +8,7 @@ use crate::field::axiom_tests::{fp_strategy, test_const_field_axioms};
 use crate::field::matrix::{gemm, gemm_with_panel_threshold, observe_gemm, FieldMatrix};
 use crate::field::panel_gemm::{PanelThreshold, ProductParts};
 use crate::field::runtime_prime::RuntimePrime;
-use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::{ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PlePanelLane};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
@@ -665,7 +665,7 @@ fn tower_sparse<M: ResourceMarker>(pool: &ThreadPool) {
         )
     };
     let entries = (0..4 * n).map(|k| (k / 4, (k / 4 + 7 * (k % 4)) % n, value(k)));
-    let a = SparseFieldMatrix::from_triplets(n, n, entries.collect::<Vec<_>>());
+    let a = SpFieldMatrix::from_coo(n, n, entries.collect::<Vec<_>>());
     let b = FieldMatrix::from_row_major(n, 2, (3..2 * n + 3).map(value).collect::<Vec<_>>().into());
     let expected = gemm_with_panel_threshold(&a.to_dense(), &b, PanelThreshold::Generic);
     let admitted = M::POLICY != ResourcePolicy::Prohibit;

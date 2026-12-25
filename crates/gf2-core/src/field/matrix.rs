@@ -841,11 +841,11 @@ impl<F: FiniteField> FieldMatrix<F> {
         out
     }
 
-    /// Converts this dense matrix into a [`SparseFieldMatrix<F>`](crate::field::sparse_matrix::SparseFieldMatrix),
+    /// Converts this dense matrix into a [`SpFieldMatrix<F>`](crate::field::sparse_matrix::SpFieldMatrix),
     /// keeping only the non-zero entries. The returned matrix is in CSR
     /// layout with column indices sorted ascending within each row.
-    pub fn to_sparse(&self) -> crate::field::sparse_matrix::SparseFieldMatrix<F> {
-        crate::field::sparse_matrix::SparseFieldMatrix::from_dense(self)
+    pub fn to_sparse(&self) -> crate::field::sparse_matrix::SpFieldMatrix<F> {
+        crate::field::sparse_matrix::SpFieldMatrix::from_dense(self)
     }
 
     /// Returns a lazy transpose proxy borrowing `self`.

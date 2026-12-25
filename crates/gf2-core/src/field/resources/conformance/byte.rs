@@ -35,12 +35,12 @@ support::fresh_tuning_test!(scalar_products_and_inverses_share_one_worker_bindin
         }
     );
     let y = Gf2mByte::<Poly11b>::new(3);
-    assert_eq!(y * y.inverse().unwrap(), Gf2mByte::one());
+    assert_eq!(y * y.inv().unwrap(), Gf2mByte::one());
     assert_eq!(take_table_observations()[ByteRegistry].published, 1);
     for _ in 0..3 {
-        assert_eq!(x * x.inverse().unwrap(), F::one());
-        assert_eq!(y * y.inverse().unwrap(), Gf2mByte::one());
-        assert!(Wide::from(x).inverse().is_some());
+        assert_eq!(x * x.inv().unwrap(), F::one());
+        assert_eq!(y * y.inv().unwrap(), Gf2mByte::one());
+        assert!(Wide::from(x).inv().is_some());
     }
     let counts = take_table_observations();
     assert_eq!(counts[ByteRegistry], TableCounts::default());

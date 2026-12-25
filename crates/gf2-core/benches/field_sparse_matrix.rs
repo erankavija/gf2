@@ -1,4 +1,4 @@
-//! Benchmarks [`SparseFieldMatrix`] `matvec` at densities 1% and 5% for
+//! Benchmarks [`SpFieldMatrix`] `matvec` at densities 1% and 5% for
 //! `n ∈ {256, 1024, 4096}` over `Fp<2^31-1>` and GF(2^8).
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};

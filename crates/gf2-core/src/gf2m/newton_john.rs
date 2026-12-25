@@ -127,7 +127,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: crate::field::resources::Resourc
     fn store_residue<const ADD: bool>(&mut self, value: u64) {
         let mut words = [0; N];
         words[0] = value;
-        let element = Self::from_words(words);
+        let element = Self::from_words_unchecked(words);
         if ADD {
             *self += element;
         } else {

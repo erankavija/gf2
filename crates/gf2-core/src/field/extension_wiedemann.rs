@@ -137,7 +137,7 @@ fn wiedemann_attempt_quadratic<F: FiniteField>(
         return Some(p0);
     }
     let p1 = berlekamp_massey(&s1);
-    let candidate = FieldPoly::lcm(&p0, &p1);
+    let candidate = p0.lcm(&p1);
     let d = candidate.degree()?;
     if d > n {
         return None;
@@ -181,12 +181,12 @@ fn wiedemann_attempt_cubic<F: FiniteField>(
         return Some(p0);
     }
     let p1 = berlekamp_massey(&s1);
-    let p01 = FieldPoly::lcm(&p0, &p1);
+    let p01 = p0.lcm(&p1);
     if p01.degree() == Some(n) {
         return Some(p01);
     }
     let p2 = berlekamp_massey(&s2);
-    let candidate = FieldPoly::lcm(&p01, &p2);
+    let candidate = p01.lcm(&p2);
     let d = candidate.degree()?;
     if d > n {
         return None;

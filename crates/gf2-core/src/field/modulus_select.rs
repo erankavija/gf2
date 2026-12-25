@@ -842,13 +842,13 @@ mod tests {
     fn selected_binary_extension_matches_the_registry_modulus() {
         let degree_four = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 4)
             .expect("the registry supplies the GF(16) modulus");
-        assert_eq!(degree_four.field().degree(), 4);
+        assert_eq!(degree_four.field().extension_degree(), 4);
         assert_eq!(degree_four.field().modulus_tail(), 0b0011);
         assert_eq!(degree_four.ext_unit_group_order(), Some(15));
 
         let degree_eight = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 8)
             .expect("the registry supplies the GF(256) modulus");
-        assert_eq!(degree_eight.field().degree(), 8);
+        assert_eq!(degree_eight.field().extension_degree(), 8);
         assert_eq!(degree_eight.field().modulus_tail(), 0b0001_1101);
         assert_eq!(degree_eight.ext_unit_group_order(), Some(255));
     }

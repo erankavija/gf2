@@ -13,7 +13,7 @@ use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::ple::{
     max_effective_panel_dispatch_cols, reset_max_effective_panel_dispatch_cols,
 };
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
 use gf2_core::field::{FieldVec, FiniteField, PlePanelLane};
 use gf2_core::gf2m::{
@@ -639,10 +639,10 @@ fn scalar_dispatch_keeps_the_runtime_field_off_the_vector_kernels() {
             .collect()
     };
     reset_max_effective_dot_chunk_len();
-    let dot = vector(&plain, 37).simd_dot_product(&vector(&plain, 53));
+    let dot = vector(&plain, 37).simd_dot(&vector(&plain, 53));
     assert_eq!(max_effective_dot_chunk_len() > 0, clmul_host);
     reset_max_effective_dot_chunk_len();
-    let forced_dot = vector(&scalar_plain, 37).simd_dot_product(&vector(&scalar_plain, 53));
+    let forced_dot = vector(&scalar_plain, 37).simd_dot(&vector(&scalar_plain, 53));
     assert_eq!(
         max_effective_dot_chunk_len(),
         0,
@@ -1496,7 +1496,7 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<2> for TwoWordModulus<D
 /// Uniform elements of a run-time field of degree at most 64.
 fn runtime_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
     let field = field.clone();
-    let mask = u64::MAX >> (64 - field.degree());
+    let mask = u64::MAX >> (64 - field.extension_degree());
     any::<u64>()
         .prop_map(move |v| field.element(v & mask))
         .boxed()
@@ -1555,7 +1555,7 @@ fn check_word_route<F: FiniteField>(
     let triplets = (0..rows * cols)
         .filter(|k| k % 3 != 1)
         .map(|k| (k / cols, k % cols, entry(k)));
-    let sparse = SparseFieldMatrix::from_triplets(rows, cols, triplets);
+    let sparse = SpFieldMatrix::from_coo(rows, cols, triplets);
     let dense = FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect());
     let x: FieldVec<F> = (0..cols).map(|i| entry(i + 7)).collect();
     let b = FieldMatrix::from_row_major(cols, 2, (0..2 * cols).map(|i| entry(i + 3)).collect());

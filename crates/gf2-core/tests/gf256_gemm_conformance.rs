@@ -953,7 +953,7 @@ fn declined_case<F: FiniteField>(
 #[test]
 fn another_degree_declines_and_keeps_its_result() {
     for field in [Gf2mField::new(4, 0b1_0011), Gf2mField::gf65536()] {
-        let m = field.degree();
+        let m = field.extension_degree();
         let mask = (1u64 << m) - 1;
         let (product, naive, lane) = declined_case((9, 7, 5), |v| field.element(v & mask));
         assert_eq!(lane, GF256_SCALAR_LANE, "degree {m}");

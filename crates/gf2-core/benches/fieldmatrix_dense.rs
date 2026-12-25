@@ -49,7 +49,7 @@ use gf2_core::field::matrix::{
     gemm_axpy_route, gemm_into_view_with_panel_threshold, FieldMatrix, GemmAxpyRoute, UnitDiag,
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::triangular::{
     trmm_upper, trsm_lower, trsm_upper, trtri_lower, trtri_upper, trtrm,
 };
@@ -124,7 +124,7 @@ enum Operation {
     /// The lazy expression `A^T * B`.
     TransMul,
     Scale,
-    /// `FieldVec::simd_dot_product`.
+    /// `FieldVec::simd_dot`.
     SimdDot,
     SparseMatvec,
     SparseTmatvec,
@@ -426,14 +426,14 @@ fn quadratic_residue<const P: u64>(coefficients: &[Fp<P>]) -> u64 {
 /// Compares the sparse with the dense elimination after the last quarter of the
 /// rows of `source` repeats the first. A nonsingular operand reduces to the
 /// identity whatever its values are.
-fn check_singular_rref<F: FiniteField>(source: &SparseFieldMatrix<F>) {
+fn check_singular_rref<F: FiniteField>(source: &SpFieldMatrix<F>) {
     let mut dense = source.to_dense();
     let n = dense.rows();
     for row in 0..n.div_ceil(4) {
         let repeated = dense.row(row).to_vec();
         dense.row_mut(n - 1 - row).clone_from_slice(&repeated);
     }
-    let sparse = SparseFieldMatrix::from_dense(&dense);
+    let sparse = SpFieldMatrix::from_dense(&dense);
     assert!(
         sparse.rref().to_dense() == dense.rref().0,
         "sparse and dense elimination differ"
@@ -875,7 +875,7 @@ impl Cell<'_> {
                     }
                 }
             }
-            SparseFieldMatrix::from_triplets(n, n, entries)
+            SpFieldMatrix::from_coo(n, n, entries)
         };
         let sparse = |seed| sparse_rows(seed, ROW_WEIGHT, false);
         let applied = || (sparse(self.seed), vector(n, seed_b.unwrap()));
@@ -885,7 +885,7 @@ impl Cell<'_> {
                 inputs,
                 vectors,
                 |_| (),
-                |(x, y), _| x.dot_product(y),
+                |(x, y), _| x.dot(y),
                 |dot, ()| vec![dot],
                 residue,
             ),
@@ -1495,7 +1495,7 @@ impl Cell<'_> {
                 self.inputs(&carrier),
                 || (vector(self.seed), vector(self.seed_b().unwrap())),
                 |_| (),
-                |(x, y), _| x.simd_dot_product(y),
+                |(x, y), _| x.simd_dot(y),
                 |dot, ()| vec![dot],
                 residue,
             );

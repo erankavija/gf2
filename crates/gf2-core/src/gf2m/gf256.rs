@@ -7,10 +7,11 @@ use super::newton_john::TypeWitness;
 use super::wide_config::scalar_dispatch;
 use super::{Gf2mWide, Gf2mWideConfig};
 use crate::field::resources::{Ordinary, Rebound, ResourceMarker, ResourcePolicy, TablePermit};
+use crate::field::FiniteField;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
-use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+use core::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 /// A polynomial-basis element of GF(2^m) stored in one byte. Bit `i` is
 /// the coefficient of `x^i`. Constructors require `2 <= Cfg::M <= 8`
@@ -28,7 +29,7 @@ use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAss
 ///
 /// ```
 /// use gf2_core::field::matrix::FieldMatrix;
-/// use gf2_core::field::FieldVec;
+/// use gf2_core::field::{FieldVec, FiniteField};
 /// use gf2_core::gf2m::{Gf256, Poly11d};
 ///
 /// // Entry (i, j) is 1 / (x_i + y_j) with x = 0..4 and y = 4..8.
@@ -36,7 +37,7 @@ use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAss
 ///     (0..4u8)
 ///         .map(|i| {
 ///             (4..8u8)
-///                 .map(|j| (Gf256::new(i) + Gf256::new(j)).inverse().unwrap())
+///                 .map(|j| (Gf256::new(i) + Gf256::new(j)).inv().unwrap())
 ///                 .collect()
 ///         })
 ///         .collect(),
@@ -92,13 +93,6 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Gf2mByte<Cfg, R> {
     #[must_use]
     pub const fn one() -> Self {
         Self::new(1)
-    }
-
-    /// One indexed read after binding, or exponentiation under Prohibit.
-    /// Returns `None` for zero.
-    #[must_use]
-    pub fn inverse(self) -> Option<Self> {
-        Gf2mWide::from(self).inverse().map(Self::from)
     }
 
     pub(super) const BYTE_PERMIT: Option<TablePermit> = Gf2mWide::<1, Cfg, R>::BYTE_PERMIT;
@@ -174,7 +168,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> fmt::Display for Gf2mByte<Cfg, R
 }
 
 macro_rules! by_value_and_reference {
-    ($trait:ident, $method:ident, $assign_trait:ident, $assign_method:ident, $op:expr) => {
+    ($trait:ident, $method:ident, $op:expr) => {
         impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> $trait for Gf2mByte<Cfg, R> {
             type Output = Self;
             fn $method(self, rhs: Self) -> Self {
@@ -190,13 +184,11 @@ macro_rules! by_value_and_reference {
                 $op(self, *rhs)
             }
         }
+    };
+}
 
-        impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> $assign_trait for Gf2mByte<Cfg, R> {
-            fn $assign_method(&mut self, rhs: Self) {
-                *self = $op(*self, rhs);
-            }
-        }
-
+macro_rules! assign_by_reference {
+    ($assign_trait:ident, $assign_method:ident, $op:expr) => {
         impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> $assign_trait<&Gf2mByte<Cfg, R>>
             for Gf2mByte<Cfg, R>
         {
@@ -221,16 +213,23 @@ fn quotient<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
     a: Gf2mByte<Cfg, R>,
     b: Gf2mByte<Cfg, R>,
 ) -> Gf2mByte<Cfg, R> {
-    a.product(
-        b.inverse()
-            .expect("division by zero in binary extension field"),
-    )
+    a.product(b.inv().expect("division by zero in binary extension field"))
 }
 
-by_value_and_reference!(Add, add, AddAssign, add_assign, xor);
-by_value_and_reference!(Sub, sub, SubAssign, sub_assign, xor);
-by_value_and_reference!(Mul, mul, MulAssign, mul_assign, Gf2mByte::product);
-by_value_and_reference!(Div, div, DivAssign, div_assign, quotient);
+by_value_and_reference!(Add, add, xor);
+by_value_and_reference!(Sub, sub, xor);
+by_value_and_reference!(Mul, mul, Gf2mByte::product);
+by_value_and_reference!(Div, div, quotient);
+
+assign_by_reference!(AddAssign, add_assign, xor);
+assign_by_reference!(SubAssign, sub_assign, xor);
+assign_by_reference!(MulAssign, mul_assign, Gf2mByte::product);
+
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> AddAssign for Gf2mByte<Cfg, R> {
+    fn add_assign(&mut self, rhs: Self) {
+        *self = xor(*self, rhs);
+    }
+}
 
 impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Neg for Gf2mByte<Cfg, R> {
     type Output = Self;
@@ -239,7 +238,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Neg for Gf2mByte<Cfg, R> {
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> crate::field::FiniteField for Gf2mByte<Cfg, R> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R> {
     type Characteristic = u64;
 
     fn resource_policy(&self) -> ResourcePolicy {
@@ -337,8 +336,10 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> crate::field::FiniteField for Gf
         self.value == 1
     }
 
+    /// One indexed read after binding, or exponentiation under Prohibit.
+    /// Returns `None` for zero.
     fn inv(&self) -> Option<Self> {
-        self.inverse()
+        Gf2mWide::from(*self).inv().map(Self::from)
     }
 
     fn zero_like(&self) -> Self {
@@ -560,7 +561,7 @@ mod tests {
                 Gf256::<Poly11d>::new(a),
                 Gf2mWide::<1, Poly11d>::from_u64(a.into()),
             );
-            assert_eq!(narrow.inverse().map(Gf2mWide::from), wide.inverse());
+            assert_eq!(narrow.inv().map(Gf2mWide::from), wide.inv());
             for b in 0..=255u8 {
                 let product = narrow * Gf256::new(b);
                 assert_eq!(Gf2mWide::from(product), wide * Gf2mWide::from_u64(b.into()));

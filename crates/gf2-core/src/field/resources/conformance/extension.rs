@@ -9,7 +9,7 @@ use super::{
 };
 use crate::core_tuning as support;
 use crate::field::matrix::{gemm, FieldMatrix};
-use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::{
     ConstField, FieldIdentity, FieldPoly, FieldVec, FiniteField, PresentationCoordinates,
 };
@@ -164,7 +164,10 @@ type Sixteen<M> = Wide<WordConfig<4, 3>, M>;
 pub(super) struct TwoFiftySix<M>(PhantomData<M>);
 impl<M: ResourceMarker> ConstQuotientConfig<2> for TwoFiftySix<M> {
     type BaseField = Sixteen<M>;
-    const MODULUS: [Sixteen<M>; 2] = [Wide::from_words([8]), Wide::from_words([1])];
+    const MODULUS: [Sixteen<M>; 2] = [
+        Wide::from_words_unchecked([8]),
+        Wide::from_words_unchecked([1]),
+    ];
 }
 
 type_fixed!(Cube, 1, CubicExt<Cubic<M>>);
@@ -242,7 +245,7 @@ pub(super) fn code<F: FiniteField>(value: &F) -> u64 {
 /// Products and reductions at the word boundary, with the complete CSR
 /// structure of each sparse result.
 fn structured<F: FiniteField>(value: impl Fn(u64) -> F, encode: fn(&F) -> u64) -> Vec<u64> {
-    fn csr<F: FiniteField>(m: &SparseFieldMatrix<F>, encode: fn(&F) -> u64) -> Vec<u64> {
+    fn csr<F: FiniteField>(m: &SpFieldMatrix<F>, encode: fn(&F) -> u64) -> Vec<u64> {
         let (rows, cols, values) = m.as_raw_parts();
         let indices = rows.iter().chain(cols).map(|&i| i as u64);
         indices.chain(values.iter().map(encode)).collect()
@@ -252,7 +255,7 @@ fn structured<F: FiniteField>(value: impl Fn(u64) -> F, encode: fn(&F) -> u64) -
         let entry = |i: usize, j: usize| value((7 * i + 3 * j + i * j) as u64 % 8 + 1);
         let mut triplets: Vec<_> = (0..n).map(|i| (i, i, entry(i, i))).collect();
         triplets.extend((1..n).map(|i| (i - 1, i, entry(i - 1, i))));
-        let a = SparseFieldMatrix::from_triplets(n, n, triplets.iter().cloned());
+        let a = SpFieldMatrix::from_coo(n, n, triplets.iter().cloned());
         // [A | A] · [I; D] with D = diag(−1, 1, −1, …) cancels every even
         // column of A to structural zeros.
         let doubled = triplets
@@ -267,8 +270,8 @@ fn structured<F: FiniteField>(value: impl Fn(u64) -> F, encode: fn(&F) -> u64) -
             };
             [(i, i, one.clone()), (n + i, i, sign)]
         });
-        let cancelled = SparseFieldMatrix::from_triplets(n, 2 * n, doubled)
-            .matmul(&SparseFieldMatrix::from_triplets(2 * n, n, signs));
+        let cancelled = SpFieldMatrix::from_coo(n, 2 * n, doubled)
+            .matmul(&SpFieldMatrix::from_coo(2 * n, n, signs));
         assert!(cancelled.as_raw_parts().1.iter().all(|j| j % 2 == 1));
         out.extend(csr(&cancelled, encode));
         out.extend(csr(&a.matmul(&a), encode));
@@ -360,7 +363,7 @@ fn shared<C: Carrier>() {
     let counts = pool
         .broadcast(|_| {
             take_table_observations();
-            let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, element(&ordinary, 5))]);
+            let a = SpFieldMatrix::from_coo(1, 1, [(0, 0, element(&ordinary, 5))]);
             start.wait();
             let five = element(&ordinary, 5);
             let square = a.matvec(&vec![five.clone()].into());
@@ -421,7 +424,7 @@ fn distinct_descriptors() {
             // Four entries per row give enough pairs to repay a table.
             let entry = |i: u64| element(one, (5 * i + k) % 26 + 1);
             let entries = (0..4 * 27).map(|i| (i / 4, (i / 4 + 5 * i) % 27, entry(i as u64)));
-            SparseFieldMatrix::from_triplets(27, 27, entries.collect::<Vec<_>>())
+            SpFieldMatrix::from_coo(27, 27, entries.collect::<Vec<_>>())
         };
         let expected = matrix(&a, 0).matmul(&matrix(&a, 3));
         // Fresh descriptors, so one side starts with its own table.

@@ -1,9 +1,9 @@
-//! Benchmarks [`SparseFieldMatrix::matmul`] on square operands over `Fp<7>`,
+//! Benchmarks [`SpFieldMatrix::matmul`] on square operands over `Fp<7>`,
 //! `Fp<65521>`, GF(2^8) and GF(2^32).
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::bench_seed::{fp_sparse_from_seed, gf2m_wide_1_sparse_from_seed};
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
@@ -32,7 +32,7 @@ fn cells() -> Vec<(usize, f64, &'static str)> {
 fn bench_with_label<F, Build>(c: &mut Criterion, label: &str, build: Build)
 where
     F: FiniteField,
-    Build: Fn(usize, usize, f64, u64) -> SparseFieldMatrix<F>,
+    Build: Fn(usize, usize, f64, u64) -> SpFieldMatrix<F>,
 {
     let group_name = format!("sparse_field_matmul/{label}");
     let mut group = c.benchmark_group(&group_name);

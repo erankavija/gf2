@@ -104,7 +104,7 @@ mod tests {
     fn test_gpu_gf16_mul_exhaustive_matches_cpu() {
         let field = Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare);
         let tables = BchFieldTables::new(
-            field.degree(),
+            field.extension_degree(),
             field.exp_table().expect("tables").to_vec(),
             field.log_table().expect("tables").to_vec(),
         );

@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
@@ -42,7 +42,7 @@ impl<const P: u64> ConstQuotientConfig<2> for Quadratic<P> {
     const MODULUS: [Fp<P>; 2] = [Fp::new(P - 3), Fp::new(0)];
 }
 
-fn generic_rref<F: FiniteField>(a: &SparseFieldMatrix<F>, zero: &F) -> SparseFieldMatrix<F> {
+fn generic_rref<F: FiniteField>(a: &SpFieldMatrix<F>, zero: &F) -> SpFieldMatrix<F> {
     let (m, n) = a.shape();
     let mut rows = vec![vec![zero.clone(); n]; m];
     for (r, row) in rows.iter_mut().enumerate() {
@@ -71,7 +71,7 @@ fn generic_rref<F: FiniteField>(a: &SparseFieldMatrix<F>, zero: &F) -> SparseFie
         }
         rank += 1;
     }
-    SparseFieldMatrix::from_triplets(
+    SpFieldMatrix::from_coo(
         m,
         n,
         rows.into_iter()
@@ -80,7 +80,7 @@ fn generic_rref<F: FiniteField>(a: &SparseFieldMatrix<F>, zero: &F) -> SparseFie
     )
 }
 
-fn check<F: FiniteField>(a: SparseFieldMatrix<F>, zero: &F) {
+fn check<F: FiniteField>(a: SpFieldMatrix<F>, zero: &F) {
     let expected = generic_rref(&a, zero);
     let actual = a.rref();
     assert_eq!(actual, expected, "shape {:?}", a.shape());
@@ -127,16 +127,16 @@ fn conformance<F: FiniteField>(element: impl Fn(u64) -> F) {
                     }
                 }
             }
-            check(SparseFieldMatrix::from_triplets(m, n, entries), &zero);
+            check(SpFieldMatrix::from_coo(m, n, entries), &zero);
         }
         let entries = (0..m).map(|r| (r, m - 1 - r, element(1).one_like()));
-        check(SparseFieldMatrix::from_triplets(m, m, entries), &zero);
+        check(SpFieldMatrix::from_coo(m, m, entries), &zero);
     }
     let x = element(2);
     let y = element(3);
     // Two proportional rows cancel completely; the third starts empty.
     check(
-        SparseFieldMatrix::from_triplets(
+        SpFieldMatrix::from_coo(
             3,
             5,
             [(0, 0, x.clone()), (0, 4, y.clone()), (1, 0, x), (1, 4, y)],
@@ -388,7 +388,7 @@ fn observed_field_axioms() {
 fn delayed_products_preserve_generic_output() {
     type F = ConstQuotient<5, TernaryFive>;
     let value = |i| Observed(F::new(std::array::from_fn(|j| Fp::new(i + j as u64))));
-    let a = SparseFieldMatrix::from_triplets(
+    let a = SpFieldMatrix::from_coo(
         2,
         3,
         [
@@ -413,7 +413,7 @@ fn products_with_singleton_pivots(routes: Routes) -> usize {
     entries.extend((4..7).map(|c| (1, c, one.clone())));
     entries.push((1, 0, Observed(Fp::new(2))));
     entries.extend((1..4).map(|c| (c + 1, c, one.clone())));
-    let matrix = SparseFieldMatrix::from_triplets(5, 7, entries);
+    let matrix = SpFieldMatrix::from_coo(5, 7, entries);
     let expected = generic_rref(&matrix, &one.zero_like());
     PRODUCT_SUM_CALLS.set(0);
     assert_eq!(routes.on(&matrix).rref(), expected);
@@ -451,11 +451,11 @@ fn check_product_route<F: FiniteField>(x: F, offer_batch: bool) {
         vec![(0, 0, one.clone()), (1, 0, x.clone()), (1, 1, one.clone())],
     ] {
         check(
-            SparseFieldMatrix::from_triplets(2, 2, entries.clone()),
+            SpFieldMatrix::from_coo(2, 2, entries.clone()),
             &x.zero_like(),
         );
         let observed = entries.into_iter().map(|(r, c, v)| (r, c, Observed(v)));
-        let a = SparseFieldMatrix::from_triplets(2, 2, observed);
+        let a = SpFieldMatrix::from_coo(2, 2, observed);
         let expected = generic_rref(&a, &Observed(x.zero_like()));
         BATCH_OFFERS.with(|offers| offers.set(0));
         assert_eq!(a.rref(), expected);
@@ -524,7 +524,7 @@ fn back_substitution_in_a_bidiagonal_chain_uses_each_link_once() {
             (r, r + 1, Observed(Fp::new(2))),
         ]
     });
-    let a = SparseFieldMatrix::from_triplets(rows, rows + 1, entries);
+    let a = SpFieldMatrix::from_coo(rows, rows + 1, entries);
     let expected = generic_rref(&a, &Observed(Fp::zero()));
     PRODUCT_SUM_CALLS.with(|calls| calls.set(0));
     assert_eq!(a.rref(), expected);

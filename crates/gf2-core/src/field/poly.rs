@@ -50,12 +50,6 @@ impl<F: FiniteField> FieldPoly<F> {
         poly
     }
 
-    /// Alias of [`FieldPoly::new`] whose name states that trailing zeros are
-    /// stripped.
-    pub fn from_coeffs_trimmed(coeffs: Vec<F>) -> Self {
-        Self::new(coeffs)
-    }
-
     /// Returns the zero polynomial in the same field as `sample`.
     ///
     /// `_sample` only fixes the type `F`; it is not stored.
@@ -642,8 +636,8 @@ impl<F: FiniteField> FieldPoly<F> {
         (quotient, remainder)
     }
 
-    /// Returns the monic greatest common divisor of `a` and `b`, using
-    /// the Euclidean algorithm.
+    /// Returns the monic greatest common divisor of `self` and `other`,
+    /// using the Euclidean algorithm.
     ///
     /// The result is always monic (leading coefficient is `1`) unless
     /// both inputs are zero, in which case the zero polynomial is
@@ -653,11 +647,11 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// `O(n²)` field operations in the worst case, where `n` is the
     /// maximum degree.
-    pub fn gcd(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
-        if let Some(w) = mixed_slices([&a.coeffs, &b.coeffs]) {
-            Self::gcd_resolved(a.rebind_like(w), b.rebind_like(w))
+    pub fn gcd(&self, other: &Self) -> Self {
+        if let Some(w) = mixed_slices([&self.coeffs, &other.coeffs]) {
+            Self::gcd_resolved(self.rebind_like(w), other.rebind_like(w))
         } else {
-            Self::gcd_resolved(a.clone(), b.clone())
+            Self::gcd_resolved(self.clone(), other.clone())
         }
     }
 
@@ -688,15 +682,15 @@ impl<F: FiniteField> FieldPoly<F> {
         self
     }
 
-    /// Returns the monic least common multiple `lcm(a, b) = a·b /
-    /// gcd(a, b)`.
+    /// Returns the monic least common multiple of `self` and `other`,
+    /// their product divided by their [`gcd`](Self::gcd).
     ///
-    /// By convention `lcm(a, 0) = lcm(0, b) = 0`: if either input is
-    /// the zero polynomial, the result is the zero polynomial.
+    /// By convention, if either input is the zero polynomial, the result
+    /// is the zero polynomial.
     ///
     /// # Panics
     ///
-    /// Panics if both `a` and `b` are the zero polynomial and `F` is
+    /// Panics if both `self` and `other` are the zero polynomial and `F` is
     /// a runtime-context field with no static zero witness
     /// (`F::zero_hint()` returns `None`, e.g. `Gf2mElement`) — there
     /// is no `F` value anywhere to seed the zero result. `ConstField`
@@ -707,13 +701,13 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// `O(n²)` field operations in the worst case, where `n` is the
     /// maximum degree.
-    pub fn lcm(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
-        if a.is_zero() || b.is_zero() {
+    pub fn lcm(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
             // A zero result needs a witness: a coefficient of the non-zero
             // operand, else `F::zero_hint()`.
-            let sample = if let Some(c) = a.iter().next() {
+            let sample = if let Some(c) = self.iter().next() {
                 c.clone()
-            } else if let Some(c) = b.iter().next() {
+            } else if let Some(c) = other.iter().next() {
                 c.clone()
             } else if let Some(z) = F::zero_hint() {
                 z
@@ -725,7 +719,7 @@ impl<F: FiniteField> FieldPoly<F> {
             };
             return FieldPoly::zero_like(&sample);
         }
-        a.with_pair(b, |a, b| {
+        self.with_pair(other, |a, b| {
             let g = Self::gcd_resolved(a.clone(), b.clone());
             a.mul_resolved(b).div_rem_resolved(&g).0.monic()
         })
@@ -1878,13 +1872,6 @@ mod tests {
     }
 
     #[test]
-    fn test_from_coeffs_trimmed_same_as_new() {
-        let a = FieldPoly::from_coeffs_trimmed(vec![fp7(3), fp7(0)]);
-        let b = FieldPoly::new(vec![fp7(3), fp7(0)]);
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn test_zero_like() {
         let z: FieldPoly<FP7> = FieldPoly::zero_like(&fp7(0));
         assert!(z.is_zero());
@@ -2795,7 +2782,7 @@ mod tests {
         let xm3 = FieldPoly::new(vec![-fp7(3), fp7(1)]);
         let p1 = &xm1 * &xm2;
         let p2 = &xm1 * &xm3;
-        let g = FieldPoly::gcd(&p1, &p2);
+        let g = p1.gcd(&p2);
         assert_eq!(g, xm1);
     }
 
@@ -2803,7 +2790,7 @@ mod tests {
     fn test_gcd_coprime_polynomials() {
         let p1 = FieldPoly::new(vec![-fp7(1), fp7(1)]);
         let p2 = FieldPoly::new(vec![-fp7(2), fp7(1)]);
-        let g = FieldPoly::gcd(&p1, &p2);
+        let g = p1.gcd(&p2);
         // Coprime linear factors — gcd is monic constant 1.
         assert_eq!(g, FieldPoly::constant(fp7(1)));
     }
@@ -2812,7 +2799,7 @@ mod tests {
     fn test_gcd_zero_arg_is_other() {
         let p = FieldPoly::new(vec![fp7(1), fp7(2)]);
         let z: FieldPoly<FP7> = FieldPoly::zero_like(&fp7(0));
-        let g = FieldPoly::gcd(&p, &z);
+        let g = p.gcd(&z);
         // p has leading coefficient 2, so monic(p) = p * 2^(-1) = p * 4 in Fp<7>.
         let p_monic = p.mul_scalar(&fp7(2).inv().unwrap());
         assert_eq!(g, p_monic);
@@ -2836,7 +2823,7 @@ mod tests {
             for j in (i + 1)..cofactors.len() {
                 let p1 = &g * &cofactors[i];
                 let p2 = &g * &cofactors[j];
-                let actual = FieldPoly::gcd(&p1, &p2);
+                let actual = p1.gcd(&p2);
                 let (_, r) = actual.div_rem(&g_monic);
                 assert!(
                     r.is_zero(),
@@ -2856,7 +2843,7 @@ mod tests {
         // Coprime linear factors: lcm(x - 1, x - 2) = (x - 1)(x - 2).
         let xm1 = FieldPoly::new(vec![-fp7(1), fp7(1)]);
         let xm2 = FieldPoly::new(vec![-fp7(2), fp7(1)]);
-        let l = FieldPoly::lcm(&xm1, &xm2);
+        let l = xm1.lcm(&xm2);
         assert_eq!(l, &xm1 * &xm2);
     }
 
@@ -2869,7 +2856,7 @@ mod tests {
         let xm3 = FieldPoly::new(vec![-fp7(3), fp7(1)]);
         let p1 = &xm1 * &xm2;
         let p2 = &xm1 * &xm3;
-        let l = FieldPoly::lcm(&p1, &p2);
+        let l = p1.lcm(&p2);
         assert_eq!(l, &p1 * &xm3);
     }
 
@@ -2877,9 +2864,9 @@ mod tests {
     fn test_lcm_zero_arg_is_zero() {
         let p = FieldPoly::new(vec![fp7(1), fp7(2)]);
         let z: FieldPoly<FP7> = FieldPoly::zero_like(&fp7(0));
-        assert!(FieldPoly::lcm(&p, &z).is_zero());
-        assert!(FieldPoly::lcm(&z, &p).is_zero());
-        assert!(FieldPoly::lcm(&z, &z).is_zero());
+        assert!(p.lcm(&z).is_zero());
+        assert!(z.lcm(&p).is_zero());
+        assert!(z.lcm(&z).is_zero());
     }
 
     #[test]
@@ -2892,7 +2879,7 @@ mod tests {
         let field = Gf2mField::new(4, 0b10011);
         let sample = field.element(1);
         let z: FieldPoly<Gf2mElement> = FieldPoly::zero_like(&sample);
-        let _ = FieldPoly::lcm(&z, &z);
+        let _ = z.lcm(&z);
     }
 
     #[test]
@@ -2984,7 +2971,7 @@ mod tests {
             a in any_nonzero_fp7_poly(),
             b in any_nonzero_fp7_poly(),
         ) {
-            let g = FieldPoly::gcd(&a, &b);
+            let g = a.gcd(&b);
             prop_assume!(!g.is_zero());
             let (_, ra) = a.div_rem(&g);
             let (_, rb) = b.div_rem(&g);
@@ -2998,7 +2985,7 @@ mod tests {
             b in any_fp7_poly(),
         ) {
             prop_assume!(!a.is_zero() || !b.is_zero());
-            prop_assert_eq!(FieldPoly::gcd(&a, &b), FieldPoly::gcd(&b, &a));
+            prop_assert_eq!(a.gcd(&b), b.gcd(&a));
         }
 
         #[test]
@@ -3052,7 +3039,7 @@ mod tests {
             a in any_nonzero_gf16_poly(),
             b in any_nonzero_gf16_poly(),
         ) {
-            let g = FieldPoly::gcd(&a, &b);
+            let g = a.gcd(&b);
             prop_assume!(!g.is_zero());
             let (_, ra) = a.div_rem(&g);
             let (_, rb) = b.div_rem(&g);
@@ -3065,7 +3052,7 @@ mod tests {
             a in any_nonzero_gf16_poly(),
             b in any_nonzero_gf16_poly(),
         ) {
-            prop_assert_eq!(FieldPoly::gcd(&a, &b), FieldPoly::gcd(&b, &a));
+            prop_assert_eq!(a.gcd(&b), b.gcd(&a));
         }
 
         #[test]

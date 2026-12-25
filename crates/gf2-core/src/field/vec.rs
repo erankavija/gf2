@@ -10,7 +10,7 @@ use std::slice::from_ref;
 /// The SIMD dot-product step sizes three stack buffers (`u64`, `u64`, `u128`).
 const DOT_CHUNK_LEN: usize = 256;
 
-/// Returns the compiled step and stack-buffer length of [`FieldVec::simd_dot_product`].
+/// Returns the compiled step and stack-buffer length of [`FieldVec::simd_dot`].
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[must_use]
@@ -236,15 +236,15 @@ impl<F: FiniteField> FieldVec<F> {
     ///
     /// O(n) multiplications and `⌈n / kmax⌉` reductions, where
     /// `kmax = F::max_unreduced_additions()`.
-    pub fn dot_product(&self, rhs: &Self) -> F {
+    pub fn dot(&self, rhs: &Self) -> F {
         assert_eq!(
             self.len(),
             rhs.len(),
-            "dot_product: length mismatch ({} vs {})",
+            "dot: length mismatch ({} vs {})",
             self.len(),
             rhs.len()
         );
-        assert!(!self.is_empty(), "dot_product: vectors must not be empty");
+        assert!(!self.is_empty(), "dot: vectors must not be empty");
         let (a, b) = (&self.data, &rhs.data);
         if let Some(value) = F::try_one_policy_dot_product(&a[0], &b[0], a, b) {
             return value;
@@ -616,26 +616,23 @@ impl FieldVec<Gf2mElement> {
     ///
     /// Panics if the vectors have different lengths or are empty, or if an
     /// element belongs to a field other than the first element's.
-    pub fn simd_dot_product(&self, rhs: &Self) -> Gf2mElement {
-        self.simd_dot_product_chunked::<DOT_CHUNK_LEN>(rhs)
+    pub fn simd_dot(&self, rhs: &Self) -> Gf2mElement {
+        self.simd_dot_chunked::<DOT_CHUNK_LEN>(rhs)
     }
 
-    fn simd_dot_product_chunked<const CHUNK: usize>(&self, rhs: &Self) -> Gf2mElement {
+    fn simd_dot_chunked<const CHUNK: usize>(&self, rhs: &Self) -> Gf2mElement {
         assert_eq!(
             self.len(),
             rhs.len(),
-            "simd_dot_product: length mismatch ({} vs {})",
+            "simd_dot: length mismatch ({} vs {})",
             self.len(),
             rhs.len()
         );
-        assert!(
-            !self.is_empty(),
-            "simd_dot_product: vectors must not be empty"
-        );
+        assert!(!self.is_empty(), "simd_dot: vectors must not be empty");
 
         // The kernel reads no table, so its sum holds under every policy and
         // it runs ahead of the resolution.
-        if let Some((value, uniform)) = self.try_simd_dot_product_chunked::<CHUNK>(rhs) {
+        if let Some((value, uniform)) = self.try_simd_dot_chunked::<CHUNK>(rhs) {
             let (a, b) = (&self.data[0], &rhs.data[0]);
             let witness = if uniform {
                 a.resolved_operands([b])
@@ -651,7 +648,7 @@ impl FieldVec<Gf2mElement> {
     /// when the batch kernel is unavailable. Chunks of `CHUNK` elements keep
     /// the scratch buffers on the stack.
     #[cfg(feature = "simd")]
-    fn try_simd_dot_product_chunked<const CHUNK: usize>(&self, rhs: &Self) -> Option<(u64, bool)> {
+    fn try_simd_dot_chunked<const CHUNK: usize>(&self, rhs: &Self) -> Option<(u64, bool)> {
         debug_assert!(CHUNK > 0, "SIMD dot-product chunk must be non-zero");
         let (sample, right) = (&self.data[0], &rhs.data[0]);
         let batch_fn = sample.clmul_batch_fn()?;
@@ -709,7 +706,7 @@ impl FieldVec<Gf2mElement> {
     }
 
     #[cfg(not(feature = "simd"))]
-    fn try_simd_dot_product_chunked<const CHUNK: usize>(&self, _rhs: &Self) -> Option<(u64, bool)> {
+    fn try_simd_dot_chunked<const CHUNK: usize>(&self, _rhs: &Self) -> Option<(u64, bool)> {
         let _ = CHUNK;
         None
     }
@@ -718,7 +715,7 @@ impl FieldVec<Gf2mElement> {
 /// One admissible compile-time SIMD dot-product chunk for calibration.
 ///
 /// Accessors and function resolution are constant-time and do not panic. The
-/// returned function inherits [`FieldVec::simd_dot_product`]'s length,
+/// returned function inherits [`FieldVec::simd_dot`]'s length,
 /// non-empty-input, fallback, and linear-time contracts.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -765,7 +762,7 @@ fn simd_dot_candidate<const CHUNK: usize>(
     lhs: &FieldVec<Gf2mElement>,
     rhs: &FieldVec<Gf2mElement>,
 ) -> Gf2mElement {
-    lhs.simd_dot_product_chunked::<CHUNK>(rhs)
+    lhs.simd_dot_chunked::<CHUNK>(rhs)
 }
 
 #[cfg(test)]
@@ -775,7 +772,7 @@ mod tests {
     use crate::gf2m::{Gf2mElement, Gf2mField};
 
     /// In a `simd` build, fails on a host without the kernel behind
-    /// `simd_dot_product`, which would answer with the portable dot.
+    /// `simd_dot`, which would answer with the portable dot.
     fn require_dot_kernel() {
         #[cfg(feature = "simd")]
         gf2_kernels_simd::contract::require_detected("pclmulqdq+sse4.1", crate::simd::maybe_gf2m());
@@ -857,7 +854,7 @@ mod tests {
         let f = Gf2mField::new(4, 0b10011);
         let a = FieldVec::from(vec![f.element(3), f.element(5)]);
         let b = FieldVec::from(vec![f.element(2), f.element(1)]);
-        let result = a.dot_product(&b);
+        let result = a.dot(&b);
         assert_eq!(result, f.element(3));
     }
 
@@ -866,7 +863,7 @@ mod tests {
         let f = Gf2mField::new(4, 0b10011);
         let a = FieldVec::from(vec![f.one(), f.zero()]);
         let b = FieldVec::from(vec![f.zero(), f.one()]);
-        let result = a.dot_product(&b);
+        let result = a.dot(&b);
         assert!(result.is_zero());
     }
 
@@ -876,7 +873,7 @@ mod tests {
         let f = Gf2mField::new(4, 0b10011);
         let a = FieldVec::from(vec![f.element(1), f.element(2)]);
         let b = FieldVec::from(vec![f.element(3)]);
-        let _ = a.dot_product(&b);
+        let _ = a.dot(&b);
     }
 
     #[test]
@@ -884,7 +881,7 @@ mod tests {
     fn test_dot_product_empty_panics() {
         let a = FieldVec::<Gf2mElement>::new();
         let b = FieldVec::<Gf2mElement>::new();
-        let _ = a.dot_product(&b);
+        let _ = a.dot(&b);
     }
 
     #[test]
@@ -1037,7 +1034,7 @@ mod tests {
         // [3, 5, 6] · [2, 4, 1] = 3*2 + 5*4 + 6*1 = 6 + 20 + 6 = 32 ≡ 4 (mod 7)
         let a = FieldVec::from(vec![Fp::<7>::new(3), Fp::<7>::new(5), Fp::<7>::new(6)]);
         let b = FieldVec::from(vec![Fp::<7>::new(2), Fp::<7>::new(4), Fp::<7>::new(1)]);
-        let dot = a.dot_product(&b);
+        let dot = a.dot(&b);
 
         let manual = Fp::<7>::new(3) * Fp::<7>::new(2)
             + Fp::<7>::new(5) * Fp::<7>::new(4)
@@ -1053,7 +1050,7 @@ mod tests {
         let vals_b: Vec<u64> = vec![600, 700, 800, 900, 1000];
         let a: FieldVec<Fp<65521>> = vals_a.iter().map(|&v| Fp::<65521>::new(v)).collect();
         let b: FieldVec<Fp<65521>> = vals_b.iter().map(|&v| Fp::<65521>::new(v)).collect();
-        let dot = a.dot_product(&b);
+        let dot = a.dot(&b);
 
         let manual: Fp<65521> = vals_a
             .iter()
@@ -1077,7 +1074,7 @@ mod tests {
                     .map(|i| Fp::<65521>::new((i as u64 * 13 + 11) % 65521))
                     .collect::<Vec<_>>(),
             );
-            let result = a.dot_product(&b);
+            let result = a.dot(&b);
             let expected: Fp<65521> = a
                 .iter()
                 .zip(b.iter())
@@ -1094,7 +1091,7 @@ mod tests {
         let n = 100;
         let a: FieldVec<Fp<P>> = (0..n).map(|i| Fp::<P>::new(i + 1)).collect();
         let b: FieldVec<Fp<P>> = (0..n).map(|i| Fp::<P>::new(i + 100)).collect();
-        let dot = a.dot_product(&b);
+        let dot = a.dot(&b);
 
         let manual: Fp<P> = (0..n)
             .map(|i| Fp::<P>::new(i + 1) * Fp::<P>::new(i + 100))
@@ -1117,7 +1114,7 @@ mod tests {
                     .map(|i| Fp::<P>::new((i as u64 * 13 + 11) % P))
                     .collect::<Vec<_>>(),
             );
-            let result = a.dot_product(&b);
+            let result = a.dot(&b);
             let expected: Fp<P> = a
                 .iter()
                 .zip(b.iter())
@@ -1141,7 +1138,7 @@ mod tests {
             f.element(0x56),
             f.element(0x78),
         ]);
-        let dot = a.dot_product(&b);
+        let dot = a.dot(&b);
 
         let manual = (f.element(0x53) * f.element(0x12))
             + (f.element(0xCA) * f.element(0x34))
@@ -1156,7 +1153,7 @@ mod tests {
         let a = FieldVec::from(vec![Fp::<7>::new(6), Fp::<7>::new(6)]);
         let b = FieldVec::from(vec![Fp::<7>::new(6), Fp::<7>::new(6)]);
         // 6*6 + 6*6 = 36 + 36 = 72 ≡ 2 (mod 7)
-        assert_eq!(a.dot_product(&b), Fp::<7>::new(2));
+        assert_eq!(a.dot(&b), Fp::<7>::new(2));
     }
 
     #[test]
@@ -1165,7 +1162,7 @@ mod tests {
         let a = FieldVec::from(vec![Fp::<7>::new(5)]);
         let b = FieldVec::from(vec![Fp::<7>::new(3)]);
         // 5*3 = 15 ≡ 1 (mod 7)
-        assert_eq!(a.dot_product(&b), Fp::<7>::new(1));
+        assert_eq!(a.dot(&b), Fp::<7>::new(1));
     }
 
     #[test]
@@ -1174,7 +1171,7 @@ mod tests {
         let a = FieldVec::from(vec![Fp::<7>::new(3), Fp::<7>::new(4)]);
         let b = FieldVec::from(vec![Fp::<7>::new(2), Fp::<7>::new(5)]);
         // 3*2 + 4*5 = 6 + 20 = 26 ≡ 5 (mod 7)
-        assert_eq!(a.dot_product(&b), Fp::<7>::new(5));
+        assert_eq!(a.dot(&b), Fp::<7>::new(5));
     }
 
     #[test]
@@ -1183,7 +1180,7 @@ mod tests {
         use crate::gfp::Fp;
         let a = FieldVec::<Fp<7>>::new();
         let b = FieldVec::<Fp<7>>::new();
-        let _ = a.dot_product(&b);
+        let _ = a.dot(&b);
     }
 
     #[test]
@@ -1195,7 +1192,7 @@ mod tests {
         let a = FieldVec::from(vec![p_minus_1; 100]);
         let b = FieldVec::from(vec![p_minus_1; 100]);
 
-        let result = a.dot_product(&b);
+        let result = a.dot(&b);
 
         let expected: Fp<P> = (0..100).fold(Fp::<P>::zero(), |acc, _| acc + p_minus_1 * p_minus_1);
         assert_eq!(result, expected);
@@ -1211,7 +1208,7 @@ mod tests {
             let p_minus_1 = Fp::<P>::new(P - 1);
             for n in [68_719usize, 68_720, 262_144, 262_161, 600_000] {
                 let a = FieldVec::from(vec![p_minus_1; n]);
-                assert_eq!(a.dot_product(&a), Fp::<P>::new(n as u64 % P), "P={P} n={n}");
+                assert_eq!(a.dot(&a), Fp::<P>::new(n as u64 % P), "P={P} n={n}");
             }
         }
         check::<127>();
@@ -1233,7 +1230,7 @@ mod tests {
                 .map(|i| Fp::<65521>::new((i * 3 + 7) as u64 % 65521))
                 .collect::<Vec<_>>(),
         );
-        let result = a.dot_product(&b);
+        let result = a.dot(&b);
         let expected: Fp<65521> = a
             .iter()
             .zip(b.iter())
@@ -1256,7 +1253,7 @@ mod tests {
                 .map(|i| Fp::<P>::new((i as u64 * 13 + 11) % P))
                 .collect::<Vec<_>>(),
         );
-        let result = a.dot_product(&b);
+        let result = a.dot(&b);
         let expected: Fp<P> = a
             .iter()
             .zip(b.iter())
@@ -1278,7 +1275,7 @@ mod tests {
                 .map(|i| field.element((i * 13 + 11) as u64 % 256))
                 .collect::<Vec<_>>(),
         );
-        let result = a.dot_product(&b);
+        let result = a.dot(&b);
         let expected = a
             .iter()
             .zip(b.iter())
@@ -1300,8 +1297,8 @@ mod tests {
             let y: FieldVec<Gf2mElement> = ys[..len].iter().map(|&v| f.element(v as u64)).collect();
 
             let ax = x.scale(&a);
-            let lhs = ax.dot_product(&y);
-            let rhs = a.clone() * x.dot_product(&y);
+            let lhs = ax.dot(&y);
+            let rhs = a.clone() * x.dot(&y);
             proptest::prop_assert_eq!(lhs, rhs);
         }
 
@@ -1318,8 +1315,8 @@ mod tests {
             let c: FieldVec<Fp<7>> = zs[..len].iter().map(|&v| Fp::<7>::new(v)).collect();
 
             let b_plus_c = b.add_vec(&c);
-            let lhs = a.dot_product(&b_plus_c);
-            let rhs = a.dot_product(&b) + a.dot_product(&c);
+            let lhs = a.dot(&b_plus_c);
+            let rhs = a.dot(&b) + a.dot(&c);
             proptest::prop_assert_eq!(lhs, rhs);
         }
 
@@ -1335,8 +1332,8 @@ mod tests {
             let a: FieldVec<Fp<7>> = xs[..len].iter().map(|&v| Fp::<7>::new(v)).collect();
             let b: FieldVec<Fp<7>> = ys[..len].iter().map(|&v| Fp::<7>::new(v)).collect();
 
-            let lhs = a.scale(&k).dot_product(&b);
-            let rhs = k * a.dot_product(&b);
+            let lhs = a.scale(&k).dot(&b);
+            let rhs = k * a.dot(&b);
             proptest::prop_assert_eq!(lhs, rhs);
         }
 
@@ -1353,8 +1350,8 @@ mod tests {
             let c: FieldVec<Fp<65521>> = zs[..len].iter().map(|&v| Fp::<65521>::new(v)).collect();
 
             let b_plus_c = b.add_vec(&c);
-            let lhs = a.dot_product(&b_plus_c);
-            let rhs = a.dot_product(&b) + a.dot_product(&c);
+            let lhs = a.dot(&b_plus_c);
+            let rhs = a.dot(&b) + a.dot(&c);
             proptest::prop_assert_eq!(lhs, rhs);
         }
 
@@ -1370,8 +1367,8 @@ mod tests {
             let a: FieldVec<Fp<65521>> = xs[..len].iter().map(|&v| Fp::<65521>::new(v)).collect();
             let b: FieldVec<Fp<65521>> = ys[..len].iter().map(|&v| Fp::<65521>::new(v)).collect();
 
-            let lhs = a.scale(&k).dot_product(&b);
-            let rhs = k * a.dot_product(&b);
+            let lhs = a.scale(&k).dot(&b);
+            let rhs = k * a.dot(&b);
             proptest::prop_assert_eq!(lhs, rhs);
         }
 
@@ -1384,7 +1381,7 @@ mod tests {
             let len = xs.len().min(ys.len());
             let a: FieldVec<Fp<7>> = xs[..len].iter().map(|&v| Fp::<7>::new(v)).collect();
             let b: FieldVec<Fp<7>> = ys[..len].iter().map(|&v| Fp::<7>::new(v)).collect();
-            proptest::prop_assert_eq!(a.dot_product(&b), b.dot_product(&a));
+            proptest::prop_assert_eq!(a.dot(&b), b.dot(&a));
         }
 
         #[test]
@@ -1396,7 +1393,7 @@ mod tests {
             let len = xs.len().min(ys.len());
             let a: FieldVec<Fp<65521>> = xs[..len].iter().map(|&v| Fp::<65521>::new(v)).collect();
             let b: FieldVec<Fp<65521>> = ys[..len].iter().map(|&v| Fp::<65521>::new(v)).collect();
-            proptest::prop_assert_eq!(a.dot_product(&b), b.dot_product(&a));
+            proptest::prop_assert_eq!(a.dot(&b), b.dot(&a));
         }
 
         #[test]
@@ -1411,7 +1408,7 @@ mod tests {
             let b: FieldVec<Fp<P>> = FieldVec::from(
                 vals_a.iter().rev().map(|&v| Fp::<P>::new(v)).collect::<Vec<_>>(),
             );
-            proptest::prop_assert_eq!(a.dot_product(&b), b.dot_product(&a));
+            proptest::prop_assert_eq!(a.dot(&b), b.dot(&a));
         }
 
         #[test]
@@ -1429,8 +1426,8 @@ mod tests {
             let bc: FieldVec<Fp<P>> = FieldVec::from(
                 b.iter().zip(c.iter()).map(|(bi, ci)| *bi + *ci).collect::<Vec<_>>()
             );
-            let lhs = a.dot_product(&bc);
-            let rhs = a.dot_product(&b) + a.dot_product(&c);
+            let lhs = a.dot(&bc);
+            let rhs = a.dot(&b) + a.dot(&c);
             proptest::prop_assert_eq!(lhs, rhs);
         }
 
@@ -1447,8 +1444,8 @@ mod tests {
             let a: FieldVec<Fp<P>> = xs[..len].iter().map(|&v| Fp::<P>::new(v)).collect();
             let b: FieldVec<Fp<P>> = ys[..len].iter().map(|&v| Fp::<P>::new(v)).collect();
 
-            let lhs = a.scale(&k).dot_product(&b);
-            let rhs = k * a.dot_product(&b);
+            let lhs = a.scale(&k).dot(&b);
+            let rhs = k * a.dot(&b);
             proptest::prop_assert_eq!(lhs, rhs);
         }
 
@@ -1501,8 +1498,8 @@ mod tests {
             let len = xs.len().min(ys.len());
             let a: FieldVec<Gf2mElement> = xs[..len].iter().map(|&v| f.element(v)).collect();
             let b: FieldVec<Gf2mElement> = ys[..len].iter().map(|&v| f.element(v)).collect();
-            proptest::prop_assert_eq!(a.simd_dot_product(&b), b.simd_dot_product(&a));
-            proptest::prop_assert_eq!(a.simd_dot_product(&b), a.dot_product(&b));
+            proptest::prop_assert_eq!(a.simd_dot(&b), b.simd_dot(&a));
+            proptest::prop_assert_eq!(a.simd_dot(&b), a.dot(&b));
         }
     }
 
@@ -1525,8 +1522,8 @@ mod tests {
                 let a = FieldVec::from(a_vals);
                 let b = FieldVec::from(b_vals);
 
-                let scalar = a.dot_product(&b);
-                let simd = a.simd_dot_product(&b);
+                let scalar = a.dot(&b);
+                let simd = a.simd_dot(&b);
                 assert_eq!(
                     scalar, simd,
                     "SIMD/scalar mismatch for GF(2^{m}) at n={n}: scalar={:?}, simd={:?}",
@@ -1546,7 +1543,7 @@ mod tests {
         let a = FieldVec::from(a_vals);
         let b = FieldVec::from(b_vals);
 
-        assert_eq!(a.dot_product(&b), a.simd_dot_product(&b));
+        assert_eq!(a.dot(&b), a.simd_dot(&b));
     }
 
     #[test]
@@ -1555,7 +1552,7 @@ mod tests {
         let f = Gf2mField::gf256();
         let a = FieldVec::from(vec![f.element(0x53)]);
         let b = FieldVec::from(vec![f.element(0xCA)]);
-        assert_eq!(a.dot_product(&b), a.simd_dot_product(&b));
+        assert_eq!(a.dot(&b), a.simd_dot(&b));
     }
 
     #[test]
@@ -1564,14 +1561,14 @@ mod tests {
         let f = Gf2mField::gf256();
         let a = FieldVec::from(vec![f.element(0x53), f.element(0xCA)]);
         let b = FieldVec::from(vec![f.element(0x12), f.element(0x34)]);
-        assert_eq!(a.dot_product(&b), a.simd_dot_product(&b));
+        assert_eq!(a.dot(&b), a.simd_dot(&b));
     }
 
     #[test]
     #[should_panic(expected = "vectors must not be empty")]
     fn simd_dot_product_empty_panics() {
         let empty = FieldVec::<Gf2mElement>::new();
-        empty.simd_dot_product(&empty);
+        empty.simd_dot(&empty);
     }
 
     /// Runs `dot` on vectors of GF(2^8) elements with one element of another
@@ -1626,10 +1623,10 @@ mod tests {
                     for in_rhs in [false, true] {
                         let ctx = format!("{policies:?} n={n} index={index} in_rhs={in_rhs}");
                         let panic = |dot| mixed_field_dot_panic(policies, n, index, in_rhs, dot);
-                        let scalar = panic(|a, b| a.dot_product(b));
-                        assert_eq!(scalar.as_deref(), mismatch, "dot_product: {ctx}");
-                        let simd = panic(|a, b| a.simd_dot_product(b));
-                        assert_eq!(simd.as_deref(), mismatch, "simd_dot_product: {ctx}");
+                        let scalar = panic(|a, b| a.dot(b));
+                        assert_eq!(scalar.as_deref(), mismatch, "dot: {ctx}");
+                        let simd = panic(|a, b| a.simd_dot(b));
+                        assert_eq!(simd.as_deref(), mismatch, "simd_dot: {ctx}");
                     }
                 }
             }
@@ -1645,7 +1642,7 @@ mod tests {
             let b: FieldVec<Gf2mElement> = (0..n)
                 .map(|i| g.element((i as u64 * 11 + 3) % 256))
                 .collect();
-            assert_eq!(a.simd_dot_product(&b), a.dot_product(&b), "n={n}");
+            assert_eq!(a.simd_dot(&b), a.dot(&b), "n={n}");
         }
     }
 
@@ -1681,8 +1678,8 @@ mod tests {
                     .map(|i| f.element(palette[(i * 5 + 2) % palette.len()]))
                     .collect();
                 assert_eq!(
-                    a.simd_dot_product(&b),
-                    a.dot_product(&b),
+                    a.simd_dot(&b),
+                    a.dot(&b),
                     "GF(2^{m}) dot product differs from scalar at n={n}"
                 );
             }
@@ -1847,15 +1844,13 @@ mod tests {
             f.element(0x1),
         ]);
 
-        assert!(a
-            .try_simd_dot_product_chunked::<DOT_CHUNK_LEN>(&b)
-            .is_none());
-        let scalar = a.dot_product(&b);
-        let simd = a.simd_dot_product(&b);
+        assert!(a.try_simd_dot_chunked::<DOT_CHUNK_LEN>(&b).is_none());
+        let scalar = a.dot(&b);
+        let simd = a.simd_dot(&b);
 
         assert_eq!(
             scalar, simd,
-            "simd_dot_product must match dot_product: \
+            "simd_dot must match dot: \
              scalar={scalar:?}, simd={simd:?}"
         );
 
@@ -1865,7 +1860,7 @@ mod tests {
             + f.element(0xF) * f.element(0x1);
         assert_eq!(
             scalar, expected,
-            "dot_product must match hand-computed result: scalar={scalar:?}, expected={expected:?}"
+            "dot must match hand-computed result: scalar={scalar:?}, expected={expected:?}"
         );
     }
 }

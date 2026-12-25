@@ -1,6 +1,6 @@
 //! Carry-free Kronecker substitution of two polynomial halves.
 
-use super::{FieldVec, FiniteField, SparseFieldMatrix, SparseProductPacking};
+use super::{FieldVec, FiniteField, SpFieldMatrix, SparseProductPacking};
 #[cfg(test)]
 use crate::field::resources::TableKind;
 use crate::field::resources::{Resolution, TablePermit};
@@ -85,7 +85,7 @@ pub(super) struct Packing {
 
 impl Packing {
     fn build<F: FiniteField>(
-        matrix: &SparseFieldMatrix<F>,
+        matrix: &SpFieldMatrix<F>,
         geometry: Geometry,
         coefficients: &[u64],
         pack: impl FnOnce(&[F]) -> Option<Vec<Halves>>,
@@ -137,7 +137,7 @@ impl FlatPacking {
     }
 }
 
-impl<F: FiniteField> SparseFieldMatrix<F> {
+impl<F: FiniteField> SpFieldMatrix<F> {
     /// The caller states in `shared` that all of `rhs` shares a handle.
     pub(super) fn convolution_product(
         &self,

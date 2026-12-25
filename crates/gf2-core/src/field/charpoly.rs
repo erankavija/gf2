@@ -478,7 +478,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         }
         let p = vector_minpoly_in_quotient(a, &e, basis, pivot_row_of_col);
         if let Some(prev) = &lcm_so_far {
-            lcm_so_far = Some(FieldPoly::lcm(prev, &p));
+            lcm_so_far = Some(prev.lcm(&p));
         } else {
             lcm_so_far = Some(p.clone());
         }
@@ -516,7 +516,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         let mut combined = u_action;
         combined.axpy_resolved(Routes::AUTOMATIC, &one, &v_action);
         let combined_min = vector_minpoly_in_quotient(a, &combined, basis, pivot_row_of_col);
-        let new_lcm = FieldPoly::lcm(&u_min, v_min);
+        let new_lcm = u_min.lcm(v_min);
         // The construction guarantees `combined_min == new_lcm`. Accept
         // unconditionally if so; otherwise fall back to plain `u + v`
         // and re-verify (defensive: covers degenerate fixed points the
@@ -599,7 +599,7 @@ fn coprime_split<F: FiniteField>(
     p: &FieldPoly<F>,
     q: &FieldPoly<F>,
 ) -> (FieldPoly<F>, FieldPoly<F>) {
-    let g0 = FieldPoly::gcd(p, q);
+    let g0 = p.gcd(q);
     if g0.is_zero() || is_constant_one(&g0) {
         return (p.clone(), q.clone());
     }
@@ -609,7 +609,7 @@ fn coprime_split<F: FiniteField>(
     // Defensive cap; each iteration strips one g-saturation.
     let max_iters = p.len() + q.len() + 2;
     for _ in 0..max_iters {
-        let g = FieldPoly::gcd(&a, &b);
+        let g = a.gcd(&b);
         if is_constant_one(&g) {
             return (a, b);
         }
@@ -624,7 +624,7 @@ fn coprime_split<F: FiniteField>(
             let new_b = poly_div_exact(&b, &g_b);
             // Re-add the missing g-mass to a so that a · b = lcm(p, q).
             // Required factor: g_b / gcd(g_a, g_b).
-            let inter = FieldPoly::gcd(&g_a, &g_b);
+            let inter = g_a.gcd(&g_b);
             let extra = poly_div_exact(&g_b, &inter);
             let new_a_candidate = (&a * &extra).monic();
             if poly_divides(&new_a_candidate, p) {
@@ -644,7 +644,7 @@ fn coprime_split<F: FiniteField>(
             }
         } else {
             let new_a = poly_div_exact(&a, &g_a);
-            let inter = FieldPoly::gcd(&g_a, &g_b);
+            let inter = g_a.gcd(&g_b);
             let extra = poly_div_exact(&g_a, &inter);
             let new_b_candidate = (&b * &extra).monic();
             if poly_divides(&new_b_candidate, q) {
@@ -664,11 +664,11 @@ fn coprime_split<F: FiniteField>(
 /// `p` at every prime of `g`. Computed by repeated GCD: `s_0 = gcd(p, g)`,
 /// `s_{k+1} = gcd(p, s_k²)` until stable.
 fn saturate_with<F: FiniteField>(p: &FieldPoly<F>, g: &FieldPoly<F>) -> FieldPoly<F> {
-    let mut s = FieldPoly::gcd(p, g);
+    let mut s = p.gcd(g);
     let max_iters = p.len() + 2;
     for _ in 0..max_iters {
         let s_sq = &s * &s;
-        let next = FieldPoly::gcd(p, &s_sq);
+        let next = p.gcd(&s_sq);
         if next == s {
             return s;
         }
@@ -703,7 +703,7 @@ fn poly_shift_x<F: FiniteField>(p: &FieldPoly<F>) -> FieldPoly<F> {
     for c in p.iter() {
         coeffs.push(c.clone());
     }
-    FieldPoly::from_coeffs_trimmed(coeffs)
+    FieldPoly::new(coeffs)
 }
 
 /// Reduces a vector `v` against a running basis whose columns have
@@ -847,7 +847,7 @@ fn keller_gehrig_charpoly<F: FiniteField>(
         let zero = a.get(0, 0).zero_like();
         let one = zero.one_like();
         let neg_a00 = zero - a.get(0, 0);
-        return Some(FieldPoly::from_coeffs_trimmed(vec![neg_a00, one]));
+        return Some(FieldPoly::new(vec![neg_a00, one]));
     }
 
     let product = resolve_product();
@@ -950,7 +950,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
         coeffs.push(zero.clone() - y.get(i).clone());
     }
     coeffs.push(one.clone());
-    let cp = FieldPoly::from_coeffs_trimmed(coeffs);
+    let cp = FieldPoly::new(coeffs);
 
     let pa = cp.eval_at_matrix_dispatch(Routes::AUTOMATIC, a);
     for i in 0..n {
@@ -1116,7 +1116,7 @@ impl<F: FiniteField> BerlekampMassey<F> {
         let annihilator: Vec<F> = (0..=deg)
             .map(|k| self.c.get(deg - k).unwrap_or(&self.zero).clone())
             .collect();
-        FieldPoly::from_coeffs_trimmed(annihilator).monic()
+        FieldPoly::new(annihilator).monic()
     }
 }
 
@@ -1607,7 +1607,7 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
         let zero = a.get(0, 0).zero_like();
         let one = zero.one_like();
         let neg_a = zero.clone() - a.get(0, 0);
-        return Some(FieldPoly::from_coeffs_trimmed(vec![neg_a, one]));
+        return Some(FieldPoly::new(vec![neg_a, one]));
     }
 
     let zero: F = a.get(0, 0).zero_like();
@@ -1653,7 +1653,7 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
         if p.degree().map(|d| d > n).unwrap_or(true) {
             continue;
         }
-        lcm_so_far = FieldPoly::lcm(&lcm_so_far, &p);
+        lcm_so_far = lcm_so_far.lcm(&p);
 
         // Early-exit: when lcm has degree n, it must equal minpoly (since
         // minpoly divides charpoly which has degree n). Verify and return.
@@ -1707,7 +1707,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
     let blocks_a = cyclic_decomposition_inner(choice, a, packed, packed);
     let mut p_a = FieldPoly::one_like(&zero);
     for blk in &blocks_a {
-        p_a = FieldPoly::lcm(&p_a, &blk.poly);
+        p_a = p_a.lcm(&blk.poly);
     }
     if annihilates(choice, &p_a, &driver, packed) {
         return p_a;
@@ -1719,7 +1719,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
     let blocks_at = cyclic_decomposition_inner(choice, &at, packed, packed);
     let mut p_at = FieldPoly::one_like(&zero);
     for blk in &blocks_at {
-        p_at = FieldPoly::lcm(&p_at, &blk.poly);
+        p_at = p_at.lcm(&blk.poly);
     }
     if annihilates(choice, &p_at, &driver, packed) {
         return p_at;
@@ -2534,7 +2534,7 @@ mod tests {
                     break next_poly.monic();
                 }
             };
-            acc = FieldPoly::lcm(&acc, &p);
+            acc = acc.lcm(&p);
         }
         acc
     }
@@ -2572,7 +2572,7 @@ mod tests {
                 .map(|i| zero.clone() - fm.get(col + i, col + d - 1))
                 .collect();
             coeffs.push(one.clone());
-            polys.push(FieldPoly::from_coeffs_trimmed(coeffs));
+            polys.push(FieldPoly::new(coeffs));
             col += d;
         }
         assert_eq!(col, n, "Frobenius blocks must tile the diagonal");
@@ -2648,7 +2648,7 @@ mod tests {
     fn x_minus_lambda_pow<const P: u64>(d: usize, lambda: u64) -> FieldPoly<Fp<P>> {
         let zero = Fp::<P>::new(0);
         let one = Fp::<P>::new(1);
-        let factor = FieldPoly::from_coeffs_trimmed(vec![zero - Fp::<P>::new(lambda), one]);
+        let factor = FieldPoly::new(vec![zero - Fp::<P>::new(lambda), one]);
         let mut acc = FieldPoly::one_like(&zero);
         for _ in 0..d {
             acc = &acc * &factor;
@@ -2679,11 +2679,7 @@ mod tests {
 
     fn check_minpoly_two_eigenvalues<F: FiniteField>(zero: F) {
         let one = zero.one_like();
-        let expected = FieldPoly::from_coeffs_trimmed(vec![
-            zero.clone(),
-            zero.clone() - one.clone(),
-            one.clone(),
-        ]);
+        let expected = FieldPoly::new(vec![zero.clone(), zero.clone() - one.clone(), one.clone()]);
         for n in [32, 33] {
             let mut a = FieldMatrix::new(n, n, zero.clone());
             a.set(0, 0, one.clone());
@@ -2706,7 +2702,7 @@ mod tests {
     /// polynomial, a proper divisor, a multiple and a coprime polynomial,
     /// with and without the field's packed matvec and basis reducer.
     fn check_generator_certificate<const P: u64>() {
-        let x_minus = |c: u64| FieldPoly::from_coeffs_trimmed(vec![-Fp::<P>::new(c), Fp::new(1)]);
+        let x_minus = |c: u64| FieldPoly::new(vec![-Fp::<P>::new(c), Fp::new(1)]);
         let s = random_fp::<P>(8, 8, 5);
         let s_inv = s.inv().expect("seeded matrix is invertible");
         let similar = gemm(&gemm(&s, &jordan_direct_sum::<P>(5, 3, 2)), &s_inv);
@@ -3514,7 +3510,7 @@ mod tests {
                 })
                 .collect();
             coeffs.push(Fp::<MERSENNE_31>::new(1));
-            let p = FieldPoly::from_coeffs_trimmed(coeffs.clone());
+            let p = FieldPoly::new(coeffs.clone());
             let mut a = FieldMatrix::<Fp<MERSENNE_31>>::zeros(n, n);
             for i in 0..(n - 1) {
                 a.set(i + 1, i, Fp::<MERSENNE_31>::new(1));
@@ -3807,7 +3803,7 @@ mod tests {
             let mut expected = Vec::with_capacity(len);
             let mut cur = u.clone();
             for _ in 0..len {
-                expected.push(v.dot_product(&cur));
+                expected.push(v.dot(&cur));
                 cur = a.matvec(&cur);
             }
             for packing in [true, false] {

@@ -3,7 +3,7 @@ use crate::field::matrix::{FieldMatrix, UnitDiag};
 use crate::field::resources::{
     take_table_observations, Ordinary, Prepare, Prohibit, Prohibited, ResourceMarker, TableKind,
 };
-use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::FiniteField;
 use crate::gf2m::wide_config::WordConfig;
 use crate::gf2m::{Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch};
@@ -21,12 +21,12 @@ fn inverse_binds_each_modulus_once_per_thread() {
     std::thread::scope(|scope| {
         for _ in 0..2 {
             scope.spawn(|| {
-                assert_eq!(A::zero().inverse(), None);
+                assert_eq!(A::zero().inv(), None);
                 assert_eq!(
                     take_table_observations()[TableKind::ByteRegistry].published,
                     0
                 );
-                assert!(A::from_u64(2).inverse().is_some());
+                assert!(A::from_u64(2).inv().is_some());
                 assert!(B::from_u64(2).inv().is_some());
                 assert_eq!(
                     take_table_observations()[TableKind::ByteRegistry].published,
@@ -36,7 +36,7 @@ fn inverse_binds_each_modulus_once_per_thread() {
                     let a = A::from_u64(i);
                     let b = B::from_u64(i);
                     assert_eq!(a * a.inv().unwrap(), A::one());
-                    assert_eq!(b * b.inverse().unwrap(), B::one());
+                    assert_eq!(b * b.inv().unwrap(), B::one());
                 }
                 assert_eq!(
                     take_table_observations()[TableKind::ByteRegistry].published,
@@ -86,7 +86,7 @@ fn opt_out_winograd_recurses_on_odd_rectangles_without_byte_tables() {
             values
                 .as_data_slice()
                 .iter()
-                .map(|e| F::from_words(*e.words()))
+                .map(|e| F::from_words_unchecked(*e.words()))
                 .collect(),
         )
     };
@@ -132,7 +132,7 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
     .unwrap();
 
     // One product is below automatic table amortization, even for an eligible field.
-    let control = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, ConstGf125::one())]);
+    let control = SpFieldMatrix::from_coo(1, 1, [(0, 0, ConstGf125::one())]);
     take_table_observations();
     assert_eq!(routes.on(&control).matmul(&control), control);
     let counts = take_table_observations();
@@ -141,7 +141,7 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
     DefaultWide::<Poly11b>::one().prepare_resources();
     take_table_observations();
     let x = Plain::<Poly11b>::from_u64(0x80);
-    let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x)]);
+    let a = SpFieldMatrix::from_coo(1, 1, [(0, 0, x)]);
     assert_eq!(routes.on(&a).matmul(&a).get(0, 0), x * x);
     assert_no_tables();
 });

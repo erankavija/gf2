@@ -2,6 +2,7 @@
 
 mod tests {
     use gf2_core::field::resources::ResourcePolicy;
+    use gf2_core::field::FiniteField;
     use gf2_core::gf2m::Gf2mField;
     use proptest::prelude::*;
 
@@ -36,8 +37,8 @@ mod tests {
             let field = Gf2mField::new(4, 0b10011);
             let elem = field.element(a);
 
-            let inv = elem.inverse().unwrap();
-            let inv_inv = inv.inverse().unwrap();
+            let inv = elem.inv().unwrap();
+            let inv_inv = inv.inv().unwrap();
 
             prop_assert_eq!(inv_inv, elem);
         }
@@ -48,7 +49,7 @@ mod tests {
             let elem = field.element(a);
             let one = field.one();
 
-            let inv = elem.inverse().unwrap();
+            let inv = elem.inv().unwrap();
             let product = &elem * &inv;
 
             prop_assert_eq!(product, one);
@@ -174,7 +175,7 @@ mod poly_tests {
             let p1 = Gf2mPoly_::new(vec![field.element(a), field.element(b), field.element(1)]);
             let p2 = Gf2mPoly_::new(vec![field.element(c), field.element(d), field.element(1)]);
 
-            let gcd = Gf2mPoly_::gcd(&p1, &p2);
+            let gcd = p1.gcd(&p2);
 
             if !gcd.is_zero() && gcd.degree().is_some() {
                 let (_, r1) = p1.div_rem(&gcd);

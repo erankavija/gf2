@@ -16,9 +16,9 @@ fn the_walk_steps_by_the_compiled_chunk_length() {
     let b: FieldVec<Gf2mElement> = (0..n).map(|i| field.element((i * 53 + 7) % 256)).collect();
 
     reset_max_effective_dot_chunk_len();
-    let simd = a.simd_dot_product(&b);
+    let simd = a.simd_dot(&b);
 
-    assert_eq!(simd, a.dot_product(&b));
+    assert_eq!(simd, a.dot(&b));
     assert_eq!(
         max_effective_dot_chunk_len(),
         chunk,
@@ -41,7 +41,7 @@ fn the_walk_steps_by_the_compiled_chunk_length() {
             .collect();
         let function = candidate.function();
         reset_max_effective_dot_chunk_len();
-        assert_eq!(function(&lhs, &rhs), lhs.dot_product(&rhs));
+        assert_eq!(function(&lhs, &rhs), lhs.dot(&rhs));
         assert_eq!(max_effective_dot_chunk_len(), candidate.chunk_len());
     }
 }

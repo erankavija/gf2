@@ -62,9 +62,7 @@ pub use bitslice::{BitSlice, BitSliceMut};
 pub use bitvec::{copy_packed_bits, packed_window, BitVec};
 pub use field::Ple;
 pub use matrix::BitMatrix;
-pub use sparse::{
-    RowPermutation, SpBitMatrix, SpBitMatrixBlockCsr, SpBitMatrixDual, SparseBitMatrix,
-};
+pub use sparse::{RowPermutation, SpBitMatrix, SpBitMatrixBlockCsr, SpBitMatrixDual};
 
 /// Returns the greatest common divisor of two unsigned integers.
 ///

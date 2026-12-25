@@ -153,7 +153,7 @@ is the final fallback.
 
 Regenerate any profile that specifies a decoder for forward sparse products.
 The field presentation determines the decoder for an admitted table.
-[`SparseFieldMatrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
+[`SpFieldMatrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
 
 For tests and comparisons, [`gf2_core::reference`](../../crates/gf2-core/src/reference.rs)
 forces a single call onto a named algorithm: the native or flat tower

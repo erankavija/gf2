@@ -4,7 +4,7 @@ use std::path::Path;
 
 use experiments_common::Sha256Digest;
 use gf2_core::field::matrix::FieldMatrix;
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::{ConstField, FieldIdentity, FieldVec, FiniteField};
 use serde::{Deserialize, Serialize};
 
@@ -168,7 +168,7 @@ impl Payload {
 pub(crate) enum Data<F: FieldIdentity> {
     Dense(FieldMatrix<F>),
     Vector(FieldVec<F>),
-    Sparse(SparseFieldMatrix<F>),
+    Sparse(SpFieldMatrix<F>),
 }
 
 impl<F: FieldIdentity> Data<F> {
@@ -184,7 +184,7 @@ impl<F: FieldIdentity> Data<F> {
             _ => unreachable!("validated vector operand"),
         }
     }
-    pub(crate) fn sparse(&self) -> &SparseFieldMatrix<F> {
+    pub(crate) fn sparse(&self) -> &SpFieldMatrix<F> {
         match self {
             Self::Sparse(a) => a,
             _ => unreachable!("validated sparse operand"),
@@ -449,7 +449,7 @@ fn read_data_with<F: FieldIdentity>(
             triplets.push((row, column as usize, value));
         }
     }
-    Ok(Data::Sparse(SparseFieldMatrix::from_triplets(
+    Ok(Data::Sparse(SpFieldMatrix::from_coo(
         rows, columns, triplets,
     )))
 }

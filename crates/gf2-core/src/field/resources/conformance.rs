@@ -78,7 +78,7 @@ fn preparation_respects_configuration_and_destination() {
     let byte: Prohibited<Gf2mByte<Poly11d>> = b.into();
     assert_eq!(byte.resource_policy(), ResourcePolicy::Prohibit);
     assert_eq!(Wide::from(byte), b);
-    assert_eq!(byte * byte.inverse().unwrap(), Gf2mByte::one());
+    assert_eq!(byte * byte.inv().unwrap(), Gf2mByte::one());
     assert_eq!(take_table_observations(), Default::default());
     let ordinary: F = convert_element(&a, &F::zero()).unwrap();
     let plain = Gf2mByte::from(ordinary);
@@ -89,7 +89,7 @@ fn preparation_respects_configuration_and_destination() {
     );
     assert_eq!(convert_element(&byte, &prepared).unwrap(), prepared);
     assert_eq!(convert_element(&prepared, &byte).unwrap(), byte);
-    let inverse = plain.inverse().unwrap();
+    let inverse = plain.inv().unwrap();
     let counts = take_table_observations();
     assert_eq!(counts[ByteRegistry], TableCounts::default());
     assert_eq!(counts[ByteBinding].local, 1);
@@ -112,14 +112,14 @@ fn divisors<C: Gf2mWideConfig<1>, R: ResourceMarker>() {
         R::POLICY
     );
     take_table_observations();
-    assert_eq!(zero.inverse(), None);
+    assert_eq!(zero.inv(), None);
     assert_eq!(zero.inv(), None);
     assert_eq!(take_table_observations(), TableObservations::default());
     for i in 1..1 << C::M {
         let b = v(i);
         let a = v(i + 1);
         assert_eq!(a.rebind_like(&b), a);
-        let inverse = b.inverse().unwrap();
+        let inverse = b.inv().unwrap();
         assert_eq!(b.inv(), Some(inverse));
         let quotient = a * inverse;
         assert_eq!(a / b, quotient);
@@ -127,7 +127,7 @@ fn divisors<C: Gf2mWideConfig<1>, R: ResourceMarker>() {
         assert_eq!(a / &b, quotient);
         assert_eq!(&a / &b, quotient);
         assert_eq!(quotient * b, a);
-        let reference = Portable::<C>::from_u64(i).inverse().unwrap();
+        let reference = Portable::<C>::from_u64(i).inv().unwrap();
         assert_eq!(inverse.words(), reference.words());
         assert_eq!(
             quotient.words(),

@@ -1132,7 +1132,7 @@ static int oracle_sparse_dense_gf2m(const Gf2mField& F,
 //
 // Retained as a secondary witness against the gf2-core ground-truth so
 // the smoke chain has *two* independent RREF implementations agreeing on
-// the dense output (gf2-core's `SparseFieldMatrix::rref` and this
+// the dense output (gf2-core's `SpFieldMatrix::rref` and this
 // in-harness scalar dense Gauss-Jordan). LinBox's `NoReordering`
 // destroys the matrix content (zeros each pivot row in-place) and only
 // exports rank — see oracle_sparse_elim for the multi-witness layout.
@@ -1557,7 +1557,7 @@ int main(int argc, char** argv) {
     // GF(p) primes @/issue/a3412e15 promotes fflas-ffpack as canonical
     // for, plus GF(2). The oracle_sparse_dense template
     // calls fflas-ffpack's `fspmm` against the gf2-core
-    // `SparseFieldMatrix::matmat` ground-truth, satisfying the comparable-semantics requirement
+    // `SpFieldMatrix::matmat` ground-truth, satisfying the comparable-semantics requirement
     // *Comparable semantics* with the gf2-core integration of
     // @/issue/96fde7c7.
     {

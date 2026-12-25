@@ -390,13 +390,13 @@ impl<V: UintExt> Gf2mField_<V> {
     }
 
     /// Returns the extension degree m.
-    pub fn degree(&self) -> usize {
+    pub fn extension_degree(&self) -> usize {
         self.params.m
     }
 
     /// Returns the number of nonzero elements, `2^m - 1`.
     pub fn unit_group_order(&self) -> V {
-        V::low_mask(self.degree() as u32)
+        V::low_mask(self.extension_degree() as u32)
     }
 
     /// Returns the tail of the defining polynomial `x^m + tail(x)`.
@@ -562,11 +562,9 @@ impl<V: UintExt> Gf2mField_<V> {
 }
 
 impl Gf2mField_ {
-    /// Returns the number of elements in the field (2^m).
-    ///
-    /// Returns `u64` to avoid overflow on 32-bit targets where `usize` is only 32 bits.
-    pub fn order(&self) -> u64 {
-        1u64 << self.params.m
+    /// Returns the number of elements in the field, `2^m`.
+    pub fn order(&self) -> u128 {
+        1u128 << self.params.m
     }
 
     /// Verifies that the defining polynomial is primitive: irreducible, with
@@ -965,14 +963,6 @@ impl<V: UintExt> Gf2mElement_<V> {
     /// Returns true if this is the multiplicative identity (one).
     pub fn is_one(&self) -> bool {
         self.value == V::ONE
-    }
-
-    /// Returns the multiplicative inverse, or `None` for zero.
-    ///
-    /// A [table-backed field](Gf2mField_::with_resources) uses at most two
-    /// lookups. Without tables, inversion uses O(m) field multiplications.
-    pub fn inverse(&self) -> Option<Gf2mElement_<V>> {
-        self.inverse_with(self.params.scalar_dispatch())
     }
 
     fn inverse_with(&self, scalar_only: bool) -> Option<Self> {
@@ -1672,8 +1662,12 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         self.value == V::ONE
     }
 
+    /// Returns the multiplicative inverse, or `None` for zero.
+    ///
+    /// A [table-backed field](Gf2mField_::with_resources) uses at most two
+    /// lookups. Without tables, inversion uses O(m) field multiplications.
     fn inv(&self) -> Option<Self> {
-        self.inverse()
+        self.inverse_with(self.params.scalar_dispatch())
     }
 
     fn zero_like(&self) -> Self {
@@ -2196,6 +2190,7 @@ mod policy_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::FiniteField;
 
     /// Element multiplication reads its kernels from the parameters, so a
     /// scalar-dispatch field holds none while the dispatched field holds the
@@ -2233,7 +2228,7 @@ mod tests {
         let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
         for value in [0, 1, 0x53] {
             let input = field.element(value);
-            let (inverse, counts) = thread_allocations::count(|| input.inverse());
+            let (inverse, counts) = thread_allocations::count(|| input.inv());
             assert_eq!(counts.allocations + counts.reallocations, 0);
             let exact = crate::gf2m::mul_raw::gf2m_inverse_raw(value, 8, crate::gf2m::POLY_11D);
             assert_eq!(
@@ -2256,12 +2251,12 @@ mod tests {
         ));
         let prepared = plain.clone().with_resources(ResourcePolicy::Prepare);
         assert_eq!(prepared.log_table().is_some(), degree <= 16);
-        assert!(plain.zero().inverse().is_none());
-        assert!(prepared.zero().inverse().is_none());
+        assert!(plain.zero().inv().is_none());
+        assert!(prepared.zero().inv().is_none());
         for value in 1..(1 << degree) {
             let a = V::from_u64(value);
-            let plain_inv = plain.element(a).inverse().unwrap();
-            let prepared_inv = prepared.element(a).inverse().unwrap();
+            let plain_inv = plain.element(a).inv().unwrap();
+            let prepared_inv = prepared.element(a).inv().unwrap();
             assert!(Arc::ptr_eq(&plain.params, &plain_inv.params));
             assert!(Arc::ptr_eq(&prepared.params, &prepared_inv.params));
             let inverse = prepared_inv.value().as_u64_truncated();
@@ -2784,7 +2779,7 @@ mod tests {
                             let admitted = [v, e].map(|x| {
                                 take_table_observations();
                                 x.prepare_resources();
-                                assert!((x * x).inverse().is_some());
+                                assert!((x * x).inv().is_some());
                                 (x.resource_policy(), take_table_observations())
                             });
                             assert_eq!(admitted[0], admitted[1]);
@@ -2880,7 +2875,7 @@ mod tests {
                 let b = FieldVec::from(vec![y.clone(); 64]);
                 reset_max_effective_dot_chunk_len();
                 take_table_observations();
-                check(&a.simd_dot_product(&b));
+                check(&a.simd_dot(&b));
                 assert_eq!(max_effective_dot_chunk_len(), 0);
                 check(&(&x * &y));
                 check(&(&x / &y));
@@ -3025,7 +3020,7 @@ mod tests {
     #[test]
     fn test_field_creation() {
         let field = Gf2mField::new(4, 0b10011);
-        assert_eq!(field.degree(), 4);
+        assert_eq!(field.extension_degree(), 4);
         assert_eq!(field.order(), 16);
         assert_eq!(field.modulus_tail(), 0b0011);
     }
@@ -3033,7 +3028,7 @@ mod tests {
     #[test]
     fn test_gf256_preset() {
         let field = Gf2mField::gf256();
-        assert_eq!(field.degree(), 8);
+        assert_eq!(field.extension_degree(), 8);
         assert_eq!(field.order(), 256);
         assert_eq!(
             Some(field.modulus_tail()),
@@ -3045,7 +3040,7 @@ mod tests {
     #[test]
     fn test_gf65536_preset() {
         let field = Gf2mField::gf65536();
-        assert_eq!(field.degree(), 16);
+        assert_eq!(field.extension_degree(), 16);
         assert_eq!(field.order(), 65536);
         assert_eq!(
             Some(field.modulus_tail()),
@@ -3213,7 +3208,7 @@ mod tests {
     fn test_inverse_of_one() {
         let field = Gf2mField::new(4, 0b10011);
         let one = field.one();
-        let inv = one.inverse().expect("one should have inverse");
+        let inv = one.inv().expect("one should have inverse");
         assert_eq!(inv, one);
     }
 
@@ -3222,9 +3217,7 @@ mod tests {
         let field = Gf2mField::new(4, 0b10011);
         for i in 1..16 {
             let elem = field.element(i);
-            let inv = elem
-                .inverse()
-                .expect("non-zero element should have inverse");
+            let inv = elem.inv().expect("non-zero element should have inverse");
             let product = &elem * &inv;
             assert_eq!(
                 product,
@@ -3239,15 +3232,15 @@ mod tests {
     fn test_inverse_of_zero_is_none() {
         let field = Gf2mField::new(4, 0b10011);
         let zero = field.zero();
-        assert!(zero.inverse().is_none(), "zero should not have inverse");
+        assert!(zero.inv().is_none(), "zero should not have inverse");
     }
 
     #[test]
     fn test_inverse_of_inverse() {
         let field = Gf2mField::new(4, 0b10011);
         let a = field.element(0b0101);
-        let inv_a = a.inverse().expect("should have inverse");
-        let inv_inv_a = inv_a.inverse().expect("inverse should have inverse");
+        let inv_a = a.inv().expect("should have inverse");
+        let inv_inv_a = inv_a.inv().expect("inverse should have inverse");
         assert_eq!(inv_inv_a, a, "(a^(-1))^(-1) = a");
     }
 
@@ -3999,7 +3992,7 @@ mod poly_tests {
         let p1 = Gf2mPoly_::new(vec![field.element(1), field.element(1)]);
         let p2 = Gf2mPoly_::new(vec![field.element(2), field.element(1)]);
 
-        let gcd = Gf2mPoly_::gcd(&p1, &p2);
+        let gcd = p1.gcd(&p2);
 
         assert_eq!(gcd.degree(), Some(0));
         assert!(gcd.coeff(0).is_one());
@@ -4016,7 +4009,7 @@ mod poly_tests {
         let f2 = Gf2mPoly_::new(vec![field.element(3), field.element(1)]);
         let p2 = &common * &f2;
 
-        let gcd = Gf2mPoly_::gcd(&p1, &p2);
+        let gcd = p1.gcd(&p2);
 
         assert_eq!(gcd.degree(), Some(1));
         assert!(gcd.coeff(1).is_one());
@@ -4027,7 +4020,7 @@ mod poly_tests {
         let field = Gf2mField::new(4, 0b10011);
         let poly = Gf2mPoly_::new(vec![field.element(1), field.element(2), field.element(3)]);
 
-        let gcd = Gf2mPoly_::gcd(&poly, &poly);
+        let gcd = poly.gcd(&poly);
 
         assert_eq!(gcd.degree(), poly.degree());
         assert!(gcd.coeff(gcd.degree().unwrap()).is_one());
@@ -4039,7 +4032,7 @@ mod poly_tests {
         let poly = Gf2mPoly_::new(vec![field.element(1), field.element(2)]);
         let zero = Gf2mPoly_::zero(&field);
 
-        let gcd = Gf2mPoly_::gcd(&poly, &zero);
+        let gcd = poly.gcd(&zero);
 
         assert_eq!(gcd.degree(), poly.degree());
     }

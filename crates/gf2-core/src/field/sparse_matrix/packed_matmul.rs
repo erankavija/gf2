@@ -1,6 +1,6 @@
 //! Signed Kronecker products with one polynomial fold per touched column.
 
-use super::{convolution::Fold, FiniteField, RowSums, SparseFieldMatrix};
+use super::{convolution::Fold, FiniteField, RowSums, SpFieldMatrix};
 use crate::field::{packed_powers::with_coordinates, CoordinateLayout, PresentationCoordinates};
 
 struct Plan {
@@ -144,7 +144,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> RowSums<F> for PackedSums<'_
     }
 }
 
-impl<F: FiniteField> SparseFieldMatrix<F> {
+impl<F: FiniteField> SpFieldMatrix<F> {
     fn overlap_fits(&self, other: &Self, capacity: usize) -> bool {
         // Canonical RHS rows contribute at most once to each column.
         let mut counts = Vec::new();
@@ -286,9 +286,8 @@ mod tests {
     #[test]
     fn a_long_row_can_have_light_overlap() {
         let one = Fp::<7>::new(1);
-        let a = SparseFieldMatrix::from_triplets(1, 5, (0..5).map(|k| (0, k, one)));
-        let b =
-            SparseFieldMatrix::from_triplets(5, 2, (0..5).map(|k| (k, usize::from(k == 4), one)));
+        let a = SpFieldMatrix::from_coo(1, 5, (0..5).map(|k| (0, k, one)));
+        let b = SpFieldMatrix::from_coo(5, 2, (0..5).map(|k| (k, usize::from(k == 4), one)));
         assert!(a.overlap_fits(&b, 4));
         assert!(!a.overlap_fits(&b, 3));
     }

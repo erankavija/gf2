@@ -15,7 +15,7 @@ fn gf16() -> Gf2mField {
 
 fn tables_from(field: &Gf2mField) -> BchFieldTables {
     BchFieldTables::new(
-        field.degree(),
+        field.extension_degree(),
         field.exp_table().expect("tables").to_vec(),
         field.log_table().expect("tables").to_vec(),
     )

@@ -260,7 +260,7 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
 #[test]
 fn another_degree_declines_and_keeps_its_result() {
     for field in [Gf2mField::new(4, 0b1_0011), Gf2mField::gf65536()] {
-        let m = field.degree();
+        let m = field.extension_degree();
         let values: Vec<u64> = (0..65).map(|i| (i * 7 + 1) % (1 << m)).collect();
         let sources: Vec<u64> = (0..65).map(|i| (i * 11 + 3) % (1 << m)).collect();
         let coefficient = field.element(3);

@@ -90,14 +90,14 @@
       "rationale": "C5's SoA benchmark mirrors C4: `batch_soa` excludes transposition cost for data already in SoA form, and `sequential_aos` calls the unchanged CubicExt::mul AoS path. The C5 bench leaf was added with the implementation, so compare the two current leaves apples-to-apples rather than a missing saved baseline."
     },
     "D1": {
-      "title": "SparseBitMatrix::matvec block-CSR + prefetch",
+      "title": "SpBitMatrix::matvec block-CSR + prefetch",
       "bench_target": "sparse_matvec/density_0.05",
       "baseline_name": "ppc-v0-2026-04-27",
       "commit_hash": "b2fe425",
       "design_size_class": ["500", "1000"]
     },
     "D2": {
-      "title": "SparseBitMatrix Cuthill-McKee row reorder",
+      "title": "SpBitMatrix Cuthill-McKee row reorder",
       "bench_target": "sparse_matvec_ldpc_rcm_amortized_128/rcm_reordered_output",
       "baseline_bench_target": "sparse_matvec_ldpc_rcm_amortized_128/csr",
       "baseline_name": "current-csr",

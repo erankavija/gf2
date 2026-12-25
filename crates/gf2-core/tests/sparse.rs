@@ -20,6 +20,39 @@ fn test_sparse_zeros_and_identity() {
 }
 
 #[test]
+fn shape_and_get_match_the_dense_matrix_at_word_boundaries() {
+    for cols in [0, 1, 63, 64, 65] {
+        let entries: Vec<_> = [0, 1, 62, 63, 64]
+            .into_iter()
+            .filter(|&c| c < cols)
+            .flat_map(|c| [(0, c), (2, cols - 1 - c)])
+            .collect();
+        let sparse = SpBitMatrix::from_coo_deduplicated(3, cols, &entries);
+        let dense = sparse.to_dense();
+        assert_eq!(sparse.shape(), (3, cols));
+        for r in 0..3 {
+            for c in 0..cols {
+                assert_eq!(sparse.get(r, c), entries.contains(&(r, c)), "({r}, {c})");
+                assert_eq!(sparse.get(r, c), dense.get(r, c), "({r}, {c})");
+            }
+        }
+    }
+    assert_eq!(SpBitMatrix::zeros(0, 65).shape(), (0, 65));
+}
+
+#[test]
+#[should_panic(expected = "SpBitMatrix::get: row 2 out of bounds (rows=2)")]
+fn get_rejects_a_row_out_of_bounds() {
+    SpBitMatrix::zeros(2, 64).get(2, 0);
+}
+
+#[test]
+#[should_panic(expected = "SpBitMatrix::get: col 64 out of bounds (cols=64)")]
+fn get_rejects_a_column_out_of_bounds() {
+    SpBitMatrix::zeros(2, 64).get(0, 64);
+}
+
+#[test]
 fn test_sparse_from_coo_dedup_xor() {
     // Two entries at same (r,c) cancel under XOR
     let coo = vec![(0, 1), (0, 1), (1, 2)];
