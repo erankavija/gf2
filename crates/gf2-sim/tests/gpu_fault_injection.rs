@@ -7,6 +7,7 @@ mod common;
 use common::{Identity, KernelErrorInjector, OomInjector, TinyBatch};
 use gf2_sim::error::{FatalError, RecoverableError, StageError};
 use gf2_sim::stage::Stage;
+use gf2_sim::DeviceId;
 
 #[test]
 fn test_oom_injector_passes_through_then_injects() {
@@ -32,7 +33,11 @@ fn test_oom_injector_passes_through_then_injects() {
             device_id,
             bytes_requested,
         }) => {
-            assert_eq!(device_id, 0, "default OOM device_id must be 0");
+            assert_eq!(
+                device_id,
+                DeviceId::default(),
+                "default OOM device_id must be 0"
+            );
             assert_eq!(
                 bytes_requested,
                 1024 * 1024 * 1024,
@@ -71,7 +76,7 @@ fn test_oom_injector_trigger_on_first_call() {
 
 #[test]
 fn test_oom_injector_custom_params() {
-    let inj = OomInjector::new(Identity, 1).with_oom_params(3, 512 * 1024 * 1024);
+    let inj = OomInjector::new(Identity, 1).with_oom_params(DeviceId::new(3), 512 * 1024 * 1024);
     let err = inj
         .process(&TinyBatch(0), &mut ())
         .expect_err("must inject OOM");
@@ -80,7 +85,7 @@ fn test_oom_injector_custom_params() {
             device_id,
             bytes_requested,
         }) => {
-            assert_eq!(device_id, 3);
+            assert_eq!(device_id, DeviceId::new(3));
             assert_eq!(bytes_requested, 512 * 1024 * 1024);
         }
         other => panic!("expected OOM with custom params, got {other:?}"),

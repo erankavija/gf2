@@ -17,6 +17,7 @@ mod imp {
     use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
     use gf2_coding::modem::{DemapMethod, FastGrayQamDemapper};
     use gf2_coding::Llr;
+    use gf2_core::compute::DeviceId;
     use gf2_kernels_hip::host::HipStream;
     use gf2_kernels_hip::{GpuGrayQamDemapper as KernelGpuDemapper, GpuGrayQamError, HipError};
 
@@ -143,7 +144,7 @@ mod imp {
         /// demapper's `f64` table.
         pam_levels: Vec<f32>,
         noise_var: f32,
-        device_id: i32,
+        device_id: DeviceId,
         fallback: CpuGrayQamDemapper,
     }
 
@@ -196,14 +197,14 @@ mod imp {
                 m: m as u8,
                 pam_levels,
                 noise_var,
-                device_id: 0,
+                device_id: DeviceId::default(),
                 fallback,
             })
         }
 
         /// Targets a non-default HIP device for the device demapper.
         #[must_use]
-        pub fn on_device(mut self, device_id: i32) -> Self {
+        pub fn on_device(mut self, device_id: DeviceId) -> Self {
             self.device_id = device_id;
             self
         }
@@ -239,7 +240,7 @@ mod imp {
         /// The HIP device the demapper targets.
         #[inline]
         #[must_use]
-        pub fn device_id(&self) -> i32 {
+        pub fn device_id(&self) -> DeviceId {
             self.device_id
         }
 
@@ -440,7 +441,10 @@ mod imp {
             let stage =
                 GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
             assert!(stage.build_demapper(1).is_ok());
-            assert!(stage.on_device(i32::MAX).build_demapper(1).is_err());
+            assert!(stage
+                .on_device(DeviceId::new(i32::MAX))
+                .build_demapper(1)
+                .is_err());
         }
 
         #[test]

@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::ptr;
 
 use crate::host::completion;
-use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
+use crate::host::{DeviceBuffer, DeviceId, HipStream, PinnedHostBuffer};
 use crate::{check_hip, check_kernel_sizes, ffi, HipError};
 
 /// Algorithm selector matching the `LDPC_ALG_*` constants in
@@ -168,7 +168,7 @@ pub struct GpuLdpcBp {
     m: usize,
     edges: usize,
     max_batch: usize,
-    device_id: i32,
+    device_id: DeviceId,
 }
 
 impl std::fmt::Debug for GpuLdpcBp {
@@ -205,7 +205,7 @@ impl GpuLdpcBp {
     pub fn new(
         layout: &LdpcGraphLayout,
         max_batch: usize,
-        device_id: i32,
+        device_id: DeviceId,
     ) -> Result<Self, HipError> {
         let n = layout.n;
         let m = layout.m;
@@ -294,7 +294,7 @@ impl GpuLdpcBp {
 
     /// The device this decoder's buffers are bound to.
     #[must_use]
-    pub fn device_id(&self) -> i32 {
+    pub fn device_id(&self) -> DeviceId {
         self.device_id
     }
 
@@ -890,7 +890,7 @@ mod tests {
             var_col_ptr: vec![0, 1, 2, 3],
             var_edge_to_check_edge: vec![0, 1, 2],
         };
-        let dec = GpuLdpcBp::new(&layout, 4, 0).expect("build decoder");
+        let dec = GpuLdpcBp::new(&layout, 4, DeviceId::default()).expect("build decoder");
         // Frame 0 satisfies the single parity check immediately (all zeros);
         // frame 1 violates it (odd parity), so BP iterates — both the
         // early-freeze and the iterate paths are exercised.
@@ -921,7 +921,7 @@ mod tests {
     #[test]
     fn default_decode_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_ldpc_var_update", 11, 0, || {
-            GpuLdpcBp::new(&single_check_layout(), 1, 0)?.decode_batch(
+            GpuLdpcBp::new(&single_check_layout(), 1, DeviceId::default())?.decode_batch(
                 &[vec![2.0; 3]],
                 GpuBpAlgorithm::MinSum,
                 1,
@@ -934,7 +934,7 @@ mod tests {
     #[test]
     fn default_decode_registers_after_iteration_wait() {
         crate::host::completion::seam::check_device_launch("launch_ldpc_syndrome", 11, 1, || {
-            GpuLdpcBp::new(&single_check_layout(), 1, 0)?.decode_batch_with_iters(
+            GpuLdpcBp::new(&single_check_layout(), 1, DeviceId::default())?.decode_batch_with_iters(
                 &[vec![2.0; 3]],
                 GpuBpAlgorithm::MinSum,
                 1,
@@ -959,7 +959,8 @@ mod tests {
     #[cfg(feature = "hip")]
     #[test]
     fn test_decode_on_stream_returns_after_its_work_completes() {
-        let dec = GpuLdpcBp::new(&single_check_layout(), 4, 0).expect("build decoder");
+        let dec =
+            GpuLdpcBp::new(&single_check_layout(), 4, DeviceId::default()).expect("build decoder");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = dec.new_stream_scratch().expect("pinned staging");
         let llrs = vec![vec![2.0f32, -2.0, 2.0]; 4];
@@ -984,7 +985,8 @@ mod tests {
         use crate::host::completion::seam;
 
         let _guard = seam::lock_retention_tests();
-        let dec = GpuLdpcBp::new(&single_check_layout(), 4, 0).expect("build decoder");
+        let dec =
+            GpuLdpcBp::new(&single_check_layout(), 4, DeviceId::default()).expect("build decoder");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = dec.new_stream_scratch().expect("pinned staging");
         let allocations: Vec<_> = [
@@ -1016,7 +1018,7 @@ mod tests {
 
         assert_eq!(seam::wait_count(), successful_waits + 1);
         let fresh_stream = HipStream::new().unwrap();
-        let other = GpuLdpcBp::new(&single_check_layout(), 1, 0).unwrap();
+        let other = GpuLdpcBp::new(&single_check_layout(), 1, DeviceId::default()).unwrap();
         assert_eq!(
             other.decode_batch_with_iters_on_stream(
                 &llrs,

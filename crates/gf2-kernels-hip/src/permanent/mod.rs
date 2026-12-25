@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::ffi::c_int;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::host::{current_device, on_device, DeviceBuffer};
+use crate::host::{current_device, on_device, DeviceBuffer, DeviceId};
 use crate::{check_hip, check_kernel_sizes, HipError};
 
 extern "C" {
@@ -57,7 +57,7 @@ extern "C" {
 struct Gf7Luts {
     source: Option<[&'static [u8; 65536]; 3]>,
     /// The devices that hold the LUTs.
-    uploaded: BTreeSet<i32>,
+    uploaded: BTreeSet<DeviceId>,
 }
 
 static GF7_LUTS: Mutex<Gf7Luts> = Mutex::new(Gf7Luts {
@@ -70,7 +70,7 @@ impl Gf7Luts {
     /// `upload` when it does not. The next call retries a failed upload.
     fn ready(
         &mut self,
-        device: i32,
+        device: DeviceId,
         upload: impl FnOnce([&[u8; 65536]; 3]) -> Result<(), HipError>,
     ) -> Result<(), HipError> {
         if !self.uploaded.contains(&device) {
@@ -86,7 +86,7 @@ fn gf7_luts() -> MutexGuard<'static, Gf7Luts> {
 }
 
 /// [`Gf7Luts::ready`] on `device`, uploading with `device` selected.
-fn gf7_luts_ready(luts: &mut Gf7Luts, device: i32) -> Result<(), HipError> {
+fn gf7_luts_ready(luts: &mut Gf7Luts, device: DeviceId) -> Result<(), HipError> {
     luts.ready(device, |[add, sub, mul]| {
         on_device(device, || {
             // SAFETY: the three references are 65 536-byte host LUTs, read by the
@@ -116,7 +116,7 @@ type BatchKernel = unsafe extern "C" fn(*const u8, c_int, c_int, *mut u64) -> c_
 /// - Both allocations must outlive the queued work.
 unsafe fn launch_batch(
     field: PermanentField,
-    device: i32,
+    device: DeviceId,
     matrices_ptr: *const u8,
     n: c_int,
     m: c_int,
@@ -203,7 +203,7 @@ fn permanent_batch_dispatch(
     host_matrices: &[u8],
     n: usize,
     m: usize,
-    device_id: i32,
+    device_id: DeviceId,
 ) -> Result<Vec<u64>, HipError> {
     assert!(
         (1..=63).contains(&n),
@@ -270,7 +270,7 @@ pub fn permanent_gf3_batch_dispatch(
     host_matrices: &[u8],
     n: usize,
     m: usize,
-    device_id: i32,
+    device_id: DeviceId,
 ) -> Result<Vec<u64>, HipError> {
     permanent_batch_dispatch(
         "permanent_gf3_batch_dispatch",
@@ -300,7 +300,7 @@ pub fn permanent_gf5_batch_dispatch(
     host_matrices: &[u8],
     n: usize,
     m: usize,
-    device_id: i32,
+    device_id: DeviceId,
 ) -> Result<Vec<u64>, HipError> {
     permanent_batch_dispatch(
         "permanent_gf5_batch_dispatch",
@@ -331,7 +331,7 @@ pub fn permanent_gf7_batch_dispatch(
     host_matrices: &[u8],
     n: usize,
     m: usize,
-    device_id: i32,
+    device_id: DeviceId,
 ) -> Result<Vec<u64>, HipError> {
     permanent_batch_dispatch(
         "permanent_gf7_batch_dispatch",
@@ -346,6 +346,7 @@ pub fn permanent_gf7_batch_dispatch(
 #[cfg(test)]
 mod dispatch_completion_tests {
     use crate::host::completion::seam;
+    use crate::host::DeviceId;
 
     #[test]
     fn default_gf3_waits_on_every_exit() {
@@ -353,14 +354,14 @@ mod dispatch_completion_tests {
             "permanent_bipedal3_hip_batch",
             2,
             0,
-            || super::permanent_gf3_batch_dispatch(&[0], 1, 1, 0),
+            || super::permanent_gf3_batch_dispatch(&[0], 1, 1, DeviceId::default()),
         );
     }
 
     #[test]
     fn default_permanent_retains_operands_after_first_copy_error() {
         seam::check_device_launch("hipMemcpy H2D", 2, 0, || {
-            super::permanent_gf3_batch_dispatch(&[0], 1, 1, 0)
+            super::permanent_gf3_batch_dispatch(&[0], 1, 1, DeviceId::default())
         });
     }
 
@@ -370,7 +371,7 @@ mod dispatch_completion_tests {
             "permanent_bipedal5_hip_batch",
             2,
             0,
-            || super::permanent_gf5_batch_dispatch(&[0], 1, 1, 0),
+            || super::permanent_gf5_batch_dispatch(&[0], 1, 1, DeviceId::default()),
         );
     }
 
@@ -383,7 +384,7 @@ mod dispatch_completion_tests {
             Ok(())
         );
         seam::check_device_launch("permanent_bipedal7_hip_batch", 2, 0, || {
-            super::permanent_gf7_batch_dispatch(&[0], 1, 1, 0)
+            super::permanent_gf7_batch_dispatch(&[0], 1, 1, DeviceId::default())
         });
     }
 }
@@ -395,6 +396,7 @@ mod gf7_lut_memo_tests {
     //! a second device on a one-device host: a process-wide memo would let a
     //! launch on device 1 run on LUTs uploaded only to device 0.
     use super::Gf7Luts;
+    use crate::host::DeviceId;
     use crate::HipError;
     use std::collections::BTreeSet;
 
@@ -411,17 +413,17 @@ mod gf7_lut_memo_tests {
     #[test]
     fn a_launch_on_another_device_uploads_the_luts_there_first() {
         let mut luts = registered();
-        assert_eq!(luts.ready(0, |_| Ok(())), Ok(()));
+        assert_eq!(luts.ready(DeviceId::default(), |_| Ok(())), Ok(()));
         let mut uploads = 0;
         assert_eq!(
-            luts.ready(1, |_| {
+            luts.ready(DeviceId::new(1), |_| {
                 uploads += 1;
                 Ok(())
             }),
             Ok(())
         );
         assert_eq!(uploads, 1, "device 1 must receive its own upload");
-        for device in [0, 1] {
+        for device in [0, 1].map(DeviceId::new) {
             assert_eq!(
                 luts.ready(device, |_| unreachable!("the device holds the LUTs")),
                 Ok(())
@@ -436,7 +438,7 @@ mod gf7_lut_memo_tests {
             uploaded: BTreeSet::new(),
         };
         assert_eq!(
-            luts.ready(1, |_| unreachable!()),
+            luts.ready(DeviceId::new(1), |_| unreachable!()),
             Err(HipError::Gf7LutsUnregistered)
         );
     }
@@ -445,14 +447,19 @@ mod gf7_lut_memo_tests {
     #[test]
     fn a_failed_upload_is_retried_by_the_next_call() {
         let exhausted = HipError::OutOfMemory {
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 65536,
         };
         let mut luts = registered();
-        assert_eq!(luts.ready(0, |_| Err(exhausted.clone())), Err(exhausted));
-        assert_eq!(luts.ready(0, |_| Ok(())), Ok(()));
         assert_eq!(
-            luts.ready(0, |_| unreachable!("device 0 holds the LUTs")),
+            luts.ready(DeviceId::default(), |_| Err(exhausted.clone())),
+            Err(exhausted)
+        );
+        assert_eq!(luts.ready(DeviceId::default(), |_| Ok(())), Ok(()));
+        assert_eq!(
+            luts.ready(DeviceId::default(), |_| unreachable!(
+                "device 0 holds the LUTs"
+            )),
             Ok(())
         );
     }

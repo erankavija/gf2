@@ -12,7 +12,7 @@ use gf2_sim::gpu::awgn::GpuAwgn;
 use gf2_sim::gpu::demap::GpuGrayQamDemapper;
 use gf2_sim::gpu::ldpc_bp::GpuLdpcBp;
 use gf2_sim::stage::{ExecutionClass, Stage};
-use gf2_sim::EsN0Db;
+use gf2_sim::{DeviceId, EsN0Db};
 
 #[test]
 fn test_gpu_awgn_cpu_fallback_is_some() {
@@ -49,7 +49,9 @@ fn test_gpu_awgn_execution_class_is_gpu_only() {
 
 #[test]
 fn test_gpu_awgn_fallback_survives_seed_and_device_setters() {
-    let stage = GpuAwgn::new(EsN0Db(5.0), 6).with_seed(99).on_device(0);
+    let stage = GpuAwgn::new(EsN0Db(5.0), 6)
+        .with_seed(99)
+        .on_device(DeviceId::default());
     let fb = stage
         .cpu_fallback()
         .expect("GpuAwgn with a seed must still have a CPU fallback");

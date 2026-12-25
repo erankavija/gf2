@@ -6,6 +6,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gf2_core::compute::DeviceId;
 use serde::Serialize;
 
 use crate::error::{FatalError, RecoverableError, StageError};
@@ -61,7 +62,7 @@ pub struct FaultContext {
     /// The SNR-point index in the sweep.
     pub snr_idx: usize,
     /// The HIP device the GPU stage ran on (0-indexed).
-    pub device_id: i32,
+    pub device_id: DeviceId,
     /// The rayon worker that dispatched the stage.
     pub worker_idx: usize,
 }
@@ -118,7 +119,7 @@ fn write_diagnostic_dump(fatal: &FatalError, ctx: FaultContext, dump_dir: &std::
     let record = DiagnosticDump {
         event: "hard_fail",
         timestamp_ns,
-        device_id: ctx.device_id,
+        device_id: ctx.device_id.index(),
         worker_idx: ctx.worker_idx,
         snr_idx: ctx.snr_idx,
         batch_id: ctx.batch_id,
@@ -163,7 +164,7 @@ fn write_diagnostic_dump(fatal: &FatalError, ctx: FaultContext, dump_dir: &std::
             kernel,
             snr_idx = ctx.snr_idx,
             batch_id = ctx.batch_id,
-            device_id = ctx.device_id,
+            device_id = ctx.device_id.index(),
             worker_idx = ctx.worker_idx,
             "GPU stage hard-fail: diagnostic dump written"
         );
@@ -171,7 +172,7 @@ fn write_diagnostic_dump(fatal: &FatalError, ctx: FaultContext, dump_dir: &std::
         tracing::error!(
             snr_idx = ctx.snr_idx,
             batch_id = ctx.batch_id,
-            device_id = ctx.device_id,
+            device_id = ctx.device_id.index(),
             "GPU stage hard-fail: could not serialise diagnostic record"
         );
     }
@@ -254,7 +255,7 @@ where
                     tracing::error!(
                         batch_id = ctx.batch_id,
                         snr_idx = ctx.snr_idx,
-                        device_id = *device_id,
+                        device_id = device_id.index(),
                         worker_idx = ctx.worker_idx,
                         "GPU stage OOM with strict_gpu: promoting to fatal"
                     );
@@ -265,7 +266,7 @@ where
             tracing::warn!(
                 batch_id = ctx.batch_id,
                 snr_idx = ctx.snr_idx,
-                device_id,
+                device_id = device_id.index(),
                 worker_idx = ctx.worker_idx,
                 "GPU stage recoverable error; substituting CPU fallback"
             );
@@ -280,7 +281,7 @@ where
                     tracing::error!(
                         batch_id = ctx.batch_id,
                         snr_idx = ctx.snr_idx,
-                        device_id,
+                        device_id = device_id.index(),
                         worker_idx = ctx.worker_idx,
                         fallback_error = ?fallback_err,
                         "CPU fallback also failed after GPU recoverable error"
@@ -295,7 +296,7 @@ where
             tracing::error!(
                 batch_id = ctx.batch_id,
                 snr_idx = ctx.snr_idx,
-                device_id = ctx.device_id,
+                device_id = ctx.device_id.index(),
                 worker_idx = ctx.worker_idx,
                 error = ?fatal,
                 "GPU stage hard-fail: aborting run"
@@ -316,7 +317,7 @@ mod tests {
         FaultContext {
             batch_id: 1,
             snr_idx: 2,
-            device_id: 0,
+            device_id: DeviceId::default(),
             worker_idx: 0,
         }
     }
@@ -341,7 +342,7 @@ mod tests {
         let (_scratch, dir) = dump_dir();
         let result: Result<u32, StageError> =
             Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-                device_id: 0,
+                device_id: DeviceId::default(),
                 bytes_requested: 1024,
             }));
         let out = dispatch_with_fallback(result, || Ok(99_u32), ctx(), false, &dir);
@@ -354,7 +355,7 @@ mod tests {
         let (_scratch, dir) = dump_dir();
         let result: Result<u32, StageError> =
             Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-                device_id: 1,
+                device_id: DeviceId::new(1),
                 bytes_requested: 2048,
             }));
         let err = dispatch_with_fallback(result, || Ok(0_u32), ctx(), true, &dir)
@@ -407,7 +408,7 @@ mod tests {
         let (_scratch, dir) = dump_dir();
         let result: Result<u32, StageError> =
             Err(StageError::Recoverable(RecoverableError::OutOfMemory {
-                device_id: 0,
+                device_id: DeviceId::default(),
                 bytes_requested: 512,
             }));
         let fallback_err = StageError::Fatal(FatalError::KernelLaunch {
@@ -451,10 +452,10 @@ mod tests {
         ] {
             let (_scratch, dir) = dump_dir();
             let ctx = FaultContext {
-                device_id: 3,
+                device_id: DeviceId::new(3),
                 ..ctx()
             };
-            let failure: Result<u32, _> = Err(StageError::Recoverable(oom(1)));
+            let failure: Result<u32, _> = Err(StageError::Recoverable(oom(DeviceId::new(1))));
             dispatch_with_fallback(failure, failed, ctx, strict, &dir).unwrap_err();
             let entry = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
             let name = entry.file_name().into_string().unwrap();

@@ -1,10 +1,12 @@
 //! Algorithm-level compute backends over GF(2) matrices: [`ComputeBackend`],
 //! implemented by [`CpuBackend`] on the word primitives of [`crate::kernels`],
-//! and the index-ordered parallel batch dispatch [`for_each_partition`].
+//! the index-ordered parallel batch dispatch [`for_each_partition`], and the
+//! accelerator identity [`DeviceId`].
 
 pub mod backend;
 mod caches;
 pub mod cpu;
+mod device;
 #[cfg(feature = "parallel")]
 pub mod field;
 pub mod partition;
@@ -30,6 +32,7 @@ pub use backend::ComputeBackend;
 pub use caches::HostCaches;
 pub(crate) use caches::L2Geometry;
 pub use cpu::CpuBackend;
+pub use device::DeviceId;
 pub use partition::{for_each_partition, partition_offset, PartitionDispatch};
 #[cfg(feature = "parallel")]
 pub(crate) use row_strips::Caller;

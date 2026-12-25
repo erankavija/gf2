@@ -6,7 +6,7 @@
 
 use std::ptr;
 
-use crate::host::DeviceBuffer;
+use crate::host::{DeviceBuffer, DeviceId};
 use crate::{check_hip, check_kernel_sizes, ffi, HipError};
 
 /// The GF(2^m) `exp` / `log` tables a [`GpuBchSyndrome`] uploads to the device.
@@ -95,7 +95,7 @@ pub struct GpuBchSyndrome {
     order: u32,
     words_per_frame: usize,
     max_batch: usize,
-    device_id: i32,
+    device_id: DeviceId,
 }
 
 impl std::fmt::Debug for GpuBchSyndrome {
@@ -134,7 +134,7 @@ impl GpuBchSyndrome {
         eval_points: &[u16],
         n: usize,
         max_batch: usize,
-        device_id: i32,
+        device_id: DeviceId,
     ) -> Result<Self, HipError> {
         assert!(n > 0, "GpuBchSyndrome::new: n must be > 0");
         assert!(
@@ -191,7 +191,7 @@ impl GpuBchSyndrome {
 
     /// The device this evaluator's buffers are bound to.
     #[must_use]
-    pub fn device_id(&self) -> i32 {
+    pub fn device_id(&self) -> DeviceId {
         self.device_id
     }
 
@@ -302,7 +302,8 @@ mod tests {
     fn syndromes_wait_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_bch_syndrome", 5, 0, || {
             let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
-            GpuBchSyndrome::new(&tables, &[1, 1], 1, 1, 0)?.evaluate_batch(&[1], 1)
+            GpuBchSyndrome::new(&tables, &[1, 1], 1, 1, DeviceId::default())?
+                .evaluate_batch(&[1], 1)
         });
     }
 

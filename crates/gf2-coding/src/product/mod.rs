@@ -808,7 +808,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 n,
                 component.k(),
                 n,
-                0,
+                gf2_kernels_hip::host::DeviceId::default(),
             );
             let siso = gpu_bcjr_engine(device, cpu)?;
             return Ok(Self::with_engine(component, config, siso));
@@ -2268,7 +2268,7 @@ mod additional_component_tests {
         fn recoverable_failures() -> [HipError; 2] {
             [
                 HipError::OutOfMemory {
-                    device_id: 0,
+                    device_id: gf2_kernels_hip::host::DeviceId::default(),
                     bytes_requested: 1 << 40,
                 },
                 HipError::UnsupportedArch {

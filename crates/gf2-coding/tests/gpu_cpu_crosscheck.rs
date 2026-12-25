@@ -7,6 +7,7 @@ use gf2_coding::drm::DrmCode;
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::{BlockEncoder, ParityCheckMatrixAccess};
 use gf2_core::BitVec;
+use gf2_kernels_hip::host::DeviceId;
 use gf2_kernels_hip::{extract_h_cols, GpuBcjrBatch};
 
 #[test]
@@ -18,7 +19,7 @@ fn test_gpu_cpu_hamming74_crosscheck() {
     ];
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h).unwrap();
-    let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 32, 0).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 32, DeviceId::default()).unwrap();
 
     let test_vectors: Vec<Vec<f32>> = vec![
         vec![5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
@@ -79,7 +80,7 @@ fn test_gpu_cpu_drm32_noiseless_crosscheck() {
     let h = code.parity_check_matrix().unwrap();
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h).unwrap();
-    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16, 0).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16, DeviceId::default()).unwrap();
 
     let mut inputs = Vec::new();
     for seed in 0..10u64 {
@@ -133,7 +134,7 @@ fn test_gpu_cpu_drm32_noisy_crosscheck() {
     let h = code.parity_check_matrix().unwrap();
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h).unwrap();
-    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16, 0).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16, DeviceId::default()).unwrap();
 
     let test_vectors: Vec<Vec<f32>> = vec![
         (0..32).map(|j| 1.5 * ((j % 3) as f32 - 1.0)).collect(),
@@ -187,7 +188,7 @@ fn test_gpu_batch64_matches_serial_cpu() {
     let h = code.parity_check_matrix().unwrap();
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h).unwrap();
-    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 64, 0).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 64, DeviceId::default()).unwrap();
 
     let inputs: Vec<Vec<f32>> = (0..64)
         .map(|idx| {
@@ -270,7 +271,7 @@ proptest! {
         ];
         let h_cols = extract_h_cols(&h);
         let cpu = BcjrDecoder::new(&h).unwrap();
-        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 4, 0).unwrap();
+        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 4, DeviceId::default()).unwrap();
 
         let cpu_input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
         let cpu_result = cpu.decode_siso(&cpu_input);
@@ -299,7 +300,7 @@ proptest! {
 fn gpu_batches_match_serial_cpu() {
     let h = DrmCode::drm_32_21().parity_check_matrix().unwrap();
     let cpu = BcjrDecoder::new(&h).unwrap();
-    let gpu = GpuBcjrBatch::new(&extract_h_cols(&h), 32, 21, 16, 0).unwrap();
+    let gpu = GpuBcjrBatch::new(&extract_h_cols(&h), 32, 21, 16, DeviceId::default()).unwrap();
     for (seed, batch_size) in [1, 2, 15, 16].into_iter().enumerate() {
         let inputs: Vec<Vec<f32>> = (0..batch_size)
             .map(|i| {

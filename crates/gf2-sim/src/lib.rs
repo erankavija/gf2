@@ -101,3 +101,4 @@ pub use stage::{
 };
 
 pub use gf2_coding::{EbN0Db, EsN0Db};
+pub use gf2_core::compute::DeviceId;

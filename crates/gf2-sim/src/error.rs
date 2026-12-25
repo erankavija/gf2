@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::checkpoint::ConfigHash;
 use crate::graph::StageId;
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
+use gf2_core::compute::DeviceId;
 
 /// The top-level error returned by [`Stage::process`](crate::Stage::process)
 /// and the pipeline run entry points.
@@ -43,7 +44,7 @@ pub enum RecoverableError {
     /// [`FatalError::OutOfMemory`] when `--strict-gpu` is set.
     OutOfMemory {
         /// The HIP device that ran out of memory.
-        device_id: i32,
+        device_id: DeviceId,
         /// The allocation size, in bytes, that failed.
         bytes_requested: usize,
     },
@@ -60,7 +61,7 @@ pub enum FatalError {
     /// set, or raised unconditionally when a CPU fallback is also OOM.
     OutOfMemory {
         /// The HIP device that ran out of memory.
-        device_id: i32,
+        device_id: DeviceId,
         /// The allocation size, in bytes, that failed.
         bytes_requested: usize,
     },
@@ -376,7 +377,7 @@ mod tests {
     #[test]
     fn test_stage_error_display_recoverable() {
         let r = StageError::Recoverable(RecoverableError::OutOfMemory {
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 1024,
         });
         let s = format!("{r}");

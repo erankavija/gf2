@@ -24,6 +24,7 @@
 #[cfg(feature = "hip")]
 mod imp {
     use crate::EsN0Db;
+    use gf2_core::compute::DeviceId;
     use gf2_kernels_hip::host::HipStream;
     use gf2_kernels_hip::{GpuChaChaAwgn, HipError};
 
@@ -74,7 +75,7 @@ mod imp {
         bits_per_symbol: usize,
         sigma: f32,
         seed: u64,
-        device_id: i32,
+        device_id: DeviceId,
         fallback: Awgn,
     }
 
@@ -90,7 +91,7 @@ mod imp {
                 bits_per_symbol,
                 sigma,
                 seed: 0,
-                device_id: 0,
+                device_id: DeviceId::default(),
                 fallback: Awgn::new(es_n0_db, bits_per_symbol),
             }
         }
@@ -104,7 +105,7 @@ mod imp {
 
         /// Targets a non-default HIP device for the noise generator.
         #[must_use]
-        pub fn on_device(mut self, device_id: i32) -> Self {
+        pub fn on_device(mut self, device_id: DeviceId) -> Self {
             self.device_id = device_id;
             self
         }
@@ -140,7 +141,7 @@ mod imp {
         /// The HIP device the noise generator targets.
         #[inline]
         #[must_use]
-        pub fn device_id(&self) -> i32 {
+        pub fn device_id(&self) -> DeviceId {
             self.device_id
         }
 
@@ -323,9 +324,11 @@ mod imp {
 
         #[test]
         fn test_with_seed_and_on_device_setters() {
-            let gpu = GpuAwgn::new(EsN0Db(6.0), 4).with_seed(99).on_device(0);
+            let gpu = GpuAwgn::new(EsN0Db(6.0), 4)
+                .with_seed(99)
+                .on_device(DeviceId::default());
             assert_eq!(gpu.seed(), 99);
-            assert_eq!(gpu.device_id(), 0);
+            assert_eq!(gpu.device_id(), DeviceId::default());
         }
 
         #[test]
@@ -347,7 +350,8 @@ mod imp {
             // the device block cache across a block boundary every frame.
             let words_per_frame = 32usize;
 
-            let gen = GpuChaChaAwgn::new(key, 0, words_per_frame).expect("build generator");
+            let gen = GpuChaChaAwgn::new(key, DeviceId::default(), words_per_frame)
+                .expect("build generator");
             let mut host = ChaCha20Rng::from_seed(key);
 
             for &n_frames in &[1usize, 256, 1024] {
@@ -381,7 +385,8 @@ mod imp {
             let samples_per_frame = 64usize;
             let n_frames = 1024usize;
 
-            let gen = GpuChaChaAwgn::new(key, 0, samples_per_frame).expect("build generator");
+            let gen = GpuChaChaAwgn::new(key, DeviceId::default(), samples_per_frame)
+                .expect("build generator");
             let mut host = ChaCha20Rng::from_seed(key);
 
             for frame_idx in 0..n_frames {

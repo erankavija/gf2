@@ -1,6 +1,7 @@
 //! HIP device architecture detection uses `gcnArchName` because architectures
 //! such as gfx940 and gfx942 share a compute capability.
 
+use super::DeviceId;
 use crate::{check_hip, ffi, HipError};
 
 /// Capacity of the arch-name buffer handed to `hip_device_get_arch_name`.
@@ -72,7 +73,7 @@ impl GfxTarget {
     /// [`HipError::UnsupportedArch`] for an arch outside the linked kernel target, or
     /// [`HipError::Hip`] if the underlying HIP query fails.
     pub fn detect() -> Result<Self, HipError> {
-        Self::detect_device(0)
+        Self::detect_device(DeviceId::default())
     }
 
     /// Detects the gfx target of HIP device `device_id` from its `gcnArchName`.
@@ -85,7 +86,7 @@ impl GfxTarget {
     /// Returns [`HipError::NoDevice`] if the device count is zero,
     /// [`HipError::UnsupportedArch`] for an arch outside the linked kernel target, or
     /// [`HipError::Hip`] if the underlying HIP query fails.
-    pub fn detect_device(device_id: i32) -> Result<Self, HipError> {
+    pub fn detect_device(device_id: DeviceId) -> Result<Self, HipError> {
         let mut count: i32 = 0;
         // SAFETY: `&mut count` is a valid out-pointer; the runtime writes it.
         check_hip(
@@ -99,7 +100,7 @@ impl GfxTarget {
         let arch_name = Self::query_arch_name(device_id)?;
         Self::for_linked_kernels(&arch_name).ok_or_else(|| {
             tracing::warn!(
-                device_id,
+                device_id = device_id.index(),
                 gcn_arch_name = %arch_name,
                 "unsupported gfx arch '{arch_name}'; falling back to CPU stage"
             );
@@ -115,14 +116,14 @@ impl GfxTarget {
     ///
     /// Returns [`HipError::Hip`] if the underlying `hipGetDeviceProperties`
     /// query fails.
-    fn query_arch_name(device_id: i32) -> Result<String, HipError> {
+    fn query_arch_name(device_id: DeviceId) -> Result<String, HipError> {
         let mut buf = [0i8; ARCH_NAME_BUF_LEN];
         // SAFETY: `buf` is a valid writable buffer of `ARCH_NAME_BUF_LEN` bytes;
         // the shim writes at most that many bytes and always NUL-terminates.
         check_hip(
             unsafe {
                 ffi::hip_device_get_arch_name(
-                    device_id,
+                    device_id.index(),
                     buf.as_mut_ptr().cast::<std::os::raw::c_char>(),
                     ARCH_NAME_BUF_LEN,
                 )

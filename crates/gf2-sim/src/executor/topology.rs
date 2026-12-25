@@ -267,7 +267,7 @@ fn execute_gpu_stage(
             if failure.injects_oom_at(batch_id) {
                 Err(StageError::Recoverable(
                     crate::error::RecoverableError::OutOfMemory {
-                        device_id: 0,
+                        device_id: gf2_core::compute::DeviceId::default(),
                         bytes_requested: 1024 * 1024 * 1024,
                     },
                 ))
@@ -304,7 +304,7 @@ fn execute_gpu_stage(
         crate::executor::failure::FaultContext {
             batch_id,
             snr_idx,
-            device_id: 0,
+            device_id: gf2_core::compute::DeviceId::default(),
             worker_idx,
         },
         failure.strict_gpu,

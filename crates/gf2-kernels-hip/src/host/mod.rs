@@ -37,6 +37,8 @@ pub(crate) fn test_device_count() -> i32 {
     }
 }
 
+pub use gf2_core::compute::DeviceId;
+
 pub use alloc::{device_mem_info, device_mem_info_for, DeviceBuffer, PinnedHostBuffer};
 pub use arch::GfxTarget;
 pub use streams::{HipStream, HipStreamPool};

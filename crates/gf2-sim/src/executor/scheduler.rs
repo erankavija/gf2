@@ -111,7 +111,10 @@ impl Scheduler {
 
         #[cfg(feature = "hip")]
         let hip_pool = if gpu_enabled {
-            match gf2_kernels_hip::host::HipStreamPool::new(0, parallelism.get()) {
+            match gf2_kernels_hip::host::HipStreamPool::new(
+                gf2_core::compute::DeviceId::default(),
+                parallelism.get(),
+            ) {
                 Ok(pool) => Some(pool),
                 Err(e) => {
                     tracing::warn!(

@@ -8,6 +8,7 @@
 
 use std::time::Instant;
 
+use gf2_core::compute::DeviceId;
 use gf2_kernels_hip::host::HipStream;
 use gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch;
 
@@ -95,7 +96,7 @@ impl HybridDecode<'_> {
         let fault_ctx = FaultContext {
             batch_id: first_global_frame,
             snr_idx: ctx.snr_idx,
-            device_id: 0,
+            device_id: DeviceId::default(),
             worker_idx: ctx.worker_idx,
         };
         // Test-only OOM injection: the batch's first global frame index
@@ -108,7 +109,7 @@ impl HybridDecode<'_> {
         let raw: GpuBatchResult = if self.policy.injects_oom_at(first_global_frame) {
             Err(StageError::Recoverable(
                 crate::error::RecoverableError::OutOfMemory {
-                    device_id: 0,
+                    device_id: DeviceId::default(),
                     bytes_requested: 1024 * 1024 * 1024,
                 },
             ))

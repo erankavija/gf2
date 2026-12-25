@@ -16,7 +16,7 @@ use gf2_sim::executor::{SimulationResults, SnrPointResult};
 use gf2_sim::parallel::WorkerCounters;
 use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{BatchSize, ExecutionClass, Stage};
-use gf2_sim::{EsN0Db, Pipeline};
+use gf2_sim::{DeviceId, EsN0Db, Pipeline};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 
@@ -409,7 +409,7 @@ pub struct OomInjector<I, O, S: Stage<I, O>> {
     inner: S,
     call_count: Arc<AtomicU64>,
     trigger_on: u64,
-    device_id: i32,
+    device_id: DeviceId,
     bytes_requested: usize,
     _marker: std::marker::PhantomData<fn(I) -> O>,
 }
@@ -426,14 +426,14 @@ impl<I, O, S: Stage<I, O> + Clone> OomInjector<I, O, S> {
             inner,
             call_count: Arc::new(AtomicU64::new(0)),
             trigger_on,
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 1024 * 1024 * 1024,
             _marker: std::marker::PhantomData,
         }
     }
 
     /// Sets the device id and byte count the injected error reports.
-    pub fn with_oom_params(mut self, device_id: i32, bytes_requested: usize) -> Self {
+    pub fn with_oom_params(mut self, device_id: DeviceId, bytes_requested: usize) -> Self {
         self.device_id = device_id;
         self.bytes_requested = bytes_requested;
         self
