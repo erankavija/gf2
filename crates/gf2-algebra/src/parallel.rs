@@ -91,14 +91,14 @@ mod tests {
 
     fn check_workers<const P: u64, M: Sync>(
         maximum_n: usize,
-        from_row_major: fn(&[Fp<P>], usize, usize) -> M,
+        from_row_major: fn(usize, usize, &[Fp<P>]) -> M,
         serial: fn(&M) -> Fp<P>,
         parallel: fn(&M) -> Fp<P>,
         with_chunk: fn(&M, usize) -> Fp<P>,
     ) {
         let cases: Vec<_> = (0..=maximum_n)
             .map(|n| {
-                let matrix = from_row_major(&random_matrix(n, 0x2c10_9c8d + n as u64), n, n);
+                let matrix = from_row_major(n, n, &random_matrix(n, 0x2c10_9c8d + n as u64));
                 let expected = serial(&matrix);
                 (matrix, expected)
             })
@@ -154,14 +154,14 @@ mod tests {
     fn f5_gray_blocks_agree_across_worker_counts() {
         use crate::packed::Packed5Matrix;
         use crate::permanent::{
-            permanent_bipedal5, permanent_bipedal5_parallel, permanent_bipedal5_parallel_with_chunk,
+            permanent_packed5, permanent_packed5_parallel, permanent_packed5_parallel_with_chunk,
         };
         check_workers(
             17,
             Packed5Matrix::from_row_major,
-            permanent_bipedal5,
-            permanent_bipedal5_parallel,
-            permanent_bipedal5_parallel_with_chunk,
+            permanent_packed5,
+            permanent_packed5_parallel,
+            permanent_packed5_parallel_with_chunk,
         );
     }
 
@@ -170,14 +170,14 @@ mod tests {
     fn f7_gray_blocks_agree_across_worker_counts() {
         use crate::packed::packed7::{Packed7Matrix, LANES};
         use crate::permanent::{
-            permanent_bipedal7, permanent_bipedal7_parallel, permanent_bipedal7_parallel_with_chunk,
+            permanent_packed7, permanent_packed7_parallel, permanent_packed7_parallel_with_chunk,
         };
         check_workers(
             LANES,
             Packed7Matrix::from_row_major,
-            permanent_bipedal7,
-            permanent_bipedal7_parallel,
-            permanent_bipedal7_parallel_with_chunk,
+            permanent_packed7,
+            permanent_packed7_parallel,
+            permanent_packed7_parallel_with_chunk,
         );
     }
 

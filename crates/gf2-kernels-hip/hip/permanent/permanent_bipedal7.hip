@@ -7,8 +7,8 @@
 // the per-step work is O(n) LUT lookups + one O(n) fold). GPU parallelism
 // comes from having many matrices in flight simultaneously.
 //
-// Algorithm mirrors `permanent_bipedal7` at
-// `crates/gf2-algebra/src/permanent/bipedal7.rs` (SSOT). The SSOT
+// Algorithm mirrors `permanent_packed7` at
+// `crates/gf2-algebra/src/permanent/packed7.rs` (SSOT). The SSOT
 // must be kept bit-identical to this device kernel.
 //
 // Encoding choice (F_7 GPU kernel):
@@ -40,7 +40,7 @@
 //   - d_ADD_LUT, d_SUB_LUT: __device__ global memory (64 KiB each).
 //     Populated by the same init call. Accesses go through L1/L2.
 //
-//   Criterion 3: the `test_permanent_bipedal7_constant_lut_checksum_matches_host`
+//   Criterion 3: the `test_permanent_packed7_constant_lut_checksum_matches_host`
 //   test sums all 65536 bytes of d_MUL_LUT on the GPU and compares to the
 //   host MUL_LUT sum, verifying byte-identical population.
 //
@@ -245,7 +245,7 @@ __global__ void permanent_bipedal7_kernel(const unsigned char* __restrict__ matr
 //
 // Sums all 65536 bytes of d_MUL_LUT (__constant__) and writes the u64
 // result to *out_ptr. Used by
-// `test_permanent_bipedal7_constant_lut_checksum_matches_host`.
+// `test_permanent_packed7_constant_lut_checksum_matches_host`.
 // ---------------------------------------------------------------------------
 __global__ void permanent_bipedal7_lut_checksum_kernel(unsigned long long* __restrict__ out_ptr) {
     if (threadIdx.x != 0 || blockIdx.x != 0) return;
@@ -317,7 +317,7 @@ extern "C" int permanent_bipedal7_hip_lut_checksum(unsigned long long* out_ptr) 
 //   n            — matrix dimension (square, n×n); must satisfy 1 <= n <= 63.
 //                  n=64 is excluded: the GPU sequential Gray walk at n=64 would
 //                  take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps).
-//                  The CPU reference (permanent_bipedal7) supports
+//                  The CPU reference (permanent_packed7) supports
 //                  n <= 16 (Packed7::LANES); the GPU kernel supports n <= 63
 //                  via direct byte arithmetic.
 //   m            — batch size (number of matrices).

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
-use gf2_sim::checkpoint::WritePhase;
+use gf2_sim::checkpoint::{UnknownWritePhase, WritePhase};
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
     kernel_config_hash, run_sweep_checkpointed, CheckpointV4, CheckpointWriter, SweepError,
@@ -93,7 +93,12 @@ fn parse_args() -> Result<Args, String> {
             }
             "--resume" => resume = true,
             "--crash-at" => {
-                crash_at = Some(it.next().ok_or("--crash-at needs a value")?.parse()?);
+                crash_at = Some(
+                    it.next()
+                        .ok_or("--crash-at needs a value")?
+                        .parse()
+                        .map_err(|error: UnknownWritePhase| error.to_string())?,
+                );
             }
             "--channel" => {
                 channel = match it.next().ok_or("--channel needs a value")?.as_str() {

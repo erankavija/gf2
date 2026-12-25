@@ -120,6 +120,8 @@ impl fmt::Display for InterpolationError {
     }
 }
 
+impl std::error::Error for InterpolationError {}
+
 /// Computes the formal derivative `f'(x) = Σ i · a_i · x^{i-1}` of `f`.
 ///
 /// The index `i` is formed by repeated field addition of one, so terms with

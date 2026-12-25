@@ -31,7 +31,7 @@ fn main() {
 
     let mut rng = Lcg::new(seed);
     let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(&mut rng, n);
-    let mat = Bipedal3Matrix::from_row_major(&elems, n, n);
+    let mat = Bipedal3Matrix::from_row_major(n, n, &elems);
 
     println!("  Running permanent_bipedal3 (SIMD path)...");
     let t0 = Instant::now();

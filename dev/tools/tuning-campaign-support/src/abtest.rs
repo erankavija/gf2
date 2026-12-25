@@ -6,7 +6,7 @@
 //! the same interval from the same raw samples.
 
 use gf2_core::rng::splitmix64;
-pub use gf2_stats::intervals::Z_95;
+use gf2_stats::intervals::CriticalValue;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -428,7 +428,11 @@ pub fn wilson_interval_95(errors: u64, trials: u64) -> Result<(f64, f64), AbErro
     if trials == 0 || errors > trials {
         return Err(AbError("invalid binomial counts".into()));
     }
-    Ok(gf2_stats::intervals::wilson_interval(errors, trials, Z_95))
+    Ok(gf2_stats::intervals::wilson_interval(
+        errors,
+        trials,
+        CriticalValue::Z_95,
+    ))
 }
 
 /// Distribution-free interval for a bounded mean, using independent observations.
@@ -585,7 +589,7 @@ mod tests {
         for (errors, trials) in [(0, 1), (0, 10), (1, 1), (2, 2)] {
             assert_eq!(
                 wilson_interval_95(errors, trials).unwrap(),
-                wilson_interval(errors, trials, Z_95),
+                wilson_interval(errors, trials, CriticalValue::Z_95),
                 "for {errors}/{trials}"
             );
         }
@@ -603,7 +607,7 @@ mod tests {
 
     #[test]
     fn wilson_interval_keeps_frozen_printed_values() {
-        assert_eq!(Z_95, 1.959_963_984_540_054);
+        assert_eq!(CriticalValue::Z_95.get(), 1.959_963_984_540_054);
         for ((errors, trials), expected, printed) in [
             ((0, 10), (0.0, 0.277_532_799_862_889_2), "0.000e0,2.775e-1"),
             (

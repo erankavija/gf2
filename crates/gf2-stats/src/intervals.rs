@@ -7,27 +7,70 @@ use crate::numerics::log_gamma;
 // for count intervals, so a general-purpose statistical dependency would widen
 // its API and MSRV surface without adding a caller-visible capability.
 
-/// The standard-normal critical value for a two-sided 95% interval.
-pub const Z_95: f64 = 1.959_963_984_540_054;
+/// A standard-normal critical value: a finite, non-negative number of
+/// standard errors.
+///
+/// The type keeps a critical value apart from the confidence level that the
+/// other intervals of this module take.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct CriticalValue(f64);
+
+impl CriticalValue {
+    /// The critical value of a two-sided 95% interval.
+    pub const Z_95: Self = Self(1.959_963_984_540_054);
+
+    /// Wraps the critical value `z`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CriticalValueError`] when `z` is negative or not finite.
+    pub fn new(z: f64) -> Result<Self, CriticalValueError> {
+        if z.is_finite() && z >= 0.0 {
+            Ok(Self(z))
+        } else {
+            Err(CriticalValueError(z))
+        }
+    }
+
+    /// The number of standard errors.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// A number that is no critical value: negative or not finite.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CriticalValueError(pub f64);
+
+impl std::fmt::Display for CriticalValueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a critical value is finite and non-negative, got {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for CriticalValueError {}
 
 /// Computes a Wilson score interval for a binomial count.
 ///
-/// `successes` is the observed event count, `trials` the total count, and `z`
-/// the non-negative standard-normal critical value (for example, [`Z_95`]).
+/// `successes` is the observed event count, `trials` the total count, and
+/// `critical_value` the standard-normal critical value (for example,
+/// [`CriticalValue::Z_95`]).
 /// Returns `(lower, upper)`, clipped to `[0, 1]`: the set of proportions the
 /// two-sided normal score test does not reject.
 ///
 /// # Panics
 ///
-/// Panics when `successes` exceeds `trials`, or when `z` is negative or not
-/// finite. A zero `trials` count has no estimand and returns `(NaN, NaN)`.
+/// Panics when `successes` exceeds `trials`. A zero `trials` count has no
+/// estimand and returns `(NaN, NaN)`.
 #[must_use]
-pub fn wilson_interval(successes: u64, trials: u64, z: f64) -> (f64, f64) {
+pub fn wilson_interval(successes: u64, trials: u64, critical_value: CriticalValue) -> (f64, f64) {
     assert!(successes <= trials, "successes cannot exceed trials");
-    assert!(
-        z.is_finite() && z >= 0.0,
-        "z must be finite and non-negative"
-    );
+    let z = critical_value.get();
 
     if trials == 0 {
         return (f64::NAN, f64::NAN);
@@ -303,7 +346,7 @@ fn beta_continued_fraction(a: f64, b: f64, x: f64) -> f64 {
 mod tests {
     use super::{
         clopper_pearson_interval, empirical_bernstein_interval, negative_binomial_interval,
-        regularized_beta, wilson_interval, Z_95,
+        regularized_beta, wilson_interval, CriticalValue,
     };
 
     /// Solves the Wilson score inequality directly for its two roots. This is
@@ -320,34 +363,34 @@ mod tests {
         ((-b - root) / (2.0 * a), (-b + root) / (2.0 * a))
     }
 
-    fn assert_matches_score_definition(successes: u64, trials: u64, z: f64) {
+    fn assert_matches_score_definition(successes: u64, trials: u64, z: CriticalValue) {
         let actual = wilson_interval(successes, trials, z);
-        let expected = score_roots(successes, trials, z);
+        let expected = score_roots(successes, trials, z.get());
         assert!((actual.0 - expected.0).abs() <= 1e-12);
         assert!((actual.1 - expected.1).abs() <= 1e-12);
     }
 
     #[test]
     fn agrees_with_independent_score_roots_for_interior_count() {
-        assert_matches_score_definition(3_333, 10_000, Z_95);
+        assert_matches_score_definition(3_333, 10_000, CriticalValue::Z_95);
     }
 
     #[test]
     fn handles_zero_and_all_successes() {
-        assert_matches_score_definition(0, 50, Z_95);
-        assert_matches_score_definition(50, 50, Z_95);
+        assert_matches_score_definition(0, 50, CriticalValue::Z_95);
+        assert_matches_score_definition(50, 50, CriticalValue::Z_95);
     }
 
     #[test]
     fn accepts_a_caller_supplied_critical_value() {
-        let narrow = wilson_interval(3, 10, 1.0);
-        let wide = wilson_interval(3, 10, Z_95);
+        let narrow = wilson_interval(3, 10, CriticalValue::new(1.0).unwrap());
+        let wide = wilson_interval(3, 10, CriticalValue::Z_95);
         assert!(narrow.1 - narrow.0 < wide.1 - wide.0);
     }
 
     #[test]
     fn remains_well_formed_at_large_counts() {
-        let (lower, upper) = wilson_interval(2_857_143, 20_000_000, Z_95);
+        let (lower, upper) = wilson_interval(2_857_143, 20_000_000, CriticalValue::Z_95);
         assert!(lower.is_finite() && upper.is_finite());
         assert!(0.0 <= lower && lower <= upper && upper <= 1.0);
     }

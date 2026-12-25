@@ -1,17 +1,17 @@
 //! GPU bit-identity tests for the F_5 HIP permanent kernel against the CPU
-//! reference `permanent_bipedal5`, for n ∈ {8, 12}.
+//! reference `permanent_packed5`, for n ∈ {8, 12}.
 
 #![cfg(all(feature = "hip", feature = "f5"))]
 
 use gf2_algebra::packed::packed5::Packed5Matrix;
-use gf2_algebra::permanent::permanent_bipedal5;
+use gf2_algebra::permanent::permanent_packed5;
 use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
 use gf2_kernels_hip::permanent::permanent_gf5_batch_dispatch;
 
 /// Compares `m_count` random n×n GF(5) matrices, drawn from the stream of
-/// `seed`, between the GPU batch kernel and `permanent_bipedal5`.
+/// `seed`, between the GPU batch kernel and `permanent_packed5`.
 fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
     assert!((1..=63).contains(&n), "n must be in 1..=63");
     assert!(m_count >= 1, "m_count must be >= 1");
@@ -28,8 +28,8 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
         .map(|i| {
             let slice = &host_matrices[i * mat_bytes..(i + 1) * mat_bytes];
             let fp5_data: Vec<Fp<5>> = slice.iter().map(|&v| Fp::<5>::new(v as u64)).collect();
-            let mat = Packed5Matrix::from_row_major(&fp5_data, n, n);
-            permanent_bipedal5(&mat).value()
+            let mat = Packed5Matrix::from_row_major(n, n, &fp5_data);
+            permanent_packed5(&mat).value()
         })
         .collect();
 
@@ -45,11 +45,11 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
 }
 
 #[test]
-fn test_permanent_bipedal5_gpu_bit_identity_n8() {
+fn test_permanent_packed5_gpu_bit_identity_n8() {
     run_bit_identity_check(8, 100, 0xF5CA_FEDE_ADBE_EF08u64);
 }
 
 #[test]
-fn test_permanent_bipedal5_gpu_bit_identity_n12() {
+fn test_permanent_packed5_gpu_bit_identity_n12() {
     run_bit_identity_check(12, 100, 0xF5CA_FEDE_ADBE_EF12u64);
 }

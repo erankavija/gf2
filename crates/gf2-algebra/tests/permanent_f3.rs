@@ -28,7 +28,7 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
         .map(|i| {
             let slice = &host_matrices[i * mat_bytes..(i + 1) * mat_bytes];
             let fp3_data: Vec<Fp<3>> = slice.iter().map(|&v| Fp::<3>::new(v as u64)).collect();
-            let mat = Bipedal3Matrix::from_row_major(&fp3_data, n, n);
+            let mat = Bipedal3Matrix::from_row_major(n, n, &fp3_data);
             permanent_bipedal3(&mat).value()
         })
         .collect();

@@ -3,7 +3,7 @@ use super::{invalid, CampaignError, Cell, ShardSpec};
 use crate::sampler::{FieldOrder, MatrixAddress, MatrixSampler, StreamIndex, StreamPurpose};
 use gf2_algebra::packed::{Bipedal3Matrix, Packed5Matrix, Packed7Matrix};
 use gf2_algebra::permanent::{
-    permanent_bipedal3, permanent_bipedal3_parallel, permanent_bipedal5, permanent_bipedal7,
+    permanent_bipedal3, permanent_bipedal3_parallel, permanent_packed5, permanent_packed7,
     permanent_ryser,
 };
 use gf2_core::{
@@ -41,9 +41,9 @@ pub enum ProcessorPath {
     /// F3 single-word kernel.
     Bipedal3SingleWord,
     /// F5 single-word kernel.
-    Bipedal5SingleWord,
+    Packed5SingleWord,
     /// F7 single-word kernel.
-    Bipedal7SingleWord,
+    Packed7SingleWord,
     /// F3 intra-matrix parallel kernel.
     Bipedal3IntraMatrixParallel,
     /// Generic reference.
@@ -76,8 +76,8 @@ pub fn resolve_processor_path(
     Ok(match backend {
         Backend::Scalar | Backend::BatchParallel => match q {
             3 => ProcessorPath::Bipedal3SingleWord,
-            5 => ProcessorPath::Bipedal5SingleWord,
-            7 => ProcessorPath::Bipedal7SingleWord,
+            5 => ProcessorPath::Packed5SingleWord,
+            7 => ProcessorPath::Packed7SingleWord,
             _ => unreachable!(),
         },
         Backend::IntraMatrixParallel => ProcessorPath::Bipedal3IntraMatrixParallel,
@@ -132,17 +132,17 @@ impl PackedMatrix {
             3 => {
                 let values: Vec<Fp<3>> =
                     entries.iter().map(|value| Fp::new(value.value())).collect();
-                Self::F3(Bipedal3Matrix::from_row_major(&values, n, n))
+                Self::F3(Bipedal3Matrix::from_row_major(n, n, &values))
             }
             5 => {
                 let values: Vec<Fp<5>> =
                     entries.iter().map(|value| Fp::new(value.value())).collect();
-                Self::F5(Packed5Matrix::from_row_major(&values, n, n))
+                Self::F5(Packed5Matrix::from_row_major(n, n, &values))
             }
             7 => {
                 let values: Vec<Fp<7>> =
                     entries.iter().map(|value| Fp::new(value.value())).collect();
-                Self::F7(Packed7Matrix::from_row_major(&values, n, n))
+                Self::F7(Packed7Matrix::from_row_major(n, n, &values))
             }
             _ => unreachable!("campaign q is validated before packing"),
         }
@@ -259,16 +259,16 @@ fn evaluate_permanent<const Q: u64>(
                 ));
             }
         },
-        ProcessorPath::Bipedal5SingleWord => match packed {
-            Some(PackedMatrix::F5(matrix)) => permanent_bipedal5(matrix).value(),
+        ProcessorPath::Packed5SingleWord => match packed {
+            Some(PackedMatrix::F5(matrix)) => permanent_packed5(matrix).value(),
             _ => {
                 return Err(CampaignError::Invalid(
                     "packed matrix and F_5 processor path do not agree".to_owned(),
                 ));
             }
         },
-        ProcessorPath::Bipedal7SingleWord => match packed {
-            Some(PackedMatrix::F7(matrix)) => permanent_bipedal7(matrix).value(),
+        ProcessorPath::Packed7SingleWord => match packed {
+            Some(PackedMatrix::F7(matrix)) => permanent_packed7(matrix).value(),
             _ => {
                 return Err(CampaignError::Invalid(
                     "packed matrix and F_7 processor path do not agree".to_owned(),
@@ -328,9 +328,9 @@ fn dispatch_accelerator<const Q: u64>(
         }};
     }
     Ok(match Q {
-        3 => dispatch!(F3, permanent_batch_bipedal3),
-        5 => dispatch!(F5, permanent_batch_bipedal5),
-        7 => dispatch!(F7, permanent_batch_bipedal7),
+        3 => dispatch!(F3, permanent_bipedal3_batch),
+        5 => dispatch!(F5, permanent_packed5_batch),
+        7 => dispatch!(F7, permanent_packed7_batch),
         _ => return invalid("unsupported accelerator field"),
     })
 }

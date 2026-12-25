@@ -11,7 +11,7 @@ use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
 use gf2_algebra::packed::packed5::Packed5Matrix;
 use gf2_algebra::packed::packed7::Packed7Matrix;
 use gf2_algebra::permanent::{
-    permanent_bipedal3, permanent_bipedal5, permanent_bipedal7, permanent_ryser,
+    permanent_bipedal3, permanent_packed5, permanent_packed7, permanent_ryser,
 };
 use gf2_core::gfp::Fp;
 
@@ -459,21 +459,21 @@ fn oracle_value(fixture: &Fixture) -> u64 {
 fn packed_cpu_value(fixture: &Fixture) -> u64 {
     match fixture.q() {
         3 => permanent_bipedal3(&Bipedal3Matrix::from_row_major(
+            fixture.n(),
+            fixture.n(),
             &fp_entries::<3>(fixture),
-            fixture.n(),
-            fixture.n(),
         ))
         .value(),
-        5 => permanent_bipedal5(&Packed5Matrix::from_row_major(
+        5 => permanent_packed5(&Packed5Matrix::from_row_major(
+            fixture.n(),
+            fixture.n(),
             &fp_entries::<5>(fixture),
-            fixture.n(),
-            fixture.n(),
         ))
         .value(),
-        7 => permanent_bipedal7(&Packed7Matrix::from_row_major(
+        7 => permanent_packed7(&Packed7Matrix::from_row_major(
+            fixture.n(),
+            fixture.n(),
             &fp_entries::<7>(fixture),
-            fixture.n(),
-            fixture.n(),
         ))
         .value(),
         _ => unreachable!("Fixture validates its field order"),
@@ -491,8 +491,8 @@ fn fp_entries<const Q: u64>(fixture: &Fixture) -> Vec<Fp<Q>> {
 fn packed_reference_for(q: u64, n: usize) -> Option<&'static str> {
     match q {
         3 if n <= 63 => Some("permanent_bipedal3"),
-        5 if n <= 63 => Some("permanent_bipedal5"),
-        7 if n <= 16 => Some("permanent_bipedal7"),
+        5 if n <= 63 => Some("permanent_packed5"),
+        7 if n <= 16 => Some("permanent_packed7"),
         3 | 5 | 7 => None,
         _ => unreachable!("Fixture validates its field order"),
     }
