@@ -228,3 +228,22 @@ fn binary_reads_the_seed_and_run_allocation_and_resumes() {
         assert_eq!(result["summary"]["sample_count"], u64::from(runs) * 4);
     }
 }
+
+#[test]
+fn summary_serializes_exact_ratios_as_decimal_string_pairs() {
+    let mut configuration = configuration(FieldOrder::F3);
+    configuration.rows = 3;
+    let record = record(&configuration);
+    let directory = tempfile::tempdir().unwrap();
+    let outcome = execute_frozen_run(&configuration, &record, directory.path(), None).unwrap();
+    assert_eq!(
+        serde_json::to_string(&outcome.summary.unwrap()).unwrap(),
+        concat!(
+            r#"{"run_count":3,"sample_count":12,"likelihood":["7","18"],"#,
+            r#""weight_sum":["14","3"],"squared_weight_sum":["20","9"],"#,
+            r#""run_means":[["1","2"],["1","3"],["1","3"]],"mean_variance":["1","324"],"#,
+            r#""final_weight_ess":["49","5"],"per_run_ess":[["3","1"],["4","1"],["4","1"]],"#,
+            r#""interval_lower":"1.498333333333333e-1","interval_upper":"6.279444444444445e-1"}"#,
+        )
+    );
+}

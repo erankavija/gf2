@@ -5,7 +5,7 @@ use gf2_algebra::permanent::{
     Vector3,
 };
 use gf2_core::gfp::Fp;
-use gf2_stats::weighted::{ExponentHistogram, WeightedRuns};
+use gf2_stats::weighted::{ExactRatio, ExponentHistogram, WeightedRuns};
 use permanent_statistics::rare_event::{
     checkpoint_trajectory, resume_trajectory, sample_trajectories_in_order, sample_trajectory,
     ProposalSupport,
@@ -201,10 +201,9 @@ where
     }
     let summary = WeightedRuns::from_histograms(histograms).unwrap();
     assert!(summary
-        .student_interval(6_u8, 1_u8)
+        .student_interval(ExactRatio::new(6_u8, 1_u8).unwrap())
         .unwrap()
-        .contains_exact(numerator, denominator)
-        .unwrap());
+        .contains_exact(&ExactRatio::new(numerator, denominator).unwrap()));
 }
 
 #[test]
