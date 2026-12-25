@@ -83,6 +83,8 @@ pub struct SmallPrimeF32Fns {
     pub schur_tile_unchecked_fn: SchurTileFn,
 }
 
+table_debug!(SmallPrimeF32Fns);
+
 /// Detect and return the best available small-prime f32-FMA SIMD
 /// function bundle.
 ///

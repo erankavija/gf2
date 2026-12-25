@@ -25,6 +25,16 @@ exclude = [
 ]
 resolver = "2"
 
+# Lints of the library crates under crates/; each inherits them with
+# `[lints] workspace = true`. `crates/gf2-kernels-hip` is its own workspace and
+# states the same set. CI clippy and doc runs deny warnings. The other members
+# inherit nothing and declare an empty `[lints]` table.
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(verify_lean)'] }
+unsafe_code = "deny"
+
 [workspace.dependencies]
 criterion = "0.5"
 num-bigint = "0.4"

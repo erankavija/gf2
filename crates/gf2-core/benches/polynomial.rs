@@ -1,5 +1,8 @@
 //! Benchmarks GF(2^m) polynomial arithmetic.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::gf2m::{Gf2mField, Gf2mPoly};
 

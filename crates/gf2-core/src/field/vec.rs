@@ -569,6 +569,15 @@ pub struct StridedIter<'a, F> {
     stride: usize,
 }
 
+impl<F> std::fmt::Debug for StridedIter<'_, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StridedIter")
+            .field("pos", &self.pos)
+            .field("stride", &self.stride)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a, F> StridedIter<'a, F> {
     /// Creates a `StridedIter` starting at index `start`, advancing by `stride` each step.
     ///

@@ -114,6 +114,15 @@ pub struct LdpcStreamScratch {
     n: usize,
 }
 
+impl std::fmt::Debug for LdpcStreamScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LdpcStreamScratch")
+            .field("n", &self.n)
+            .field("max_batch", &self.max_batch)
+            .finish_non_exhaustive()
+    }
+}
+
 impl LdpcStreamScratch {
     /// The `max_batch` of the [`GpuLdpcBp`] this scratch was sized for.
     #[must_use]
@@ -160,6 +169,18 @@ pub struct GpuLdpcBp {
     edges: usize,
     max_batch: usize,
     device_id: i32,
+}
+
+impl std::fmt::Debug for GpuLdpcBp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuLdpcBp")
+            .field("n", &self.n)
+            .field("m", &self.m)
+            .field("edges", &self.edges)
+            .field("max_batch", &self.max_batch)
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GpuLdpcBp {

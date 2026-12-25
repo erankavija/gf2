@@ -1,3 +1,5 @@
+//! Contract of the confidence intervals.
+
 use gf2_stats::intervals::{
     clopper_pearson_interval, wilson_interval, CriticalValue, CriticalValueError,
 };

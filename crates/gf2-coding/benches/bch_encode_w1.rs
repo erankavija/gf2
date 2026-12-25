@@ -3,6 +3,9 @@
 //! write the same codewords before it is timed; the `W6` cells need the
 //! `parallel` feature and `RAYON_NUM_THREADS=6`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 #[path = "support/bch_family.rs"]
 mod bch_family;
 mod bch_workloads;

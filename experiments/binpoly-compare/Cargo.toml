@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "Packed GF(2) characteristic and minimal polynomials against GAP, FFPACK, FLINT and NTL"
 
+[lints]
+
 [dependencies]
 experiments-common = { path = "../common" }
 gf2-core = { path = "../../crates/gf2-core" }

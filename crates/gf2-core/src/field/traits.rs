@@ -159,6 +159,7 @@ pub trait FiniteField:
     // Aeneas cannot translate a lifetime-parameterized opaque return type.
     // In the scalar extraction every carrier inherits the uninhabited codec.
     #[cfg(verify_lean)]
+    #[allow(missing_docs)] // Documented on the signature above.
     fn presentation_coordinates(&self) -> Option<std::convert::Infallible> {
         None
     }

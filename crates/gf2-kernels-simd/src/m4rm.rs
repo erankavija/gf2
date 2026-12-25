@@ -111,7 +111,18 @@ pub mod contract {
         /// power-of-two table and a panel of exactly its rows by
         /// construction, and skips the cases that need a free value.
         pub takes_sizes: bool,
+        /// Runs the builder.
         pub build: Build<'a>,
+    }
+
+    impl std::fmt::Debug for Builder<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Builder")
+                .field("label", &self.label)
+                .field("stride_words", &self.stride_words)
+                .field("takes_sizes", &self.takes_sizes)
+                .finish_non_exhaustive()
+        }
     }
 
     /// The portable reference at representative word strides.

@@ -1,3 +1,5 @@
+//! Installation of a core tuning profile.
+
 #[path = "support/core_tuning.rs"]
 mod support;
 

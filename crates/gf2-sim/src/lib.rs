@@ -40,8 +40,6 @@
 //! (`tests/checkpoint_compat.rs`, `tests/hybrid_resume.rs`). The CPU and
 //! CPU+GPU paths have byte-identical `fer`, `frames` and `errors`
 //! (`tests/hybrid_scheduler.rs`, `tests/stage_driven_byte_identity.rs`).
-#![deny(unsafe_code)]
-#![warn(missing_docs)]
 
 pub mod batch;
 pub mod channels;

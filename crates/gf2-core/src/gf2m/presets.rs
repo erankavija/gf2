@@ -60,6 +60,7 @@ impl Gf2mWideConfig<1> for Poly11b {
 /// The field of [`Gf2mField::gf65536`](super::Gf2mField::gf65536) as a
 /// compile-time config.
 #[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
 pub struct DvbT2Degree16;
 
 #[cfg(any(test, feature = "test-support"))]

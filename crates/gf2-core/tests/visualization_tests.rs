@@ -1,3 +1,4 @@
+//! Image export of bit matrices.
 #![cfg(feature = "visualization")]
 
 mod matrix_image;

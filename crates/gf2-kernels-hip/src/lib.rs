@@ -174,6 +174,18 @@ pub struct GpuBcjrBatch {
     device_id: i32,
 }
 
+impl std::fmt::Debug for GpuBcjrBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuBcjrBatch")
+            .field("n", &self.n)
+            .field("k", &self.k)
+            .field("num_states", &self.num_states)
+            .field("max_batch", &self.max_batch)
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl GpuBcjrBatch {
     /// Pre-allocates memory on `device_id` for up to `max_batch` simultaneous BCJR
     /// decodes and uploads the trellis columns.
@@ -381,6 +393,16 @@ pub struct GpuGrayQamDemapper {
     device_id: i32,
 }
 
+impl std::fmt::Debug for GpuGrayQamDemapper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuGrayQamDemapper")
+            .field("m", &self.m)
+            .field("max_batch", &self.max_batch)
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Pinned host staging for [`GpuGrayQamDemapper::demap_batch_on_stream`].
 ///
 /// A synchronous `hipMemcpy` executes on the NULL stream and serializes
@@ -400,6 +422,15 @@ pub struct DemapStreamScratch {
     out_llrs: PinnedHostBuffer<f32>,
     max_batch: usize,
     m: u8,
+}
+
+impl std::fmt::Debug for DemapStreamScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DemapStreamScratch")
+            .field("m", &self.m)
+            .field("max_batch", &self.max_batch)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DemapStreamScratch {

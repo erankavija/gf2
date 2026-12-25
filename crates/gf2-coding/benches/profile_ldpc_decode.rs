@@ -1,3 +1,5 @@
+//! Profiling harness for LDPC decoding.
+
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::IterativeSoftDecoder;

@@ -1,3 +1,4 @@
+//! The format-2 tuning envelope.
 #![cfg(feature = "tuning-profile")]
 
 use gf2_core::tuning::{

@@ -249,6 +249,21 @@ pub struct Builder<State> {
     _state: PhantomData<fn() -> State>,
 }
 
+impl<State> std::fmt::Debug for Builder<State> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder")
+            .field("base_graph", &self.cfg_base_graph)
+            .field("lifting_set", &self.cfg_lifting_set)
+            .field("lifting_size", &self.cfg_lifting_size)
+            .field("rate", &self.cfg_rate)
+            .field("decoder", &self.cfg_decoder)
+            .field("modulation", &self.cfg_modulation)
+            .field("demap", &self.cfg_demap)
+            .field("channel", &self.cfg_channel)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Builder<NeedsBaseGraph> {
     pub(crate) fn new() -> Self {
         Self {

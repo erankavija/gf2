@@ -6,5 +6,7 @@ rust-version = "1.95"
 publish = false
 description = "Bit-backend operations on the scalar against the SIMD kernels around the SIMD threshold"
 
+[lints]
+
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core", default-features = false, features = ["simd"] }

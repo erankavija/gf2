@@ -233,6 +233,12 @@ pub struct ErasedStage<I, O, S> {
     _io: PhantomData<fn(I) -> O>,
 }
 
+impl<I, O, S> std::fmt::Debug for ErasedStage<I, O, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedStage").finish_non_exhaustive()
+    }
+}
+
 impl<I, O, S> ErasedStage<I, O, S>
 where
     S: Stage<I, O>,

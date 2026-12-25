@@ -319,10 +319,26 @@ pub struct Reference<'a, M> {
     routes: Routes,
 }
 
+impl<M> std::fmt::Debug for Reference<'_, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reference")
+            .field("routes", &self.routes)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A matrix moved into a reference operation for tests and comparisons.
 pub struct Owned<M> {
     matrix: M,
     routes: Routes,
+}
+
+impl<M> std::fmt::Debug for Owned<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Owned")
+            .field("routes", &self.routes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<F: FiniteField> Owned<FieldMatrix<F>> {

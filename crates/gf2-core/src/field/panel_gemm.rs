@@ -99,6 +99,16 @@ pub struct CompactResidues<B> {
     pub decode: fn(&[u16], &mut [B]),
 }
 
+#[cfg(not(verify_lean))]
+impl<B> std::fmt::Debug for CompactResidues<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompactResidues")
+            .field("modulus", &self.modulus)
+            .field("lane_width", &self.lane_width)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The row-panel product of [`CompactResidues::multiply`].
 #[cfg(not(verify_lean))]
 pub(crate) type CompactMultiply = fn(&[u8], &[u8], (usize, usize, usize), &mut [u8]);
@@ -731,6 +741,15 @@ pub struct PanelWorkspace<B: FiniteField> {
 }
 
 #[cfg(not(verify_lean))]
+impl<B: FiniteField> std::fmt::Debug for PanelWorkspace<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PanelWorkspace")
+            .field("algorithm", &self.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(not(verify_lean))]
 impl<B: FiniteField> PanelWorkspace<B> {
     /// An empty workspace; the first [`panel_gemm`] call sizes it.
     #[must_use]
@@ -1041,8 +1060,14 @@ mod lent {
         pub(super) storage: Option<Box<super::StoredPart>>,
     }
 
+    impl std::fmt::Debug for WorkspacePart {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("WorkspacePart").finish_non_exhaustive()
+        }
+    }
+
     /// The parts a product lends to its own panel route and to its field hooks.
-    #[derive(Default)]
+    #[derive(Default, Debug)]
     pub struct ProductParts {
         pub(super) panels: WorkspacePart,
         pub(super) fields: WorkspacePart,

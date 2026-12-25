@@ -1,3 +1,5 @@
+//! Diagnostic decoding runs of the 5G NR LDPC codes.
+
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::traits::block::BlockEncoder;

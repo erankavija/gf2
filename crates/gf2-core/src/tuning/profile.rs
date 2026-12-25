@@ -344,6 +344,14 @@ pub struct ProfileRegistryBuilder {
     codecs: BTreeMap<String, Box<dyn ErasedCodec>>,
 }
 
+impl std::fmt::Debug for ProfileRegistryBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileRegistryBuilder")
+            .field("codecs", &self.codecs.keys())
+            .finish_non_exhaustive()
+    }
+}
+
 impl ProfileRegistryBuilder {
     /// Starts an empty registry.
     #[must_use]
@@ -398,6 +406,14 @@ impl ProfileRegistryBuilder {
 /// An explicit immutable set of owner codecs accepted by a caller.
 pub struct ProfileRegistry {
     codecs: BTreeMap<String, Box<dyn ErasedCodec>>,
+}
+
+impl std::fmt::Debug for ProfileRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileRegistry")
+            .field("codecs", &self.codecs.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProfileRegistry {

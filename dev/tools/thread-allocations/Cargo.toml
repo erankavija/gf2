@@ -5,3 +5,5 @@ edition = "2021"
 rust-version = "1.95"
 publish = false
 description = "Per-thread heap-request counting for allocation-witness tests"
+
+[lints]

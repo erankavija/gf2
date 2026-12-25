@@ -4,6 +4,9 @@
 //! auto-dispatches, so the raw `gf2_kernels_simd::modem` kernel bundles are
 //! benched against a scalar reference.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 
 use gf2_coding::llr::Llr;

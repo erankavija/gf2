@@ -1,3 +1,5 @@
+//! Contract of the weighted-run reduction.
+
 use gf2_stats::weighted::{ExponentHistogram, ScaledStudentInterval, WeightedRuns};
 
 #[test]

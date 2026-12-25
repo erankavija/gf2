@@ -132,6 +132,8 @@ pub struct LdpcLaneFns {
     pub variable_step_fn: LaneVariableStepFn,
 }
 
+table_debug!(LdpcLaneFns);
+
 impl LdpcLaneFns {
     /// The safe scalar bundle, which defines the bit patterns every backend
     /// reproduces.

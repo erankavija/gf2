@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "Single-core complete polynomial factorization against FLINT"
 
+[lints]
+
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core" }
 experiments-common = { path = "../common" }

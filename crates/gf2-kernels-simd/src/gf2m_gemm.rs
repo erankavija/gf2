@@ -36,6 +36,8 @@ pub struct Gf2mGemmFns {
     pub name: &'static str,
 }
 
+table_debug!(Gf2mGemmFns { name });
+
 /// Detect and return the best available panelized GEMM bundle.
 ///
 /// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks

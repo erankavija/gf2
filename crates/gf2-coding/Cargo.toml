@@ -9,6 +9,9 @@ keywords = ["coding-theory", "compression", "gf2"]
 categories = ["algorithms", "encoding", "mathematics"]
 rust-version = "1.95"
 
+[lints]
+workspace = true
+
 [dependencies]
 gf2-core = { path = "../gf2-core", default-features = false, features = ["rand"] }
 gf2-kernels-simd = { path = "../gf2-kernels-simd" }

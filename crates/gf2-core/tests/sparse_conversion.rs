@@ -1,3 +1,5 @@
+//! Conversion between dense and sparse bit matrices.
+
 use gf2_core::matrix::BitMatrix;
 
 #[test]

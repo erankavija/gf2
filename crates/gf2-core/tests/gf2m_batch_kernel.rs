@@ -1,3 +1,5 @@
+//! The GF(2^m) batch kernels match scalar Barrett reduction.
+
 use gf2_core::gf2m::barrett::{clmul, naive_reduce, BarrettReducer};
 use gf2_core::gf2m::{Gf2mWideConfig, Poly11d};
 use gf2_kernels_simd::gf2m_batch::detect;

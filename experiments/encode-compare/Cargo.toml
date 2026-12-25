@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "Encoder throughput comparisons against srsRAN, AFF3CT and bchlib"
 
+[lints]
+
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core" }
 gf2-coding = { path = "../../crates/gf2-coding" }

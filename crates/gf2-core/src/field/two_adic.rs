@@ -55,6 +55,7 @@ pub trait TwoAdicField: FiniteField {
 ///
 /// [`TWO_ADICITY`](Self::TWO_ADICITY) is `n` for a Proth prime
 /// `P = k · 2^n + 1` and `0` for every other shape.
+#[derive(Debug)]
 pub struct ProthTwoAdicity<const P: u64>;
 
 impl<const P: u64> ProthTwoAdicity<P> {

@@ -2,6 +2,9 @@
 //! and GF(2^8), and sweeps an explicit Winograd peel dimension at `n = 2048`
 //! through [`gemm_winograd_with_threshold`].
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{
     black_box, criterion_group, criterion_main, BenchmarkId, Criterion, SamplingMode, Throughput,
 };

@@ -1,3 +1,5 @@
+//! Code rate of the DVB-T2 concatenated code.
+
 use gf2_coding::bch::CodeRate;
 use gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat;
 use gf2_coding::ldpc::dvb_t2::FrameSize;

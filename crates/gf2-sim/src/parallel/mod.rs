@@ -255,6 +255,7 @@ impl<C: ExtraCounters> WorkerCounters<C> {
 /// Per-worker simulation context: a [`ChaCha20Rng`] under the [`point_key`] of
 /// one point, repositioned per frame by
 /// [`reseek_to_frame`](Self::reseek_to_frame).
+#[derive(Debug)]
 pub struct WorkerCtx {
     rng: ChaCha20Rng,
 }

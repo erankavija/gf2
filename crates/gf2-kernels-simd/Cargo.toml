@@ -10,8 +10,8 @@ license = "MIT"
 name = "gf2_kernels_simd"
 crate-type = ["rlib"]
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+[lints]
+workspace = true
 
 [[example]]
 name = "compare_packed7"

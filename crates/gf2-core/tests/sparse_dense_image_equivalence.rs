@@ -1,3 +1,4 @@
+//! Sparse and dense matrices render the same image.
 #![cfg(feature = "visualization")]
 
 mod matrix_image;

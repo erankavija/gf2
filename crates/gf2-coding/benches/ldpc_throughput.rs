@@ -1,5 +1,8 @@
 //! Encoding and decoding benchmarks for DVB-T2 LDPC codes.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;

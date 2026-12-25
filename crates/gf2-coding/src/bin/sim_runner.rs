@@ -1,8 +1,6 @@
 //! Simulation campaign runner: reads a TOML campaign of LDPC, product-code and
 //! GLDPC curves and runs each through [`SimulationRunner`].
 
-#![deny(unsafe_code)]
-
 use gf2_coding::{EbN0Db, EsN0Db};
 use serde::Deserialize;
 use std::num::NonZeroUsize;

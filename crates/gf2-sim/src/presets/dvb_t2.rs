@@ -124,6 +124,17 @@ pub struct Builder<State> {
     _state: PhantomData<fn() -> State>,
 }
 
+impl<State> std::fmt::Debug for Builder<State> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder")
+            .field("modcod", &self.cfg_modcod)
+            .field("decoder", &self.cfg_decoder)
+            .field("demap", &self.cfg_demap)
+            .field("channel", &self.cfg_channel)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Builder<NeedsModcod> {
     pub(crate) fn new() -> Self {
         Self {

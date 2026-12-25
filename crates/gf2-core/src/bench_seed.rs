@@ -402,6 +402,7 @@ pub fn bitmatrix_sparse_from_seed(m: usize, n: usize, density: f64, seed: u64) -
 
 /// One data row of the CSV schema in `benchmarks/README.md`, without its
 /// `lib` column.
+#[derive(Debug)]
 pub struct CsvRow<'a> {
     /// Operation tag (`"fgemm"`, `"pluq"`, `"echelon"`, `"invert"`, `"solve"`, `"charpoly"`, `"spmv"`, …).
     pub operation: &'a str,

@@ -68,6 +68,7 @@ fn test_permanent_packed7_gpu_bit_identity_n12() {
 }
 
 #[test]
+#[allow(unsafe_code)] // Launches the checksum kernel.
 fn test_permanent_packed7_constant_lut_checksum_matches_host() {
     use gf2_algebra::packed::packed7::{ADD_LUT, SUB_LUT};
 

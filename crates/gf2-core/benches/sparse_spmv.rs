@@ -2,6 +2,9 @@
 //! GF(2^16) at every `(density, size)` cell of `DENSITIES` × `SIZES`, with
 //! fixtures from `gf2_core::bench_seed`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::vec::FieldVec;

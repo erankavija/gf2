@@ -4,7 +4,6 @@
 //! share no subroutine with the Karatsuba path under test.
 
 #![allow(dead_code)]
-#![deny(unsafe_code)]
 
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::gfp::Fp;

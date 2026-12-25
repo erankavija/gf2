@@ -17,6 +17,7 @@ use crate::gf2m::{POLY_11D, POLY_DVB_T2_16};
 
 /// Database of well-known polynomials for GF(2^m); [`Self::standard_u128`]
 /// states the guarantee per degree.
+#[derive(Debug)]
 pub struct PrimitivePolynomialDatabase;
 
 impl ModulusRegistry for PrimitivePolynomialDatabase {

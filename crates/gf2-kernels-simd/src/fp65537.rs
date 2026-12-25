@@ -83,6 +83,8 @@ pub struct Fp65537Fns {
     pub batch_cubic_karatsuba_fn: Fp65537BatchCubicKaratsubaFn,
 }
 
+table_debug!(Fp65537Fns);
+
 /// Detect and return the best available `Fp<65537>` SIMD function bundle.
 ///
 /// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks

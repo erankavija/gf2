@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "Deterministic resumable eBCH ordered-statistics-decoding campaign"
 
+[lints]
+
 [dependencies]
 experiments-common = { path = "../common" }
 gf2-coding = { path = "../../crates/gf2-coding" }

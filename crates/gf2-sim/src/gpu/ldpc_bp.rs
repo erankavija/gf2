@@ -71,6 +71,15 @@ mod imp {
         idle_workspaces: Mutex<Vec<BatchDecodeScratch>>,
     }
 
+    impl std::fmt::Debug for CpuLdpcBp {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("CpuLdpcBp")
+                .field("config", &self.config)
+                .field("max_iterations", &self.max_iterations)
+                .finish_non_exhaustive()
+        }
+    }
+
     impl CpuLdpcBp {
         /// Builds a CPU LDPC BP stage whose decoders take the decode selectors
         /// of the process-wide coding tuning section, read once here. A cap of
@@ -231,6 +240,16 @@ mod imp {
         max_iterations: usize,
         device_id: i32,
         fallback: CpuLdpcBp,
+    }
+
+    impl std::fmt::Debug for GpuLdpcBp {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("GpuLdpcBp")
+                .field("config", &self.config)
+                .field("max_iterations", &self.max_iterations)
+                .field("device_id", &self.device_id)
+                .finish_non_exhaustive()
+        }
     }
 
     impl GpuLdpcBp {

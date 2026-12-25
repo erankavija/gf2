@@ -1,3 +1,5 @@
+//! Iteration and transposition of sparse matrices.
+
 use gf2_core::matrix::BitMatrix;
 use gf2_core::sparse::SpBitMatrix;
 

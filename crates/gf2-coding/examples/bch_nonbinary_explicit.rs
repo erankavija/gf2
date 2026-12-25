@@ -22,6 +22,7 @@ use gf2_core::gfpn::QuotientField;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type F3 = Fp<3>;
 
+/// Runs the walkthrough.
 pub fn main() -> Result<()> {
     // The splitting field GF(3^5) = GF(3)[x] / (x^5 + 2x + 1), coefficients
     // in ascending degree. The modulus is primitive, so x has order

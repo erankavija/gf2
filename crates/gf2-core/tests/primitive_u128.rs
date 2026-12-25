@@ -1,3 +1,5 @@
+//! Primitivity testing of `u128` polynomials.
+
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::primitive_polys::{is_primitive_u128, PrimitivePolynomialDatabase};
 

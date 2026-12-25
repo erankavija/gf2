@@ -11,8 +11,6 @@
 //! with every lower coefficient nonzero, two irreducible moduli of one degree,
 //! nested towers, quotients over extension bases and relative degree 1.
 
-#![deny(unsafe_code)]
-
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[path = "support/byte_products.rs"]

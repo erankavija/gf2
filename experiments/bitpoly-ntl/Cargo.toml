@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 description = "gf2's binary polynomial gcd, extended gcd and irreducibility test against NTL"
 
+[lints]
+
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core" }
 

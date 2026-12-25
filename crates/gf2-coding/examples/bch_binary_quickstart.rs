@@ -18,6 +18,7 @@ use gf2_core::BitVec;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Runs the walkthrough.
 pub fn main() -> Result<()> {
     // Construction: GF(2^6) is selected deterministically, the length is
     // derived as 2^6 - 1, and the defining set is the cyclotomic closure of

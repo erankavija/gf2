@@ -104,6 +104,8 @@ pub struct LayerKernel {
     pub(crate) layer_fn: LayerFn,
 }
 
+table_debug!(LayerKernel);
+
 impl LayerKernel {
     /// Scalar kernel.
     #[must_use]

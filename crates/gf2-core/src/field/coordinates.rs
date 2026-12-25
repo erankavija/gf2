@@ -19,6 +19,7 @@ pub enum CoordinateLayout {
 
 /// A batch converter selected from the presentation's two sources of coordinates.
 #[cfg(not(verify_lean))]
+#[derive(Debug)]
 pub enum ResolvedCoordinates<D, I> {
     /// The carrier and its coefficients supply conversions directly.
     Direct(D),

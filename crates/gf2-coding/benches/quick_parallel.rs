@@ -1,6 +1,9 @@
 //! Thread-scaling benchmarks on small LDPC batches; they need the `parallel`
 //! feature and read `RAYON_NUM_THREADS`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{criterion_group, criterion_main, Criterion};
 
 #[cfg(feature = "parallel")]

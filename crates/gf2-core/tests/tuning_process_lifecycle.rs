@@ -1,3 +1,5 @@
+//! Process-wide installation of tuning.
+
 use gf2_core::tuning::{
     self, ActiveSectionInvariant, BitBackendSelectors, CompiledProfileProvenance, CoreSelectors,
     CoreTuning, PreparedEnvelope, ProfileId, ResolutionCause, SectionId, SectionResolution,

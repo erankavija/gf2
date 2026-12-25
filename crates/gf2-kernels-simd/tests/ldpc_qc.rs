@@ -1,3 +1,5 @@
+//! The quasi-cyclic LDPC kernels match their portable reference.
+
 use gf2_kernels_simd::contract::require_detected;
 use gf2_kernels_simd::ldpc_lanes::{lane_check_step_portable, F32x8, LaneMinSumRule};
 use gf2_kernels_simd::ldpc_qc::{detect, QcAccumulation, QcBlock, QcKernels, QcSegment, QcTerm};

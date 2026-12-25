@@ -1,3 +1,4 @@
+//! The algebra-owned tuning section and its codec.
 #![cfg(feature = "tuning-profile")]
 
 use std::collections::BTreeMap;

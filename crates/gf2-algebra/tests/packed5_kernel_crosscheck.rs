@@ -1,3 +1,5 @@
+//! The `Packed5` SIMD kernels match the scalar packed operations.
+
 use gf2_algebra::packed::{Packed5, PackedField};
 use gf2_core::gfp::Fp;
 use gf2_kernels_simd::bipedal::packed5::*;
