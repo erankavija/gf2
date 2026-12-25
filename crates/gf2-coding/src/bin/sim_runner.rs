@@ -525,8 +525,8 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                other => return Err(format!("unknown component: {other}")),
-            }
+                other => Err(format!("unknown component: {other}")),
+            }?
         }
         CurveType::Gldpc => {
             let variant = curve
@@ -607,7 +607,7 @@ fn run_product<C, CH>(
     channel: &CH,
     config: &SimulationConfig,
     parallel: bool,
-) -> SimulationResults
+) -> Result<SimulationResults, String>
 where
     C: gf2_coding::product::ProductComponent + Clone + Send + Sync + 'static,
     CH: ChannelModel + Sync,
@@ -618,29 +618,34 @@ where
         return run_product_frame_parallel(product, decoder_component, turbo_cfg, channel, config);
     }
 
-    if let Some(cp_toml) = &turbo_cfg.chase_pyndiah {
-        let cp_config = build_chase_pyndiah_config(cp_toml);
-        let cp_decoder = ChasePyndiahDecoder::with_config(decoder_component, cp_config).unwrap();
-        SimulationRunner::run_with_decoder(
-            &product,
-            |llrs| cp_decoder.decode(llrs).into(),
-            channel,
-            config,
-        )
-    } else {
-        let turbo_config = build_turbo_decoder_config(turbo_cfg);
-        let turbo = TurboDecoder::with_config(decoder_component, turbo_config).unwrap();
-        SimulationRunner::run_with_decoder(
-            &product,
-            |llrs| turbo.decode(llrs).into(),
-            channel,
-            config,
-        )
-    }
+    let mut decode = product_decoder(decoder_component, turbo_cfg)?;
+    Ok(SimulationRunner::run_with_decoder(
+        &product,
+        &mut decode,
+        channel,
+        config,
+    ))
 }
 
 /// Boxed decode closure used by per-thread decoder instances.
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
+
+/// Builds the decoder `turbo_cfg` selects for the product code of `component`.
+fn product_decoder<C>(component: C, turbo_cfg: &TurboConfig) -> Result<ProductDecodeFn, String>
+where
+    C: gf2_coding::product::ProductComponent + Clone + 'static,
+{
+    if let Some(cp_toml) = &turbo_cfg.chase_pyndiah {
+        let decoder =
+            ChasePyndiahDecoder::with_config(component, build_chase_pyndiah_config(cp_toml))
+                .map_err(|e| e.to_string())?;
+        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+    } else {
+        let decoder = TurboDecoder::with_config(component, build_turbo_decoder_config(turbo_cfg))
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+    }
+}
 
 /// Decoder statistics of one simulated frame.
 struct FrameOutcome {
@@ -655,13 +660,15 @@ struct FrameOutcome {
 /// worker. A chunk's outcomes are folded in frame order until `min_errors`
 /// frame errors are collected, so a point's counts are those of the
 /// sequential sweep for every worker count, chunk size and schedule.
+///
+/// A decoder the configuration cannot build is an error before the first point.
 fn run_product_frame_parallel<C, CH>(
     product: ProductCode<C>,
     decoder_component: C,
     turbo_cfg: &TurboConfig,
     channel: &CH,
     config: &SimulationConfig,
-) -> SimulationResults
+) -> Result<SimulationResults, String>
 where
     C: gf2_coding::product::ProductComponent + Clone + Send + Sync + 'static,
     CH: ChannelModel + Sync,
@@ -673,18 +680,9 @@ where
     let k = product.k();
     let rate = product.rate();
 
-    let is_chase_pyndiah = turbo_cfg.chase_pyndiah.is_some();
-    let cp_config = turbo_cfg
-        .chase_pyndiah
-        .as_ref()
-        .map(build_chase_pyndiah_config);
-    let turbo_config = if !is_chase_pyndiah {
-        Some(build_turbo_decoder_config(turbo_cfg))
-    } else {
-        None
-    };
+    drop(product_decoder(decoder_component.clone(), turbo_cfg)?);
 
-    SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
+    let results = SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
         let point_start = std::time::Instant::now();
 
         let mut frames = 0usize;
@@ -693,26 +691,13 @@ where
         let mut iterations = 0usize;
         let mut queries = 0usize;
 
-        let decoder_comp = decoder_component.clone();
-        let cp_cfg = cp_config.clone();
-        let turbo_cfg_inner = turbo_config.clone();
         #[cfg(feature = "parallel")]
         let workers = rayon::current_num_threads();
         #[cfg(not(feature = "parallel"))]
         let workers = 1usize;
-        let make_decoder = || -> ProductDecodeFn {
-            if let Some(ref cp) = cp_cfg {
-                let dec =
-                    ChasePyndiahDecoder::with_config(decoder_comp.clone(), cp.clone()).unwrap();
-                Box::new(move |llrs| dec.decode(llrs).into())
-            } else {
-                let dec = TurboDecoder::with_config(
-                    decoder_comp.clone(),
-                    turbo_cfg_inner.clone().unwrap(),
-                )
-                .unwrap();
-                Box::new(move |llrs| dec.decode(llrs).into())
-            }
+        let make_decoder = || {
+            product_decoder(decoder_component.clone(), turbo_cfg)
+                .expect("this configuration built a decoder before the sweep")
         };
         let simulate_frame = |decode_fn: &mut ProductDecodeFn, frame_idx: usize| {
             let mut rng = stream.frame_rng(frame_idx);
@@ -804,7 +789,8 @@ where
         );
 
         sim_result
-    })
+    });
+    Ok(results)
 }
 
 fn print_dry_run(campaign: &CampaignConfig, curves: &[&CurveConfig], seed: u64, parallel: bool) {
@@ -1429,7 +1415,41 @@ taps = 4
                 &BpskAwgnChannel,
                 &config,
             )
+            .unwrap()
         })
+    }
+
+    /// A component with more parity checks than the BCJR trellis holds.
+    #[test]
+    fn a_decoder_that_cannot_be_built_is_an_error_of_the_curve() {
+        let component = CrcCode::new(50, 28, (1 << 22) | 1).unwrap();
+        let turbo_cfg: TurboConfig = toml::from_str(
+            "max_iterations = 1\nalpha = 0.5\nlist_size = 1\nmax_queries = 1\nuse_bcjr = true",
+        )
+        .unwrap();
+        let config = SimulationConfig {
+            eb_n0_points_db: vec![EbN0Db(0.0)],
+            min_errors: 1,
+            max_frames: 1,
+            max_decoder_iterations: 1,
+            rng_seed: Some(1),
+            output_path: None,
+            checkpoint_dir: None,
+            tracing_log_path: None,
+            heartbeat_every_frames: None,
+            interrupt: Default::default(),
+        };
+        for parallel in [false, true] {
+            let result = run_product(
+                component.clone(),
+                component.clone(),
+                &turbo_cfg,
+                &BpskAwgnChannel,
+                &config,
+                parallel,
+            );
+            assert!(result.err().unwrap().contains("22"), "parallel: {parallel}");
+        }
     }
 
     #[test]
@@ -1465,7 +1485,8 @@ taps = 4
                 &turbo_cfg,
                 &channel,
                 &config,
-            );
+            )
+            .unwrap();
             let words = channel.0.into_inner().unwrap();
             assert_eq!(words.len(), 1);
             words[0]
