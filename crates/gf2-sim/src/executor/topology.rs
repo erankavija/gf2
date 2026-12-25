@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 use crate::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
 use crate::channels::awgn::ChannelScratch;
-use crate::error::{BuildError, FatalError, StageError};
+use crate::error::{exec_err, BuildError, FatalError, StageError};
 use crate::executor::failure::FailurePolicy;
 use crate::executor::Scheduler;
 use crate::parallel::{WorkerCounters, WorkerCtx};
@@ -20,14 +20,6 @@ use crate::stages::{DecodeScratch, DvbT2Encode};
 /// The `stream_id` span value recorded when the executing worker owns no HIP
 /// stream (no `hip` feature, GPU disabled, or no usable device).
 pub const NO_STREAM: usize = usize::MAX;
-
-/// Wraps a defensive-validation finding in the typed error chain
-/// (`StageError::Fatal(FatalError::BuildError(ExecutionValidation))`).
-fn exec_err(reason: impl Into<String>) -> StageError {
-    StageError::Fatal(FatalError::BuildError(BuildError::ExecutionValidation {
-        reason: reason.into(),
-    }))
-}
 
 /// Provenance of a routed stage execution's BP iteration counts.
 ///
@@ -42,7 +34,7 @@ enum StageIters {
     /// The GPU LDPC arm produced per-frame BP iteration counts.
     Gpu(Vec<u32>),
     /// [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback)
-    /// substituted the stage's registered CPU fallback after a recoverable GPU
+    /// substituted the stage's CPU fallback after a recoverable GPU
     /// error; no per-frame counts cross the erased fallback boundary.
     CpuFallback,
     /// The stage is not an iteration source: CPU/Hybrid stages, the GPU AWGN
@@ -136,85 +128,42 @@ impl DagOutputs {
     }
 }
 
-/// Per-worker routing state threaded through [`execute_stage`].
-///
-/// Under `feature = "hip"` it can carry a persistent per-worker GPU LDPC
-/// decoder (built once per sweep worker); a transient route makes the GPU arm
-/// build a one-shot decoder per invocation instead.
-struct WorkerRoute<'s> {
+/// A sweep worker's device LDPC decoder and its pinned stream scratch, reused
+/// across the worker's frames.
+#[cfg_attr(not(feature = "hip"), allow(dead_code))]
+struct LdpcWorkerState {
     #[cfg(feature = "hip")]
-    gpu: Option<GpuWorkerState<'s>>,
-    _life: std::marker::PhantomData<&'s ()>,
-}
-
-impl<'s> WorkerRoute<'s> {
-    /// A route with no persistent GPU state (the generic DAG runner's mode).
-    fn transient() -> Self {
-        Self {
-            #[cfg(feature = "hip")]
-            gpu: None,
-            _life: std::marker::PhantomData,
-        }
-    }
-}
-
-/// Persistent per-worker GPU LDPC state for the stage-driven sweep: the
-/// worker-owned device decoder, its pinned stream scratch, and the worker's
-/// deterministically owned HIP stream.
-#[cfg(feature = "hip")]
-struct GpuWorkerState<'s> {
     decoder: gf2_kernels_hip::GpuLdpcBp,
+    #[cfg(feature = "hip")]
     scratch: gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch,
-    stream: &'s gf2_kernels_hip::host::HipStream,
-    stream_id: usize,
+}
+
+#[cfg(feature = "hip")]
+impl LdpcWorkerState {
+    fn new(gpu_bp: &crate::gpu::ldpc_bp::GpuLdpcBp, max_batch: usize) -> Result<Self, StageError> {
+        let decoder = gpu_bp.build_decoder(max_batch)?;
+        let scratch = gpu_bp.build_stream_scratch(&decoder)?;
+        Ok(Self { decoder, scratch })
+    }
 }
 
 /// The `stream_id` to record on a stage span for `worker_idx`: the worker's
 /// owned HIP stream id when one exists, else [`NO_STREAM`].
-fn stream_id_for(scheduler: &Scheduler, worker_idx: usize, route: &WorkerRoute<'_>) -> usize {
+fn stream_id_for(scheduler: &Scheduler, worker_idx: usize) -> usize {
     #[cfg(feature = "hip")]
     {
-        if let Some(g) = &route.gpu {
-            return g.stream_id;
-        }
         if let Some((id, _)) = scheduler.worker_stream(worker_idx) {
             return id;
         }
     }
     #[cfg(not(feature = "hip"))]
-    let _ = (scheduler, worker_idx, route);
+    let _ = (scheduler, worker_idx);
     NO_STREAM
-}
-
-/// The shared CPU-fallback closure body of every `dispatch_with_fallback` call
-/// in [`execute_gpu_stage`]: runs the stage's registered fallback via the
-/// erased [`cpu_fallback_process_any`](AnyStage::cpu_fallback_process_any)
-/// hook, mapping a missing registration to the typed validation error.
-///
-/// Returns [`StageIters::CpuFallback`] provenance — no per-frame iteration
-/// counts cross the erased fallback boundary. A stateful-scratch fallback (the
-/// GpuAwgn shape) is refused inside the erased hook itself with a typed error,
-/// which `dispatch_with_fallback` then escalates to `CpuFallbackAlsoFailed`.
-#[cfg(feature = "hip")]
-fn run_registered_cpu_fallback(
-    stage: &dyn AnyStage,
-    input: &dyn TypedBatch,
-    scratch: &mut dyn AnyScratch,
-) -> StageOutcome {
-    stage
-        .cpu_fallback_process_any(input, scratch)
-        .unwrap_or_else(|| {
-            Err(exec_err(format!(
-                "GpuOnly stage `{}` has no CPU fallback registered",
-                stage.name()
-            )))
-        })
-        .map(|o| (o, StageIters::CpuFallback))
 }
 
 /// The `max_iterations` cap of the GPU LDPC BP stage at `pos`, used as the
 /// recorded iteration count for a frame whose GPU dispatch was **substituted**
-/// by the registered CPU LDPC fallback (the substitution leaves no per-frame
+/// by the CPU LDPC fallback (the substitution leaves no per-frame
 /// count, and `mean_iters` is excluded from the CPU-vs-GPU byte-identity
 /// contract). The scheduler hybrid loop's fallback arm uses the same
 /// convention. The caller only reaches it on [`StageIters::CpuFallback`]
@@ -244,7 +193,7 @@ fn gpu_ldpc_max_iters(stages: &[Box<dyn AnyStage>], pos: usize) -> Result<u64, S
 ///
 /// Returns the output batch plus the iteration-count provenance
 /// ([`StageIters`]): per-frame counts when the GPU LDPC arm produced them,
-/// [`StageIters::CpuFallback`] when a registered fallback was substituted,
+/// [`StageIters::CpuFallback`] when the CPU fallback was substituted,
 /// [`StageIters::NotASource`] otherwise.
 #[allow(clippy::too_many_arguments)]
 fn execute_stage(
@@ -255,10 +204,10 @@ fn execute_stage(
     worker_idx: usize,
     snr_idx: usize,
     batch_id: u64,
-    route: &mut WorkerRoute<'_>,
+    ldpc: Option<&mut LdpcWorkerState>,
     failure: &FailurePolicy<'_>,
 ) -> StageOutcome {
-    let stream_id = stream_id_for(scheduler, worker_idx, route);
+    let stream_id = stream_id_for(scheduler, worker_idx);
     let span = tracing::info_span!(
         "pipeline_stage",
         worker_idx,
@@ -275,7 +224,7 @@ fn execute_stage(
             .process_any(input, scratch)
             .map(|o| (o, StageIters::NotASource)),
         ExecutionClass::GpuOnly => execute_gpu_stage(
-            stage, input, scratch, scheduler, worker_idx, route, failure, snr_idx, batch_id,
+            stage, input, scratch, scheduler, worker_idx, ldpc, failure, snr_idx, batch_id,
         ),
         ExecutionClass::Hybrid => execute_hybrid_stage(stage, input, scratch),
     };
@@ -284,28 +233,22 @@ fn execute_stage(
     result
 }
 
-/// The `GpuOnly` routing arm under `hip`: every **known** GpuOnly stage type
-/// is downcast from its erased handle and enqueued on the worker's owned HIP
-/// stream via its stream-aware entry point:
+/// The `GpuOnly` routing arm under `hip`: the stage runs on the worker's owned
+/// HIP stream, a [`GpuLdpcBp`](crate::gpu::ldpc_bp::GpuLdpcBp) through
+/// [`decode_ldpc_on_stream`] and every other stage through
+/// [`Stage::process_on_stream`](crate::Stage::process_on_stream).
 ///
-/// * [`GpuLdpcBp`](crate::gpu::ldpc_bp::GpuLdpcBp) →
-///   `decode_batch_with_iters_on_stream` (persistent per-worker decoder when
-///   the route carries one, else a one-shot decoder for this batch);
-/// * [`GpuAwgn`](crate::gpu::awgn::GpuAwgn) → `apply_on_stream` (one-shot
-///   per-batch generator + pinned staging);
-/// * [`GpuGrayQamDemapper`](crate::gpu::demap::GpuGrayQamDemapper) →
-///   `demap_batch_on_stream` (one-shot per-batch demapper + pinned staging).
+/// With no active stream pool (GPU disabled or unavailable) the stage degrades
+/// to `process_any` after a `tracing::warn!` and reports
+/// [`StageIters::NotASource`], so the sweep's iteration accounting cannot
+/// mistake a degrade for a substitution.
 ///
-/// An **unknown** `GpuOnly` stage type while the worker owns a stream is a
-/// typed [`BuildError::ExecutionValidation`] — never a silent default-stream
-/// `process_any`. With no active stream pool
-/// (GPU disabled or unavailable) every arm degrades to `process_any` after a
-/// `tracing::warn!`.
-///
-/// Every GPU-stage call — including the no-stream degrades — is wrapped with
-/// [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback)
-/// OOM → registered CPU fallback substitution (or hard-fail when
-/// `strict_gpu`); fatal errors → diagnostic dump + propagate.
+/// Every call, the degrade included, is wrapped with
+/// [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback):
+/// OOM → CPU fallback substitution (or hard-fail when `strict_gpu`); fatal
+/// errors → diagnostic dump + propagate. A fallback with stateful scratch (the
+/// `GpuAwgn` shape) is refused by the erased hook, which escalates to
+/// `CpuFallbackAlsoFailed`.
 #[cfg(feature = "hip")]
 #[allow(clippy::too_many_arguments)]
 fn execute_gpu_stage(
@@ -314,266 +257,97 @@ fn execute_gpu_stage(
     scratch: &mut dyn AnyScratch,
     scheduler: &Scheduler,
     worker_idx: usize,
-    route: &mut WorkerRoute<'_>,
+    ldpc: Option<&mut LdpcWorkerState>,
     failure: &FailurePolicy<'_>,
     snr_idx: usize,
     batch_id: u64,
 ) -> StageOutcome {
-    use crate::executor::failure::{dispatch_with_fallback, FaultContext};
-
-    let ctx = FaultContext {
-        batch_id,
-        snr_idx,
-        device_id: 0,
-        worker_idx,
+    let gpu_bp = stage
+        .stage_as_any()
+        .and_then(|a| a.downcast_ref::<crate::gpu::ldpc_bp::GpuLdpcBp>());
+    let raw = match (scheduler.worker_stream(worker_idx), gpu_bp) {
+        (Some((_, stream)), Some(gpu_bp)) => {
+            // Test-only GPU-OOM fault injection. Each sweep dispatch is one
+            // frame, keyed on its global frame index (`batch_id == g`).
+            if failure.injects_oom_at(batch_id) {
+                Err(StageError::Recoverable(
+                    crate::error::RecoverableError::OutOfMemory {
+                        device_id: 0,
+                        bytes_requested: 1024 * 1024 * 1024,
+                    },
+                ))
+            } else {
+                decode_ldpc_on_stream(gpu_bp, input, stream, ldpc)
+            }
+        }
+        (Some((_, stream)), None) => stage
+            .process_any_on_stream(input, stream)
+            .map(|o| (o, StageIters::NotASource)),
+        (None, _) => {
+            tracing::warn!(
+                stage = stage.name(),
+                "GpuOnly stage with no active HIP stream pool; degrading to process_any"
+            );
+            stage
+                .process_any(input, scratch)
+                .map(|o| (o, StageIters::NotASource))
+        }
     };
-
-    if let Some(gpu_bp) = stage
-        .stage_as_any()
-        .and_then(|a| a.downcast_ref::<crate::gpu::ldpc_bp::GpuLdpcBp>())
-    {
-        let llrs =
-            input
-                .as_any()
-                .downcast_ref::<LlrBatch>()
-                .ok_or_else(|| StageError::TypeMismatch {
-                    expected: std::any::TypeId::of::<LlrBatch>(),
-                    actual: input.as_any().type_id(),
-                })?;
-        if llrs.frames.is_empty() {
-            return Ok((
-                Box::new(HardDecisionBatch::new(Vec::new())),
-                StageIters::Gpu(Vec::new()),
-            ));
-        }
-        // Test-only GPU-OOM fault injection: force a recoverable OOM on the
-        // selected frames so it flows through the `dispatch_with_fallback`
-        // path below as a genuine device OOM would. Each topology dispatch is
-        // one frame, keyed on its global frame index (`batch_id == g`).
-        let injected_oom: Option<StageError> = failure.injects_oom_at(batch_id).then(|| {
-            StageError::Recoverable(crate::error::RecoverableError::OutOfMemory {
-                device_id: ctx.device_id,
-                bytes_requested: 1024 * 1024 * 1024,
-            })
-        });
-        if let Some(g) = route.gpu.as_mut() {
-            // The sweep's persistent per-worker decoder on the worker's owned
-            // stream (one GPU LDPC stage per supported chain, so the decoder
-            // matches this stage's code by construction).
-            let raw: StageOutcome = match injected_oom {
-                Some(oom) => Err(oom),
-                None => gpu_bp
-                    .decode_batch_with_iters_on_stream(llrs, &g.decoder, g.stream, &mut g.scratch)
-                    .map(|(hard, iters)| {
-                        (
-                            Box::new(hard) as Box<dyn TypedBatch>,
-                            StageIters::Gpu(iters),
-                        )
-                    }),
-            };
-            return dispatch_with_fallback(
-                raw,
-                || run_registered_cpu_fallback(stage, input, scratch),
-                ctx,
-                failure.strict_gpu,
-                failure.dump_dir,
-            );
-        }
-        if let Some((_, stream)) = scheduler.worker_stream(worker_idx) {
-            // Transient: build a one-shot decoder sized for this batch, still
-            // stream-ordered on the worker's owned stream.
-            let raw: StageOutcome = match injected_oom {
-                Some(oom) => Err(oom),
-                None => (|| {
-                    let decoder = gpu_bp.build_decoder(llrs.frames.len())?;
-                    let mut stream_scratch = gpu_bp.build_stream_scratch(&decoder)?;
-                    let (hard, iters) = gpu_bp.decode_batch_with_iters_on_stream(
-                        llrs,
-                        &decoder,
-                        stream,
-                        &mut stream_scratch,
-                    )?;
-                    Ok((
-                        Box::new(hard) as Box<dyn TypedBatch>,
-                        StageIters::Gpu(iters),
-                    ))
-                })(),
-            };
-            return dispatch_with_fallback(
-                raw,
-                || run_registered_cpu_fallback(stage, input, scratch),
-                ctx,
-                failure.strict_gpu,
-                failure.dump_dir,
-            );
-        }
-        // No active stream pool (GPU disabled or unavailable): degrade to the
-        // erased path, wrapped like every other GPU-stage call. A SUCCESSFUL
-        // degrade reports `StageIters::NotASource` — not `CpuFallback` — so
-        // the sweep's iteration accounting cannot mistake a degrade for a
-        // substitution.
-        tracing::warn!(
-            stage = stage.name(),
-            "GpuOnly LDPC stage with no active HIP stream pool; degrading to process_any"
-        );
-        let raw: StageOutcome = stage
-            .process_any(input, scratch)
-            .map(|o| (o, StageIters::NotASource));
-        return dispatch_with_fallback(
-            raw,
-            || run_registered_cpu_fallback(stage, input, scratch),
-            ctx,
-            failure.strict_gpu,
-            failure.dump_dir,
-        );
-    }
-    if let Some(gpu_awgn) = stage
-        .stage_as_any()
-        .and_then(|a| a.downcast_ref::<crate::gpu::awgn::GpuAwgn>())
-    {
-        // Run the GPU call FIRST: the fallback closure borrows `scratch` only
-        // when `dispatch_with_fallback` invokes it. GpuAwgn's registered
-        // fallback (`Awgn`) has STATEFUL scratch, so the erased hook refuses
-        // the substitution with a typed error and the wrapper escalates to
-        // `CpuFallbackAlsoFailed` rather than ever drawing default-seeded
-        // noise.
-        let raw = execute_gpu_awgn(gpu_awgn, stage, input, scratch, scheduler, worker_idx);
-        return dispatch_with_fallback(
-            raw,
-            || run_registered_cpu_fallback(stage, input, scratch),
-            ctx,
-            failure.strict_gpu,
-            failure.dump_dir,
-        );
-    }
-    if let Some(gpu_demap) = stage
-        .stage_as_any()
-        .and_then(|a| a.downcast_ref::<crate::gpu::demap::GpuGrayQamDemapper>())
-    {
-        // Run the GPU call FIRST for the same reason as the AWGN arm above.
-        let raw = execute_gpu_demap(gpu_demap, stage, input, scratch, scheduler, worker_idx);
-        return dispatch_with_fallback(
-            raw,
-            || run_registered_cpu_fallback(stage, input, scratch),
-            ctx,
-            failure.strict_gpu,
-            failure.dump_dir,
-        );
-    }
-    // An UNKNOWN GpuOnly stage type. With an owned stream available it is
-    // refused: falling through to `process_any` would dispatch device work on
-    // the DEFAULT stream, breaking the "GpuOnly → the worker's owned HIP
-    // stream" contract without any test failing.
-    if scheduler.worker_stream(worker_idx).is_some() {
-        return Err(exec_err(format!(
-            "GpuOnly stage `{}` has no stream-aware dispatch in the topology executor: \
-             known GpuOnly stage types are GpuLdpcBp, GpuAwgn, and GpuGrayQamDemapper; \
-             wire the new stage type into execute_gpu_stage (with an *_on_stream entry \
-             point) rather than letting it run on the default stream",
-            stage.name()
-        )));
-    }
-    // No active stream pool: degrade like the known-stage arms above, wrapped
-    // so a fatal device fault still produces a diagnostic dump.
-    tracing::warn!(
-        stage = stage.name(),
-        "GpuOnly stage with no active HIP stream pool; degrading to process_any"
-    );
-    let raw: StageOutcome = stage
-        .process_any(input, scratch)
-        .map(|o| (o, StageIters::NotASource));
-    dispatch_with_fallback(
+    crate::executor::failure::dispatch_with_fallback(
         raw,
-        || run_registered_cpu_fallback(stage, input, scratch),
-        ctx,
+        || {
+            stage
+                .cpu_fallback_process_any(input, scratch)
+                .unwrap_or_else(|| {
+                    Err(exec_err(format!(
+                        "GpuOnly stage `{}` has no CPU fallback",
+                        stage.name()
+                    )))
+                })
+                .map(|o| (o, StageIters::CpuFallback))
+        },
+        crate::executor::failure::FaultContext {
+            batch_id,
+            snr_idx,
+            device_id: 0,
+            worker_idx,
+        },
         failure.strict_gpu,
         failure.dump_dir,
     )
 }
 
-/// The [`GpuAwgn`](crate::gpu::awgn::GpuAwgn) stream route: corrupt the
-/// [`SymbolBatch`] via `apply_on_stream` on the worker's owned HIP stream
-/// (one-shot per-batch generator + pinned staging, mirroring the transient
-/// LDPC route). Frame `f` of the batch seeks to `frame_word_pos(f)`, as on the
-/// stage's erased `process` path, so the noise is byte-identical to it.
+/// Decodes an [`LlrBatch`] on `stream` with the sweep worker's decoder, or with
+/// one built for this batch when the worker has none.
 #[cfg(feature = "hip")]
-fn execute_gpu_awgn(
-    gpu_awgn: &crate::gpu::awgn::GpuAwgn,
-    stage: &dyn AnyStage,
+fn decode_ldpc_on_stream(
+    gpu_bp: &crate::gpu::ldpc_bp::GpuLdpcBp,
     input: &dyn TypedBatch,
-    scratch: &mut dyn AnyScratch,
-    scheduler: &Scheduler,
-    worker_idx: usize,
+    stream: &gf2_kernels_hip::host::HipStream,
+    state: Option<&mut LdpcWorkerState>,
 ) -> StageOutcome {
-    let Some((_, stream)) = scheduler.worker_stream(worker_idx) else {
-        tracing::warn!(
-            stage = stage.name(),
-            "GpuOnly AWGN stage with no active HIP stream pool; degrading to process_any"
-        );
-        return stage
-            .process_any(input, scratch)
-            .map(|o| (o, StageIters::NotASource));
-    };
-    let symbols = input
-        .as_any()
-        .downcast_ref::<SymbolBatch>()
-        .ok_or_else(|| StageError::TypeMismatch {
-            expected: std::any::TypeId::of::<SymbolBatch>(),
-            actual: input.as_any().type_id(),
-        })?;
-    let max_symbols = symbols.i.iter().map(Vec::len).max().unwrap_or(0);
-    let mut out = symbols.clone();
-    if max_symbols == 0 {
-        return Ok((Box::new(out), StageIters::NotASource));
-    }
-    let gen = gpu_awgn.build_generator(max_symbols)?;
-    let mut stream_scratch = gpu_awgn.build_stream_scratch(&gen)?;
-    gpu_awgn.apply_on_stream(&mut out, &gen, stream, &mut stream_scratch)?;
-    Ok((Box::new(out), StageIters::NotASource))
-}
-
-/// The [`GpuGrayQamDemapper`](crate::gpu::demap::GpuGrayQamDemapper) stream
-/// route: demap the [`SymbolBatch`] via `demap_batch_on_stream` on the
-/// worker's owned HIP stream (one-shot per-batch demapper + pinned staging,
-/// mirroring the transient LDPC route). Only reachable for
-/// `DemapMethod::MaxLog` — an `ExactLogMap` stage reports
-/// `ExecutionClass::CpuOnly` and never enters the GpuOnly arm.
-#[cfg(feature = "hip")]
-fn execute_gpu_demap(
-    gpu_demap: &crate::gpu::demap::GpuGrayQamDemapper,
-    stage: &dyn AnyStage,
-    input: &dyn TypedBatch,
-    scratch: &mut dyn AnyScratch,
-    scheduler: &Scheduler,
-    worker_idx: usize,
-) -> StageOutcome {
-    let Some((_, stream)) = scheduler.worker_stream(worker_idx) else {
-        tracing::warn!(
-            stage = stage.name(),
-            "GpuOnly demap stage with no active HIP stream pool; degrading to process_any"
-        );
-        return stage
-            .process_any(input, scratch)
-            .map(|o| (o, StageIters::NotASource));
-    };
-    let symbols = input
-        .as_any()
-        .downcast_ref::<SymbolBatch>()
-        .ok_or_else(|| StageError::TypeMismatch {
-            expected: std::any::TypeId::of::<SymbolBatch>(),
-            actual: input.as_any().type_id(),
-        })?;
-    let max_symbols = symbols.i.iter().map(Vec::len).max().unwrap_or(0);
-    if max_symbols == 0 {
+    let llrs = crate::stage::downcast_batch::<LlrBatch>(input)?;
+    if llrs.frames.is_empty() {
         return Ok((
-            Box::new(LlrBatch::new(vec![Vec::new(); symbols.i.len()])),
-            StageIters::NotASource,
+            Box::new(HardDecisionBatch::new(Vec::new())),
+            StageIters::Gpu(Vec::new()),
         ));
     }
-    let demapper = gpu_demap.build_demapper(max_symbols)?;
-    let mut stream_scratch = gpu_demap.build_stream_scratch(&demapper)?;
-    let out = gpu_demap.demap_batch_on_stream(symbols, &demapper, stream, &mut stream_scratch)?;
-    Ok((Box::new(out), StageIters::NotASource))
+    let mut transient;
+    let state = match state {
+        Some(state) => state,
+        None => {
+            transient = LdpcWorkerState::new(gpu_bp, llrs.frames.len())?;
+            &mut transient
+        }
+    };
+    let (hard, iters) = gpu_bp.decode_batch_with_iters_on_stream(
+        llrs,
+        &state.decoder,
+        stream,
+        &mut state.scratch,
+    )?;
+    Ok((Box::new(hard), StageIters::Gpu(iters)))
 }
 
 /// The `GpuOnly` routing arm without the `hip` feature: there is no device
@@ -589,7 +363,7 @@ fn execute_gpu_stage(
     scratch: &mut dyn AnyScratch,
     _scheduler: &Scheduler,
     _worker_idx: usize,
-    _route: &mut WorkerRoute<'_>,
+    _ldpc: Option<&mut LdpcWorkerState>,
     _failure: &FailurePolicy<'_>,
     _snr_idx: usize,
     _batch_id: u64,
@@ -973,7 +747,6 @@ impl TopologyExecutor {
                                 WaveInput::Merged(b) => b.as_ref(),
                             };
                             let worker_idx = rayon::current_thread_index().unwrap_or(0);
-                            let mut route = WorkerRoute::transient();
                             let (out, _iters) = execute_stage(
                                 stages[s].as_ref(),
                                 inp,
@@ -982,7 +755,7 @@ impl TopologyExecutor {
                                 worker_idx,
                                 snr_idx,
                                 batch_id,
-                                &mut route,
+                                None,
                                 failure_ref,
                             )?;
                             Ok((s, out, scratch))
@@ -1185,34 +958,18 @@ impl TopologyExecutor {
                         // Persistent per-worker GPU LDPC state (hip + active
                         // GPU + a GPU LDPC stage in the chain).
                         #[cfg(feature = "hip")]
-                        let mut route = {
-                            let mut route = WorkerRoute::transient();
-                            if let Some(pos) = gpu_bp_pos {
-                                if let Some((stream_id, stream)) =
-                                    scheduler.worker_stream(worker_idx)
-                                {
-                                    let gpu_bp = stages[pos]
-                                        .stage_as_any()
-                                        .and_then(|a| {
-                                            a.downcast_ref::<crate::gpu::ldpc_bp::GpuLdpcBp>()
-                                        })
-                                        .ok_or_else(|| {
-                                            exec_err("internal: GPU LDPC position lost")
-                                        })?;
-                                    let decoder = gpu_bp.build_decoder(1)?;
-                                    let scratch = gpu_bp.build_stream_scratch(&decoder)?;
-                                    route.gpu = Some(GpuWorkerState {
-                                        decoder,
-                                        scratch,
-                                        stream,
-                                        stream_id,
-                                    });
-                                }
+                        let mut ldpc = match (gpu_bp_pos, scheduler.worker_stream(worker_idx)) {
+                            (Some(pos), Some(_)) => {
+                                let gpu_bp = stages[pos]
+                                    .stage_as_any()
+                                    .and_then(|a| a.downcast_ref())
+                                    .ok_or_else(|| exec_err("internal: GPU LDPC position lost"))?;
+                                Some(LdpcWorkerState::new(gpu_bp, 1)?)
                             }
-                            route
+                            _ => None,
                         };
                         #[cfg(not(feature = "hip"))]
-                        let mut route = WorkerRoute::transient();
+                        let mut ldpc = None;
 
                         let mut counters = WorkerCounters::default();
                         let mut g = worker_idx;
@@ -1252,7 +1009,7 @@ impl TopologyExecutor {
                                     worker_idx,
                                     0,
                                     g as u64,
-                                    &mut route,
+                                    ldpc.as_mut(),
                                     &failure,
                                 )?;
                                 if Some(pos) == gpu_bp_pos {
@@ -1295,7 +1052,7 @@ impl TopologyExecutor {
                                             })?
                                     } else if bp_fellback {
                                         // This frame's GPU LDPC dispatch was
-                                        // replaced by the registered CPU
+                                        // replaced by the CPU
                                         // fallback, whose erased boundary
                                         // surfaces no per-frame count: record
                                         // the stage's `max_iterations` cap. The

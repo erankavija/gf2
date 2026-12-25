@@ -45,7 +45,29 @@ pub trait Stage<I, O>: Send + Sync {
     fn cpu_fallback(&self) -> Option<&Self::CpuFallback> {
         None
     }
-}
+
+    /// Processes one batch with its device work ordered on `stream`, which the
+    /// calling worker owns. The output equals that of
+    /// [`process`](Self::process).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StageError`] if the stage cannot process the batch. The
+    /// default refuses with
+    /// [`BuildError::ExecutionValidation`](crate::error::BuildError::ExecutionValidation):
+    /// the executor runs a [`GpuOnly`](ExecutionClass::GpuOnly) stage on a
+    /// worker's stream and never on the default stream.
+    #[cfg(feature = "hip")]
+    fn process_on_stream(
+        &self,
+        _input: &I,
+        _stream: &gf2_kernels_hip::host::HipStream,
+    ) -> Result<O, StageError> {
+        Err(crate::error::exec_err(format!(
+            "GpuOnly stage `{}` has no stream-aware dispatch (Stage::process_on_stream)",
+            std::any::type_name::<Self>()
+        )))
+    }
 }
 
 /// The execution class of a [`Stage`].
@@ -143,6 +165,18 @@ pub trait AnyStage: Send + Sync {
         &self,
         input: &dyn TypedBatch,
         scratch: &mut dyn AnyScratch,
+    ) -> Result<Box<dyn TypedBatch>, StageError>;
+
+    /// [`Stage::process_on_stream`] on a type-erased batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StageError`] if the downcast fails or the stage errors.
+    #[cfg(feature = "hip")]
+    fn process_any_on_stream(
+        &self,
+        input: &dyn TypedBatch,
+        stream: &gf2_kernels_hip::host::HipStream,
     ) -> Result<Box<dyn TypedBatch>, StageError>;
 
     /// Returns an [`Any`](std::any::Any) view of the **concrete** stage behind
@@ -252,6 +286,18 @@ where
                 actual: TypeId::of::<S::Scratch>(),
             })?;
         let out = self.stage.process(input, scratch)?;
+        Ok(Box::new(out))
+    }
+
+    #[cfg(feature = "hip")]
+    fn process_any_on_stream(
+        &self,
+        input: &dyn TypedBatch,
+        stream: &gf2_kernels_hip::host::HipStream,
+    ) -> Result<Box<dyn TypedBatch>, StageError> {
+        let out = self
+            .stage
+            .process_on_stream(downcast_batch(input)?, stream)?;
         Ok(Box::new(out))
     }
 
@@ -604,6 +650,14 @@ mod tests {
                 &self,
                 _: &dyn TypedBatch,
                 _: &mut dyn AnyScratch,
+            ) -> Result<Box<dyn TypedBatch>, StageError> {
+                Ok(Box::new(OutBatch(0)))
+            }
+            #[cfg(feature = "hip")]
+            fn process_any_on_stream(
+                &self,
+                _: &dyn TypedBatch,
+                _: &gf2_kernels_hip::host::HipStream,
             ) -> Result<Box<dyn TypedBatch>, StageError> {
                 Ok(Box::new(OutBatch(0)))
             }

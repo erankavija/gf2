@@ -14,6 +14,7 @@ use gf2_coding::modem::{
 use gf2_coding::Llr;
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::gpu::demap::GpuGrayQamDemapper;
+use gf2_sim::Stage;
 
 /// ULP tolerance for LLRs at O(1) magnitude.
 const MAX_LOG_ULP_TOLERANCE: u32 = 2;
@@ -80,11 +81,8 @@ fn check_modulation(modulation: DvbT2Modulation, seed: u64) {
     );
 
     let stage = GpuGrayQamDemapper::new(modulation, DemapMethod::MaxLog, noise_var);
-    let demapper = stage
-        .build_demapper(num_symbols)
-        .expect("build GPU demapper");
     let batch = SymbolBatch::new(vec![rx_i.clone()], vec![rx_q.clone()]);
-    let gpu_out = stage.demap_batch(&batch, &demapper).expect("gpu demap");
+    let gpu_out = stage.process(&batch, &mut ()).expect("gpu demap");
     let gpu_llrs = &gpu_out.frames[0];
 
     assert_eq!(
