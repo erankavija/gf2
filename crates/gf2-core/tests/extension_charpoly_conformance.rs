@@ -208,7 +208,7 @@ fn chain_poly_arith_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) ->
             arith.shift_x_last_into(&mut buf);
             let mut shifted = vec![zero.clone()];
             shifted.extend(reference[step - 1].iter().cloned());
-            let mut expected = FieldPoly::from_coeffs_trimmed(shifted);
+            let mut expected = FieldPoly::new(shifted);
             if step > 2 {
                 for (j, chain) in reference.iter().enumerate() {
                     let seed = (step * 131 + j) as u64;
@@ -247,7 +247,7 @@ fn interleaved_chain_buffers_match<F: PanelCarrier>(zero: &F, element: &impl Fn(
     let shifted = |p: &FieldPoly<F>| {
         let mut coeffs = vec![zero.clone()];
         coeffs.extend(p.iter().cloned());
-        FieldPoly::from_coeffs_trimmed(coeffs)
+        FieldPoly::new(coeffs)
     };
     for n in ORDERS.into_iter().filter(|&n| n > 0) {
         let mut arith = F::try_make_chain_poly_arith(n)

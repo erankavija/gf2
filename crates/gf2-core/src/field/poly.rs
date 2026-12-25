@@ -50,12 +50,6 @@ impl<F: FiniteField> FieldPoly<F> {
         poly
     }
 
-    /// Alias of [`FieldPoly::new`] whose name states that trailing zeros are
-    /// stripped.
-    pub fn from_coeffs_trimmed(coeffs: Vec<F>) -> Self {
-        Self::new(coeffs)
-    }
-
     /// Returns the zero polynomial in the same field as `sample`.
     ///
     /// `_sample` only fixes the type `F`; it is not stored.
@@ -1875,13 +1869,6 @@ mod tests {
     fn test_new_empty_is_zero() {
         let p: FieldPoly<FP7> = FieldPoly::new(vec![]);
         assert!(p.is_zero());
-    }
-
-    #[test]
-    fn test_from_coeffs_trimmed_same_as_new() {
-        let a = FieldPoly::from_coeffs_trimmed(vec![fp7(3), fp7(0)]);
-        let b = FieldPoly::new(vec![fp7(3), fp7(0)]);
-        assert_eq!(a, b);
     }
 
     #[test]

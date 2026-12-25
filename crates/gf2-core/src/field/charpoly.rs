@@ -703,7 +703,7 @@ fn poly_shift_x<F: FiniteField>(p: &FieldPoly<F>) -> FieldPoly<F> {
     for c in p.iter() {
         coeffs.push(c.clone());
     }
-    FieldPoly::from_coeffs_trimmed(coeffs)
+    FieldPoly::new(coeffs)
 }
 
 /// Reduces a vector `v` against a running basis whose columns have
@@ -847,7 +847,7 @@ fn keller_gehrig_charpoly<F: FiniteField>(
         let zero = a.get(0, 0).zero_like();
         let one = zero.one_like();
         let neg_a00 = zero - a.get(0, 0);
-        return Some(FieldPoly::from_coeffs_trimmed(vec![neg_a00, one]));
+        return Some(FieldPoly::new(vec![neg_a00, one]));
     }
 
     let product = resolve_product();
@@ -950,7 +950,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
         coeffs.push(zero.clone() - y.get(i).clone());
     }
     coeffs.push(one.clone());
-    let cp = FieldPoly::from_coeffs_trimmed(coeffs);
+    let cp = FieldPoly::new(coeffs);
 
     let pa = cp.eval_at_matrix_dispatch(Routes::AUTOMATIC, a);
     for i in 0..n {
@@ -1116,7 +1116,7 @@ impl<F: FiniteField> BerlekampMassey<F> {
         let annihilator: Vec<F> = (0..=deg)
             .map(|k| self.c.get(deg - k).unwrap_or(&self.zero).clone())
             .collect();
-        FieldPoly::from_coeffs_trimmed(annihilator).monic()
+        FieldPoly::new(annihilator).monic()
     }
 }
 
@@ -1607,7 +1607,7 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
         let zero = a.get(0, 0).zero_like();
         let one = zero.one_like();
         let neg_a = zero.clone() - a.get(0, 0);
-        return Some(FieldPoly::from_coeffs_trimmed(vec![neg_a, one]));
+        return Some(FieldPoly::new(vec![neg_a, one]));
     }
 
     let zero: F = a.get(0, 0).zero_like();
@@ -2572,7 +2572,7 @@ mod tests {
                 .map(|i| zero.clone() - fm.get(col + i, col + d - 1))
                 .collect();
             coeffs.push(one.clone());
-            polys.push(FieldPoly::from_coeffs_trimmed(coeffs));
+            polys.push(FieldPoly::new(coeffs));
             col += d;
         }
         assert_eq!(col, n, "Frobenius blocks must tile the diagonal");
@@ -2648,7 +2648,7 @@ mod tests {
     fn x_minus_lambda_pow<const P: u64>(d: usize, lambda: u64) -> FieldPoly<Fp<P>> {
         let zero = Fp::<P>::new(0);
         let one = Fp::<P>::new(1);
-        let factor = FieldPoly::from_coeffs_trimmed(vec![zero - Fp::<P>::new(lambda), one]);
+        let factor = FieldPoly::new(vec![zero - Fp::<P>::new(lambda), one]);
         let mut acc = FieldPoly::one_like(&zero);
         for _ in 0..d {
             acc = &acc * &factor;
@@ -2679,11 +2679,7 @@ mod tests {
 
     fn check_minpoly_two_eigenvalues<F: FiniteField>(zero: F) {
         let one = zero.one_like();
-        let expected = FieldPoly::from_coeffs_trimmed(vec![
-            zero.clone(),
-            zero.clone() - one.clone(),
-            one.clone(),
-        ]);
+        let expected = FieldPoly::new(vec![zero.clone(), zero.clone() - one.clone(), one.clone()]);
         for n in [32, 33] {
             let mut a = FieldMatrix::new(n, n, zero.clone());
             a.set(0, 0, one.clone());
@@ -2706,7 +2702,7 @@ mod tests {
     /// polynomial, a proper divisor, a multiple and a coprime polynomial,
     /// with and without the field's packed matvec and basis reducer.
     fn check_generator_certificate<const P: u64>() {
-        let x_minus = |c: u64| FieldPoly::from_coeffs_trimmed(vec![-Fp::<P>::new(c), Fp::new(1)]);
+        let x_minus = |c: u64| FieldPoly::new(vec![-Fp::<P>::new(c), Fp::new(1)]);
         let s = random_fp::<P>(8, 8, 5);
         let s_inv = s.inv().expect("seeded matrix is invertible");
         let similar = gemm(&gemm(&s, &jordan_direct_sum::<P>(5, 3, 2)), &s_inv);
@@ -3514,7 +3510,7 @@ mod tests {
                 })
                 .collect();
             coeffs.push(Fp::<MERSENNE_31>::new(1));
-            let p = FieldPoly::from_coeffs_trimmed(coeffs.clone());
+            let p = FieldPoly::new(coeffs.clone());
             let mut a = FieldMatrix::<Fp<MERSENNE_31>>::zeros(n, n);
             for i in 0..(n - 1) {
                 a.set(i + 1, i, Fp::<MERSENNE_31>::new(1));

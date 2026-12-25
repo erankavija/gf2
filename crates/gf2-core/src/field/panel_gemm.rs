@@ -4235,7 +4235,7 @@ impl<F: PanelCarrier> crate::field::matrix::ChainPolyArith<F> for PanelChainPoly
                 coefficients
             }
         };
-        crate::field::poly::FieldPoly::from_coeffs_trimmed(coefficients)
+        crate::field::poly::FieldPoly::new(coefficients)
     }
 
     fn alloc_buf(&self, max_deg: usize) -> Vec<u8> {

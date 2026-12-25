@@ -33,9 +33,6 @@ pub enum CodeCapability {
     ParityCheckMatrix,
 }
 
-/// Alias for the capability vocabulary used by [`CodeError`].
-pub type Capability = CodeCapability;
-
 impl fmt::Display for CodeCapability {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
