@@ -86,7 +86,8 @@ use crate::bch::error::BchError;
 use crate::bch::spec::BchCode;
 use crate::error::CodeError;
 use crate::traits::block::{
-    validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder, SymbolMatrix, SymbolSequence,
+    validate_length, validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder, SymbolMatrix,
+    SymbolSequence,
 };
 use crate::transform::CoordinateMap;
 use crate::tuning::EncodeSelectors;
@@ -251,19 +252,8 @@ impl<'a, F: FiniteField> SystematicPlan<'a, F> {
     /// `message` is not $k$, and naming the length when `codeword` is not
     /// $n$; the message is reported first.
     pub fn validate_lengths(&self, message: usize, codeword: usize) -> Result<(), CodeError> {
-        if message != self.dimension {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.dimension,
-                actual: message,
-            });
-        }
-        if codeword != self.length {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: self.length,
-                actual: codeword,
-            });
-        }
-        Ok(())
+        validate_length(self.dimension, message)?;
+        validate_length(self.length, codeword)
     }
 
     /// Materializes the layout as a [`CoordinateMap`] from user coordinates
@@ -1286,33 +1276,12 @@ where
 /// recurrence: the negated feedback symbol and a product scratch.
 const FIELD_SCRATCH_ELEMENTS: usize = 2;
 
-/// Decides that a family's precomputed buffer holds the `expected` words
-/// [`SystematicKernel::reset_family`] gives it for the plan being encoded
-/// under.
-///
-/// Every family that reads precomputed state checks it here, so registers
-/// prepared for another family are reported as
-/// [`CodeError::BufferLengthMismatch`] before a codeword is written rather
-/// than read as that family's own state.
-fn validate_prepared(expected: usize, actual: usize) -> Result<(), CodeError> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(CodeError::BufferLengthMismatch { expected, actual })
-    }
-}
-
 /// Decides that both buffers of `registers` hold `words` entries, the length
 /// [`SystematicKernel::registers`] gives them for the plan being encoded
 /// under.
 fn validate_registers<W>(words: usize, registers: &EncodeRegisters<W>) -> Result<(), CodeError> {
     for buffer in [&registers.register, &registers.low] {
-        if buffer.len() != words {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: words,
-                actual: buffer.len(),
-            });
-        }
+        validate_length(words, buffer.len())?;
     }
     Ok(())
 }
@@ -1361,7 +1330,7 @@ impl<F: FieldIdentity> SystematicKernel<F> for FieldVec<F> {
 
         let redundancy = plan.redundancy();
         validate_registers(redundancy, registers)?;
-        validate_prepared(FIELD_SCRATCH_ELEMENTS, registers.scratch.len())?;
+        validate_length(FIELD_SCRATCH_ELEMENTS, registers.scratch.len())?;
         let EncodeRegisters {
             register,
             low,
@@ -1564,7 +1533,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             EncodeFamily::TableRemainder if redundancy >= TABLE_REMAINDER_BLOCK_BITS => {
                 plan.validate_lengths(message.len(), codeword.len())?;
                 validate_registers(words, registers)?;
-                validate_prepared(
+                validate_length(
                     prepared_len(table_body_words(words), words),
                     registers.tables.len(),
                 )?;
@@ -1671,7 +1640,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             let (head, staging) = split_fold_buffer(&mut registers.fold, registers.low.len());
             packed_fold_frames(plan, messages, &registers.low, head, staging, codewords);
         } else {
-            validate_prepared(
+            validate_length(
                 bch_encode::bitslice_scratch_words(redundancy),
                 registers.lanes.len(),
             )?;
@@ -2415,7 +2384,7 @@ fn ensure_fold_layout(plan: &SystematicPlan<'_, Fp<2>>, registers: &mut EncodeRe
 fn validate_fold_buffer(plan: &SystematicPlan<'_, Fp<2>>, fold: &[u64]) -> Result<(), CodeError> {
     let header = |index: usize| fold.get(index).map_or(0, |&word| word as usize);
     let body = fold_body_words(plan, header(1), header(2), header(3));
-    validate_prepared(
+    validate_length(
         prepared_len(body, plan.redundancy().div_ceil(64)),
         fold.len(),
     )
@@ -3641,12 +3610,7 @@ where
         layout: SystematicLayout,
     ) -> Result<S, CodeError> {
         let plan = self.systematic_plan(layout);
-        if codeword.len() != plan.length() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: plan.length(),
-                actual: codeword.len(),
-            });
-        }
+        validate_length(plan.length(), codeword.len())?;
 
         let mut message = S::zeroed(plan.dimension(), plan.symbol_zero());
         for user in 0..plan.dimension() {

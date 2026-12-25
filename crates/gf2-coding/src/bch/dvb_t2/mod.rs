@@ -18,7 +18,7 @@ use crate::bch::error::BchError;
 use crate::bch::spec::{BinaryBchCode, DesignedDistance};
 use crate::bch::{BchDecodeOutcome, BchDecodeWorkspace, BinaryBchDecoder};
 use crate::error::CodeError;
-use crate::traits::block::BlockCode;
+use crate::traits::block::{validate_length, BlockCode};
 use crate::transform::Shortened;
 use crate::CodeRate;
 
@@ -251,12 +251,7 @@ impl<'code> DvbT2BchDecoder<'code> {
         workspace: &mut DvbT2DecodeWorkspace,
     ) -> Result<BchDecodeOutcome, BchError> {
         let dimension = BlockCode::k(self.code);
-        if bbframe.len() != dimension {
-            return Err(BchError::Decode(CodeError::BufferLengthMismatch {
-                expected: dimension,
-                actual: bbframe.len(),
-            }));
-        }
+        validate_length(dimension, bbframe.len()).map_err(BchError::Decode)?;
 
         let outcome = self.correct_lifted(received, workspace)?;
         let map = self.code.coordinate_map();
@@ -291,12 +286,7 @@ impl<'code> DvbT2BchDecoder<'code> {
         workspace: &mut DvbT2DecodeWorkspace,
     ) -> Result<BchDecodeOutcome, BchError> {
         let length = BlockCode::n(self.code);
-        if received.len() != length {
-            return Err(BchError::Decode(CodeError::BufferLengthMismatch {
-                expected: length,
-                actual: received.len(),
-            }));
-        }
+        validate_length(length, received.len()).map_err(BchError::Decode)?;
 
         // Every removed coordinate carries a zero symbol, so the word is
         // rebuilt from zero rather than from whatever the previous call left.

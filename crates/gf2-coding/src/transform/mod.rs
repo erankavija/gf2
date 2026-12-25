@@ -2321,14 +2321,7 @@ mod tests {
         type GeneratorMatrix = FieldMatrix<F>;
 
         fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-            if out.shape() != self.generator.shape() {
-                return Err(CodeError::ShapeMismatch {
-                    expected_rows: self.k(),
-                    expected_cols: self.n(),
-                    actual_rows: out.rows(),
-                    actual_cols: out.cols(),
-                });
-            }
+            validate_matrix_shape(out, self.k(), self.n())?;
             for row in 0..self.k() {
                 for column in 0..self.n() {
                     out.set(row, column, self.generator.get(row, column));
