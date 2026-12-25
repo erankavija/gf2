@@ -3,7 +3,7 @@ use super::{
 };
 use crate::field::poly::batch_evaluate_subproduct_two_adic;
 use crate::field::poly_interpolate::{
-    interpolate, interpolate_auto_two_adic, interpolate_fast_two_adic,
+    interpolate_barycentric, interpolate_fast_two_adic, interpolate_two_adic,
 };
 use crate::field::{FieldPoly, TwoAdicField};
 use crate::gfp::Fp;
@@ -214,9 +214,9 @@ where
         .zip(&ys)
         .map(|(&x, &y)| (x, Fp::new(y)))
         .collect();
-    let reference = interpolate(&samples).unwrap();
+    let reference = interpolate_barycentric(&samples).unwrap();
     for l in [
-        interpolate_auto_two_adic(&samples).unwrap(),
+        interpolate_two_adic(&samples).unwrap(),
         interpolate_fast_two_adic(&samples).unwrap(),
     ] {
         assert_eq!(l, reference);
@@ -473,7 +473,7 @@ mod installed {
                 InterpolateRoute::SubproductTree
             );
             let points: Vec<_> = xs.into_iter().map(|x| (x, p.eval(&x))).collect();
-            assert_eq!(interpolate_auto_two_adic(&points).unwrap(), p);
+            assert_eq!(interpolate_two_adic(&points).unwrap(), p);
             assert_eq!(interpolate_fast_two_adic(&points).unwrap(), p);
         },
         newton_products_over_limit_below_ceiling,
@@ -560,10 +560,7 @@ mod installed {
             assert!(take_used::<769>());
             // Empty inputs stay on their total paths.
             assert!(poly::<17>(&[1, 2]).batch_evaluate_two_adic(&[]).is_empty());
-            assert_eq!(
-                interpolate_auto_two_adic::<G>(&[]).unwrap(),
-                poly::<17>(&[])
-            );
+            assert_eq!(interpolate_two_adic::<G>(&[]).unwrap(), poly::<17>(&[]));
             assert_eq!(
                 poly::<17>(&[]).div_rem_auto(&poly::<17>(&[1, 1])),
                 (poly::<17>(&[]), poly::<17>(&[]))

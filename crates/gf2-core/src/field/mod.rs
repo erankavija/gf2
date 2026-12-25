@@ -66,7 +66,7 @@ pub use ple::{Permutation, Ple};
 pub use poly::FieldPoly;
 pub use poly_factor::{factor, factor_with_seed, PolynomialFactor, PolynomialFactorization};
 pub use poly_interpolate::{
-    formal_derivative, interpolate, interpolate_auto, interpolate_fast, InterpolationError,
+    formal_derivative, interpolate, interpolate_barycentric, interpolate_fast, InterpolationError,
 };
 pub use traits::{ConstField, FiniteField, FiniteFieldExt, PlePanelLane};
 pub use two_adic::TwoAdicField;

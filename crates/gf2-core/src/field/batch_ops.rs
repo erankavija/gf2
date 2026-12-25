@@ -186,7 +186,7 @@ fn invert_nonzero<F: FiniteField>(working: &mut [F], scratch: &mut [F]) -> Optio
 }
 
 #[cfg(test)]
-pub(super) use tests::OpCount;
+pub(super) use tests::{mul_count, reset_counters, OpCount};
 
 #[cfg(test)]
 mod tests {
@@ -337,12 +337,12 @@ mod tests {
         static INV_COUNT: Cell<u64> = const { Cell::new(0) };
     }
 
-    fn reset_counters() {
+    pub(in crate::field) fn reset_counters() {
         MUL_COUNT.with(|c| c.set(0));
         INV_COUNT.with(|c| c.set(0));
     }
 
-    fn mul_count() -> u64 {
+    pub(in crate::field) fn mul_count() -> u64 {
         MUL_COUNT.with(Cell::get)
     }
 
