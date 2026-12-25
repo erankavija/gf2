@@ -177,7 +177,7 @@ fn select_qc(
     if retained.expansion_factor() < min_lifting_size {
         return None;
     }
-    QcDecoder::new(code, config)
+    QcDecoder::new(code, config).ok()
 }
 
 impl LdpcBatchDecoder {

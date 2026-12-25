@@ -567,11 +567,14 @@ fn layer_partitions_are_validated() {
         Some(LayerError::MissingCheck { check: 0 })
     );
     assert!(err((0..m).map(|c| vec![c]).collect()).is_none());
-    assert!(LayeredDecoder::new(
-        &LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 2), (1, 3)]),
-        config
-    )
-    .is_none());
+    assert_eq!(
+        LayeredDecoder::new(
+            &LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 2), (1, 3)]),
+            config
+        )
+        .err(),
+        Some(LayerError::MissingQuasiCyclicStructure)
+    );
 }
 
 /// Single-check layers in reverse order are a valid, if slow, schedule; a

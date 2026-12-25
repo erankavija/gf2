@@ -327,8 +327,7 @@ pub fn qc_worker(
     batch: usize,
     portable: bool,
 ) -> Result<FrameWorker<QcDecoder>, String> {
-    let decoder = QcDecoder::new(code, config)
-        .ok_or("the code retains no QC structure the QC decoder accepts")?;
+    let decoder = QcDecoder::new(code, config).map_err(|error| error.to_string())?;
     let decoder = if portable {
         decoder.with_portable_kernel()
     } else {
@@ -365,8 +364,7 @@ pub fn layered_worker(
         "nr-bg1-r12" => LayeredConfig::nr_5g(),
         other => return Err(format!("no layered configuration for {other}")),
     };
-    let decoder =
-        LayeredDecoder::new(code, config).ok_or("the layered decoder refuses the code")?;
+    let decoder = LayeredDecoder::new(code, config).map_err(|error| error.to_string())?;
     let decoder = if portable {
         decoder.with_portable_kernel()
     } else {

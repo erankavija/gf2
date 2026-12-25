@@ -1,7 +1,7 @@
 //! The same posterior, word and outcome contract runs on each QC backend.
 use gf2_coding::ldpc::{
     DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcCode, LdpcDecoder, QcCirculant, QcDecoder,
-    QuasiCyclicLdpc,
+    QcDecoderError, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{ldpc_dvb_t2_codes, ldpc_lane_backends, ldpc_zero_syndrome};
@@ -34,7 +34,10 @@ fn retains_the_qc_relation_across_clones_and_reports_absence() {
     }
     let unstructured = LdpcCode::from_edges(qc.expanded_rows(), qc.expanded_cols(), &qc.to_edges());
     assert!(unstructured.quasi_cyclic().is_none());
-    assert!(QcDecoder::new(&unstructured, DecoderConfig::default()).is_none());
+    assert_eq!(
+        QcDecoder::new(&unstructured, DecoderConfig::default()).err(),
+        Some(QcDecoderError::MissingQuasiCyclicStructure)
+    );
     let detached = code.clone().without_quasi_cyclic();
     assert!(detached.quasi_cyclic().is_none());
     for row in 0..code.m() {
@@ -43,11 +46,16 @@ fn retains_the_qc_relation_across_clones_and_reports_absence() {
             .row_iter(row)
             .eq(detached.tanner_matrix().row_iter(row)));
     }
-    assert!(QcDecoder::new(
-        &code,
-        DecoderConfig::new(DecoderAlgorithm::SumProduct, true)
-    )
-    .is_none());
+    assert_eq!(
+        QcDecoder::new(
+            &code,
+            DecoderConfig::new(DecoderAlgorithm::SumProduct, true)
+        )
+        .err(),
+        Some(QcDecoderError::UnsupportedAlgorithm {
+            algorithm: DecoderAlgorithm::SumProduct
+        })
+    );
 }
 
 #[test]
@@ -465,7 +473,13 @@ fn a_masked_check_left_with_one_edge_has_no_qc_decoder() {
         ],
     );
     let code = LdpcCode::from_quasi_cyclic(&qc);
-    assert!(QcDecoder::new(&code, DecoderConfig::default()).is_none());
+    assert_eq!(
+        QcDecoder::new(&code, DecoderConfig::default()).err(),
+        Some(QcDecoderError::SingleEdgeCheck {
+            row_block: 0,
+            lane: 2
+        })
+    );
 }
 
 #[test]
