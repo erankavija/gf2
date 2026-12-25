@@ -72,19 +72,31 @@ impl SelectedBackend {
 }
 
 /// The narrowest vector width in words over the bit-op bundles compiled for
-/// the target, four on x86 where AVX2 is the only bundle.
-#[cfg(feature = "simd")]
+/// the target, four on x86_64 where AVX2 is the only bundle.
 pub(crate) const BIT_OP_VECTOR_WORDS: usize = gf2_kernels_simd::MIN_VECTOR_WORDS;
 
 /// The threshold of [`not_inplace`](crate::kernels::ops::not_inplace): two
 /// vector widths, saturating at `usize::MAX` where no bundle is compiled.
-#[cfg(feature = "simd")]
 pub(crate) const NOT_MIN_WORDS: usize = not_min_words(BIT_OP_VECTOR_WORDS);
 
 /// Two vector widths of `vector_words` words, saturating.
-#[cfg(any(test, feature = "simd"))]
 const fn not_min_words(vector_words: usize) -> usize {
     vector_words.saturating_mul(2)
+}
+
+/// The detected kernel bundle for `words` words at the structural threshold
+/// `min_words`, or `None` for the scalar route. It reads no process tuning.
+#[inline(always)]
+#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
+pub(crate) fn structural_fns(
+    words: usize,
+    min_words: usize,
+) -> Option<&'static gf2_kernels_simd::LogicalFns> {
+    #[cfg(feature = "simd")]
+    if words >= min_words {
+        return crate::simd::maybe_simd();
+    }
+    None
 }
 
 /// Selects the backend that the word operations of
@@ -93,7 +105,7 @@ const fn not_min_words(vector_words: usize) -> usize {
 /// reaches the narrowest vector width in 64-bit words over the bundles
 /// compiled for the target, scalar otherwise.
 ///
-/// The direct operations route from that width, 4 words on x86 where AVX2 is
+/// The direct operations route from that width, 4 words on x86_64 where AVX2 is
 /// the only bundle, except
 /// [`not_inplace`](crate::kernels::ops::not_inplace), which routes from two
 /// widths, 8 words. NOT's scalar loop already compiles to SSE2
@@ -109,7 +121,7 @@ const fn not_min_words(vector_words: usize) -> usize {
 #[inline]
 pub fn select_backend_for_size(_size: usize) -> SelectedBackend {
     #[cfg(feature = "simd")]
-    if _size >= BIT_OP_VECTOR_WORDS && crate::simd::maybe_simd().is_some() {
+    if structural_fns(_size, BIT_OP_VECTOR_WORDS).is_some() {
         return SelectedBackend::Simd;
     }
 
@@ -146,13 +158,21 @@ pub mod contract {
     }
 
     /// Every [`Backend`] of this build: the scalar reference, present on
-    /// every host, and the detected SIMD backend under the `simd` feature.
+    /// every host, and the SIMD backend under the `simd` feature.
+    ///
+    /// # Panics
+    ///
+    /// Panics in a `simd` build on a host without AVX2.
     pub fn backends() -> Vec<Implementation<&'static dyn Backend>> {
         let scalar: &'static dyn Backend = &crate::kernels::scalar::SCALAR_BACKEND;
         #[allow(unused_mut)]
         let mut backends = vec![Implementation::new(scalar.name(), scalar)];
         #[cfg(feature = "simd")]
-        if let Some(simd) = crate::kernels::simd::maybe_simd() {
+        {
+            let simd = gf2_kernels_simd::contract::require_detected(
+                "avx2",
+                crate::kernels::simd::maybe_simd(),
+            );
             backends.push(Implementation::new(simd.name(), simd as &dyn Backend));
         }
         backends
@@ -434,7 +454,6 @@ mod tests {
     fn not_takes_two_widths_and_saturates_without_a_bundle() {
         assert_eq!(not_min_words(4), 8);
         assert_eq!(not_min_words(usize::MAX), usize::MAX);
-        #[cfg(feature = "simd")]
         assert_eq!(NOT_MIN_WORDS, not_min_words(BIT_OP_VECTOR_WORDS));
     }
 

@@ -2,27 +2,17 @@
 //! `connect` → `build`) reconstructs the transmitted BBFRAME bit-exactly in a
 //! noiseless forward→inverse roundtrip.
 
+mod common;
+
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
-use gf2_core::BitVec;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch};
 use gf2_sim::graph::Chain;
 use gf2_sim::stage::{AnyScratch, AnyStage, TypedBatch};
 use gf2_sim::stages::{dvb_t2_bicm_stages, DEFAULT_DEMAP_NOISE_VAR};
-
-fn random_bbframe(k: usize, seed: u64) -> BitVec {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut bb = BitVec::with_capacity(k);
-    for _ in 0..k {
-        bb.push_bit(rng.random::<bool>());
-    }
-    bb
-}
 
 fn run_pipeline_stages(
     stages: &[Box<dyn AnyStage>],
@@ -68,7 +58,7 @@ fn assert_graph_chain_roundtrip(rate: CodeRate, modulation: DvbT2Modulation, see
     assert_eq!(pipeline.stage_count(), 6, "six BICM stages in the chain");
     assert_eq!(pipeline.edges().len(), 5, "five consecutive edges");
 
-    let bbframe = random_bbframe(k_bch, seed);
+    let bbframe = common::random_bbframe(k_bch, seed);
     let input: Box<dyn TypedBatch> = Box::new(BitPackedBatch::new(vec![bbframe.clone()]));
     let terminal = run_pipeline_stages(pipeline.stages(), input);
 

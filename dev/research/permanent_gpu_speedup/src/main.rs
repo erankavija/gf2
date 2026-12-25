@@ -114,8 +114,8 @@ mod harness {
         let bench_dir = workspace_root.join("target/benchmarks/gf2_algebra_permanent");
 
         // 1. Prefer the SA_DATE/today dated file (same env var the rest of
-        //    the repro uses via testutil::today_yyyy_mm_dd()).
-        let date = gf2_algebra::testutil::today_yyyy_mm_dd();
+        //    the repro uses via test_support::today_yyyy_mm_dd()).
+        let date = gf2_algebra::test_support::today_yyyy_mm_dd();
         let dated = bench_dir.join(format!("s1_speedup-{date}.csv"));
         let csv_path = if dated.is_file() {
             dated
@@ -252,7 +252,7 @@ mod harness {
         let commit_sha = git_short_sha(env!("CARGO_MANIFEST_DIR"));
 
         // CSV output path.
-        let date = gf2_algebra::testutil::today_yyyy_mm_dd();
+        let date = gf2_algebra::test_support::today_yyyy_mm_dd();
         let csv_dir = "target/benchmarks/gf2_algebra_permanent";
         let csv_path = format!("{csv_dir}/s1g_gpu_speedup-{date}.csv");
 

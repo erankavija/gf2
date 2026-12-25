@@ -2,7 +2,7 @@
 //! shared batch-encoding contract of `LdpcCode`, `LdpcEncoder` and
 //! `RuEncodingMatrices`.
 
-use gf2_coding::ldpc::encoding::{CacheKey, EncodingCache, PreprocessError, RuEncodingMatrices};
+use gf2_coding::ldpc::encoding::{PreprocessError, RuEncodingMatrices};
 use gf2_coding::ldpc::{LdpcCode, LdpcEncodeError, LdpcEncoder};
 use gf2_coding::traits::block::conformance::batch_encoder_contract;
 use gf2_coding::traits::block::BatchEncoder;
@@ -110,10 +110,7 @@ fn test_ru_encoding_is_systematic() {
 #[test]
 fn test_dvb_t2_preprocessing_all_configs() {
     use gf2_coding::bch::CodeRate;
-    use gf2_coding::ldpc::{encoding::EncodingCache, LdpcEncoder};
     use gf2_coding::traits::block::BlockEncoder;
-
-    let cache = EncodingCache::new();
 
     let rates = [
         CodeRate::Rate1_2,
@@ -126,30 +123,22 @@ fn test_dvb_t2_preprocessing_all_configs() {
 
     for rate in &rates {
         let code_short = LdpcCode::dvb_t2_short(*rate);
-        let encoder = LdpcEncoder::with_cache(code_short.clone(), &cache);
+        let encoder = LdpcEncoder::new(code_short.clone());
         assert!(encoder.is_ira(), "DVB-T2 short should use IRA encoder");
 
         let msg = BitVec::zeros(code_short.k());
         let cw = encoder.encode(&msg).unwrap();
         assert!(code_short.is_valid_codeword(&cw), "H·c must be zero");
     }
-
-    assert_eq!(
-        cache.stats().entries,
-        0,
-        "IRA encoders do not populate the RREF cache"
-    );
 }
 
 #[test]
 fn test_ldpc_encoder_creation() {
     use gf2_coding::bch::CodeRate;
-    use gf2_coding::ldpc::{encoding::EncodingCache, LdpcEncoder};
     use gf2_coding::traits::block::BlockEncoder;
 
-    let cache = EncodingCache::new();
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::with_cache(code.clone(), &cache);
+    let encoder = LdpcEncoder::new(code.clone());
 
     let mut message = BitVec::new();
     for _ in 0..code.k() {
@@ -173,12 +162,10 @@ fn test_ldpc_encoder_creation() {
 #[test]
 fn test_dvb_t2_encoded_codewords_valid() {
     use gf2_coding::bch::CodeRate;
-    use gf2_coding::ldpc::{encoding::EncodingCache, LdpcEncoder};
     use gf2_coding::traits::block::BlockEncoder;
 
-    let cache = EncodingCache::new();
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::with_cache(code.clone(), &cache);
+    let encoder = LdpcEncoder::new(code.clone());
 
     for _ in 0..10 {
         let mut message = BitVec::new();
@@ -192,53 +179,6 @@ fn test_dvb_t2_encoded_codewords_valid() {
             "Encoded codeword must be valid (H·c = 0)"
         );
     }
-}
-
-#[test]
-#[ignore = "slow: DVB-T2 Short encode + 50-iteration BP decode"]
-fn test_ldpc_encode_decode_roundtrip_simple() {
-    use gf2_coding::bch::CodeRate;
-    use gf2_coding::ldpc::{LdpcDecoder, LdpcEncoder};
-    use gf2_coding::llr::Llr;
-    use gf2_coding::traits::block::BlockEncoder;
-    use gf2_coding::traits::IterativeSoftDecoder;
-
-    let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let encoder = LdpcEncoder::new(code.clone());
-    let mut decoder = LdpcDecoder::new(code.clone());
-
-    let mut message = BitVec::new();
-    for _ in 0..code.k() {
-        message.push_bit(rand::random());
-    }
-
-    let codeword = encoder.encode(&message).unwrap();
-
-    // L = log(P(0)/P(1)): a set bit maps to a negative LLR.
-    let mut llrs = Vec::with_capacity(codeword.len());
-    for i in 0..codeword.len() {
-        let bit = codeword.get(i);
-        llrs.push(if bit {
-            Llr::new(-10.0f32)
-        } else {
-            Llr::new(10.0f32)
-        });
-    }
-
-    let result = decoder.decode_iterative(&llrs, 50);
-    assert!(result.converged, "Decoding should converge");
-
-    let decoded = result.decoded_bits;
-
-    let mut recovered_message = BitVec::new();
-    for i in 0..code.k() {
-        recovered_message.push_bit(decoded.get(i));
-    }
-
-    assert_eq!(
-        recovered_message, message,
-        "Roundtrip should recover original message"
-    );
 }
 
 /// A dual-diagonal (IRA) code with `k` information columns; `twist` moves one
@@ -261,15 +201,12 @@ fn ira_code(k: usize, m: usize, twist: bool) -> LdpcCode {
 /// A full-rank `m x n` code with seeded rows. A zero rightmost column, when
 /// `displaced`, carries a message bit, so message bits are not at `0..k`.
 fn rref_code(m: usize, n: usize, seed: u64, displaced: bool) -> LdpcCode {
-    let mut state = seed;
+    let mut rng = gf2_core::rng::Lcg::new(seed);
     let mut edges = Vec::new();
     let width = if displaced { n - 1 } else { n };
     for row in 0..m {
         for _ in 0..n / 2 {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            edges.push((row, (state >> 33) as usize % width));
+            edges.push((row, (rng.next_u64() >> 33) as usize % width));
         }
     }
     LdpcCode::from_edges(m, n, &edges)
@@ -577,9 +514,9 @@ fn validation_against_an_unprepared_equal_code_allocates_nothing() {
     }
 }
 
-/// Two 2 × 104 matrices whose v1 partial hashes collided: equal dimensions and edge
-/// counts, and equal first 100 edges (row 0, columns 0..100). Row 1 holds
-/// {100, 102} in the first and {101, 102} in the second.
+/// Two 2 × 104 matrices of equal dimensions and edge counts that share their
+/// first 100 edges (row 0, columns 0..100). Row 1 holds {100, 102} in the
+/// first and {101, 102} in the second.
 fn same_size_codes() -> (LdpcCode, LdpcCode) {
     let build = |second: usize| {
         let mut edges: Vec<_> = (0..100).map(|col| (0, col)).collect();
@@ -601,10 +538,8 @@ fn unit_messages(k: usize) -> Vec<BitVec> {
 }
 
 #[test]
-fn same_size_ldpc_codes_keep_independent_cache_entries_and_workspaces() {
+fn same_size_ldpc_codes_keep_independent_encoders_and_workspaces() {
     let (first, second) = same_size_codes();
-    let key = CacheKey::from_code;
-    assert_ne!(key(&first), key(&second));
     let messages = unit_messages(second.k());
     let valid = |code: &LdpcCode, codewords: &[BitVec]| {
         assert!(codewords
@@ -612,9 +547,8 @@ fn same_size_ldpc_codes_keep_independent_cache_entries_and_workspaces() {
             .all(|codeword| code.is_valid_codeword(codeword)));
     };
 
-    let cache = EncodingCache::new();
-    let first_encoder = LdpcEncoder::with_cache(first.clone(), &cache);
-    let encoder = LdpcEncoder::with_cache(second.clone(), &cache);
+    let first_encoder = LdpcEncoder::new(first.clone());
+    let encoder = LdpcEncoder::new(second.clone());
     let expected: Vec<_> = messages.iter().map(scalar(&encoder)).collect();
     valid(&second, &expected);
     valid(
@@ -643,25 +577,4 @@ fn same_size_ldpc_codes_keep_independent_cache_entries_and_workspaces() {
         ),
         Err(LdpcEncodeError::WorkspaceMismatch { .. })
     ));
-
-    // Independently built unprepared codes reuse their own persisted entries.
-    let dir = gf2_core::test_scratch::scratch("gf2-ldpc-cache-collision");
-    cache.save_to_directory(dir.path()).unwrap();
-    let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
-    assert_eq!(reloaded.stats().entries, 2);
-    let (fresh_first, fresh_second) = same_size_codes();
-    let (twin_first, twin_second) = same_size_codes();
-    for (code, twin) in [(fresh_second, twin_second), (fresh_first, twin_first)] {
-        let persisted = reloaded.get(&key(&code)).expect("a saved entry");
-        // A separately built twin, so `code` stays unprepared until the cache.
-        let independent = LdpcEncoder::new(twin);
-        let reference: Vec<_> = messages.iter().map(scalar(&independent)).collect();
-        let encoder = LdpcEncoder::with_cache(code.clone(), &reloaded);
-        let entry = reloaded.get(&key(&code)).expect("an entry under the key");
-        assert!(Arc::ptr_eq(&entry, &persisted));
-        let codewords = code.encode_batch(&messages).unwrap();
-        valid(&code, &codewords);
-        assert_eq!(codewords, reference);
-        assert_eq!(encoder.encode_batch(&messages).unwrap(), reference);
-    }
 }

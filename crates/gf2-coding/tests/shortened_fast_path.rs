@@ -26,11 +26,6 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::BTreeSet;
 
-/// The DVB-T2 normal-frame splitting field, $\mathrm{GF}(2^{16})$ on
-/// $x^{16} + x^5 + x^3 + x^2 + 1$, $g_1(x)$ of `@/citation/Etsi2015` Table 7(a).
-const DVB_T2_FIELD_DEGREE: usize = 16;
-const DVB_T2_FIELD_POLYNOMIAL: u64 = 0b1_0000_0000_0010_1101;
-
 /// Designed distance of the normal-frame mother, $2t + 1$ for the Table 6(a)
 /// rate-1/2 correction radius $t = 12$.
 const DVB_T2_DESIGNED_DISTANCE: u64 = 25;
@@ -42,9 +37,8 @@ const DVB_T2_SHORTENING: usize = 33135;
 const PACKED_WORD_BOUNDARIES: [usize; 5] = [0, 1, 63, 64, 65];
 
 fn dvb_t2_normal_mother() -> BinaryBchCode {
-    let extension =
-        BinaryPrimeExt::new(Gf2mField::new(DVB_T2_FIELD_DEGREE, DVB_T2_FIELD_POLYNOMIAL))
-            .expect("the ETSI normal-frame polynomial is primitive");
+    let extension = BinaryPrimeExt::new(Gf2mField::gf65536())
+        .expect("the ETSI normal-frame polynomial is primitive");
     BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
         extension,
         designed_distance: DesignedDistance::try_from(DVB_T2_DESIGNED_DISTANCE)
@@ -368,52 +362,6 @@ fn both_derivations_agree_on_a_gf9_bch_mother() {
     .expect("the corpus GF(9) row");
     for coordinates in [vec![], vec![0], vec![1, 2]] {
         assert_derivations_agree(mother.clone(), &coordinates);
-    }
-}
-
-/// Writing the derived generator materializes the mother's first, so the
-/// call holds both at once. That memory, not its wall time, places this in
-/// the nightly tier.
-#[test]
-#[ignore = "slow: holds the 65343 x 65535 DVB-T2 mother generator and the \
-            32208 x 32400 derived one at once"]
-fn the_shortened_dvb_t2_matrices_are_systematic_and_orthogonal() {
-    let mother = dvb_t2_normal_mother();
-    let shortened = Shortened::shorten_first(mother.clone(), DVB_T2_SHORTENING)
-        .expect("a shortening below the mother dimension");
-
-    let check = shortened
-        .parity_check_matrix()
-        .expect("the shortened check matrix");
-    assert_eq!(
-        (check.rows(), check.cols()),
-        (mother.n() - mother.k(), shortened.n())
-    );
-
-    let generator = shortened
-        .generator_matrix()
-        .expect("the shortened generator matrix");
-    assert_eq!(
-        (generator.rows(), generator.cols()),
-        (shortened.k(), shortened.n())
-    );
-
-    let sampled = (0..shortened.k()).step_by(shortened.k() / 16);
-    for row in sampled {
-        for column in 0..shortened.k() {
-            assert_eq!(
-                generator.get(row, column),
-                row == column,
-                "identity prefix at ({row}, {column})"
-            );
-        }
-        for parity in 0..check.rows() {
-            let mut sum = false;
-            for column in 0..shortened.n() {
-                sum ^= generator.get(row, column) && check.get(parity, column);
-            }
-            assert!(!sum, "row {row} against check {parity}");
-        }
     }
 }
 

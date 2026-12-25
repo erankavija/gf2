@@ -9,9 +9,6 @@
 
 #![allow(clippy::too_many_arguments)]
 
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 use super::gf2m_common::{clmul_barrett_scalar, correct, ymm_barrett_reduce};

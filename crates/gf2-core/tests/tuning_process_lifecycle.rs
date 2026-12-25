@@ -1,12 +1,23 @@
-#[path = "support/fresh_tuning_process.rs"]
-mod fresh;
-
-use fresh::{fresh_tuning_process, FreshProcessCase};
 use gf2_core::tuning::{
     self, ActiveSectionInvariant, BitBackendSelectors, CompiledProfileProvenance, CoreSelectors,
     CoreTuning, PreparedEnvelope, ProfileId, ResolutionCause, SectionId, SectionResolution,
     TuningSection,
 };
+use serde::{Deserialize, Serialize};
+use tuning_campaign_support::transport;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+enum FreshProcessCase {
+    FreezeBeforeInstall,
+    InstallPresent,
+    InstallMissing,
+    ProjectionThenInstall,
+    ActiveTypeMismatch,
+}
+
+fn fresh_tuning_process(case: FreshProcessCase) -> Result<serde_json::Value, String> {
+    transport::run_libtest_child(module_path!(), "fresh_tuning_process_child", &case, &[])
+}
 
 #[derive(Clone)]
 struct CoreAlias;
@@ -104,13 +115,8 @@ fn installed_id_and_type_mismatch_raises_the_typed_active_invariant() {
 }
 
 #[test]
-fn invalid_child_sentinel_is_a_protocol_error() {
-    fresh::invalid_sentinel_is_rejected().unwrap();
-}
-
-#[test]
 fn fresh_tuning_process_child() {
-    let Some(case) = fresh::child_case().expect("fresh-process protocol is valid") else {
+    let Some(case) = transport::child_case().expect("fresh-process protocol is valid") else {
         return;
     };
     let result = match case {
@@ -201,5 +207,5 @@ fn fresh_tuning_process_child() {
             })
         }
     };
-    fresh::emit_result(result);
+    transport::write_result_line(std::io::stdout(), &result).expect("structured result is written");
 }

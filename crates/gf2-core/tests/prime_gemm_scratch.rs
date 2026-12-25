@@ -83,13 +83,16 @@ fn release_during_a_product_leaves_the_lent_set() {
 /// buffers and returns the product.
 fn matvec_while_the_store_is_borrowed() {
     type F = Fp<65521>;
+    // A build without `simd` packs nothing.
+    if !cfg!(feature = "simd") {
+        return;
+    }
     for m in [1, 63, 64, 65, 200] {
         let k = 33;
         let a: Vec<F> = (0..m * k).map(|i| F::new((i * 7 + 3) as u64)).collect();
         let x: Vec<F> = (0..k).map(|i| F::new((i * 5 + 1) as u64)).collect();
-        let Some(packed) = F::try_prepack_matvec(&a, m, k) else {
-            return;
-        };
+        let packed =
+            gf2_kernels_simd::contract::require_detected("avx2", F::try_prepack_matvec(&a, m, k));
         let expected: Vec<F> = (0..m)
             .map(|r| (0..k).fold(F::zero(), |acc, c| acc + a[r * k + c] * x[c]))
             .collect();
@@ -114,9 +117,17 @@ fn prime_matvec<const P: u64>(n: usize) -> bool {
     let x = FieldVec::from(vec![minus_one; n]);
     assert_eq!(a.matvec(&x).as_slice(), vec![sum; n]);
 
-    let Some(packed) = Fp::<P>::try_prepack_matvec(&vec![minus_one; n * n], n, n) else {
+    let packed = Fp::<P>::try_prepack_matvec(&vec![minus_one; n * n], n, n);
+    if !cfg!(feature = "simd") {
+        assert!(packed.is_none());
         return false;
+    }
+    let features = if P > u16::MAX as u64 && P < 1 << 32 {
+        "avx2+fma"
+    } else {
+        "avx2"
     };
+    let packed = gf2_kernels_simd::contract::require_detected(features, packed);
     let mut out = vec![Fp::zero(); n];
     packed.matvec(x.as_slice(), &mut out);
     assert_eq!(out, vec![sum; n]);

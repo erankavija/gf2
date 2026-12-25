@@ -10,19 +10,12 @@ use gf2_core::gf2m::wide::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, clmul_wide,
     clmul_wide_slice, clmul_wide_slice_portable, clmul_wide_slice_with_choice, ClmulSplit,
 };
+use gf2_core::rng::splitmix64;
 use std::num::NonZeroUsize;
 
 fn words(n: usize, seed: u64) -> Vec<u64> {
     let mut state = seed;
-    (0..n)
-        .map(|_| {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        })
-        .collect()
+    (0..n).map(|_| splitmix64(&mut state)).collect()
 }
 
 /// The portable schoolbook over slices, one word product at a time.
@@ -59,10 +52,21 @@ fn operand_pairs(n: usize) -> Vec<(Vec<u64>, Vec<u64>)> {
     ]
 }
 
+/// In a `simd` build, fails on a host where the dispatched lane would be the
+/// portable one.
+fn require_dispatched_lane() {
+    #[cfg(feature = "simd")]
+    gf2_kernels_simd::contract::require_detected(
+        "pclmulqdq+sse4.1",
+        gf2_kernels_simd::gf2m_wide::detect(),
+    );
+}
+
 /// Every split, structural or overridden, accumulates the schoolbook product
 /// into a dirty destination, or replaces it with the product, on both lanes.
 #[test]
 fn every_split_accumulates_or_writes_the_schoolbook_product_on_both_lanes() {
+    require_dispatched_lane();
     let split = |base: usize, leaf: usize| {
         ClmulSplit::new(
             NonZeroUsize::new(base).unwrap(),
@@ -136,6 +140,7 @@ fn assert_width<const N: usize, const M: usize>(forced: bool) {
 /// widths, on both lanes.
 #[test]
 fn the_long_widths_match_the_portable_schoolbook_on_both_lanes() {
+    require_dispatched_lane();
     for forced in [false, true] {
         assert_width::<16, 32>(forced);
         assert_width::<64, 128>(forced);
@@ -153,10 +158,8 @@ fn the_structural_basecase_follows_the_dispatched_kernels() {
     let basecase = structural.basecase_words();
     let leaf = structural.leaf_words();
     assert_eq!(leaf, if basecase == 9 { 8 } else { basecase });
-    if cfg!(feature = "simd") && gf2_kernels_simd::gf2m_wide::detect_571().is_some() {
+    if cfg!(feature = "simd") && gf2_kernels_simd::gf2m_wide::detect().is_some() {
         assert_eq!(basecase, 9);
-    } else if cfg!(feature = "simd") && gf2_kernels_simd::gf2m_wide::detect().is_some() {
-        assert_eq!(basecase, 4);
     } else {
         assert_eq!(basecase, 1);
     }

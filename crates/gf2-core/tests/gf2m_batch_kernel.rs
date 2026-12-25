@@ -1,5 +1,8 @@
 use gf2_core::gf2m::barrett::{clmul, naive_reduce, BarrettReducer};
+use gf2_core::gf2m::{Gf2mWideConfig, Poly11d};
 use gf2_kernels_simd::gf2m_batch::detect;
+
+const POLY_8: u64 = 0x100 | Poly11d::MODULUS[0];
 
 fn scalar_products(a: &[u64], b: &[u64], poly: u64, degree: u32) -> Vec<u64> {
     a.iter()
@@ -10,8 +13,8 @@ fn scalar_products(a: &[u64], b: &[u64], poly: u64, degree: u32) -> Vec<u64> {
 
 fn primitive_polys() -> &'static [(u32, u64)] {
     &[
-        (8, 0b100011101),                                  // x^8 + x^4 + x^3 + x^2 + 1
-        (16, 0b1_0001_0000_0000_1011),                     // x^16 + x^12 + x^3 + x + 1
+        (8, POLY_8),
+        (16, 0b1_0001_0000_0000_1011), // x^16 + x^12 + x^3 + x + 1
         (32, 0b1_0000_0000_0100_0000_0000_0000_0000_0111), // x^32 + x^22 + x^2 + x + 1
     ]
 }
@@ -76,7 +79,7 @@ fn batch_mul_word_boundary_lengths() {
     // Lengths around the 4-element YMM-lane unroll.
     let lengths = [0usize, 1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33];
     let m: u32 = 8;
-    let poly: u64 = 0b100011101;
+    let poly: u64 = POLY_8;
     let mu = BarrettReducer::new(poly.into(), m).mu() as u64;
     let mask = (1u64 << m) - 1;
 
@@ -102,7 +105,7 @@ fn batch_mul_handles_zero_inputs() {
     let fns = gf2_kernels_simd::contract::require_detected("gf2m_batch::detect()", detect());
 
     let m: u32 = 8;
-    let poly: u64 = 0b100011101;
+    let poly: u64 = POLY_8;
     let mu = BarrettReducer::new(poly.into(), m).mu() as u64;
 
     let a: Vec<u64> = vec![0, 1, 0, 0xAB, 0xCD, 0, 0xFF, 0];
@@ -116,8 +119,7 @@ fn batch_mul_handles_zero_inputs() {
 
 #[test]
 fn naive_reduce_smoke() {
-    // x^8 + x^4 + x^3 + x^2 + 1
-    let p: u64 = 0b100011101;
+    let p: u64 = POLY_8;
     // (x+1) * (x+1) = x^2 + 1, no reduction required at m=8
     let prod: u128 = clmul(0b11, 0b11);
     assert_eq!(naive_reduce(prod, p.into(), 8), 0b101);

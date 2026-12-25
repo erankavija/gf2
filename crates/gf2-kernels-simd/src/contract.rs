@@ -1,5 +1,16 @@
-//! The host precondition of a kernel test: at least one required
-//! implementation is available.
+//! The host precondition of a kernel test, that at least one required
+//! implementation is available, and the generator of its operands.
+
+/// Advances `state` by one SplitMix64 step (`@/citation/Vigna2015`) and
+/// returns the output word, so a failing case is reproducible from its seed.
+/// This crate cannot depend on `gf2-core`, which has the same step.
+pub fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
 
 /// Returns the labels of available candidates.
 ///

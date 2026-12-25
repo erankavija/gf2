@@ -560,15 +560,15 @@ fn rejects_invalid_inputs_and_unbracketed_searches() {
     .is_err());
 }
 
+/// Discrete density evolution puts the threshold at 1.212 dB; the population
+/// fails 0.05 dB below it and passes 0.05 dB above.
 #[test]
-#[ignore = "slow: population DE of regular (3,6), cap 200, against the 1.212 dB discrete-DE estimate"]
 fn regular_3_6_nms_threshold_matches_discrete_de() {
-    let config = DeConfig::dvb_t2(262_144, 200, 1e-4, [EbN0Db(1.0), EbN0Db(1.4)]);
-    let start = std::time::Instant::now();
-    let threshold = regular().threshold(&config, 0.75).unwrap();
-    eprintln!(
-        "regular (3,6) NMS 0.75: {threshold:?}; elapsed {:?}",
-        start.elapsed()
-    );
-    assert!((threshold.passing_eb_n0_db.0 - 1.212).abs() <= config.threshold_precision_db);
+    let config = DeConfig::dvb_t2(32_768, 200, 1e-4, [EbN0Db(1.0), EbN0Db(1.4)]);
+    let error_at = |eb_n0_db| {
+        let evolution = regular().evolve(&config, 0.75, EbN0Db(eb_n0_db)).unwrap();
+        evolution.bit_error_probability
+    };
+    assert!(error_at(1.212 - 0.05) > 1e-4);
+    assert!(error_at(1.212 + 0.05) <= 1e-4);
 }

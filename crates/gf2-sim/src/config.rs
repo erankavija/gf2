@@ -58,7 +58,7 @@ pub struct PipelineConfig {
     /// instead of launching the kernel: the topology executor on each frame
     /// whose global index `g` satisfies `g % m == 0`, the scheduler and the
     /// checkpointed sweep on each batch whose first global frame index does.
-    /// All three paths use the registered CPU fallback, or promote OOM to a
+    /// All three paths use the CPU fallback, or promote OOM to a
     /// fatal error under `strict_gpu`. The effective modulus is part of the
     /// checkpoint identity. Zero and `None` both disable injection.
     pub inject_gpu_oom_modulus: Option<u64>,

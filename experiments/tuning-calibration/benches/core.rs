@@ -27,8 +27,8 @@ use gf2_core::field::ple::{
 };
 use gf2_core::field::ple::{ple_panel_route, PlePanelRoute};
 use gf2_core::field::poly::{
-    batch_evaluate_auto_route, div_rem_auto_route, mul_fast, mul_fast_route, mul_route,
-    BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulFastRoute, MulRoute,
+    batch_evaluate_route, div_rem_auto_route, mul_route, mul_two_adic, mul_two_adic_route,
+    BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulRoute, MulTwoAdicRoute,
 };
 use gf2_core::field::triangular::{
     last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
@@ -180,6 +180,8 @@ const REQUIRED_PLE_BYTE_LANE_MAX_COLS: usize = 256;
 /// Private guard for every forced tuning child.
 const FRESH_CASE_VAR: &str = tuning_campaign_support::transport::FRESH_CASE_VAR;
 const FRESH_CASE_VALUE: &str = tuning_campaign_support::transport::FRESH_CASE_VALUE;
+#[cfg(test)]
+#[allow(dead_code)]
 const FRESH_RESULT_PREFIX: &str = tuning_campaign_support::transport::FRESH_RESULT_PREFIX;
 const CHILD_OBSERVATION_PREFIX: &str = "GF2_TUNING_CHILD_OBSERVATION=";
 #[cfg(test)]
@@ -390,7 +392,7 @@ impl CalibratedField {
             Self::KaratsubaMinDegree => "karatsuba",
             Self::KaratsubaMaxOutLen => "mul_ntt",
             Self::DivRemFastMinLen => "div_rem_fast",
-            Self::SubproductMinLen => "subproduct_auto",
+            Self::SubproductMinLen => "subproduct_two_adic",
             Self::PlePanelBaseMaxCols => "sub_panel_recursion",
             Self::GemmAxpyFastPathMinVolume => "whole_gemm",
             Self::PleScalarBaseMaxCols => "block_recursive",
@@ -790,7 +792,7 @@ fn normalize_relative(path: &Path) -> String {
 /// The token list is the set `gf2-kernels-simd` probes; membership of the
 /// returned vector is decided by this host's own detection at run time.
 fn cpu_features() -> Vec<String> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         let detected = [
             ("avx2", std::arch::is_x86_feature_detected!("avx2")),
@@ -812,7 +814,7 @@ fn cpu_features() -> Vec<String> {
             .map(|(token, _)| token.to_owned())
             .collect()
     }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(target_arch = "x86_64"))]
     {
         Vec::new()
     }
@@ -1530,12 +1532,12 @@ fn execute_direct(spec: ChildSpec, fixture: &mut Fixture) -> Result<OperationObs
             digest_poly(&result)
         }
         (CalibratedField::KaratsubaMaxOutLen, _, Fixture::Mul { a, b }) => {
-            observation.observed_route = match mul_fast_route(spec.size) {
-                MulFastRoute::Karatsuba => "karatsuba",
-                MulFastRoute::Ntt => "mul_ntt",
+            observation.observed_route = match mul_two_adic_route(spec.size) {
+                MulTwoAdicRoute::Karatsuba => "karatsuba",
+                MulTwoAdicRoute::Ntt => "mul_ntt",
             }
             .to_owned();
-            let result = mul_fast(a, b);
+            let result = mul_two_adic(a, b);
             digest_poly(&result)
         }
         (CalibratedField::DivRemFastMinLen, _, Fixture::DivRem { dividend, divisor }) => {
@@ -1551,13 +1553,12 @@ fn execute_direct(spec: ChildSpec, fixture: &mut Fixture) -> Result<OperationObs
             )
         }
         (CalibratedField::SubproductMinLen, _, Fixture::BatchEval { poly, points }) => {
-            observation.observed_route =
-                match batch_evaluate_auto_route(poly.len(), points.len()) {
-                    BatchEvaluateRoute::Horner => "eval_batch",
-                    BatchEvaluateRoute::SubproductTree => "subproduct_auto",
-                }
-                .to_owned();
-            let result = poly.batch_evaluate_auto(points);
+            observation.observed_route = match batch_evaluate_route(poly.len(), points.len()) {
+                BatchEvaluateRoute::Horner => "eval_batch",
+                BatchEvaluateRoute::SubproductTree => "subproduct_two_adic",
+            }
+            .to_owned();
+            let result = poly.batch_evaluate_two_adic(points);
             digest_f_values(b"gf2-calibration-batch-eval-result-v1", &result)
         }
         _ => return Err(format!("direct fixture does not match {}", spec.field)),
@@ -1773,13 +1774,13 @@ fn execute_direct_timed(spec: ChildSpec, fixture: &mut Fixture, logical_index: u
             black_box(a.mul(b));
         }
         (CalibratedField::KaratsubaMaxOutLen, Fixture::Mul { a, b }) => {
-            black_box(mul_fast(a, b));
+            black_box(mul_two_adic(a, b));
         }
         (CalibratedField::DivRemFastMinLen, Fixture::DivRem { dividend, divisor }) => {
             black_box(dividend.div_rem_auto(divisor));
         }
         (CalibratedField::SubproductMinLen, Fixture::BatchEval { poly, points }) => {
-            black_box(poly.batch_evaluate_auto(points));
+            black_box(poly.batch_evaluate_two_adic(points));
         }
         _ => panic!("timed baseline fixture does not match {}", spec.field),
     }
@@ -2553,11 +2554,9 @@ fn fresh_tuning_process(
     // duplicate/malformed reports still fail the production parser.
     let stdout = match entry {
         FreshChildEntry::BenchmarkCli => stdout,
-        FreshChildEntry::LibtestAdapter => stdout
-            .lines()
-            .filter(|line| line.starts_with(FRESH_RESULT_PREFIX))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        FreshChildEntry::LibtestAdapter => {
+            tuning_campaign_support::transport::retain_libtest_result_lines(&stdout)
+        }
     };
     parse_child_report(&stdout)
 }
@@ -4615,7 +4614,7 @@ mod tests {
     }
 
     #[test]
-    fn karatsuba_out_len_grid_spans_the_recorded_mul_fast_step() {
+    fn karatsuba_out_len_grid_spans_the_recorded_mul_two_adic_step() {
         let grid = CalibratedField::KaratsubaMaxOutLen.grid();
         assert!(grid.contains(&127) && grid.contains(&129));
         assert!(grid.iter().any(|&size| size >= 255));
@@ -5824,7 +5823,7 @@ mod tests {
 mod campaign_owner {
     use super::*;
     use gf2_core::field::vec::{DotChunkCandidate, FieldVec};
-    use gf2_core::gf2m::{Gf2mElement, Gf2mField};
+    use gf2_core::gf2m::{Gf2mElement, Gf2mField, Gf2mWideConfig, Poly11b};
     use serde::{Deserialize, Serialize};
     use tuning_campaign_support::{seed, statistics, transport};
 
@@ -8082,7 +8081,7 @@ mod campaign_owner {
     }
     fn capability_report() -> Result<CanonicalJson, String> {
         preflight()?;
-        let field = Gf2mField::new(8, 0x11b);
+        let field = Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]);
         let length = DotChunkCandidate::ALL
             .into_iter()
             .map(|candidate| candidate.chunk_len())

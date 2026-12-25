@@ -586,6 +586,62 @@ impl_def packed.bipedal3.Bipedal3.Insts.CoreCmpEq : core.cmp.Eq
     packed.bipedal3.Bipedal3.Insts.CoreCmpEq
 }
 
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::LANES]
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
+    Visibility: public -/
+@[global_simps, irreducible]
+def
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+  : Std.Usize :=
+  64#usize
+
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::lane]:
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
+    Visibility: public -/
+def
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.lane
+  (self : packed.bipedal3.Bipedal3) (i : Std.Usize) :
+  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
+  := do
+  if i <
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+  then
+    let i1 ← self.mag >>> i
+    let m ← lift (i1 &&& 1#u64)
+    let i2 ← self.sgn >>> i
+    let g ← lift (i2 &&& 1#u64)
+    if m = 0#u64
+    then
+      gf2_core.gfp.Fp.new 3#u64
+        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+        0#u64
+    else
+      if g = 0#u64
+      then
+        gf2_core.gfp.Fp.new 3#u64
+          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+          1#u64
+      else
+        gf2_core.gfp.Fp.new 3#u64
+          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+          2#u64
+  else
+    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
+    let a1 ←
+      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
+        packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+    let _ ←
+      core.fmt.Arguments.new
+        (Array.make 52#usize [
+          22#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
+          58#u8, 58#u8, 108#u8, 97#u8, 110#u8, 101#u8, 58#u8, 32#u8, 105#u8,
+          110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 23#u8, 32#u8, 111#u8,
+          117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8, 110#u8,
+          103#u8, 101#u8, 32#u8, 40#u8, 76#u8, 65#u8, 78#u8, 69#u8, 83#u8,
+          32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
+          ]) (Array.make 2#usize [ a, a1 ])
+    fail panic
+
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt::{closure}<'_0>}::call_mut]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def
@@ -593,15 +649,14 @@ def
   (c : packed.bipedal3.DebugBipedal3.fmt.closure) (tupled_args : Std.Usize) :
   Result (Std.U64 × packed.bipedal3.DebugBipedal3.fmt.closure)
   := do
-  let i ← c.mag >>> tupled_args
-  let m ← lift (i &&& 1#u64)
-  let i1 ← c.sgn >>> tupled_args
-  let g ← lift (i1 &&& 1#u64)
-  if m = 0#u64
-  then ok (0#u64, c)
-  else if g = 0#u64
-       then ok (1#u64, c)
-       else ok (2#u64, c)
+  let f ←
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.lane
+      c tupled_args
+  let i ←
+    gf2_core.gfp.Fp.value
+      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+      f
+  ok (i, c)
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt::{closure}<'_0>}::call_once]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
@@ -639,6 +694,28 @@ def
     packed.bipedal3.DebugBipedal3.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
 }
 
+/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt]:
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
+    Visibility: public -/
+def packed.bipedal3.Bipedal3.Insts.CoreFmtDebug.fmt
+  (self : packed.bipedal3.Bipedal3) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.bipedal3.DebugBipedal3.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+      {
+        start := 0#usize,
+        «end» :=
+          packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+      } self
+  packed.fmt_lanes
+    (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+    (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+    packed.bipedal3.DebugBipedal3.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
+    f (toStr "Bipedal3") m
+
 /-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
@@ -654,32 +731,12 @@ def packed.bipedal3.Bipedal3.from_raw
   (mag : Std.U64) (sgn : Std.U64) : Result packed.bipedal3.Bipedal3 := do
   ok { mag, sgn }
 
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3}::mag]:
+/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3}::to_raw]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
-def packed.bipedal3.Bipedal3.impl.mag
-  (self : packed.bipedal3.Bipedal3) : Result Std.U64 := do
-  ok self.mag
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3}::sgn]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3.impl.sgn
-  (self : packed.bipedal3.Bipedal3) : Result Std.U64 := do
-  ok self.sgn
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3}::splat_raw]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3.splat_raw
-  (mag_bit : Std.U64) (sgn_bit : Std.U64) :
-  Result packed.bipedal3.Bipedal3
-  := do
-  let i ← lift (mag_bit &&& 1#u64)
-  let i1 ← lift (core.num.U64.wrapping_sub 0#u64 i)
-  let i2 ← lift (sgn_bit &&& 1#u64)
-  let i3 ← lift (core.num.U64.wrapping_sub 0#u64 i2)
-  ok { mag := i1, sgn := i3 }
+def packed.bipedal3.Bipedal3.to_raw
+  (self : packed.bipedal3.Bipedal3) : Result (Std.U64 × Std.U64) := do
+  ok (self.mag, self.sgn)
 
 /-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3}::fold_mul_first_n]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
@@ -868,15 +925,6 @@ def
   (self : packed.bipedal3.Bipedal3) : Result Bool := do
   ok (self.mag = 0#u64)
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::LANES]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[global_simps, irreducible]
-def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
-  : Std.Usize :=
-  64#usize
-
 /-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::with_lane]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
@@ -927,53 +975,6 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::lane]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.lane
-  (self : packed.bipedal3.Bipedal3) (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
-  := do
-  if i <
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
-  then
-    let i1 ← self.mag >>> i
-    let m ← lift (i1 &&& 1#u64)
-    let i2 ← self.sgn >>> i
-    let g ← lift (i2 &&& 1#u64)
-    if m = 0#u64
-    then
-      gf2_core.gfp.Fp.new 3#u64
-        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-        0#u64
-    else
-      if g = 0#u64
-      then
-        gf2_core.gfp.Fp.new 3#u64
-          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-          1#u64
-      else
-        gf2_core.gfp.Fp.new 3#u64
-          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-          2#u64
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
-        packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 52#usize [
-          22#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
-          58#u8, 58#u8, 108#u8, 97#u8, 110#u8, 101#u8, 58#u8, 32#u8, 105#u8,
-          110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 23#u8, 32#u8, 111#u8,
-          117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8, 110#u8,
-          103#u8, 101#u8, 32#u8, 40#u8, 76#u8, 65#u8, 78#u8, 69#u8, 83#u8,
-          32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
 /-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::splat]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
@@ -986,13 +987,12 @@ def
     gf2_core.gfp.Fp.value
       gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
       x
-  let mag_bit ← if v != 0#u64
-                  then ok 1#u64
-                  else ok 0#u64
-  let sgn_bit ← if v = 2#u64
-                  then ok 1#u64
-                  else ok 0#u64
-  packed.bipedal3.Bipedal3.splat_raw mag_bit sgn_bit
+  let i ← if v != 0#u64
+            then ok core.num.U64.MAX
+            else ok 0#u64
+  if v = 2#u64
+  then ok { mag := i, sgn := core.num.U64.MAX }
+  else ok { mag := i, sgn := 0#u64 }
 
 /-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::one]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
@@ -1294,20 +1294,6 @@ def packed.bipedal3.Bipedal3Vec.neg_assign
       { start := 0#usize, «end» := i } self.mag self.sgn
   packed.bipedal3.Bipedal3Vec.mask_tail { self with sgn := v }
 
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Vec}::raw_mag]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Vec.raw_mag
-  (self : packed.bipedal3.Bipedal3Vec) : Result (Slice Std.U64) := do
-  ok (alloc.vec.Vec.deref self.mag)
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Vec}::raw_sgn]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Vec.raw_sgn
-  (self : packed.bipedal3.Bipedal3Vec) : Result (Slice Std.U64) := do
-  ok (alloc.vec.Vec.deref self.sgn)
-
 /-- [gf2_algebra::packed::bipedal3::{impl core::cmp::PartialEq<gf2_algebra::packed::bipedal3::Bipedal3Vec> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::eq]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
@@ -1393,6 +1379,60 @@ impl_def packed.bipedal3.Bipedal3Vec.Insts.CoreCmpEq : core.cmp.Eq
     packed.bipedal3.Bipedal3Vec.Insts.CoreCmpEq
 }
 
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::get]:
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
+    Visibility: public -/
+def
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
+  (self : packed.bipedal3.Bipedal3Vec) (i : Std.Usize) :
+  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
+  := do
+  if i < self.len_lanes
+  then
+    let w ← i >>> 6#i32
+    let b ← lift (i &&& 63#usize)
+    let i1 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        self.mag w
+    let i2 ← i1 >>> b
+    let m ← lift (i2 &&& 1#u64)
+    let i3 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        self.sgn w
+    let i4 ← i3 >>> b
+    let g ← lift (i4 &&& 1#u64)
+    if m = 0#u64
+    then
+      gf2_core.gfp.Fp.new 3#u64
+        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+        0#u64
+    else
+      if g = 0#u64
+      then
+        gf2_core.gfp.Fp.new 3#u64
+          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+          1#u64
+      else
+        gf2_core.gfp.Fp.new 3#u64
+          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+          2#u64
+  else
+    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
+    let a1 ←
+      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
+        self.len_lanes
+    let _ ←
+      core.fmt.Arguments.new
+        (Array.make 52#usize [
+          24#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
+          86#u8, 101#u8, 99#u8, 58#u8, 58#u8, 103#u8, 101#u8, 116#u8, 58#u8,
+          32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 21#u8,
+          32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8,
+          97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 108#u8, 101#u8, 110#u8,
+          32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
+          ]) (Array.make 2#usize [ a, a1 ])
+    fail panic
+
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}::fmt::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}::fmt::{closure}<'_0>}::call_mut]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def
@@ -1401,21 +1441,14 @@ def
   :
   Result (Std.U64 × packed.bipedal3.DebugBipedal3Vec.fmt.closure)
   := do
-  let w ← tupled_args >>> 6#i32
-  let b ← lift (tupled_args &&& 63#usize)
+  let f ←
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
+      c tupled_args
   let i ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) c.mag w
-  let i1 ← i >>> b
-  let m ← lift (i1 &&& 1#u64)
-  let i2 ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) c.sgn w
-  let i3 ← i2 >>> b
-  let g ← lift (i3 &&& 1#u64)
-  if m = 0#u64
-  then ok (0#u64, c)
-  else if g = 0#u64
-       then ok (1#u64, c)
-       else ok (2#u64, c)
+    gf2_core.gfp.Fp.value
+      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+      f
+  ok (i, c)
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}::fmt::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}::fmt::{closure}<'_0>}::call_once]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
@@ -1452,6 +1485,24 @@ def
   call_mut :=
     packed.bipedal3.DebugBipedal3Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
 }
+
+/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}::fmt]:
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
+    Visibility: public -/
+def packed.bipedal3.Bipedal3Vec.Insts.CoreFmtDebug.fmt
+  (self : packed.bipedal3.Bipedal3Vec) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.bipedal3.DebugBipedal3Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+      { start := 0#usize, «end» := self.len_lanes } self
+  packed.fmt_lanes
+    (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+    (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+    packed.bipedal3.DebugBipedal3Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
+    f (toStr "Bipedal3Vec") m
 
 /-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
@@ -1815,60 +1866,6 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::get]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
-  (self : packed.bipedal3.Bipedal3Vec) (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
-  := do
-  if i < self.len_lanes
-  then
-    let w ← i >>> 6#i32
-    let b ← lift (i &&& 63#usize)
-    let i1 ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        self.mag w
-    let i2 ← i1 >>> b
-    let m ← lift (i2 &&& 1#u64)
-    let i3 ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        self.sgn w
-    let i4 ← i3 >>> b
-    let g ← lift (i4 &&& 1#u64)
-    if m = 0#u64
-    then
-      gf2_core.gfp.Fp.new 3#u64
-        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-        0#u64
-    else
-      if g = 0#u64
-      then
-        gf2_core.gfp.Fp.new 3#u64
-          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-          1#u64
-      else
-        gf2_core.gfp.Fp.new 3#u64
-          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-          2#u64
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
-        self.len_lanes
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 52#usize [
-          24#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
-          86#u8, 101#u8, 99#u8, 58#u8, 58#u8, 103#u8, 101#u8, 116#u8, 58#u8,
-          32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 21#u8,
-          32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8,
-          97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 108#u8, 101#u8, 110#u8,
-          32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
 /-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::len]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
@@ -2010,746 +2007,6 @@ impl_def
   all_zero :=
     packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.all_zero
 }
-
-/-- [gf2_algebra::packed::bipedal3::{impl core::clone::Clone for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::clone]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.Insts.CoreCloneClone.clone
-  (self : packed.bipedal3.Bipedal3Matrix) :
-  Result packed.bipedal3.Bipedal3Matrix
-  := do
-  let v ←
-    alloc.vec.CloneVec.clone packed.bipedal3.Bipedal3Vec.Insts.CoreCloneClone
-      self.columns
-  let i ← lift (core.clone.impls.CloneUsize.clone self.rows)
-  let i1 ← lift (core.clone.impls.CloneUsize.clone self.cols)
-  ok { columns := v, rows := i, cols := i1 }
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::clone::Clone for gf2_algebra::packed::bipedal3::Bipedal3Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def packed.bipedal3.Bipedal3Matrix.Insts.CoreCloneClone : core.clone.Clone
-  packed.bipedal3.Bipedal3Matrix := {
-  clone := packed.bipedal3.Bipedal3Matrix.Insts.CoreCloneClone.clone
-}
-
-/-- [gf2_algebra::packed::bipedal3::{impl core::cmp::PartialEq<gf2_algebra::packed::bipedal3::Bipedal3Matrix> for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::eq]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.Insts.CoreCmpPartialEqBipedal3Matrix.eq
-  (self : packed.bipedal3.Bipedal3Matrix)
-  (other : packed.bipedal3.Bipedal3Matrix) :
-  Result Bool
-  := do
-  if self.rows = other.rows
-  then
-    if self.cols = other.cols
-    then
-      alloc.vec.partial_eq.PartialEqVec.eq
-        packed.bipedal3.Bipedal3Vec.Insts.CoreCmpPartialEqBipedal3Vec
-        self.columns other.columns
-    else ok false
-  else ok false
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::cmp::PartialEq<gf2_algebra::packed::bipedal3::Bipedal3Matrix> for gf2_algebra::packed::bipedal3::Bipedal3Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def packed.bipedal3.Bipedal3Matrix.Insts.CoreCmpPartialEqBipedal3Matrix :
-  core.cmp.PartialEq packed.bipedal3.Bipedal3Matrix
-  packed.bipedal3.Bipedal3Matrix := {
-  eq := packed.bipedal3.Bipedal3Matrix.Insts.CoreCmpPartialEqBipedal3Matrix.eq
-}
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::cmp::Eq for gf2_algebra::packed::bipedal3::Bipedal3Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-impl_def packed.bipedal3.Bipedal3Matrix.Insts.CoreCmpEq : core.cmp.Eq
-  packed.bipedal3.Bipedal3Matrix := {
-  partialEqInst :=
-    packed.bipedal3.Bipedal3Matrix.Insts.CoreCmpPartialEqBipedal3Matrix
-  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
-    packed.bipedal3.Bipedal3Matrix.Insts.CoreCmpEq
-}
-
-/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-  (c : packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure)
-  (tupled_args : Std.Usize) :
-  Result (Std.U64 × packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure)
-  := do
-  let (bm, i) := c
-  let bv ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-      packed.bipedal3.Bipedal3Vec) bm.columns tupled_args
-  let f ←
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
-      bv i
-  let i1 ←
-    gf2_core.gfp.Fp.value
-      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-      f
-  ok (i1, c)
-
-/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{closure}<'_0, '_1>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
-  (c : packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure) (i : Std.Usize)
-  :
-  Result Std.U64
-  := do
-  let (i1, _) ←
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-      c i
-  ok i1
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
-  : core.ops.function.FnOnce
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure Std.Usize Std.U64
-  := {
-  call_once :=
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
-  : core.ops.function.FnMut
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure Std.Usize Std.U64
-  := {
-  FnOnceInst :=
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
-  call_mut :=
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-}
-
-/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{impl core::ops::function::FnMut<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}<'_0>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-  (c : packed.bipedal3.DebugBipedal3Matrix.fmt.closure)
-  (tupled_args : Std.Usize) :
-  Result ((alloc.vec.Vec Std.U64) ×
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure)
-  := do
-  let m ←
-    core.iter.traits.iterator.Iterator.map.default
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
-      { start := 0#usize, «end» := c.cols } (c, tupled_args)
-  let v ←
-    core.iter.traits.iterator.Iterator.collect.default
-      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
-      (core.iter.traits.collect.FromIteratorVec Std.U64) m
-  ok (v, c)
-
-/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{impl core::ops::function::FnOnce<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}<'_0>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64.call_once
-  (c : packed.bipedal3.DebugBipedal3Matrix.fmt.closure) (i : Std.Usize) :
-  Result (alloc.vec.Vec Std.U64)
-  := do
-  let (v, _) ←
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-      c i
-  ok v
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{impl core::ops::function::FnOnce<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64
-  : core.ops.function.FnOnce packed.bipedal3.DebugBipedal3Matrix.fmt.closure
-  Std.Usize (alloc.vec.Vec Std.U64) := {
-  call_once :=
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{impl core::ops::function::FnMut<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.DebugBipedal3Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64
-  : core.ops.function.FnMut packed.bipedal3.DebugBipedal3Matrix.fmt.closure
-  Std.Usize (alloc.vec.Vec Std.U64) := {
-  FnOnceInst :=
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64
-  call_mut :=
-    packed.bipedal3.DebugBipedal3Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-}
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def packed.bipedal3.Bipedal3Matrix.Insts.CoreFmtDebug : core.fmt.Debug
-  packed.bipedal3.Bipedal3Matrix := {
-  fmt := packed.bipedal3.Bipedal3Matrix.Insts.CoreFmtDebug.fmt
-}
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3.call_mut
-  (c : packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure)
-  (tupled_args : Std.Usize) :
-  Result ((gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) ×
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure)
-  := do
-  let (s, i, i1) := c
-  let i2 ← tupled_args * i
-  let i3 ← i2 + i1
-  let f ← Slice.index_usize s i3
-  ok (f, c)
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary3.call_once
-  (c : packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure)
-  (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
-  := do
-  let (f, _) ←
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3.call_mut
-      c i
-  ok f
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary3
-  : core.ops.function.FnOnce
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure Std.Usize
-  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) := {
-  call_once :=
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary3.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3
-  : core.ops.function.FnMut
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure Std.Usize
-  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) := {
-  FnOnceInst :=
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary3
-  call_mut :=
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3.call_mut
-}
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::bipedal3::Bipedal3Vec> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBipedal3Vec.call_mut
-  (c : packed.bipedal3.Bipedal3Matrix.from_row_major.closure)
-  (tupled_args : Std.Usize) :
-  Result (packed.bipedal3.Bipedal3Vec ×
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure)
-  := do
-  let (i, s, i1) := c
-  let m ←
-    core.iter.traits.iterator.Iterator.map.default
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3
-      { start := 0#usize, «end» := i } (s, i1, tupled_args)
-  let col_data ←
-    core.iter.traits.iterator.Iterator.collect.default
-      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3)
-      (core.iter.traits.collect.FromIteratorVec (gf2_core.gfp.Fp
-      gf2_core.field.resources.Ordinary 3#u64)) m
-  let s1 := alloc.vec.Vec.deref col_data
-  let bv ←
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.from_field_slice
-      s1
-  ok (bv, c)
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::bipedal3::Bipedal3Vec> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBipedal3Vec.call_once
-  (c : packed.bipedal3.Bipedal3Matrix.from_row_major.closure) (i : Std.Usize) :
-  Result packed.bipedal3.Bipedal3Vec
-  := do
-  let (bv, _) ←
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBipedal3Vec.call_mut
-      c i
-  ok bv
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::bipedal3::Bipedal3Vec> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBipedal3Vec
-  : core.ops.function.FnOnce
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure Std.Usize
-  packed.bipedal3.Bipedal3Vec := {
-  call_once :=
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBipedal3Vec.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::bipedal3::Bipedal3Vec> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBipedal3Vec
-  : core.ops.function.FnMut
-  packed.bipedal3.Bipedal3Matrix.from_row_major.closure Std.Usize
-  packed.bipedal3.Bipedal3Vec := {
-  FnOnceInst :=
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBipedal3Vec
-  call_mut :=
-    packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBipedal3Vec.call_mut
-}
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.from_row_major
-  (data : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64))
-  (rows : Std.Usize) (cols : Std.Usize) :
-  Result packed.bipedal3.Bipedal3Matrix
-  := do
-  let left_val := Slice.len data
-  let right_val ← rows * cols
-  if left_val = right_val
-  then
-    let m ←
-      core.iter.traits.iterator.Iterator.map.default
-        (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-        packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBipedal3Vec
-        { start := 0#usize, «end» := cols } (rows, data, cols)
-    let columns ←
-      core.iter.traits.iterator.Iterator.collect.default
-        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-        (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-        packed.bipedal3.Bipedal3Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBipedal3Vec)
-        (core.iter.traits.collect.FromIteratorVec packed.bipedal3.Bipedal3Vec)
-        m
-    ok { columns, rows, cols }
-  else
-    let i := Slice.len data
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay rows
-    let a2 ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay cols
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 74#usize [
-          44#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
-          77#u8, 97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 102#u8,
-          114#u8, 111#u8, 109#u8, 95#u8, 114#u8, 111#u8, 119#u8, 95#u8, 109#u8,
-          97#u8, 106#u8, 111#u8, 114#u8, 58#u8, 32#u8, 100#u8, 97#u8, 116#u8,
-          97#u8, 46#u8, 108#u8, 101#u8, 110#u8, 40#u8, 41#u8, 32#u8, 40#u8,
-          192#u8, 11#u8, 41#u8, 32#u8, 33#u8, 61#u8, 32#u8, 114#u8, 111#u8,
-          119#u8, 115#u8, 32#u8, 40#u8, 192#u8, 10#u8, 41#u8, 32#u8, 42#u8,
-          32#u8, 99#u8, 111#u8, 108#u8, 115#u8, 32#u8, 40#u8, 192#u8, 1#u8,
-          41#u8, 0#u8
-          ]) (Array.make 3#usize [ a, a1, a2 ])
-    fail panic
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::to_row_major]: loop body 1:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.bipedal3.Bipedal3Matrix.to_row_major_loop0_loop0.body
-  (i : Std.Usize) (iter : core.slice.iter.Iter packed.bipedal3.Bipedal3Vec)
-  (out : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) :
-  Result (ControlFlow ((core.slice.iter.Iter packed.bipedal3.Bipedal3Vec) ×
-    (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)))
-    (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)))
-  := do
-  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
-  match o with
-  | none => ok (done out)
-  | some column =>
-    let f ←
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
-        column i
-    let out1 ← alloc.vec.Vec.push out f
-    ok (cont (iter1, out1))
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::to_row_major]: loop 1:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.bipedal3.Bipedal3Matrix.to_row_major_loop0_loop0
-  (iter : core.slice.iter.Iter packed.bipedal3.Bipedal3Vec)
-  (out : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) (i : Std.Usize) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    3#u64))
-  := do
-  loop
-    (fun (iter1, out1) =>
-      packed.bipedal3.Bipedal3Matrix.to_row_major_loop0_loop0.body i iter1
-      out1)
-    (iter, out)
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::to_row_major]: loop body 0:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.bipedal3.Bipedal3Matrix.to_row_major_loop0.body
-  (v : alloc.vec.Vec packed.bipedal3.Bipedal3Vec) (i : Std.Usize)
-  (iter : core.ops.range.Range Std.Usize)
-  (out : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64))) (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done out)
-  | some i1 =>
-    let s ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexRangeToUsizeSlice
-        packed.bipedal3.Bipedal3Vec) v { «end» := i }
-    let iter2 ←
-      SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter s
-    let out1 ←
-      packed.bipedal3.Bipedal3Matrix.to_row_major_loop0_loop0 iter2 out i1
-    ok (cont (iter1, out1))
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::to_row_major]: loop 0:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.bipedal3.Bipedal3Matrix.to_row_major_loop0
-  (iter : core.ops.range.Range Std.Usize)
-  (v : alloc.vec.Vec packed.bipedal3.Bipedal3Vec) (i : Std.Usize)
-  (out : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    3#u64))
-  := do
-  loop
-    (fun (iter1, out1) =>
-      packed.bipedal3.Bipedal3Matrix.to_row_major_loop0.body v i iter1 out1)
-    (iter, out)
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::to_row_major]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.to_row_major
-  (self : packed.bipedal3.Bipedal3Matrix) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    3#u64))
-  := do
-  let i ← self.rows * self.cols
-  let out :=
-    alloc.vec.Vec.with_capacity (gf2_core.gfp.Fp
-      gf2_core.field.resources.Ordinary 3#u64) i
-  packed.bipedal3.Bipedal3Matrix.to_row_major_loop0
-    { start := 0#usize, «end» := self.rows } self.columns self.cols out
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::rows]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.impl.rows
-  (self : packed.bipedal3.Bipedal3Matrix) : Result Std.Usize := do
-  ok self.rows
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::cols]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.impl.cols
-  (self : packed.bipedal3.Bipedal3Matrix) : Result Std.Usize := do
-  ok self.cols
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::column]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.column
-  (self : packed.bipedal3.Bipedal3Matrix) (j : Std.Usize) :
-  Result packed.bipedal3.Bipedal3Vec
-  := do
-  if j < self.cols
-  then
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-      packed.bipedal3.Bipedal3Vec) self.columns j
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay j
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.cols
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 59#usize [
-          30#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
-          77#u8, 97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 99#u8,
-          111#u8, 108#u8, 117#u8, 109#u8, 110#u8, 58#u8, 32#u8, 105#u8, 110#u8,
-          100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 22#u8, 32#u8, 111#u8, 117#u8,
-          116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8, 110#u8, 103#u8,
-          101#u8, 32#u8, 40#u8, 99#u8, 111#u8, 108#u8, 115#u8, 32#u8, 61#u8,
-          32#u8, 192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3.call_mut
-  (c : packed.bipedal3.Bipedal3Matrix.row.closure) (tupled_args : Std.Usize) :
-  Result ((gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) ×
-    packed.bipedal3.Bipedal3Matrix.row.closure)
-  := do
-  let (bm, i) := c
-  let bv ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-      packed.bipedal3.Bipedal3Vec) bm.columns tupled_args
-  let f ←
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
-      bv i
-  ok (f, c)
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{closure}<'_0, '_1>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-def
-  packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary3.call_once
-  (c : packed.bipedal3.Bipedal3Matrix.row.closure) (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
-  := do
-  let (f, _) ←
-    packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3.call_mut
-      c i
-  ok f
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary3
-  : core.ops.function.FnOnce packed.bipedal3.Bipedal3Matrix.row.closure
-  Std.Usize (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) := {
-  call_once :=
-    packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary3.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>> for gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
-@[reducible]
-def
-  packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3
-  : core.ops.function.FnMut packed.bipedal3.Bipedal3Matrix.row.closure
-  Std.Usize (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) := {
-  FnOnceInst :=
-    packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary3
-  call_mut :=
-    packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3.call_mut
-}
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.row
-  (self : packed.bipedal3.Bipedal3Matrix) (i : Std.Usize) :
-  Result packed.bipedal3.Bipedal3Vec
-  := do
-  if i < self.rows
-  then
-    let m ←
-      core.iter.traits.iterator.Iterator.map.default
-        (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-        packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3
-        { start := 0#usize, «end» := self.cols } (self, i)
-    let row_data ←
-      core.iter.traits.iterator.Iterator.collect.default
-        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-        (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-        packed.bipedal3.Bipedal3Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary3)
-        (core.iter.traits.collect.FromIteratorVec (gf2_core.gfp.Fp
-        gf2_core.field.resources.Ordinary 3#u64)) m
-    let s := alloc.vec.Vec.deref row_data
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.from_field_slice
-      s
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.rows
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 56#usize [
-          27#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
-          77#u8, 97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 114#u8,
-          111#u8, 119#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8,
-          32#u8, 192#u8, 22#u8, 32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8,
-          102#u8, 32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8,
-          114#u8, 111#u8, 119#u8, 115#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8,
-          41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::get]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.get
-  (self : packed.bipedal3.Bipedal3Matrix) (i : Std.Usize) (j : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
-  := do
-  if i < self.rows
-  then
-    if j < self.cols
-    then
-      let bv ←
-        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-          packed.bipedal3.Bipedal3Vec) self.columns j
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
-        bv i
-    else
-      let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay j
-      let a1 ←
-        core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.cols
-      let _ ←
-        core.fmt.Arguments.new
-          (Array.make 60#usize [
-            31#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
-            77#u8, 97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 103#u8,
-            101#u8, 116#u8, 58#u8, 32#u8, 99#u8, 111#u8, 108#u8, 32#u8, 105#u8,
-            110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 22#u8, 32#u8,
-            111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8,
-            97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 99#u8, 111#u8, 108#u8,
-            115#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
-            ]) (Array.make 2#usize [ a, a1 ])
-      fail panic
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.rows
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 60#usize [
-          31#u8, 66#u8, 105#u8, 112#u8, 101#u8, 100#u8, 97#u8, 108#u8, 51#u8,
-          77#u8, 97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 103#u8,
-          101#u8, 116#u8, 58#u8, 32#u8, 114#u8, 111#u8, 119#u8, 32#u8, 105#u8,
-          110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 22#u8, 32#u8, 111#u8,
-          117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8, 110#u8,
-          103#u8, 101#u8, 32#u8, 40#u8, 114#u8, 111#u8, 119#u8, 115#u8, 32#u8,
-          61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::transpose]: loop body 1:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.bipedal3.Bipedal3Matrix.transpose_loop0_loop0.body
-  (i : Std.Usize)
-  (rm : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) (j : Std.Usize) (iter : core.ops.range.Range Std.Usize)
-  (tm : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64))) (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done tm)
-  | some i1 =>
-    let i2 ← i1 * i
-    let i3 ← i2 + j
-    let f ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)) rm i3
-    let tm1 ← alloc.vec.Vec.push tm f
-    ok (cont (iter1, tm1))
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::transpose]: loop 1:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.bipedal3.Bipedal3Matrix.transpose_loop0_loop0
-  (iter : core.ops.range.Range Std.Usize) (i : Std.Usize)
-  (rm : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64))
-  (tm : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) (j : Std.Usize) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    3#u64))
-  := do
-  loop
-    (fun (iter1, tm1) =>
-      packed.bipedal3.Bipedal3Matrix.transpose_loop0_loop0.body i rm j iter1
-      tm1)
-    (iter, tm)
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::transpose]: loop body 0:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.bipedal3.Bipedal3Matrix.transpose_loop0.body
-  (i : Std.Usize) (i1 : Std.Usize)
-  (rm : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) (iter : core.ops.range.Range Std.Usize)
-  (tm : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64))) (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done tm)
-  | some j =>
-    let tm1 ←
-      packed.bipedal3.Bipedal3Matrix.transpose_loop0_loop0
-        { start := 0#usize, «end» := i } i1 rm tm j
-    ok (cont (iter1, tm1))
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::transpose]: loop 0:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.bipedal3.Bipedal3Matrix.transpose_loop0
-  (iter : core.ops.range.Range Std.Usize) (i : Std.Usize) (i1 : Std.Usize)
-  (rm : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64))
-  (tm : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  3#u64)) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    3#u64))
-  := do
-  loop
-    (fun (iter1, tm1) => packed.bipedal3.Bipedal3Matrix.transpose_loop0.body i
-      i1 rm iter1 tm1)
-    (iter, tm)
-
-/-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::transpose]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-def packed.bipedal3.Bipedal3Matrix.transpose
-  (self : packed.bipedal3.Bipedal3Matrix) :
-  Result packed.bipedal3.Bipedal3Matrix
-  := do
-  let rm ← packed.bipedal3.Bipedal3Matrix.to_row_major self
-  let i ← self.cols * self.rows
-  let tm :=
-    alloc.vec.Vec.with_capacity (gf2_core.gfp.Fp
-      gf2_core.field.resources.Ordinary 3#u64) i
-  let tm1 ←
-    packed.bipedal3.Bipedal3Matrix.transpose_loop0
-      { start := 0#usize, «end» := self.cols } self.rows self.cols rm tm
-  let s := alloc.vec.Vec.deref tm1
-  packed.bipedal3.Bipedal3Matrix.from_row_major s self.cols self.rows
 
 /-- [gf2_algebra::packed::packed5::decode5]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
@@ -3059,91 +2316,6 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed5::{impl core::hash::Hash for gf2_algebra::packed::packed5::Packed5}::hash]: loop body 0:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.packed5.Packed5.Insts.CoreHashHash.hash_loop.body
-  {H : Type _} (corehashHasherInst : core.hash.Hasher H)
-  (self : packed.packed5.Packed5) (iter : core.ops.range.Range Std.Usize)
-  (state : H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × H) H)
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done state)
-  | some i =>
-    let f ←
-      packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.lane
-        self i
-    let i1 ←
-      gf2_core.gfp.Fp.value
-        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-        f
-    let state1 ← U64.Insts.CoreHashHash.hash corehashHasherInst i1 state
-    ok (cont (iter1, state1))
-
-/-- [gf2_algebra::packed::packed5::{impl core::hash::Hash for gf2_algebra::packed::packed5::Packed5}::hash]: loop 0:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.packed5.Packed5.Insts.CoreHashHash.hash_loop
-  {H : Type _} (corehashHasherInst : core.hash.Hasher H)
-  (iter : core.ops.range.Range Std.Usize) (self : packed.packed5.Packed5)
-  (state : H) :
-  Result H
-  := do
-  loop
-    (fun (iter1, state1) =>
-      packed.packed5.Packed5.Insts.CoreHashHash.hash_loop.body
-      corehashHasherInst self iter1 state1)
-    (iter, state)
-
-/-- [gf2_algebra::packed::packed5::{impl core::hash::Hash for gf2_algebra::packed::packed5::Packed5}::hash]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-@[reducible]
-def packed.packed5.Packed5.Insts.CoreHashHash.hash
-  {H : Type _} (corehashHasherInst : core.hash.Hasher H)
-  (self : packed.packed5.Packed5) (state : H) :
-  Result H
-  := do
-  packed.packed5.Packed5.Insts.CoreHashHash.hash_loop corehashHasherInst
-    { start := 0#usize, «end» := 64#usize } self state
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::hash::Hash for gf2_algebra::packed::packed5::Packed5}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def packed.packed5.Packed5.Insts.CoreHashHash : core.hash.Hash
-  packed.packed5.Packed5 := {
-  hash := fun {H : Type} (corehashHasherInst : core.hash.Hasher H) =>
-    packed.packed5.Packed5.Insts.CoreHashHash.hash corehashHasherInst
-}
-
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::zero]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.zero
-  : Result packed.packed5.Packed5 := do
-  ok { b0 := 0#u64, b1 := 0#u64, b2 := 0#u64 }
-
-/-- [gf2_algebra::packed::packed5::{impl core::default::Default for gf2_algebra::packed::packed5::Packed5}::default]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5.Insts.CoreDefaultDefault.default
-  : Result packed.packed5.Packed5 := do
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.zero
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::default::Default for gf2_algebra::packed::packed5::Packed5}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def packed.packed5.Packed5.Insts.CoreDefaultDefault : core.default.Default
-  packed.packed5.Packed5 := {
-  default := packed.packed5.Packed5.Insts.CoreDefaultDefault.default
-}
-
 /-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5}::fmt::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5}::fmt::{closure}<'_0>}::call_mut]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 def
@@ -3196,6 +2368,28 @@ def
     packed.packed5.DebugPacked5.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
 }
 
+/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5}::fmt]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
+    Visibility: public -/
+def packed.packed5.Packed5.Insts.CoreFmtDebug.fmt
+  (self : packed.packed5.Packed5) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.packed5.DebugPacked5.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+      {
+        start := 0#usize,
+        «end» :=
+          packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.LANES
+      } self
+  packed.fmt_lanes
+    (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+    (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+    packed.packed5.DebugPacked5.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
+    f (toStr "Packed5") m
+
 /-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
@@ -3204,10 +2398,10 @@ def packed.packed5.Packed5.Insts.CoreFmtDebug : core.fmt.Debug
   fmt := packed.packed5.Packed5.Insts.CoreFmtDebug.fmt
 }
 
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5}::to_raw_planes]:
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5}::to_raw]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
-def packed.packed5.Packed5.to_raw_planes
+def packed.packed5.Packed5.to_raw
   (self : packed.packed5.Packed5) :
   Result (Std.U64 × Std.U64 × Std.U64)
   := do
@@ -3405,6 +2599,14 @@ def
   packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.one
   : Result packed.packed5.Packed5 := do
   ok { b0 := core.num.U64.MAX, b1 := 0#u64, b2 := 0#u64 }
+
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::zero]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
+    Visibility: public -/
+def
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.zero
+  : Result packed.packed5.Packed5 := do
+  ok { b0 := 0#u64, b1 := 0#u64, b2 := 0#u64 }
 
 /-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
@@ -3774,6 +2976,24 @@ def
   call_mut :=
     packed.packed5.DebugPacked5Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
 }
+
+/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Vec}::fmt]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
+    Visibility: public -/
+def packed.packed5.Packed5Vec.Insts.CoreFmtDebug.fmt
+  (self : packed.packed5.Packed5Vec) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.packed5.DebugPacked5Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+      { start := 0#usize, «end» := self.len_lanes } self
+  packed.fmt_lanes
+    (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+    (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+    packed.packed5.DebugPacked5Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
+    f (toStr "Packed5Vec") m
 
 /-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Vec}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
@@ -4422,665 +3642,6 @@ def packed.packed5.Packed5.fold_mul_first_n
           ]) (Array.make 1#usize [ a ])
     fail panic
 
-/-- [gf2_algebra::packed::packed5::{impl core::cmp::PartialEq<gf2_algebra::packed::packed5::Packed5Matrix> for gf2_algebra::packed::packed5::Packed5Matrix}::eq]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.Insts.CoreCmpPartialEqPacked5Matrix.eq
-  (self : packed.packed5.Packed5Matrix) (other : packed.packed5.Packed5Matrix)
-  :
-  Result Bool
-  := do
-  if self.rows = other.rows
-  then
-    if self.cols = other.cols
-    then
-      alloc.vec.partial_eq.PartialEqVec.eq
-        packed.packed5.Packed5Vec.Insts.CoreCmpPartialEqPacked5Vec self.columns
-        other.columns
-    else ok false
-  else ok false
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::cmp::PartialEq<gf2_algebra::packed::packed5::Packed5Matrix> for gf2_algebra::packed::packed5::Packed5Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def packed.packed5.Packed5Matrix.Insts.CoreCmpPartialEqPacked5Matrix :
-  core.cmp.PartialEq packed.packed5.Packed5Matrix packed.packed5.Packed5Matrix
-  := {
-  eq := packed.packed5.Packed5Matrix.Insts.CoreCmpPartialEqPacked5Matrix.eq
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::cmp::Eq for gf2_algebra::packed::packed5::Packed5Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-impl_def packed.packed5.Packed5Matrix.Insts.CoreCmpEq : core.cmp.Eq
-  packed.packed5.Packed5Matrix := {
-  partialEqInst :=
-    packed.packed5.Packed5Matrix.Insts.CoreCmpPartialEqPacked5Matrix
-  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
-    packed.packed5.Packed5Matrix.Insts.CoreCmpEq
-}
-
-/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-  (c : packed.packed5.DebugPacked5Matrix.fmt.closure.closure)
-  (tupled_args : Std.Usize) :
-  Result (Std.U64 × packed.packed5.DebugPacked5Matrix.fmt.closure.closure)
-  := do
-  let (pm, i) := c
-  let pv ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-      packed.packed5.Packed5Vec) pm.columns tupled_args
-  let f ←
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.get
-      pv i
-  let i1 ←
-    gf2_core.gfp.Fp.value
-      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-      f
-  ok (i1, c)
-
-/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{closure}<'_0, '_1>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
-  (c : packed.packed5.DebugPacked5Matrix.fmt.closure.closure) (i : Std.Usize) :
-  Result Std.U64
-  := do
-  let (i1, _) ←
-    packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-      c i
-  ok i1
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
-  : core.ops.function.FnOnce
-  packed.packed5.DebugPacked5Matrix.fmt.closure.closure Std.Usize Std.U64 := {
-  call_once :=
-    packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
-  : core.ops.function.FnMut
-  packed.packed5.DebugPacked5Matrix.fmt.closure.closure Std.Usize Std.U64 := {
-  FnOnceInst :=
-    packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
-  call_mut :=
-    packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-}
-
-/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{impl core::ops::function::FnMut<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}<'_0>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.DebugPacked5Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-  (c : packed.packed5.DebugPacked5Matrix.fmt.closure) (tupled_args : Std.Usize)
-  :
-  Result ((alloc.vec.Vec Std.U64) ×
-    packed.packed5.DebugPacked5Matrix.fmt.closure)
-  := do
-  let m ←
-    core.iter.traits.iterator.Iterator.map.default
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
-      { start := 0#usize, «end» := c.cols } (c, tupled_args)
-  let v ←
-    core.iter.traits.iterator.Iterator.collect.default
-      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed5.DebugPacked5Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
-      (core.iter.traits.collect.FromIteratorVec Std.U64) m
-  ok (v, c)
-
-/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{impl core::ops::function::FnOnce<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}<'_0>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.DebugPacked5Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64.call_once
-  (c : packed.packed5.DebugPacked5Matrix.fmt.closure) (i : Std.Usize) :
-  Result (alloc.vec.Vec Std.U64)
-  := do
-  let (v, _) ←
-    packed.packed5.DebugPacked5Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-      c i
-  ok v
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{impl core::ops::function::FnOnce<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.DebugPacked5Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64
-  : core.ops.function.FnOnce packed.packed5.DebugPacked5Matrix.fmt.closure
-  Std.Usize (alloc.vec.Vec Std.U64) := {
-  call_once :=
-    packed.packed5.DebugPacked5Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{impl core::ops::function::FnMut<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.DebugPacked5Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64
-  : core.ops.function.FnMut packed.packed5.DebugPacked5Matrix.fmt.closure
-  Std.Usize (alloc.vec.Vec Std.U64) := {
-  FnOnceInst :=
-    packed.packed5.DebugPacked5Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64
-  call_mut :=
-    packed.packed5.DebugPacked5Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def packed.packed5.Packed5Matrix.Insts.CoreFmtDebug : core.fmt.Debug
-  packed.packed5.Packed5Matrix := {
-  fmt := packed.packed5.Packed5Matrix.Insts.CoreFmtDebug.fmt
-}
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary5.call_mut
-  (c : packed.packed5.Packed5Matrix.from_row_major.closure.closure)
-  (tupled_args : Std.Usize) :
-  Result ((gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64) ×
-    packed.packed5.Packed5Matrix.from_row_major.closure.closure)
-  := do
-  let (s, i, i1) := c
-  let i2 ← tupled_args * i
-  let i3 ← i2 + i1
-  let f ← Slice.index_usize s i3
-  ok (f, c)
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary5.call_once
-  (c : packed.packed5.Packed5Matrix.from_row_major.closure.closure)
-  (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)
-  := do
-  let (f, _) ←
-    packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary5.call_mut
-      c i
-  ok f
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary5
-  : core.ops.function.FnOnce
-  packed.packed5.Packed5Matrix.from_row_major.closure.closure Std.Usize
-  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64) := {
-  call_once :=
-    packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary5.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary5
-  : core.ops.function.FnMut
-  packed.packed5.Packed5Matrix.from_row_major.closure.closure Std.Usize
-  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64) := {
-  FnOnceInst :=
-    packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary5
-  call_mut :=
-    packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary5.call_mut
-}
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
-  (c : packed.packed5.Packed5Matrix.from_row_major.closure)
-  (tupled_args : Std.Usize) :
-  Result (packed.packed5.Packed5Vec ×
-    packed.packed5.Packed5Matrix.from_row_major.closure)
-  := do
-  let (i, s, i1) := c
-  let m ←
-    core.iter.traits.iterator.Iterator.map.default
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary5
-      { start := 0#usize, «end» := i } (s, i1, tupled_args)
-  let col_data ←
-    core.iter.traits.iterator.Iterator.collect.default
-      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed5.Packed5Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary5)
-      (core.iter.traits.collect.FromIteratorVec (gf2_core.gfp.Fp
-      gf2_core.field.resources.Ordinary 5#u64)) m
-  let s1 := alloc.vec.Vec.deref col_data
-  let pv ←
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.from_field_slice
-      s1
-  ok (pv, c)
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec.call_once
-  (c : packed.packed5.Packed5Matrix.from_row_major.closure) (i : Std.Usize) :
-  Result packed.packed5.Packed5Vec
-  := do
-  let (pv, _) ←
-    packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
-      c i
-  ok pv
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec
-  : core.ops.function.FnOnce
-  packed.packed5.Packed5Matrix.from_row_major.closure Std.Usize
-  packed.packed5.Packed5Vec := {
-  call_once :=
-    packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec
-  : core.ops.function.FnMut packed.packed5.Packed5Matrix.from_row_major.closure
-  Std.Usize packed.packed5.Packed5Vec := {
-  FnOnceInst :=
-    packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec
-  call_mut :=
-    packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
-}
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.from_row_major
-  (data : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64))
-  (rows : Std.Usize) (cols : Std.Usize) :
-  Result packed.packed5.Packed5Matrix
-  := do
-  let left_val := Slice.len data
-  let right_val ← rows * cols
-  if left_val = right_val
-  then
-    let m ←
-      core.iter.traits.iterator.Iterator.map.default
-        (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-        packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec
-        { start := 0#usize, «end» := cols } (rows, data, cols)
-    let columns ←
-      core.iter.traits.iterator.Iterator.collect.default
-        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-        (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-        packed.packed5.Packed5Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec)
-        (core.iter.traits.collect.FromIteratorVec packed.packed5.Packed5Vec) m
-    ok { columns, rows, cols }
-  else
-    let i := Slice.len data
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay rows
-    let a2 ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay cols
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 73#usize [
-          43#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 53#u8, 77#u8,
-          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 102#u8, 114#u8,
-          111#u8, 109#u8, 95#u8, 114#u8, 111#u8, 119#u8, 95#u8, 109#u8, 97#u8,
-          106#u8, 111#u8, 114#u8, 58#u8, 32#u8, 100#u8, 97#u8, 116#u8, 97#u8,
-          46#u8, 108#u8, 101#u8, 110#u8, 40#u8, 41#u8, 32#u8, 40#u8, 192#u8,
-          11#u8, 41#u8, 32#u8, 33#u8, 61#u8, 32#u8, 114#u8, 111#u8, 119#u8,
-          115#u8, 32#u8, 40#u8, 192#u8, 10#u8, 41#u8, 32#u8, 42#u8, 32#u8,
-          99#u8, 111#u8, 108#u8, 115#u8, 32#u8, 40#u8, 192#u8, 1#u8, 41#u8,
-          0#u8
-          ]) (Array.make 3#usize [ a, a1, a2 ])
-    fail panic
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]: loop body 1:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.packed5.Packed5Matrix.to_row_major_loop0_loop0.body
-  (i : Std.Usize) (iter : core.slice.iter.Iter packed.packed5.Packed5Vec)
-  (data : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  5#u64)) :
-  Result (ControlFlow ((core.slice.iter.Iter packed.packed5.Packed5Vec) ×
-    (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)))
-    (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)))
-  := do
-  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
-  match o with
-  | none => ok (done data)
-  | some column =>
-    let f ←
-      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.get
-        column i
-    let data1 ← alloc.vec.Vec.push data f
-    ok (cont (iter1, data1))
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]: loop 1:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.packed5.Packed5Matrix.to_row_major_loop0_loop0
-  (iter : core.slice.iter.Iter packed.packed5.Packed5Vec)
-  (data : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  5#u64)) (i : Std.Usize) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    5#u64))
-  := do
-  loop
-    (fun (iter1, data1) =>
-      packed.packed5.Packed5Matrix.to_row_major_loop0_loop0.body i iter1 data1)
-    (iter, data)
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]: loop body 0:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.packed5.Packed5Matrix.to_row_major_loop0.body
-  (v : alloc.vec.Vec packed.packed5.Packed5Vec)
-  (iter : core.ops.range.Range Std.Usize)
-  (data : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  5#u64)) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64))) (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done data)
-  | some i =>
-    let iter2 ←
-      SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
-        alloc.alloc.Global v
-    let data1 ←
-      packed.packed5.Packed5Matrix.to_row_major_loop0_loop0 iter2 data i
-    ok (cont (iter1, data1))
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]: loop 0:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.packed5.Packed5Matrix.to_row_major_loop0
-  (iter : core.ops.range.Range Std.Usize)
-  (v : alloc.vec.Vec packed.packed5.Packed5Vec)
-  (data : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  5#u64)) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    5#u64))
-  := do
-  loop
-    (fun (iter1, data1) => packed.packed5.Packed5Matrix.to_row_major_loop0.body
-      v iter1 data1)
-    (iter, data)
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.to_row_major
-  (self : packed.packed5.Packed5Matrix) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    5#u64))
-  := do
-  if self.cols = 0#usize
-  then
-    ok (alloc.vec.Vec.new (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-      5#u64))
-  else
-    let i ← self.rows * self.cols
-    let data :=
-      alloc.vec.Vec.with_capacity (gf2_core.gfp.Fp
-        gf2_core.field.resources.Ordinary 5#u64) i
-    packed.packed5.Packed5Matrix.to_row_major_loop0
-      { start := 0#usize, «end» := self.rows } self.columns data
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::rows]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.impl.rows
-  (self : packed.packed5.Packed5Matrix) : Result Std.Usize := do
-  ok self.rows
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::cols]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.impl.cols
-  (self : packed.packed5.Packed5Matrix) : Result Std.Usize := do
-  ok self.cols
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::column]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.column
-  (self : packed.packed5.Packed5Matrix) (j : Std.Usize) :
-  Result packed.packed5.Packed5Vec
-  := do
-  if j < self.cols
-  then
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-      packed.packed5.Packed5Vec) self.columns j
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay j
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.cols
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 58#usize [
-          29#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 53#u8, 77#u8,
-          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 99#u8, 111#u8,
-          108#u8, 117#u8, 109#u8, 110#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8,
-          101#u8, 120#u8, 32#u8, 192#u8, 22#u8, 32#u8, 111#u8, 117#u8, 116#u8,
-          32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8,
-          32#u8, 40#u8, 99#u8, 111#u8, 108#u8, 115#u8, 32#u8, 61#u8, 32#u8,
-          192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{impl core::ops::function::FnMut<(&'_0 gf2_algebra::packed::packed5::Packed5Vec,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFpOrdinary5.call_mut
-  (c : packed.packed5.Packed5Matrix.row.closure)
-  (tupled_args : packed.packed5.Packed5Vec) :
-  Result ((gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64) ×
-    packed.packed5.Packed5Matrix.row.closure)
-  := do
-  let f ←
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.get
-      tupled_args c
-  ok (f, c)
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{impl core::ops::function::FnOnce<(&'_0 gf2_algebra::packed::packed5::Packed5Vec,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}<'_0, '_1>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed5VecFpOrdinary5.call_once
-  (c : packed.packed5.Packed5Matrix.row.closure)
-  (pv : packed.packed5.Packed5Vec) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)
-  := do
-  let (f, _) ←
-    packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFpOrdinary5.call_mut
-      c pv
-  ok f
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{impl core::ops::function::FnOnce<(&'_0 gf2_algebra::packed::packed5::Packed5Vec,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed5VecFpOrdinary5
-  : core.ops.function.FnOnce packed.packed5.Packed5Matrix.row.closure
-  packed.packed5.Packed5Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  5#u64) := {
-  call_once :=
-    packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed5VecFpOrdinary5.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{impl core::ops::function::FnMut<(&'_0 gf2_algebra::packed::packed5::Packed5Vec,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFpOrdinary5
-  : core.ops.function.FnMut packed.packed5.Packed5Matrix.row.closure
-  packed.packed5.Packed5Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  5#u64) := {
-  FnOnceInst :=
-    packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed5VecFpOrdinary5
-  call_mut :=
-    packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFpOrdinary5.call_mut
-}
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.row
-  (self : packed.packed5.Packed5Matrix) (i : Std.Usize) :
-  Result packed.packed5.Packed5Vec
-  := do
-  if i < self.rows
-  then
-    let s := alloc.vec.Vec.deref self.columns
-    let i1 ← core.slice.Slice.iter s
-    let m ←
-      core.iter.traits.iterator.Iterator.map.default
-        (core.iter.traits.iterator.IteratorSliceIter packed.packed5.Packed5Vec)
-        packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFpOrdinary5
-        i1 i
-    let data ←
-      core.iter.traits.iterator.Iterator.collect.default
-        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-        (core.iter.traits.iterator.IteratorSliceIter packed.packed5.Packed5Vec)
-        packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFpOrdinary5)
-        (core.iter.traits.collect.FromIteratorVec (gf2_core.gfp.Fp
-        gf2_core.field.resources.Ordinary 5#u64)) m
-    let s1 := alloc.vec.Vec.deref data
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.from_field_slice
-      s1
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.rows
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 55#usize [
-          26#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 53#u8, 77#u8,
-          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 114#u8, 111#u8,
-          119#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8,
-          192#u8, 22#u8, 32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8,
-          32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 114#u8,
-          111#u8, 119#u8, 115#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8,
-          0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::get]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.get
-  (self : packed.packed5.Packed5Matrix) (i : Std.Usize) (j : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)
-  := do
-  if i < self.rows
-  then
-    let pv ← packed.packed5.Packed5Matrix.column self j
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.get
-      pv i
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.rows
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 59#usize [
-          30#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 53#u8, 77#u8,
-          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 103#u8, 101#u8,
-          116#u8, 58#u8, 32#u8, 114#u8, 111#u8, 119#u8, 32#u8, 105#u8, 110#u8,
-          100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 22#u8, 32#u8, 111#u8, 117#u8,
-          116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8, 110#u8, 103#u8,
-          101#u8, 32#u8, 40#u8, 114#u8, 111#u8, 119#u8, 115#u8, 32#u8, 61#u8,
-          32#u8, 192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}<'_0>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
-  (c : packed.packed5.Packed5Matrix.transpose.closure)
-  (tupled_args : Std.Usize) :
-  Result (packed.packed5.Packed5Vec ×
-    packed.packed5.Packed5Matrix.transpose.closure)
-  := do
-  let pv ← packed.packed5.Packed5Matrix.row c tupled_args
-  ok (pv, c)
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}<'_0>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-def
-  packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec.call_once
-  (c : packed.packed5.Packed5Matrix.transpose.closure) (i : Std.Usize) :
-  Result packed.packed5.Packed5Vec
-  := do
-  let (pv, _) ←
-    packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
-      c i
-  ok pv
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec
-  : core.ops.function.FnOnce packed.packed5.Packed5Matrix.transpose.closure
-  Std.Usize packed.packed5.Packed5Vec := {
-  call_once :=
-    packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
-@[reducible]
-def
-  packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec
-  : core.ops.function.FnMut packed.packed5.Packed5Matrix.transpose.closure
-  Std.Usize packed.packed5.Packed5Vec := {
-  FnOnceInst :=
-    packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec
-  call_mut :=
-    packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
-}
-
-/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-def packed.packed5.Packed5Matrix.transpose
-  (self : packed.packed5.Packed5Matrix) :
-  Result packed.packed5.Packed5Matrix
-  := do
-  let m ←
-    core.iter.traits.iterator.Iterator.map.default
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec
-      { start := 0#usize, «end» := self.rows } self
-  let v ←
-    core.iter.traits.iterator.Iterator.collect.default
-      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec)
-      (core.iter.traits.collect.FromIteratorVec packed.packed5.Packed5Vec) m
-  ok { columns := v, rows := self.cols, cols := self.rows }
-
 /-- [gf2_algebra::packed::packed7::binary_op_word]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[rust_loop_body]
@@ -5193,115 +3754,16 @@ def packed.packed7.Packed7.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq packed.packed7.Packed7 := {
 }
 
-/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.Insts.CoreFmtDebug.fmt
-  (self : packed.packed7.Packed7) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  let dyn := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self.w
-  core.fmt.Formatter.debug_struct_field1_finish f (toStr "Packed7") (toStr "w")
-    dyn
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def packed.packed7.Packed7.Insts.CoreFmtDebug : core.fmt.Debug
-  packed.packed7.Packed7 := {
-  fmt := packed.packed7.Packed7.Insts.CoreFmtDebug.fmt
-}
-
-/-- [gf2_algebra::packed::packed7::{impl core::hash::Hash for gf2_algebra::packed::packed7::Packed7}::hash]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.Insts.CoreHashHash.hash
-  {__H : Type _} (corehashHasherInst : core.hash.Hasher __H)
-  (self : packed.packed7.Packed7) (state : __H) :
-  Result __H
-  := do
-  U64.Insts.CoreHashHash.hash corehashHasherInst self.w state
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::hash::Hash for gf2_algebra::packed::packed7::Packed7}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def packed.packed7.Packed7.Insts.CoreHashHash : core.hash.Hash
-  packed.packed7.Packed7 := {
-  hash := fun {H : Type} (corehashHasherInst : core.hash.Hasher H) =>
-    packed.packed7.Packed7.Insts.CoreHashHash.hash corehashHasherInst
-}
-
-/-- [gf2_algebra::packed::packed7::{impl core::default::Default for gf2_algebra::packed::packed7::Packed7}::default]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.Insts.CoreDefaultDefault.default
-  : Result packed.packed7.Packed7 := do
-  ok { w := (core.default.DefaultU64.default) }
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::default::Default for gf2_algebra::packed::packed7::Packed7}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def packed.packed7.Packed7.Insts.CoreDefaultDefault : core.default.Default
-  packed.packed7.Packed7 := {
-  default := packed.packed7.Packed7.Insts.CoreDefaultDefault.default
-}
-
 /-- [gf2_algebra::packed::packed7::LANES]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[global_simps, irreducible] def packed.packed7.LANES : Std.Usize := 16#usize
 
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::pack]: loop body 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::lane]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
-@[rust_loop_body]
-def packed.packed7.Packed7.pack_loop.body
-  (values : Array (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  16#usize) (w : Std.U64) (i : Std.Usize) :
-  Result (ControlFlow (Std.U64 × Std.Usize) Std.U64)
-  := do
-  if i < 16#usize
-  then
-    let f ← Array.index_usize values i
-    let i1 ←
-      gf2_core.gfp.Fp.value
-        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-        f
-    let i2 ← 4#usize * i
-    let i3 ← i1 <<< i2
-    let w1 ← lift (w ||| i3)
-    let i4 ← i + 1#usize
-    ok (cont (w1, i4))
-  else ok (done w)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::pack]: loop 0:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.packed7.Packed7.pack_loop
-  (values : Array (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  16#usize) (w : Std.U64) (i : Std.Usize) :
-  Result Std.U64
-  := do
-  loop
-    (fun (w1, i1) => packed.packed7.Packed7.pack_loop.body values w1 i1)
-    (w, i)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::pack]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.pack
-  (values : Array (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  16#usize) :
-  Result packed.packed7.Packed7
-  := do
-  let w ← packed.packed7.Packed7.pack_loop values 0#u64 0#usize
-  ok { w }
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::lane]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.lane
+def
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.lane
   (self : packed.packed7.Packed7) (i : Std.Usize) :
   Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
   := do
@@ -5309,10 +3771,10 @@ def packed.packed7.Packed7.lane
   then
     let i1 ← 4#usize * i
     let i2 ← self.w >>> i1
-    let nibble ← lift (i2 &&& 15#u64)
+    let i3 ← lift (i2 &&& 15#u64)
     gf2_core.gfp.Fp.new 7#u64
       gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-      nibble
+      i3
   else
     let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
     let a1 ←
@@ -5330,137 +3792,83 @@ def packed.packed7.Packed7.lane
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{closure}<'_0>}::call_mut]:
+/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt::{closure}<'_0>}::call_mut]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def
-  packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7.call_mut
-  (c : packed.packed7.Packed7.to_array.closure) (tupled_args : Std.Usize) :
-  Result ((gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) ×
-    packed.packed7.Packed7.to_array.closure)
+  packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+  (c : packed.packed7.DebugPacked7.fmt.closure) (tupled_args : Std.Usize) :
+  Result (Std.U64 × packed.packed7.DebugPacked7.fmt.closure)
   := do
-  let f ← packed.packed7.Packed7.lane c tupled_args
-  ok (f, c)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{closure}<'_0>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary7.call_once
-  (c : packed.packed7.Packed7.to_array.closure) (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  := do
-  let (f, _) ←
-    packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7.call_mut
-      c i
-  ok f
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary7
-  : core.ops.function.FnOnce packed.packed7.Packed7.to_array.closure Std.Usize
-  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) := {
-  call_once :=
-    packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary7.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7
-  : core.ops.function.FnMut packed.packed7.Packed7.to_array.closure Std.Usize
-  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) := {
-  FnOnceInst :=
-    packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary7
-  call_mut :=
-    packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7.call_mut
-}
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.to_array
-  (self : packed.packed7.Packed7) :
-  Result (Array (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-    16#usize)
-  := do
-  core.array.from_fn 16#usize
-    packed.packed7.Packed7.to_array.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7
-    self
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::zero]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.zero : Result packed.packed7.Packed7 := do
-  ok { w := 0#u64 }
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::one]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.one : Result packed.packed7.Packed7 := do
-  ok { w := 1229782938247303441#u64 }
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::splat]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.splat
-  (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) :
-  Result packed.packed7.Packed7
-  := do
-  let v ←
+  let f ←
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.lane
+      c tupled_args
+  let i ←
     gf2_core.gfp.Fp.value
       gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-      x
-  let w ← lift (core.num.U64.wrapping_mul v 1229782938247303441#u64)
-  ok { w }
+      f
+  ok (i, c)
 
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::with_lane]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7.with_lane
-  (self : packed.packed7.Packed7) (i : Std.Usize)
-  (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) :
-  Result packed.packed7.Packed7
+/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt::{closure}<'_0>}::call_once]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
+def
+  packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
+  (c : packed.packed7.DebugPacked7.fmt.closure) (i : Std.Usize) :
+  Result Std.U64
   := do
-  if i < packed.packed7.LANES
-  then
-    let i1 ← 4#usize * i
-    let mask ← 15#u64 <<< i1
-    let i2 ←
-      gf2_core.gfp.Fp.value
-        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-        x
-    let val ← i2 <<< i1
-    let i3 ← lift (~~~ mask)
-    let i4 ← lift (self.w &&& i3)
-    let i5 ← lift (val &&& mask)
-    let i6 ← lift (i4 ||| i5)
-    ok { w := i6 }
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
-        packed.packed7.LANES
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 56#usize [
-          26#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 58#u8,
-          58#u8, 119#u8, 105#u8, 116#u8, 104#u8, 95#u8, 108#u8, 97#u8, 110#u8,
-          101#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8,
-          192#u8, 23#u8, 32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8,
-          32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 76#u8,
-          65#u8, 78#u8, 69#u8, 83#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8,
-          0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
+  let (i1, _) ←
+    packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+      c i
+  ok i1
 
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::all_zero]:
+/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt::{closure}<'_0>}]
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
+@[reducible]
+def
+  packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
+  : core.ops.function.FnOnce packed.packed7.DebugPacked7.fmt.closure Std.Usize
+  Std.U64 := {
+  call_once :=
+    packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
+}
+
+/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt::{closure}<'_0>}]
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
+@[reducible]
+def
+  packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+  : core.ops.function.FnMut packed.packed7.DebugPacked7.fmt.closure Std.Usize
+  Std.U64 := {
+  FnOnceInst :=
+    packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
+  call_mut :=
+    packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+}
+
+/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}::fmt]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
-def packed.packed7.Packed7.all_zero
-  (self : packed.packed7.Packed7) : Result Bool := do
-  ok (self.w = 0#u64)
+def packed.packed7.Packed7.Insts.CoreFmtDebug.fmt
+  (self : packed.packed7.Packed7) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+      { start := 0#usize, «end» := packed.packed7.LANES } self
+  packed.fmt_lanes
+    (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+    (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+    packed.packed7.DebugPacked7.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
+    f (toStr "Packed7") m
+
+/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7}]
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
+@[reducible]
+def packed.packed7.Packed7.Insts.CoreFmtDebug : core.fmt.Debug
+  packed.packed7.Packed7 := {
+  fmt := packed.packed7.Packed7.Insts.CoreFmtDebug.fmt
+}
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::fold_mul_first_n]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
@@ -5478,17 +3886,13 @@ def packed.packed7.Packed7.fold_mul_first_n_loop.body
   match o with
   | none => ok (done acc)
   | some i =>
-    let i1 ← 4#usize * i
-    let i2 ← self.w >>> i1
-    let nibble ← lift (i2 &&& 15#u64)
-    let v ←
-      gf2_core.gfp.Fp.new 7#u64
-        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-        nibble
+    let f ←
+      packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.lane
+        self i
     let acc1 ←
       gf2_core.gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
         gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-        acc v
+        acc f
     ok (cont (iter1, acc1))
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::fold_mul_first_n]: loop 0:
@@ -5633,7 +4037,7 @@ def packed.packed7.Packed7.neg_inherent
 def
   packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.all_zero
   (self : packed.packed7.Packed7) : Result Bool := do
-  packed.packed7.Packed7.all_zero self
+  ok (self.w = 0#u64)
 
 /-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::with_lane]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
@@ -5644,17 +4048,36 @@ def
   (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) :
   Result packed.packed7.Packed7
   := do
-  packed.packed7.Packed7.with_lane self i x
-
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::lane]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.lane
-  (self : packed.packed7.Packed7) (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  := do
-  packed.packed7.Packed7.lane self i
+  if i < packed.packed7.LANES
+  then
+    let i1 ← 4#usize * i
+    let mask ← 15#u64 <<< i1
+    let i2 ← lift (~~~ mask)
+    let i3 ← lift (self.w &&& i2)
+    let i4 ←
+      gf2_core.gfp.Fp.value
+        gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+        x
+    let i5 ← i4 <<< i1
+    let i6 ← lift (i3 ||| i5)
+    ok { w := i6 }
+  else
+    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
+    let a1 ←
+      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
+        packed.packed7.LANES
+    let _ ←
+      core.fmt.Arguments.new
+        (Array.make 56#usize [
+          26#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 58#u8,
+          58#u8, 119#u8, 105#u8, 116#u8, 104#u8, 95#u8, 108#u8, 97#u8, 110#u8,
+          101#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8,
+          192#u8, 23#u8, 32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8,
+          32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 76#u8,
+          65#u8, 78#u8, 69#u8, 83#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8,
+          0#u8
+          ]) (Array.make 2#usize [ a, a1 ])
+    fail panic
 
 /-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::splat]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
@@ -5664,7 +4087,12 @@ def
   (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) :
   Result packed.packed7.Packed7
   := do
-  packed.packed7.Packed7.splat x
+  let i ←
+    gf2_core.gfp.Fp.value
+      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+      x
+  let i1 ← lift (core.num.U64.wrapping_mul i 1229782938247303441#u64)
+  ok { w := i1 }
 
 /-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::one]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
@@ -5672,7 +4100,7 @@ def
 def
   packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.one
   : Result packed.packed7.Packed7 := do
-  packed.packed7.Packed7.one
+  ok { w := 1229782938247303441#u64 }
 
 /-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::zero]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
@@ -5680,7 +4108,7 @@ def
 def
   packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.zero
   : Result packed.packed7.Packed7 := do
-  packed.packed7.Packed7.zero
+  ok { w := 0#u64 }
 
 /-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::LANES]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
@@ -5774,43 +4202,6 @@ def packed.packed7.Packed7Vec.mask_tail
       let v := index_mut_back i5
       ok { self with words := v }
 
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Vec}::get]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Vec.get
-  (self : packed.packed7.Packed7Vec) (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  := do
-  if i < self.len_lanes
-  then
-    let w ← i / 16#usize
-    let s ← i % 16#usize
-    let i1 ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        self.words w
-    let i2 ← 4#usize * s
-    let i3 ← i1 >>> i2
-    let nibble ← lift (i3 &&& 15#u64)
-    gf2_core.gfp.Fp.new 7#u64
-      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-      nibble
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
-        self.len_lanes
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 51#usize [
-          23#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 86#u8,
-          101#u8, 99#u8, 58#u8, 58#u8, 103#u8, 101#u8, 116#u8, 58#u8, 32#u8,
-          105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 21#u8, 32#u8,
-          111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8,
-          110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 108#u8, 101#u8, 110#u8, 32#u8,
-          61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Vec}::neg_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
@@ -5860,13 +4251,6 @@ def packed.packed7.Packed7Vec.neg_assign
   let v := deref_mut_back s1
   packed.packed7.Packed7Vec.mask_tail { self with words := v }
 
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Vec}::raw_words]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Vec.raw_words
-  (self : packed.packed7.Packed7Vec) : Result (Slice Std.U64) := do
-  ok (alloc.vec.Vec.deref self.words)
-
 /-- [gf2_algebra::packed::packed7::{impl core::cmp::PartialEq<gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::Packed7Vec}::eq]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
@@ -5898,6 +4282,44 @@ impl_def packed.packed7.Packed7Vec.Insts.CoreCmpEq : core.cmp.Eq
     packed.packed7.Packed7Vec.Insts.CoreCmpEq
 }
 
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::get]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
+    Visibility: public -/
+def
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.get
+  (self : packed.packed7.Packed7Vec) (i : Std.Usize) :
+  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
+  := do
+  if i < self.len_lanes
+  then
+    let i1 ← i / 16#usize
+    let i2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        self.words i1
+    let i3 ← i % 16#usize
+    let i4 ← 4#usize * i3
+    let i5 ← i2 >>> i4
+    let i6 ← lift (i5 &&& 15#u64)
+    gf2_core.gfp.Fp.new 7#u64
+      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+      i6
+  else
+    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
+    let a1 ←
+      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
+        self.len_lanes
+    let _ ←
+      core.fmt.Arguments.new
+        (Array.make 51#usize [
+          23#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 86#u8,
+          101#u8, 99#u8, 58#u8, 58#u8, 103#u8, 101#u8, 116#u8, 58#u8, 32#u8,
+          105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 21#u8, 32#u8,
+          111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8,
+          110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 108#u8, 101#u8, 110#u8, 32#u8,
+          61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
+          ]) (Array.make 2#usize [ a, a1 ])
+    fail panic
+
 /-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}::fmt::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}::fmt::{closure}<'_0>}::call_mut]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def
@@ -5905,15 +4327,14 @@ def
   (c : packed.packed7.DebugPacked7Vec.fmt.closure) (tupled_args : Std.Usize) :
   Result (Std.U64 × packed.packed7.DebugPacked7Vec.fmt.closure)
   := do
-  let w ← tupled_args / 16#usize
-  let s ← tupled_args % 16#usize
+  let f ←
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.get
+      c tupled_args
   let i ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
-      c.words w
-  let i1 ← 4#usize * s
-  let i2 ← i >>> i1
-  let i3 ← lift (i2 &&& 15#u64)
-  ok (i3, c)
+    gf2_core.gfp.Fp.value
+      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
+      f
+  ok (i, c)
 
 /-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}::fmt::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}::fmt::{closure}<'_0>}::call_once]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
@@ -5950,6 +4371,24 @@ def
   call_mut :=
     packed.packed7.DebugPacked7Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
 }
+
+/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}::fmt]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
+    Visibility: public -/
+def packed.packed7.Packed7Vec.Insts.CoreFmtDebug.fmt
+  (self : packed.packed7.Packed7Vec) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.packed7.DebugPacked7Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+      { start := 0#usize, «end» := self.len_lanes } self
+  packed.fmt_lanes
+    (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+    (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+    packed.packed7.DebugPacked7Vec.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
+    f (toStr "Packed7Vec") m
 
 /-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
@@ -6256,16 +4695,6 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::get]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.get
-  (self : packed.packed7.Packed7Vec) (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  := do
-  packed.packed7.Packed7Vec.get self i
-
 /-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::len]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
@@ -6393,681 +4822,5 @@ impl_def
   all_zero :=
     packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.all_zero
 }
-
-/-- [gf2_algebra::packed::packed7::{impl core::clone::Clone for gf2_algebra::packed::packed7::Packed7Matrix}::clone]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.Insts.CoreCloneClone.clone
-  (self : packed.packed7.Packed7Matrix) :
-  Result packed.packed7.Packed7Matrix
-  := do
-  let v ←
-    alloc.vec.CloneVec.clone packed.packed7.Packed7Vec.Insts.CoreCloneClone
-      self.columns
-  let i ← lift (core.clone.impls.CloneUsize.clone self.rows)
-  let i1 ← lift (core.clone.impls.CloneUsize.clone self.cols)
-  ok { columns := v, rows := i, cols := i1 }
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::clone::Clone for gf2_algebra::packed::packed7::Packed7Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def packed.packed7.Packed7Matrix.Insts.CoreCloneClone : core.clone.Clone
-  packed.packed7.Packed7Matrix := {
-  clone := packed.packed7.Packed7Matrix.Insts.CoreCloneClone.clone
-}
-
-/-- [gf2_algebra::packed::packed7::{impl core::cmp::PartialEq<gf2_algebra::packed::packed7::Packed7Matrix> for gf2_algebra::packed::packed7::Packed7Matrix}::eq]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.Insts.CoreCmpPartialEqPacked7Matrix.eq
-  (self : packed.packed7.Packed7Matrix) (other : packed.packed7.Packed7Matrix)
-  :
-  Result Bool
-  := do
-  if self.rows = other.rows
-  then
-    if self.cols = other.cols
-    then
-      alloc.vec.partial_eq.PartialEqVec.eq
-        packed.packed7.Packed7Vec.Insts.CoreCmpPartialEqPacked7Vec self.columns
-        other.columns
-    else ok false
-  else ok false
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::cmp::PartialEq<gf2_algebra::packed::packed7::Packed7Matrix> for gf2_algebra::packed::packed7::Packed7Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def packed.packed7.Packed7Matrix.Insts.CoreCmpPartialEqPacked7Matrix :
-  core.cmp.PartialEq packed.packed7.Packed7Matrix packed.packed7.Packed7Matrix
-  := {
-  eq := packed.packed7.Packed7Matrix.Insts.CoreCmpPartialEqPacked7Matrix.eq
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::cmp::Eq for gf2_algebra::packed::packed7::Packed7Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-impl_def packed.packed7.Packed7Matrix.Insts.CoreCmpEq : core.cmp.Eq
-  packed.packed7.Packed7Matrix := {
-  partialEqInst :=
-    packed.packed7.Packed7Matrix.Insts.CoreCmpPartialEqPacked7Matrix
-  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
-    packed.packed7.Packed7Matrix.Insts.CoreCmpEq
-}
-
-/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-  (c : packed.packed7.DebugPacked7Matrix.fmt.closure.closure)
-  (tupled_args : Std.Usize) :
-  Result (Std.U64 × packed.packed7.DebugPacked7Matrix.fmt.closure.closure)
-  := do
-  let (pm, i) := c
-  let pv ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-      packed.packed7.Packed7Vec) pm.columns tupled_args
-  let f ← packed.packed7.Packed7Vec.get pv i
-  let i1 ←
-    gf2_core.gfp.Fp.value
-      gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
-      f
-  ok (i1, c)
-
-/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{closure}<'_0, '_1>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
-  (c : packed.packed7.DebugPacked7Matrix.fmt.closure.closure) (i : Std.Usize) :
-  Result Std.U64
-  := do
-  let (i1, _) ←
-    packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-      c i
-  ok i1
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{impl core::ops::function::FnOnce<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
-  : core.ops.function.FnOnce
-  packed.packed7.DebugPacked7Matrix.fmt.closure.closure Std.Usize Std.U64 := {
-  call_once :=
-    packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{impl core::ops::function::FnMut<(usize,), u64> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
-  : core.ops.function.FnMut
-  packed.packed7.DebugPacked7Matrix.fmt.closure.closure Std.Usize Std.U64 := {
-  FnOnceInst :=
-    packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
-  call_mut :=
-    packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
-}
-
-/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{impl core::ops::function::FnMut<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}<'_0>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.DebugPacked7Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-  (c : packed.packed7.DebugPacked7Matrix.fmt.closure) (tupled_args : Std.Usize)
-  :
-  Result ((alloc.vec.Vec Std.U64) ×
-    packed.packed7.DebugPacked7Matrix.fmt.closure)
-  := do
-  let m ←
-    core.iter.traits.iterator.Iterator.map.default
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
-      { start := 0#usize, «end» := c.cols } (c, tupled_args)
-  let v ←
-    core.iter.traits.iterator.Iterator.collect.default
-      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed7.DebugPacked7Matrix.fmt.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64)
-      (core.iter.traits.collect.FromIteratorVec Std.U64) m
-  ok (v, c)
-
-/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{impl core::ops::function::FnOnce<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}<'_0>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.DebugPacked7Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64.call_once
-  (c : packed.packed7.DebugPacked7Matrix.fmt.closure) (i : Std.Usize) :
-  Result (alloc.vec.Vec Std.U64)
-  := do
-  let (v, _) ←
-    packed.packed7.DebugPacked7Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-      c i
-  ok v
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{impl core::ops::function::FnOnce<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.DebugPacked7Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64
-  : core.ops.function.FnOnce packed.packed7.DebugPacked7Matrix.fmt.closure
-  Std.Usize (alloc.vec.Vec Std.U64) := {
-  call_once :=
-    packed.packed7.DebugPacked7Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{impl core::ops::function::FnMut<(usize,), alloc::vec::Vec<u64>> for gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.DebugPacked7Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64
-  : core.ops.function.FnMut packed.packed7.DebugPacked7Matrix.fmt.closure
-  Std.Usize (alloc.vec.Vec Std.U64) := {
-  FnOnceInst :=
-    packed.packed7.DebugPacked7Matrix.fmt.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeVecU64
-  call_mut :=
-    packed.packed7.DebugPacked7Matrix.fmt.closure.Insts.CoreOpsFunctionFnMutTupleUsizeVecU64.call_mut
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def packed.packed7.Packed7Matrix.Insts.CoreFmtDebug : core.fmt.Debug
-  packed.packed7.Packed7Matrix := {
-  fmt := packed.packed7.Packed7Matrix.Insts.CoreFmtDebug.fmt
-}
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7.call_mut
-  (c : packed.packed7.Packed7Matrix.from_row_major.closure.closure)
-  (tupled_args : Std.Usize) :
-  Result ((gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) ×
-    packed.packed7.Packed7Matrix.from_row_major.closure.closure)
-  := do
-  let (s, i, i1) := c
-  let i2 ← tupled_args * i
-  let i3 ← i2 + i1
-  let f ← Slice.index_usize s i3
-  ok (f, c)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary7.call_once
-  (c : packed.packed7.Packed7Matrix.from_row_major.closure.closure)
-  (i : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  := do
-  let (f, _) ←
-    packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7.call_mut
-      c i
-  ok f
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{impl core::ops::function::FnOnce<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary7
-  : core.ops.function.FnOnce
-  packed.packed7.Packed7Matrix.from_row_major.closure.closure Std.Usize
-  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) := {
-  call_once :=
-    packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary7.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{impl core::ops::function::FnMut<(usize,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7
-  : core.ops.function.FnMut
-  packed.packed7.Packed7Matrix.from_row_major.closure.closure Std.Usize
-  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) := {
-  FnOnceInst :=
-    packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeFpOrdinary7
-  call_mut :=
-    packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7.call_mut
-}
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
-  (c : packed.packed7.Packed7Matrix.from_row_major.closure)
-  (tupled_args : Std.Usize) :
-  Result (packed.packed7.Packed7Vec ×
-    packed.packed7.Packed7Matrix.from_row_major.closure)
-  := do
-  let (i, s, i1) := c
-  let m ←
-    core.iter.traits.iterator.Iterator.map.default
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7
-      { start := 0#usize, «end» := i } (s, i1, tupled_args)
-  let col_data ←
-    core.iter.traits.iterator.Iterator.collect.default
-      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed7.Packed7Matrix.from_row_major.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeFpOrdinary7)
-      (core.iter.traits.collect.FromIteratorVec (gf2_core.gfp.Fp
-      gf2_core.field.resources.Ordinary 7#u64)) m
-  let s1 := alloc.vec.Vec.deref col_data
-  let pv ←
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.from_field_slice
-      s1
-  ok (pv, c)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec.call_once
-  (c : packed.packed7.Packed7Matrix.from_row_major.closure) (i : Std.Usize) :
-  Result packed.packed7.Packed7Vec
-  := do
-  let (pv, _) ←
-    packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
-      c i
-  ok pv
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec
-  : core.ops.function.FnOnce
-  packed.packed7.Packed7Matrix.from_row_major.closure Std.Usize
-  packed.packed7.Packed7Vec := {
-  call_once :=
-    packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}<'_0, '_1, '_2>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec
-  : core.ops.function.FnMut packed.packed7.Packed7Matrix.from_row_major.closure
-  Std.Usize packed.packed7.Packed7Vec := {
-  FnOnceInst :=
-    packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec
-  call_mut :=
-    packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
-}
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.from_row_major
-  (data : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64))
-  (rows : Std.Usize) (cols : Std.Usize) :
-  Result packed.packed7.Packed7Matrix
-  := do
-  let left_val := Slice.len data
-  let right_val ← rows * cols
-  if left_val = right_val
-  then
-    let m ←
-      core.iter.traits.iterator.Iterator.map.default
-        (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-        packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec
-        { start := 0#usize, «end» := cols } (rows, data, cols)
-    let columns ←
-      core.iter.traits.iterator.Iterator.collect.default
-        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-        (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-        packed.packed7.Packed7Matrix.from_row_major.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec)
-        (core.iter.traits.collect.FromIteratorVec packed.packed7.Packed7Vec) m
-    ok { columns, rows, cols }
-  else
-    let i := Slice.len data
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay rows
-    let a2 ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay cols
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 73#usize [
-          43#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 77#u8,
-          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 102#u8, 114#u8,
-          111#u8, 109#u8, 95#u8, 114#u8, 111#u8, 119#u8, 95#u8, 109#u8, 97#u8,
-          106#u8, 111#u8, 114#u8, 58#u8, 32#u8, 100#u8, 97#u8, 116#u8, 97#u8,
-          46#u8, 108#u8, 101#u8, 110#u8, 40#u8, 41#u8, 32#u8, 40#u8, 192#u8,
-          11#u8, 41#u8, 32#u8, 33#u8, 61#u8, 32#u8, 114#u8, 111#u8, 119#u8,
-          115#u8, 32#u8, 40#u8, 192#u8, 10#u8, 41#u8, 32#u8, 42#u8, 32#u8,
-          99#u8, 111#u8, 108#u8, 115#u8, 32#u8, 40#u8, 192#u8, 1#u8, 41#u8,
-          0#u8
-          ]) (Array.make 3#usize [ a, a1, a2 ])
-    fail panic
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]: loop body 1:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.packed7.Packed7Matrix.to_row_major_loop0_loop0.body
-  (i : Std.Usize) (iter : core.slice.iter.Iter packed.packed7.Packed7Vec)
-  (data : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  7#u64)) :
-  Result (ControlFlow ((core.slice.iter.Iter packed.packed7.Packed7Vec) ×
-    (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)))
-    (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)))
-  := do
-  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
-  match o with
-  | none => ok (done data)
-  | some column =>
-    let f ← packed.packed7.Packed7Vec.get column i
-    let data1 ← alloc.vec.Vec.push data f
-    ok (cont (iter1, data1))
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]: loop 1:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.packed7.Packed7Matrix.to_row_major_loop0_loop0
-  (iter : core.slice.iter.Iter packed.packed7.Packed7Vec)
-  (data : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  7#u64)) (i : Std.Usize) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    7#u64))
-  := do
-  loop
-    (fun (iter1, data1) =>
-      packed.packed7.Packed7Matrix.to_row_major_loop0_loop0.body i iter1 data1)
-    (iter, data)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]: loop body 0:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-@[rust_loop_body]
-def packed.packed7.Packed7Matrix.to_row_major_loop0.body
-  (v : alloc.vec.Vec packed.packed7.Packed7Vec)
-  (iter : core.ops.range.Range Std.Usize)
-  (data : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  7#u64)) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64))) (alloc.vec.Vec
-    (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done data)
-  | some i =>
-    let iter2 ←
-      SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
-        alloc.alloc.Global v
-    let data1 ←
-      packed.packed7.Packed7Matrix.to_row_major_loop0_loop0 iter2 data i
-    ok (cont (iter1, data1))
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]: loop 0:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-@[rust_loop]
-def packed.packed7.Packed7Matrix.to_row_major_loop0
-  (iter : core.ops.range.Range Std.Usize)
-  (v : alloc.vec.Vec packed.packed7.Packed7Vec)
-  (data : alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  7#u64)) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    7#u64))
-  := do
-  loop
-    (fun (iter1, data1) => packed.packed7.Packed7Matrix.to_row_major_loop0.body
-      v iter1 data1)
-    (iter, data)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.to_row_major
-  (self : packed.packed7.Packed7Matrix) :
-  Result (alloc.vec.Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-    7#u64))
-  := do
-  if self.cols = 0#usize
-  then
-    ok (alloc.vec.Vec.new (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-      7#u64))
-  else
-    let i ← self.rows * self.cols
-    let data :=
-      alloc.vec.Vec.with_capacity (gf2_core.gfp.Fp
-        gf2_core.field.resources.Ordinary 7#u64) i
-    packed.packed7.Packed7Matrix.to_row_major_loop0
-      { start := 0#usize, «end» := self.rows } self.columns data
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::rows]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.impl.rows
-  (self : packed.packed7.Packed7Matrix) : Result Std.Usize := do
-  ok self.rows
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::cols]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.impl.cols
-  (self : packed.packed7.Packed7Matrix) : Result Std.Usize := do
-  ok self.cols
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::get]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.get
-  (self : packed.packed7.Packed7Matrix) (i : Std.Usize) (j : Std.Usize) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  := do
-  if j < self.cols
-  then
-    let pv ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        packed.packed7.Packed7Vec) self.columns j
-    packed.packed7.Packed7Vec.get pv i
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay j
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.cols
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 62#usize [
-          33#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 77#u8,
-          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 103#u8, 101#u8,
-          116#u8, 58#u8, 32#u8, 99#u8, 111#u8, 108#u8, 117#u8, 109#u8, 110#u8,
-          32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 192#u8, 22#u8,
-          32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 114#u8,
-          97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 99#u8, 111#u8, 108#u8,
-          115#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::column]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.column
-  (self : packed.packed7.Packed7Matrix) (j : Std.Usize) :
-  Result packed.packed7.Packed7Vec
-  := do
-  if j < self.cols
-  then
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-      packed.packed7.Packed7Vec) self.columns j
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay j
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.cols
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 58#usize [
-          29#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 77#u8,
-          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 99#u8, 111#u8,
-          108#u8, 117#u8, 109#u8, 110#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8,
-          101#u8, 120#u8, 32#u8, 192#u8, 22#u8, 32#u8, 111#u8, 117#u8, 116#u8,
-          32#u8, 111#u8, 102#u8, 32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8,
-          32#u8, 40#u8, 99#u8, 111#u8, 108#u8, 115#u8, 32#u8, 61#u8, 32#u8,
-          192#u8, 1#u8, 41#u8, 0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{impl core::ops::function::FnMut<(&'_0 gf2_algebra::packed::packed7::Packed7Vec,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFpOrdinary7.call_mut
-  (c : packed.packed7.Packed7Matrix.row.closure)
-  (tupled_args : packed.packed7.Packed7Vec) :
-  Result ((gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) ×
-    packed.packed7.Packed7Matrix.row.closure)
-  := do
-  let f ← packed.packed7.Packed7Vec.get tupled_args c
-  ok (f, c)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{impl core::ops::function::FnOnce<(&'_0 gf2_algebra::packed::packed7::Packed7Vec,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}<'_0, '_1>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed7VecFpOrdinary7.call_once
-  (c : packed.packed7.Packed7Matrix.row.closure)
-  (pv : packed.packed7.Packed7Vec) :
-  Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
-  := do
-  let (f, _) ←
-    packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFpOrdinary7.call_mut
-      c pv
-  ok f
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{impl core::ops::function::FnOnce<(&'_0 gf2_algebra::packed::packed7::Packed7Vec,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed7VecFpOrdinary7
-  : core.ops.function.FnOnce packed.packed7.Packed7Matrix.row.closure
-  packed.packed7.Packed7Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  7#u64) := {
-  call_once :=
-    packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed7VecFpOrdinary7.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{impl core::ops::function::FnMut<(&'_0 gf2_algebra::packed::packed7::Packed7Vec,), gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}<'_0, '_1>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFpOrdinary7
-  : core.ops.function.FnMut packed.packed7.Packed7Matrix.row.closure
-  packed.packed7.Packed7Vec (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary
-  7#u64) := {
-  FnOnceInst :=
-    packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed7VecFpOrdinary7
-  call_mut :=
-    packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFpOrdinary7.call_mut
-}
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.row
-  (self : packed.packed7.Packed7Matrix) (i : Std.Usize) :
-  Result packed.packed7.Packed7Vec
-  := do
-  if i < self.rows
-  then
-    let s := alloc.vec.Vec.deref self.columns
-    let i1 ← core.slice.Slice.iter s
-    let m ←
-      core.iter.traits.iterator.Iterator.map.default
-        (core.iter.traits.iterator.IteratorSliceIter packed.packed7.Packed7Vec)
-        packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFpOrdinary7
-        i1 i
-    let data ←
-      core.iter.traits.iterator.Iterator.collect.default
-        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-        (core.iter.traits.iterator.IteratorSliceIter packed.packed7.Packed7Vec)
-        packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFpOrdinary7)
-        (core.iter.traits.collect.FromIteratorVec (gf2_core.gfp.Fp
-        gf2_core.field.resources.Ordinary 7#u64)) m
-    let s1 := alloc.vec.Vec.deref data
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.from_field_slice
-      s1
-  else
-    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-    let a1 ←
-      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.rows
-    let _ ←
-      core.fmt.Arguments.new
-        (Array.make 55#usize [
-          26#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 77#u8,
-          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 114#u8, 111#u8,
-          119#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8,
-          192#u8, 22#u8, 32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8,
-          32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 114#u8,
-          111#u8, 119#u8, 115#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8,
-          0#u8
-          ]) (Array.make 2#usize [ a, a1 ])
-    fail panic
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}<'_0>}::call_mut]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
-  (c : packed.packed7.Packed7Matrix.transpose.closure)
-  (tupled_args : Std.Usize) :
-  Result (packed.packed7.Packed7Vec ×
-    packed.packed7.Packed7Matrix.transpose.closure)
-  := do
-  let pv ← packed.packed7.Packed7Matrix.row c tupled_args
-  ok (pv, c)
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}<'_0>}::call_once]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-def
-  packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec.call_once
-  (c : packed.packed7.Packed7Matrix.transpose.closure) (i : Std.Usize) :
-  Result packed.packed7.Packed7Vec
-  := do
-  let (pv, _) ←
-    packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
-      c i
-  ok pv
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec
-  : core.ops.function.FnOnce packed.packed7.Packed7Matrix.transpose.closure
-  Std.Usize packed.packed7.Packed7Vec := {
-  call_once :=
-    packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec.call_once
-}
-
-/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}<'_0>}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
-@[reducible]
-def
-  packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec
-  : core.ops.function.FnMut packed.packed7.Packed7Matrix.transpose.closure
-  Std.Usize packed.packed7.Packed7Vec := {
-  FnOnceInst :=
-    packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec
-  call_mut :=
-    packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
-}
-
-/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-def packed.packed7.Packed7Matrix.transpose
-  (self : packed.packed7.Packed7Matrix) :
-  Result packed.packed7.Packed7Matrix
-  := do
-  let m ←
-    core.iter.traits.iterator.Iterator.map.default
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec
-      { start := 0#usize, «end» := self.rows } self
-  let v ←
-    core.iter.traits.iterator.Iterator.collect.default
-      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-      packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec)
-      (core.iter.traits.collect.FromIteratorVec packed.packed7.Packed7Vec) m
-  ok { columns := v, rows := self.cols, cols := self.rows }
 
 end gf2_algebra

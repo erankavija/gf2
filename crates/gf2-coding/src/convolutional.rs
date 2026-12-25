@@ -1,6 +1,7 @@
 //! Convolutional codes: feedforward encoding and hard-decision Viterbi decoding.
 
 use crate::error::CodeError;
+use crate::traits::block::validate_length;
 use crate::traits::{StreamingDecoder, StreamingEncoder};
 use gf2_core::BitVec;
 
@@ -59,13 +60,7 @@ impl StreamingEncoder for ConvolutionalEncoder {
     /// Input bit `i` yields output bits `i * n..(i + 1) * n`, one per generator
     /// in order.
     fn encode_into(&mut self, input: &BitVec, output: &mut BitVec) -> Result<(), CodeError> {
-        let expected = self.encoded_len(input.len());
-        if output.len() != expected {
-            return Err(CodeError::BufferLengthMismatch {
-                expected,
-                actual: output.len(),
-            });
-        }
+        validate_length(self.encoded_len(input.len()), output.len())?;
 
         let mask = (1u32 << self.constraint_length) - 1;
         let (mut word, mut filled, mut offset) = (0u64, 0usize, 0usize);
@@ -245,19 +240,8 @@ impl StreamingDecoder for ConvolutionalDecoder {
     /// [`decoded_len(symbols.len())`](Self::decoded_len).
     fn decode_into(&mut self, symbols: &BitVec, decoded: &mut BitVec) -> Result<(), CodeError> {
         let n = self.generators.len();
-        if !symbols.len().is_multiple_of(n) {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: symbols.len().next_multiple_of(n),
-                actual: symbols.len(),
-            });
-        }
-        let expected = self.decoded_len(symbols.len());
-        if decoded.len() != expected {
-            return Err(CodeError::BufferLengthMismatch {
-                expected,
-                actual: decoded.len(),
-            });
-        }
+        validate_length(symbols.len().next_multiple_of(n), symbols.len())?;
+        validate_length(self.decoded_len(symbols.len()), decoded.len())?;
 
         for offset in (0..symbols.len()).step_by(n) {
             self.viterbi_step(symbols, offset);

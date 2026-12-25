@@ -5,16 +5,15 @@
 
 #[path = "support/carrier_families.rs"]
 mod carrier_families;
-#[path = "common/mod.rs"]
-mod common;
 #[path = "support/panel_products.rs"]
 #[allow(dead_code)]
 mod panel_products;
 #[path = "support/core_tuning.rs"]
 mod support;
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
 
 use carrier_families::Gf243;
-use common::{Fq2Large, Fq3Fp31Beta11, Fq6Small};
 use gf2_core::field::matrix::{gemm_with_panel_threshold, FieldMatrix};
 use gf2_core::field::panel_gemm::{
     last_panel_observation, panel_route, PanelCarrier, PanelRoute, PanelThreshold,
@@ -23,6 +22,7 @@ use gf2_core::field::ConstField;
 use gf2_core::gfpn::ConstQuotient;
 use gf2_core::reference::{KaratsubaFold, Routes};
 use gf2_core::tuning;
+use tower_fields::{Fq2Large, Fq3Fp31Beta11, Fq6Small};
 
 fn concurrent<F: ConstField + PanelCarrier>(workers: usize, threshold: PanelThreshold) -> bool {
     concurrent_at::<F>(workers, threshold, 4)

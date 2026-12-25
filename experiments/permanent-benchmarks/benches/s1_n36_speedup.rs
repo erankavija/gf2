@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::{permanent_bipedal3, permanent_mod3_reference};
-use gf2_algebra::testutil::{host_fingerprint, random_matrix};
+use gf2_algebra::test_support::{host_fingerprint, random_matrix};
 
 const S1_SEED_BASE: u64 = 0xc98e_d603_0000_0000_u64;
 
@@ -98,7 +98,7 @@ fn run_offline_cells(
             ref_result.value()
         );
 
-        println!("n={n}: measuring permanent_bipedal3 (scalar dispatcher) ...");
+        println!("n={n}: measuring permanent_bipedal3 (scalar kernel) ...");
         let t1 = Instant::now();
         let bip_result = std::hint::black_box(permanent_bipedal3(&mat));
         let bip_us = t1.elapsed().as_secs_f64() * 1_000_000.0;
@@ -118,9 +118,9 @@ fn run_offline_cells(
 
         let ratio = ref_us / bip_us;
         let cpu_verdict = if ratio >= 10.0 {
-            "PASS (>= 10x CPU scalar dispatcher)"
+            "PASS (>= 10x CPU scalar kernel)"
         } else {
-            "FAIL (< 10x CPU scalar dispatcher)"
+            "FAIL (< 10x CPU scalar kernel)"
         };
         let aspirational = if ratio >= 50.0 {
             " [also >= 50x — exceeds the GPU-target aspiration]"
@@ -146,7 +146,7 @@ fn run_offline_cells(
 /// With `S1_OFFLINE=1`, runs the offline harness and exits; otherwise runs the
 /// Criterion groups as `criterion_main!(s1_benches)` would.
 fn main() {
-    use gf2_algebra::testutil::today_yyyy_mm_dd;
+    use gf2_algebra::test_support::today_yyyy_mm_dd;
     use std::fs::{self, File, OpenOptions};
     use std::io::Write as IoWrite;
 

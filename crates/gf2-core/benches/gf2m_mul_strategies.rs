@@ -4,14 +4,14 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::resources::ResourcePolicy;
-use gf2_core::gf2m::{Gf2mField, Gf2mField_};
+use gf2_core::gf2m::{DvbT2Degree16, Gf2mField, Gf2mField_, Gf2mWideConfig, Poly11d};
 use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
 
 /// x^8 + x^4 + x^3 + x^2 + 1.
-const POLY_8: u64 = 0b1_0001_1101;
+const POLY_8: u64 = 0x100 | Poly11d::MODULUS[0];
 
 /// x^16 + x^5 + x^3 + x^2 + 1, the modulus of `Gf2mField::gf65536()`.
-const POLY_16: u64 = 0b1_0000_0000_0010_1101;
+const POLY_16: u64 = 1 << 16 | DvbT2Degree16::MODULUS[0];
 
 /// Low 64 bits of x^64 + x^4 + x^3 + x + 1; the x^64 term is implicit.
 const POLY_64_REDUCE: u64 = 0b11011; // x^4 + x^3 + x + 1

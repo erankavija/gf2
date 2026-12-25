@@ -87,7 +87,7 @@ fn process_chunk<const P: u64, W: PackedField<Fp<P>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
 
     fn check_workers<const P: u64, M: Sync>(
         maximum_n: usize,
@@ -139,8 +139,9 @@ mod tests {
             permanent_bipedal3_parallel, permanent_bipedal3_parallel_with_chunk,
         };
         use crate::permanent::permanent_bipedal3;
+        // 17 is the lowest order whose walk exceeds one default chunk.
         check_workers(
-            16,
+            17,
             Bipedal3Matrix::from_row_major,
             permanent_bipedal3,
             permanent_bipedal3_parallel,

@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.95"
 authors = ["Vesa Kaskivuo <vesa.kaskivuo@iki.fi>"]
 publish = false
-description = "Empirical perm-vs-det uniformity comparison over F_3/F_5/F_7 (JIT issue 8e4e19a0). Standalone non-workspace prototype."
+description = "Empirical perm-vs-det uniformity comparison over F_3/F_5/F_7. Standalone non-workspace prototype."
 
 # D5 note: this crate is intentionally excluded from the root workspace so it
 # does not slow the default `cargo nextest` build.  The canonical build

@@ -757,7 +757,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    /* Force single-thread to satisfy the single-thread requirement of the same-hardware requirement (issue 1d6043e8). */
+    /* Force single-thread to satisfy the single-thread requirement of the same-hardware requirement (@/issue/1d6043e8). */
     flint_set_num_threads(1);
     if (dense_list || dense_op) {
         if (rect.field || rect.config || smoke || large || (dense_list && dense_op)) {

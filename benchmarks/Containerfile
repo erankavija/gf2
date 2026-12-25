@@ -1,7 +1,7 @@
 # benchmarks/Containerfile
 #
 # Reproducible reference-library benchmark image for the gf2 FieldMatrix
-# epic (jit:64c88ae4 / jit:bb85c68a). Builds fflas-ffpack and M4RI from
+# benchmarks. Builds fflas-ffpack and M4RI from
 # pinned upstream tarballs against the Debian-slim toolchain so reference
 # numbers are not contaminated by whatever the host has installed.
 #
@@ -243,7 +243,7 @@ RUN curl -fsSL -o /tmp/gf2x.tar.gz \
 # NTL 11.6.0 — number-theoretic library (Victor Shoup). Used as a
 # secondary GF(p) reference for fgemm/inv/solve/charpoly via the
 # single-precision `zz_p` matrix path (NTL_SP_BOUND ≥ 2^31-1 covers
-# all four reference primes). Promoted by jit:73ab8eef.
+# all four reference primes).
 #
 # NTL is configured with NTL_GMP_LIP=on so big-integer ops route to
 # GMP (already present from libgmp-dev); shared-lib install lands at
@@ -284,7 +284,7 @@ RUN curl -fsSL -o /tmp/ntl.tar.gz \
 # FLINT 3.5.0 — fast library for number theory. Used as a secondary
 # GF(p) reference for fgemm/pluq/echelon/inv/solve/charpoly/minpoly
 # via `nmod_mat` (single-word modular matrices, modulus up to 2^63-1
-# covers all four reference primes). Promoted by jit:73ab8eef.
+# covers all four reference primes).
 #
 # FLINT depends on GMP (already installed) and MPFR. We add the
 # matching apt-pinned `libmpfr-dev` here so the FLINT layer remains
@@ -340,7 +340,7 @@ RUN ldconfig \
 # ---------------------------------------------------------------------------
 WORKDIR /work
 
-# Note (jit:96fde7c7): the sparse cross-equality smoke
+# Note: the sparse cross-equality smoke
 # (`benchmarks/reference/sparse_smoke.cpp`) loads a gf2-core-emitted
 # ground-truth binary at `/reference-benchmarks/sparse_smoke_n16.bin` at
 # runtime. The image deliberately does NOT install a Rust toolchain

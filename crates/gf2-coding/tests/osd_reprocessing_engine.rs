@@ -8,8 +8,8 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gf2_coding::osd::{
-    checked_candidate_bound, reprocess, reprocess_with_cancellation, ColumnPreference,
-    MostReliableBasis, OsdConfig, OsdEngineError, OsdSemantics, OsdTermination, ReprocessedColumns,
+    checked_candidate_bound, reprocess, ColumnPreference, MostReliableBasis, OsdConfig,
+    OsdEngineError, OsdSemantics, OsdTermination, ReprocessedColumns,
 };
 use gf2_core::alg::rref::OrderedEliminationError;
 use gf2_core::{BitMatrix, BitVec};
@@ -475,7 +475,7 @@ proptest! {
             ColumnPreference::MostReliableFirst,
         )
         .unwrap();
-        let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(order)).unwrap();
+        let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(order), None).unwrap();
 
         let (expected_metric, expected_word) = exhaustive_row_space_best(
             &matrix,
@@ -522,7 +522,7 @@ proptest! {
             matrix: matrix.clone(),
             rhs: rhs.clone(),
         };
-        let outcome = reprocess(&basis, &semantics, OsdConfig::new(order)).unwrap();
+        let outcome = reprocess(&basis, &semantics, OsdConfig::new(order), None).unwrap();
 
         let (expected_metric, expected_word) = exhaustive_solution_best(
             &matrix,
@@ -564,7 +564,7 @@ fn a_strictly_better_later_candidate_replaces_the_order_zero_candidate() {
         ColumnPreference::MostReliableFirst,
     )
     .unwrap();
-    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1)).unwrap();
+    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1), None).unwrap();
 
     let best = outcome.best().unwrap();
     assert_eq!(best.word(), &word("1111"));
@@ -587,7 +587,7 @@ fn an_equal_metric_later_candidate_keeps_the_earlier_one() {
         ColumnPreference::MostReliableFirst,
     )
     .unwrap();
-    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1)).unwrap();
+    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1), None).unwrap();
 
     let best = outcome.best().unwrap();
     assert_eq!(best.metric(), 3.0);
@@ -610,7 +610,7 @@ fn a_three_way_metric_tie_resolves_to_the_first_generated_candidate() {
         ColumnPreference::MostReliableFirst,
     )
     .unwrap();
-    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1)).unwrap();
+    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1), None).unwrap();
 
     let best = outcome.best().unwrap();
     assert_eq!(best.metric(), 2.0);
@@ -633,7 +633,7 @@ fn order_zero_tests_only_the_base_candidate() {
         ColumnPreference::MostReliableFirst,
     )
     .unwrap();
-    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(0)).unwrap();
+    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(0), None).unwrap();
 
     let work = outcome.work();
     assert_eq!(work.theoretical_candidates(), 1);
@@ -662,7 +662,7 @@ fn rank_deficiency_shrinks_the_search_space_without_failing() {
     assert_eq!(basis.reprocessed_cols(ReprocessedColumns::Basis), &[0, 1]);
     assert_eq!(basis.free_cols(), &[2, 3]);
 
-    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(2)).unwrap();
+    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(2), None).unwrap();
     let work = outcome.work();
     assert_eq!(work.rank(), 2);
     assert_eq!(work.theoretical_candidates(), 4);
@@ -703,7 +703,7 @@ fn an_inconsistent_transformed_right_hand_side_terminates_without_a_candidate() 
         matrix: matrix.clone(),
         rhs: rhs.clone(),
     };
-    let outcome = reprocess(&basis, &semantics, OsdConfig::new(2)).unwrap();
+    let outcome = reprocess(&basis, &semantics, OsdConfig::new(2), None).unwrap();
 
     assert!(outcome.best().is_none());
     let work = outcome.work();
@@ -741,7 +741,7 @@ fn a_consistent_rank_deficient_system_remains_searchable() {
         matrix: matrix.clone(),
         rhs: rhs.clone(),
     };
-    let outcome = reprocess(&basis, &semantics, OsdConfig::new(2)).unwrap();
+    let outcome = reprocess(&basis, &semantics, OsdConfig::new(2), None).unwrap();
 
     let (expected_metric, expected_word) =
         exhaustive_solution_best(&matrix, &rhs, basis.free_cols(), &reference, &magnitudes, 2)
@@ -766,7 +766,7 @@ fn a_candidate_cap_stops_the_run_and_ranks_only_the_generated_prefix() {
     )
     .unwrap();
     let config = OsdConfig::new(1).with_candidate_cap(Some(1));
-    let outcome = reprocess(&basis, &RowSpaceSemantics, config).unwrap();
+    let outcome = reprocess(&basis, &RowSpaceSemantics, config, None).unwrap();
 
     let work = outcome.work();
     assert_eq!(work.theoretical_candidates(), 2);
@@ -795,7 +795,7 @@ fn a_zero_candidate_cap_reports_no_candidate() {
     )
     .unwrap();
     let config = OsdConfig::new(1).with_candidate_cap(Some(0));
-    let outcome = reprocess(&basis, &RowSpaceSemantics, config).unwrap();
+    let outcome = reprocess(&basis, &RowSpaceSemantics, config, None).unwrap();
 
     assert!(outcome.best().is_none());
     assert_eq!(outcome.work().generated_patterns(), 0);
@@ -823,8 +823,7 @@ fn cancellation_during_reprocessing_stops_after_the_observed_candidate() {
         seen: Cell::new(0),
         cancellation: &cancellation,
     };
-    let outcome =
-        reprocess_with_cancellation(&basis, &semantics, OsdConfig::new(1), &cancellation).unwrap();
+    let outcome = reprocess(&basis, &semantics, OsdConfig::new(1), Some(&cancellation)).unwrap();
 
     let work = outcome.work();
     assert_eq!(work.generated_patterns(), 2);
@@ -849,9 +848,13 @@ fn a_pre_set_cancellation_flag_stops_before_the_first_candidate() {
     .unwrap();
 
     let cancellation = AtomicBool::new(true);
-    let outcome =
-        reprocess_with_cancellation(&basis, &RowSpaceSemantics, OsdConfig::new(2), &cancellation)
-            .unwrap();
+    let outcome = reprocess(
+        &basis,
+        &RowSpaceSemantics,
+        OsdConfig::new(2),
+        Some(&cancellation),
+    )
+    .unwrap();
 
     assert!(outcome.best().is_none());
     assert_eq!(outcome.work().generated_patterns(), 0);
@@ -873,7 +876,7 @@ fn rejected_candidates_are_tested_but_never_ranked() {
         ColumnPreference::MostReliableFirst,
     )
     .unwrap();
-    let outcome = reprocess(&basis, &RejectAllSemantics, OsdConfig::new(1)).unwrap();
+    let outcome = reprocess(&basis, &RejectAllSemantics, OsdConfig::new(1), None).unwrap();
 
     assert!(outcome.best().is_none());
     assert_eq!(outcome.work().generated_patterns(), 3);
@@ -896,11 +899,11 @@ fn rejection_withholds_a_tested_candidate_from_the_ranking_only() {
     )
     .unwrap();
 
-    let accepted = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1)).unwrap();
+    let accepted = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1), None).unwrap();
     assert_eq!(accepted.best().unwrap().metric(), 1.0);
 
     let semantics = RejectFirst { seen: Cell::new(0) };
-    let outcome = reprocess(&basis, &semantics, OsdConfig::new(1)).unwrap();
+    let outcome = reprocess(&basis, &semantics, OsdConfig::new(1), None).unwrap();
 
     let work = outcome.work();
     assert_eq!(work.generated_patterns(), 3);
@@ -928,7 +931,7 @@ fn an_unrepresentable_candidate_bound_is_reported_before_reprocessing() {
     .unwrap();
     assert_eq!(basis.elimination().rank, 64);
 
-    let error = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(64)).unwrap_err();
+    let error = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(64), None).unwrap_err();
     assert!(matches!(error, OsdEngineError::Patterns(_)));
 }
 
@@ -1014,6 +1017,7 @@ fn adapter_vectors_must_match_the_basis_shape() {
             delta_len: 4,
         },
         OsdConfig::new(1),
+        None,
     )
     .unwrap_err();
     assert_eq!(
@@ -1032,6 +1036,7 @@ fn adapter_vectors_must_match_the_basis_shape() {
             delta_len: 4,
         },
         OsdConfig::new(1),
+        None,
     )
     .unwrap_err();
     assert_eq!(
@@ -1050,6 +1055,7 @@ fn adapter_vectors_must_match_the_basis_shape() {
             delta_len: 5,
         },
         OsdConfig::new(1),
+        None,
     )
     .unwrap_err();
     assert_eq!(
@@ -1076,8 +1082,8 @@ fn repeated_runs_over_one_basis_are_identical() {
     )
     .unwrap();
 
-    let first = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(2)).unwrap();
-    let second = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(2)).unwrap();
+    let first = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(2), None).unwrap();
+    let second = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(2), None).unwrap();
 
     assert_eq!(first.work(), second.work());
     assert_eq!(

@@ -19,15 +19,14 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
 
-    - name: Self-test reference check
-      run: python3 -B scripts/check-references.py --self-test
-
-    - name: Check references
-      run: python3 -B scripts/check-references.py --scope repository
-
-    - name: Check tracked budget
-      run: python3 -B scripts/check-tracked-budget.py
+    - name: Check commit subjects
+      env:
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: python3 -B scripts/check-commit-subject.py --range "$BASE..$HEAD"
 
     # rust-toolchain.toml names the toolchain and its components.
     - name: Install Rust toolchain
@@ -51,36 +50,32 @@ jobs:
         path: target
         key: ubuntu-cargo-build-target-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
 
-    - name: Check formatting
-      run: cargo fmt --all -- --check
+    # scripts/cargo-ci.sh defines every command; a step name selects it. Hosted
+    # runners have no ROCm, so cargo-features.sh selects the non-HIP set; HIP
+    # code is covered by cargo-ci.sh only on a ROCm host.
+    - name: Static checks
+      run: CARGO_CI_STEPS='^(fmt|reference-check-self-test|reference-check|tracked-budget)$' ./scripts/cargo-ci.sh --all
 
-    # Hosted runners have no ROCm, so cargo-features.sh selects the non-HIP set;
-    # HIP code is covered by cargo-ci.sh only on a ROCm host.
     - name: Run clippy
-      run: cargo clippy --workspace --all-targets $(./scripts/cargo-features.sh) --features tuning-profile -- -D warnings
+      run: CARGO_CI_STEPS='^clippy$' ./scripts/cargo-ci.sh
 
     - name: Install cargo-nextest
       uses: taiki-e/install-action@nextest
 
-    - name: Build
-      run: cargo build --workspace --release --verbose $(./scripts/cargo-features.sh)
-
     - name: Run tests
-      run: cargo nextest run --workspace --release $(./scripts/cargo-features.sh) --profile ci
+      run: CARGO_CI_STEPS='^test$' ./scripts/cargo-ci.sh
 
     - name: Build documentation
-      env:
-        RUSTDOCFLAGS: -D warnings
-      run: cargo doc --workspace --release --no-deps $(./scripts/cargo-features.sh doc)
+      run: CARGO_CI_STEPS='^doc$' ./scripts/cargo-ci.sh --all
 
     - name: Run doctests
-      run: cargo test --doc --workspace --release $(./scripts/cargo-features.sh doc)
+      run: CARGO_CI_STEPS='^doctest$' ./scripts/cargo-ci.sh --all
 
     - name: Build benchmarks
-      run: cargo build --workspace --release --benches
+      run: CARGO_CI_STEPS='^bench-build$' ./scripts/cargo-ci.sh --all
 
     # The typestate compile-fail guard uses trybuild, whose .stderr snapshots are
-    # rustc-version-specific. The battery above runs on the workspace toolchain
+    # rustc-version-specific. The test step above runs on the workspace toolchain
     # and skips it (RUN_TRYBUILD unset), so a toolchain update cannot break it
     # through diagnostic wording. Enforce it here under the MSRV toolchain the
     # snapshots target; regenerate snapshots with TRYBUILD=overwrite under the
@@ -90,9 +85,11 @@ jobs:
       with:
         toolchain: "1.95.0"
     - name: Typestate compile-fail guard (pinned rustc)
-      env:
-        RUN_TRYBUILD: "1"
-      run: cargo +1.95.0 test -p gf2-sim --release --test compile_fail
+      run: CARGO_CI_STEPS='^compile-fail-msrv$' ./scripts/cargo-ci.sh --all
+
+    - name: Show failed step logs
+      if: failure()
+      run: tail -n +1 target/cargo-ci-logs/*/*.log || true
 
   coverage:
     name: Coverage Badges
@@ -144,8 +141,7 @@ jobs:
         # only for tests) or are doc-hidden test oracles — they are test
         # infrastructure, not production API:
         #   bench_seed\.rs         — shared bench-seed helper
-        #   testutil\.rs           — deterministic test-matrix generators
-        #   test_support\.rs       — DVB-T2 verified-vector test helpers
+        #   test_support\.rs       — shared test helpers
         #   test_oracle\.rs        — brute-force log-MAP demapper oracle
         #   axiom_tests\.rs        — FiniteField axiom property-test harness
         #   test_random_matrix\.rs — shared random FieldMatrix/FieldVec builders
@@ -158,7 +154,7 @@ jobs:
           --json \
           --summary-only \
           --output-path coverage.json \
-          --ignore-filename-regex '(/src/bin/|/tests/|/benches/|bench_seed\.rs|testutil\.rs|test_support\.rs|test_oracle\.rs|axiom_tests\.rs|test_random_matrix\.rs)'
+          --ignore-filename-regex '(/src/bin/|/tests/|/benches/|bench_seed\.rs|test_support\.rs|test_oracle\.rs|axiom_tests\.rs|test_random_matrix\.rs)'
 
     - name: Generate coverage badges
       run: bash scripts/generate-coverage-badges.sh coverage.json badges
@@ -240,8 +236,8 @@ jobs:
 
     - name: Test extraction failure handling and post-processing
       run: |
-        python3 -m unittest discover -s scripts/tests -p 'test_*aeneas*.py'
-        python3 -m unittest discover -s scripts/tests -p test_verify_lean.py
+        python3 -B scripts/fix-aeneas-gf2algebra.test.py
+        python3 -B scripts/verify-lean.test.py
 
     - name: Cache Lake build
       uses: actions/cache@v4

@@ -359,88 +359,68 @@ mod backend_tests {
     mod simd_tests {
         use super::*;
 
+        fn backend() -> &'static crate::kernels::simd::SimdBackend {
+            gf2_kernels_simd::contract::require_detected("avx2", crate::kernels::simd::maybe_simd())
+        }
+
         #[test]
         fn simd_and_equivalence() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_and_equivalence(backend);
-            }
+            test_backend_and_equivalence(backend());
         }
 
         #[test]
         fn simd_or_equivalence() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_or_equivalence(backend);
-            }
+            test_backend_or_equivalence(backend());
         }
 
         #[test]
         fn simd_xor_equivalence() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_xor_equivalence(backend);
-            }
+            test_backend_xor_equivalence(backend());
         }
 
         #[test]
         fn simd_not_equivalence() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_not_equivalence(backend);
-            }
+            test_backend_not_equivalence(backend());
         }
 
         #[test]
         fn simd_popcount_equivalence() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_popcount_equivalence(backend);
-            }
+            test_backend_popcount_equivalence(backend());
         }
 
         #[test]
         fn simd_parity_xor_property() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_parity_xor_property(backend);
-            }
+            test_backend_parity_xor_property(backend());
         }
 
         #[test]
         fn simd_parity_correctness() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_parity_correctness(backend);
-            }
+            test_backend_parity_correctness(backend());
         }
 
         #[test]
         fn simd_trailing_zeros_correctness() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_trailing_zeros_correctness(backend);
-            }
+            test_backend_trailing_zeros_correctness(backend());
         }
 
         #[test]
         fn simd_leading_zeros_correctness() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_leading_zeros_correctness(backend);
-            }
+            test_backend_leading_zeros_correctness(backend());
         }
 
         #[test]
         fn simd_empty_slices() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_empty_slices(backend);
-            }
+            test_backend_empty_slices(backend());
         }
 
         #[test]
         fn simd_single_word() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_single_word(backend);
-            }
+            test_backend_single_word(backend());
         }
 
         #[test]
         fn simd_large_slice() {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                test_backend_large_slice(backend);
-            }
+            test_backend_large_slice(backend());
         }
     }
 }

@@ -13,6 +13,7 @@ use crate::field::resources::mixed_witness;
 use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::reference::Routes;
+use crate::rng::splitmix64;
 use crate::tuning;
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -320,7 +321,7 @@ fn cyclic_decomposition_inner<F: FiniteField>(
                 } else {
                     // Dependent: finalise the block polynomial.
                     let next_poly = cpa.finish_buf(&buf, &zero);
-                    let poly = monic(next_poly);
+                    let poly = next_poly.monic();
                     blocks.push(CyclicBlock { poly });
                     break;
                 }
@@ -353,7 +354,7 @@ fn cyclic_decomposition_inner<F: FiniteField>(
                     // Dependent: next_poly is the minimal polynomial of `u`
                     // in the quotient `V / earlier basis`. By construction
                     // it is monic of degree exactly `chain.len()`.
-                    let poly = monic(next_poly);
+                    let poly = next_poly.monic();
                     blocks.push(CyclicBlock { poly });
                     break;
                 }
@@ -441,7 +442,7 @@ fn vector_minpoly_in_quotient<F: FiniteField>(
             );
             chain_polys.push(next_poly);
         } else {
-            return monic(next_poly);
+            return next_poly.monic();
         }
     }
 }
@@ -477,7 +478,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         }
         let p = vector_minpoly_in_quotient(a, &e, basis, pivot_row_of_col);
         if let Some(prev) = &lcm_so_far {
-            lcm_so_far = Some(poly_lcm(prev, &p));
+            lcm_so_far = Some(FieldPoly::lcm(prev, &p));
         } else {
             lcm_so_far = Some(p.clone());
         }
@@ -515,7 +516,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         let mut combined = u_action;
         combined.axpy_resolved(Routes::AUTOMATIC, &one, &v_action);
         let combined_min = vector_minpoly_in_quotient(a, &combined, basis, pivot_row_of_col);
-        let new_lcm = poly_lcm(&u_min, v_min);
+        let new_lcm = FieldPoly::lcm(&u_min, v_min);
         // The construction guarantees `combined_min == new_lcm`. Accept
         // unconditionally if so; otherwise fall back to plain `u + v`
         // and re-verify (defensive: covers degenerate fixed points the
@@ -625,14 +626,14 @@ fn coprime_split<F: FiniteField>(
             // Required factor: g_b / gcd(g_a, g_b).
             let inter = FieldPoly::gcd(&g_a, &g_b);
             let extra = poly_div_exact(&g_b, &inter);
-            let new_a_candidate = monic(&a * &extra);
+            let new_a_candidate = (&a * &extra).monic();
             if poly_divides(&new_a_candidate, p) {
                 (new_a_candidate, new_b)
             } else {
                 // Symmetric move: strip g_a from a, multiply b by g_a/inter.
                 let new_a = poly_div_exact(&a, &g_a);
                 let extra_b = poly_div_exact(&g_a, &inter);
-                let new_b_candidate = monic(&b * &extra_b);
+                let new_b_candidate = (&b * &extra_b).monic();
                 if poly_divides(&new_b_candidate, q) {
                     (new_a, new_b_candidate)
                 } else {
@@ -645,7 +646,7 @@ fn coprime_split<F: FiniteField>(
             let new_a = poly_div_exact(&a, &g_a);
             let inter = FieldPoly::gcd(&g_a, &g_b);
             let extra = poly_div_exact(&g_a, &inter);
-            let new_b_candidate = monic(&b * &extra);
+            let new_b_candidate = (&b * &extra).monic();
             if poly_divides(&new_b_candidate, q) {
                 (new_a, new_b_candidate)
             } else {
@@ -684,7 +685,7 @@ fn poly_div_exact<F: FiniteField>(numer: &FieldPoly<F>, denom: &FieldPoly<F>) ->
         r.is_zero(),
         "poly_div_exact: caller-supplied denom must divide numer exactly"
     );
-    monic(q)
+    q.monic()
 }
 
 fn is_constant_one<F: FiniteField>(p: &FieldPoly<F>) -> bool {
@@ -859,17 +860,6 @@ fn keller_gehrig_charpoly<F: FiniteField>(
     None
 }
 
-/// SplitMix64 step. Keeps the seeded vector generators independent of
-/// the optional `rand` feature.
-#[inline]
-pub(crate) fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static KELLER_GEHRIG_ATTEMPTS: std::cell::Cell<usize> =
@@ -892,25 +882,8 @@ fn keller_gehrig_attempt<F: FiniteField>(
     let zero: F = a.get(0, 0).zero_like();
     let one: F = zero.one_like();
 
-    // Step 1: seeded `v`. Each entry is zero with probability 1/2 and
-    // otherwise a sum of at most 63 ones, which every `FiniteField`
-    // supports; the distribution is not uniform over `F`.
-    let mut state = seed;
-    let mut v = FieldVec::<F>::zeros_from(n, &zero);
-    for i in 0..n {
-        let count = (splitmix64(&mut state) & 0x3F) as u32;
-        let mut acc = zero.clone();
-        for _ in 0..count {
-            acc += &one;
-        }
-        if (splitmix64(&mut state) & 1) == 1 {
-            v.set(i, acc);
-        }
-    }
-    // Reject the all-zero residue (degenerate; never cyclic).
-    if v.iter().all(|c| c.is_zero()) {
-        v.set(0, one.clone());
-    }
+    // Step 1: seeded `v`.
+    let v = seeded_projection_vector(&mut { seed }, n, &zero);
 
     // Step 2: build K = [v | A·v | … | A^{n-1}·v] by repeated squaring.
     // Loop invariant: `cols` columns of `K` are populated and
@@ -1143,7 +1116,7 @@ impl<F: FiniteField> BerlekampMassey<F> {
         let annihilator: Vec<F> = (0..=deg)
             .map(|k| self.c.get(deg - k).unwrap_or(&self.zero).clone())
             .collect();
-        monic(FieldPoly::from_coeffs_trimmed(annihilator))
+        FieldPoly::from_coeffs_trimmed(annihilator).monic()
     }
 }
 
@@ -1324,7 +1297,11 @@ fn projection_terms<F: FiniteField>(
 
 /// Draws a Wiedemann projection vector of length `n` from `state`: each
 /// entry is zero or a small multiple of one, and the vector is non-zero.
-fn seeded_projection_vector<F: FiniteField>(state: &mut u64, n: usize, zero: &F) -> FieldVec<F> {
+pub(crate) fn seeded_projection_vector<F: FiniteField>(
+    state: &mut u64,
+    n: usize,
+    zero: &F,
+) -> FieldVec<F> {
     let one = zero.one_like();
     let mut v = FieldVec::<F>::zeros_from(n, zero);
     for i in 0..n {
@@ -1676,7 +1653,7 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
         if p.degree().map(|d| d > n).unwrap_or(true) {
             continue;
         }
-        lcm_so_far = poly_lcm(&lcm_so_far, &p);
+        lcm_so_far = FieldPoly::lcm(&lcm_so_far, &p);
 
         // Early-exit: when lcm has degree n, it must equal minpoly (since
         // minpoly divides charpoly which has degree n). Verify and return.
@@ -1730,7 +1707,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
     let blocks_a = cyclic_decomposition_inner(choice, a, packed, packed);
     let mut p_a = FieldPoly::one_like(&zero);
     for blk in &blocks_a {
-        p_a = poly_lcm(&p_a, &blk.poly);
+        p_a = FieldPoly::lcm(&p_a, &blk.poly);
     }
     if annihilates(choice, &p_a, &driver, packed) {
         return p_a;
@@ -1742,7 +1719,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
     let blocks_at = cyclic_decomposition_inner(choice, &at, packed, packed);
     let mut p_at = FieldPoly::one_like(&zero);
     for blk in &blocks_at {
-        p_at = poly_lcm(&p_at, &blk.poly);
+        p_at = FieldPoly::lcm(&p_at, &blk.poly);
     }
     if annihilates(choice, &p_at, &driver, packed) {
         return p_at;
@@ -2265,25 +2242,6 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 }
 
-/// Returns the monic `lcm(a, b) = a · b / gcd(a, b)`.
-pub(crate) fn poly_lcm<F: FiniteField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
-    FieldPoly::lcm(a, b)
-}
-
-/// Returns the monic representative of `p` (divides by its leading
-/// coefficient if not already monic).
-fn monic<F: FiniteField>(p: FieldPoly<F>) -> FieldPoly<F> {
-    if let Some(lead) = p.leading_coeff() {
-        if !lead.is_one() {
-            if let Some(inv) = lead.inv() {
-                let coeffs: Vec<F> = p.iter().map(|c| c.clone() * inv.clone()).collect();
-                return FieldPoly::from_coeffs_trimmed(coeffs);
-            }
-        }
-    }
-    p
-}
-
 fn poly_divides<F: FiniteField>(divisor: &FieldPoly<F>, dividend: &FieldPoly<F>) -> bool {
     if divisor.is_zero() {
         return dividend.is_zero();
@@ -2394,7 +2352,10 @@ mod tests {
                 drop(a.matvec(&ones.into()));
             }),
         ];
-        for (degree, modulus, other) in [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)] {
+        for (degree, modulus, other) in [
+            (8, crate::gf2m::POLY_11D, crate::gf2m::POLY_11B),
+            (16, crate::gf2m::POLY_DVB_T2_16, 0x1100b),
+        ] {
             let own = Gf2mField::new(degree, modulus);
             for policy in [own.zero().resource_policy(), Prohibit] {
                 let foreign = Gf2mField::new(degree, other).with_resources(policy);
@@ -2487,21 +2448,13 @@ mod tests {
     }
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
-
-    /// Conway-irreducible Gf2mWide<16> (`@/citation/Lubeck2024`).
-    struct CpGf2m16Cfg;
-    impl Gf2mWideConfig<1> for CpGf2m16Cfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-        const NAME: &'static str = "CpGf2m16Cfg";
-    }
-    type Gf2m16 = Gf2mWide<1, CpGf2m16Cfg>;
+    type Gf2m16 = Gf2mWide<1, crate::gf2m::DvbT2Degree16>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
         random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
     }
     fn random_gf2m16(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m16> {
-        random_gf2m_wide_1::<CpGf2m16Cfg>(rows, cols, seed)
+        random_gf2m_wide_1::<crate::gf2m::DvbT2Degree16>(rows, cols, seed)
     }
 
     /// Verifies `charpoly(A).eval_at_matrix(&A) == 0` and
@@ -2578,10 +2531,10 @@ mod tests {
                     );
                     chain_polys.push(next_poly);
                 } else {
-                    break monic(next_poly);
+                    break next_poly.monic();
                 }
             };
-            acc = poly_lcm(&acc, &p);
+            acc = FieldPoly::lcm(&acc, &p);
         }
         acc
     }
@@ -2882,7 +2835,7 @@ mod tests {
         let p1 = x_minus_lambda_pow::<7>(2, 1);
         let p2 = x_minus_lambda_pow::<7>(3, 0);
         let expected = &p1 * &p2;
-        assert_eq!(mp, monic(expected));
+        assert_eq!(mp, expected.monic());
         check_cayley_hamilton(&a);
     }
 
@@ -3217,7 +3170,7 @@ mod tests {
             check_interpolation_charpoly_generic(
                 &a,
                 seed.wrapping_add(0xA5),
-                sample_gf2m_wide_1::<CpGf2m16Cfg>,
+                sample_gf2m_wide_1::<crate::gf2m::DvbT2Degree16>,
             );
         }
     }
@@ -3554,11 +3507,10 @@ mod tests {
             n in 2usize..=5,
             seed in any::<u64>(),
         ) {
-            let mut rng_seed = seed.wrapping_mul(0x9E3779B97F4A7C15);
+            let mut rng = crate::rng::Lcg::new(seed);
             let mut coeffs: Vec<Fp<MERSENNE_31>> = (0..n)
                 .map(|_| {
-                    rng_seed = rng_seed.wrapping_mul(2862933555777941757).wrapping_add(3037000493);
-                    Fp::<MERSENNE_31>::new(rng_seed % MERSENNE_31)
+                    Fp::<MERSENNE_31>::new(rng.next_u64() >> 33)
                 })
                 .collect();
             coeffs.push(Fp::<MERSENNE_31>::new(1));
@@ -3814,9 +3766,10 @@ mod tests {
     #[cfg(all(feature = "simd", not(verify_lean)))]
     #[test]
     fn block_krylov_full_degree_matches_cyclic_decomposition() {
-        if crate::simd::maybe_fp_medium_f64().is_none() {
-            return;
-        }
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+fma",
+            crate::simd::maybe_fp_medium_f64(),
+        );
         for n in [0, 1, 63, 64, 65] {
             for (name, a, cyclic, _) in wiedemann_shortcut_inputs::<65521>(n) {
                 let expected = a.charpoly_cubic_generic_route();

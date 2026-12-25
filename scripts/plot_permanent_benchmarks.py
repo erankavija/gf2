@@ -118,7 +118,7 @@ def plot_speedup(input_dir: Path, output_dir: Path) -> Path:
         path's best configuration.
 
     The scalar bipedal3 fallback path is exercised at unit-test time
-    (`test_simd_vs_scalar_n24` and friends) but is not separately benchmarked in S1,
+    (`test_singleword_kernels_match_reference`) but is not separately benchmarked in S1,
     because the production dispatch path always selects AVX2 on the dev host. If a
     scalar-only S1 column appears in future, the auto-style branch picks it up.
     """

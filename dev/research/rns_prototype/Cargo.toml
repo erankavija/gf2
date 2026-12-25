@@ -3,7 +3,7 @@ name = "rns_prototype"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Standalone RNS prototype for JIT issue 0a7e2555 — not part of the gf2 workspace"
+description = "Standalone RNS prototype — not part of the gf2 workspace"
 rust-version = "1.95"
 
 [[bin]]

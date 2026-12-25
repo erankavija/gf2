@@ -28,10 +28,13 @@ gf2-kernels-simd = { path = "../gf2-kernels-simd", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
-gf2-kernels-simd = { path = "../gf2-kernels-simd" }
+gf2-kernels-simd = { path = "../gf2-kernels-simd", features = ["test-support"] }
 proptest = { workspace = true }
 criterion = { workspace = true }
-# Integration tests use the shared fresh-process tuning support.
+# The fresh-process test protocol of the integration tests.
+serde = { workspace = true }
+tuning-campaign-support = { workspace = true }
+# Integration tests use the `test-support` helpers of gf2-core.
 gf2-core = { path = "../gf2-core", default-features = false, features = ["rand", "io", "test-support"] }
 # Production-only validation boundary: exact algebra anchors exercise the
 # interval estimator without adding a production dependency on statistics.
@@ -39,7 +42,7 @@ gf2-stats = { path = "../gf2-stats" }
 tempfile = "3"
 serde_json = { workspace = true }
 # Self-dev-dependency exposing the `test-support` feature so integration
-# tests and benches can use `gf2_algebra::testutil::random_matrix` —
+# tests and benches can use `gf2_algebra::test_support::random_matrix` —
 # the workspace SSOT for deterministic mod-P matrix generation via
 # `gf2_core::rng::Lcg`. Mirrors the `gf2-core` pattern (see
 # `crates/gf2-core/Cargo.toml` lines 28-31, 53-56).
@@ -47,7 +50,7 @@ serde_json = { workspace = true }
 # build; the features of the build come from the command line.
 gf2-algebra = { path = ".", default-features = false, features = ["test-support"] }
 
-# ── Issue `b315564a` (epic `ae82bd73`) — Criterion bench suite for permanent ──
+# ── Criterion bench suite for permanent ──
 [[bench]]
 name = "permanent"
 harness = false
@@ -96,8 +99,8 @@ serde = ["dep:serde"]
 # section and active accessor are always available; only JSON support is gated.
 tuning-profile = ["gf2-core/tuning-profile", "dep:serde"]
 
-# Exposes the canonical test-only matrix generators (`testutil::random_matrix`,
-# `testutil::random_matrix_with_rng`) to integration tests, benchmarks, and
+# Exposes the canonical test-only matrix generators (`test_support::random_matrix`,
+# `test_support::random_matrix_with_rng`) to integration tests, benchmarks, and
 # downstream crates. Off by default; auto-enabled under `cargo test` via the
 # self-dev-dependency above. Mirrors the `gf2-core::test-support` pattern.
 test-support = []

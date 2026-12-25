@@ -77,10 +77,11 @@ pub(crate) fn evaluate(fixture: &Fixture) -> EvaluationResult {
 fn sign_popcount_product(sums: Bipedal3, n: usize) -> Fp<3> {
     assert!(n <= 63, "F_3 wave fold supports at most 63 active lanes");
     let active = (1_u64 << n) - 1;
-    if (!sums.mag() & active) != 0 {
+    let (magnitude, sign) = sums.to_raw();
+    if (!magnitude & active) != 0 {
         return Fp::<3>::new(0);
     }
-    if (sums.sgn() & active).count_ones().is_multiple_of(2) {
+    if (sign & active).count_ones().is_multiple_of(2) {
         Fp::<3>::new(1)
     } else {
         Fp::<3>::new(2)

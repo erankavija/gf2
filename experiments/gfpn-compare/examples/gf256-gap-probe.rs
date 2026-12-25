@@ -152,7 +152,7 @@ fn blocked(n: usize, depth: usize, width: usize, pad: usize, column_outer: bool,
         let bb = &*bb;
         let mut c = vec![0u8; n * n];
         let step = |p: usize, j: usize, c: &mut [u8]| {
-            (f.gemm_block)(
+            (f.gemm_block_fn)(
                 &GemmBlock {
                     tables: &t,
                     a: &a[p..],
@@ -176,7 +176,7 @@ fn blocked(n: usize, depth: usize, width: usize, pad: usize, column_outer: bool,
                 let m = cc.len() / n;
                 for p in (0..n).step_by(depth) {
                     for j in (0..n).step_by(width) {
-                        (f.gemm_block)(
+                        (f.gemm_block_fn)(
                             &GemmBlock {
                                 tables: &t,
                                 a: &a[r0 * n + p..],

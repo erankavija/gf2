@@ -531,15 +531,15 @@ where
 /// a base field implements it to supply kernels.
 ///
 /// Every method returns `None` by default: a declined quadratic combine runs
-/// the scalar loop, a declined cubic combine composes the lane methods (the
-/// scalar loop on the parallel path), and a declined lane method runs the
-/// scalar loop. In the `Fp<P>` impl both combines at `P = 65537` use the fused
+/// the scalar loop, a declined cubic combine composes the lane methods of
+/// [`SimdVecOps`] (the scalar loop on the parallel path), and a declined lane
+/// method runs the scalar loop. In the `Fp<P>` impl both combines at
+/// `P = 65537` use the fused
 /// AVX2 kernels of `gf2-kernels-simd` when the `simd` feature is on and the
 /// host has AVX2, and decline otherwise. At any other `P` the quadratic
-/// combine composes the [`crate::gfp::SimdVecOps`] hooks, declining when one
-/// of them declines, and the cubic combine declines. The lane methods
-/// forward to `SimdVecOps` for every `P`.
-pub trait SimdKaratsubaHook: ConstField {
+/// combine composes the lane methods, declining when one of them declines,
+/// and the cubic combine declines.
+pub trait SimdKaratsubaHook: ConstField + SimdVecOps {
     /// Attempts to compute the Karatsuba combine for a quadratic
     /// extension element-wise over this base field using a SIMD kernel.
     ///
@@ -571,24 +571,6 @@ pub trait SimdKaratsubaHook: ConstField {
         _b1: &[Self],
         _b2: &[Self],
     ) -> Option<[Vec<Self>; 3]> {
-        None
-    }
-
-    /// Attempts a SIMD batch addition over one base-field coefficient lane.
-    #[inline]
-    fn try_simd_add_vec(_a: &[Self], _b: &[Self]) -> Option<Vec<Self>> {
-        None
-    }
-
-    /// Attempts a SIMD batch subtraction over one base-field coefficient lane.
-    #[inline]
-    fn try_simd_sub_vec(_a: &[Self], _b: &[Self]) -> Option<Vec<Self>> {
-        None
-    }
-
-    /// Attempts a SIMD batch multiplication over one base-field coefficient lane.
-    #[inline]
-    fn try_simd_mul_vec(_a: &[Self], _b: &[Self]) -> Option<Vec<Self>> {
         None
     }
 }
@@ -625,21 +607,6 @@ impl<const P: u64, M: ResourceMarker> SimdKaratsubaHook for Fp<P, M> {
             return fp65537_simd_cubic_impl::<P, C, M>(a0, a1, a2, b0, b1, b2);
         }
         None
-    }
-
-    #[inline]
-    fn try_simd_add_vec(a: &[Self], b: &[Self]) -> Option<Vec<Self>> {
-        <Self as SimdVecOps>::try_simd_add_vec(a, b)
-    }
-
-    #[inline]
-    fn try_simd_sub_vec(a: &[Self], b: &[Self]) -> Option<Vec<Self>> {
-        <Self as SimdVecOps>::try_simd_sub_vec(a, b)
-    }
-
-    #[inline]
-    fn try_simd_mul_vec(a: &[Self], b: &[Self]) -> Option<Vec<Self>> {
-        <Self as SimdVecOps>::try_simd_mul_vec(a, b)
     }
 }
 
@@ -1123,7 +1090,8 @@ mod tests {
         }
 
         #[cfg(feature = "simd")]
-        if crate::simd::maybe_fp_generic().is_some() {
+        {
+            gf2_kernels_simd::contract::require_detected("avx2", crate::simd::maybe_fp_generic());
             let (out_c0, out_c1) = <Fp<GENERIC_P> as SimdKaratsubaHook>::try_simd_karatsuba::<
                 CfgGeneric,
             >(ba.coeff(0), ba.coeff(1), bb.coeff(0), bb.coeff(1))

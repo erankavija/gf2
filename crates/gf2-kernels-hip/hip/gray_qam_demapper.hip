@@ -25,7 +25,7 @@
 //   symbol: first m_half bits are I-axis, remaining m_half bits are
 //   Q-axis (for BPSK m=1 and only the I axis is used).
 
-#include <hip/hip_runtime.h>
+#include "launch.h"
 #include <cmath>
 #include <cfloat>
 
@@ -75,7 +75,7 @@ __global__ void gray_qam_demap_kernel(
     int is_bpsk,
     int gains_present
 ) {
-    int s = blockIdx.x * blockDim.x + threadIdx.x;
+    long long s = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (s >= num_symbols) return;
 
     float y_i = rx_i[s];
@@ -151,19 +151,9 @@ extern "C" int launch_gray_qam_demap(
     if (num_symbols <= 0) {
         return 0;
     }
-    const int threads = 256;
-    const int blocks = (num_symbols + threads - 1) / threads;
-    dim3 grid(blocks);
-    dim3 block(threads);
-
-    hipLaunchKernelGGL(
-        gray_qam_demap_kernel,
-        grid, block,
-        0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        gray_qam_demap_kernel, num_symbols, 256, stream,
         rx_i, rx_q, gain_i, gain_q, noise_var, pam_levels, out_llrs,
         num_symbols, axis_len, m, m_half, is_bpsk, gains_present
     );
-
-    return static_cast<int>(hipGetLastError());
 }

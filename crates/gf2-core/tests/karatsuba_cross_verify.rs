@@ -1,13 +1,14 @@
 //! Cross-verifies Karatsuba multiplication in [`QuadraticExt`] (3M) and
 //! [`CubicExt`] (6M) against the schoolbook references
-//! [`common::naive_quadratic_mul`] (4M) and [`common::naive_cubic_mul`] (9M).
+//! [`tower_fields::naive_quadratic_mul`] (4M) and [`tower_fields::naive_cubic_mul`] (9M).
 
 use gf2_core::field::{ConstField, FiniteField, FiniteFieldExt};
 use gf2_core::gfp::Fp;
 use proptest::prelude::*;
 
-mod common;
-use common::{
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
+use tower_fields::{
     naive_cubic_mul, naive_quadratic_mul, Fq2Fp101NegTwo, Fq2Fp7NegOne, Fq2Large, Fq2Small,
     Fq3Fp101Beta2, Fq3Fp31Beta11, Fq3Fp7Beta3,
 };

@@ -125,14 +125,8 @@ mod tests {
 
     #[test]
     fn test_simd_backend_detection() {
-        let backend = SimdBackend::detect();
-
-        if let Some(backend) = backend {
-            println!("SIMD backend available: {}", backend.name());
-            assert!(!backend.name().is_empty());
-        } else {
-            println!("SIMD backend not available on this CPU");
-        }
+        let backend = gf2_kernels_simd::contract::require_detected("avx2", SimdBackend::detect());
+        assert!(!backend.name().is_empty());
     }
 
     #[test]
@@ -148,9 +142,7 @@ mod tests {
 
     #[test]
     fn an_override_replaces_the_vector_width() {
-        let Some(simd) = maybe_simd() else {
-            return;
-        };
+        let simd = gf2_kernels_simd::contract::require_detected("avx2", maybe_simd());
         assert_eq!(resolve_threshold(Some(16), &simd.fns), 16);
         assert_eq!(resolve_threshold(Some(0), &simd.fns), 0);
         assert_eq!(resolve_threshold(None, &simd.fns), simd.fns.vector_words);
@@ -158,9 +150,7 @@ mod tests {
 
     #[test]
     fn test_simd_backend_implements_trait() {
-        if let Some(backend) = maybe_simd() {
-            let _name = backend.name();
-            assert!(!_name.is_empty());
-        }
+        let backend = gf2_kernels_simd::contract::require_detected("avx2", maybe_simd());
+        assert!(!backend.name().is_empty());
     }
 }

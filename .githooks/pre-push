@@ -11,5 +11,6 @@ while read -r _ local_sha _ remote_sha; do
     revisions="$remote_sha..$local_sha"
   fi
   python3 -B "$root/scripts/check-tracked-budget.py" --range "$revisions" || status=1
+  python3 -B "$root/scripts/check-commit-subject.py" --range "$revisions" || status=1
 done
 exit $status

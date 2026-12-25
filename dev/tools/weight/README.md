@@ -4,7 +4,7 @@
 @/issue/3378e9fc. Each line contains the field order, length, seed, rows,
 primal weights and dual weights. The generator expands every basis
 combination and extracts the dual coefficients by binomial expansion.
-[test_references.py](test_references.py) pins the canonical corpus digest
+[references.test.py](references.test.py) pins the canonical corpus digest
 and checks small spectra by enumerating the ambient space.
 
 Run from the checkout root with an external directory in `work` and
@@ -12,7 +12,7 @@ Python 3.11 or later. The campaign driver uses NumPy.
 
 ```sh
 tool=dev/tools/weight
-python "$tool/test_references.py"
+python "$tool/references.test.py"
 python "$tool/fixtures.py" > "$work/fixtures"
 python "$tool/references.py" --list
 python "$tool/campaign.py" --help

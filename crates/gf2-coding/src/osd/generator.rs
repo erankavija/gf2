@@ -42,10 +42,9 @@ impl<C: std::fmt::Debug> std::fmt::Debug for GeneratorMatrixOsdDecoder<C> {
 
 /// A generator-matrix OSD decision together with the shared engine outcome.
 ///
-/// A zero candidate cap produces a result without a decision and with
-/// [`super::OsdTermination::CandidateCap`] metadata.  Every other successful
-/// run tests at least the empty pattern and therefore carries decoded bits
-/// and a selected codeword.
+/// A zero candidate cap or discard threshold produces a result without a
+/// decision. Every other successful run tests at least the empty pattern and
+/// therefore carries decoded bits and a selected codeword.
 #[derive(Clone, PartialEq)]
 pub struct GeneratorMatrixOsdResult {
     decoded_bits: Option<BitVec>,
@@ -142,7 +141,7 @@ where
             None,
             ColumnPreference::MostReliableFirst,
         )?;
-        let outcome = reprocess(&basis, &GeneratorMatrixSemantics, self.config)?;
+        let outcome = reprocess(&basis, &GeneratorMatrixSemantics, self.config, None)?;
         let decoded_bits = outcome
             .best()
             .map(|candidate| generator_preimage(&basis, candidate.word()));
@@ -258,15 +257,15 @@ where
     /// # Panics
     ///
     /// Panics if `llrs.len() != self.n()`, if the configured uncapped
-    /// candidate bound does not fit in `usize`, or if the candidate cap is
-    /// zero and therefore no hard decision was tested.
+    /// candidate bound does not fit in `usize`, or if the candidate cap or
+    /// discard threshold is zero and therefore no hard decision was tested.
     ///
     /// Panics if any LLR has a NaN magnitude.
     fn decode_soft(&self, llrs: &[Llr]) -> BitVec {
         self.decode(llrs)
             .unwrap_or_else(|error| panic!("generator-matrix OSD decoding failed: {error}"))
             .into_decoded_bits()
-            .expect("generator-matrix OSD cannot return a decision with a zero candidate cap")
+            .expect("generator-matrix OSD cannot return a decision with a zero candidate cap or discard threshold")
     }
 
     /// Returns the generic soft-decoder result for the same OSD decision.
@@ -285,7 +284,7 @@ where
         let queries = result.work().tested_candidates();
         let decoded = result
             .into_decoded_bits()
-            .expect("generator-matrix OSD cannot return a decision with a zero candidate cap");
+            .expect("generator-matrix OSD cannot return a decision with a zero candidate cap or discard threshold");
         let mut decoder_result = DecoderResult::new(decoded, iterations, true, true);
         decoder_result.queries = Some(queries);
         decoder_result

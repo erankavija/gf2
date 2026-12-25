@@ -1,5 +1,6 @@
 //! Core BitVec type for bit string manipulation.
 
+use crate::kernels::backend::{structural_fns, BIT_OP_VECTOR_WORDS};
 use std::fmt;
 use std::ops::{BitAndAssign, BitOrAssign, BitXorAssign, RangeBounds};
 use std::sync::OnceLock;
@@ -784,20 +785,6 @@ impl BitVec {
         None
     }
 
-    /// Returns the index of the first set bit, or `None` if all bits are zero.
-    pub fn find_first_set(&self) -> Option<usize> {
-        for (i, &word) in self.data.iter().enumerate() {
-            if word != 0 {
-                let bit_in_word = word.trailing_zeros() as usize;
-                let idx = i * 64 + bit_in_word;
-                if idx < self.len_bits {
-                    return Some(idx);
-                }
-            }
-        }
-        None
-    }
-
     /// Returns the index of the last set bit, or `None` if all bits are zero.
     pub fn find_last_set(&self) -> Option<usize> {
         for (i, &word) in self.data.iter().enumerate().rev() {
@@ -817,8 +804,10 @@ impl BitVec {
     ///
     /// Returns `None` if the bit vector is empty or contains only zeros.
     pub fn find_first_one(&self) -> Option<usize> {
-        #[cfg(feature = "simd")]
-        if let Some(fns) = crate::simd::maybe_simd() {
+        if let Some(&word) = self.data.first().filter(|&&word| word != 0) {
+            return Some(word.trailing_zeros() as usize);
+        }
+        if let Some(fns) = structural_fns(self.data.len(), BIT_OP_VECTOR_WORDS) {
             return (fns.find_first_one_fn)(&self.data).filter(|&pos| pos < self.len_bits);
         }
         for (i, &word) in self.data.iter().enumerate() {
@@ -1331,16 +1320,11 @@ mod tests {
     #[test]
     fn bulk_bit_construction_matches_push_bit_at_the_word_boundaries() {
         const BYTES: [u8; 7] = [0, 1, 0xff, 0, 2, 0x80, 1];
-        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rng = crate::rng::Lcg::new(0x9e37_79b9_7f4a_7c15);
         for len in [0usize, 1, 63, 64, 65, 127, 128, 129, 200] {
             // A seeded position-dependent pattern, so a misplaced bit shows.
             let bytes: Vec<u8> = (0..len)
-                .map(|_| {
-                    state = state
-                        .wrapping_mul(6_364_136_223_846_793_005)
-                        .wrapping_add(1_442_695_040_888_963_407);
-                    BYTES[(state >> 33) as usize % BYTES.len()]
-                })
+                .map(|_| BYTES[(rng.next_u64() >> 33) as usize % BYTES.len()])
                 .collect();
             let bools: Vec<bool> = bytes.iter().map(|&b| b != 0).collect();
             let mut expected = BitVec::new();
@@ -1694,28 +1678,6 @@ mod tests {
     }
 
     #[test]
-    fn test_find_first_set() {
-        let mut bv = BitVec::new();
-        bv.push_bit(false);
-        bv.push_bit(false);
-        bv.push_bit(true);
-        bv.push_bit(false);
-        assert_eq!(bv.find_first_set(), Some(2));
-    }
-
-    #[test]
-    fn test_find_first_set_empty() {
-        let bv = BitVec::new();
-        assert_eq!(bv.find_first_set(), None);
-    }
-
-    #[test]
-    fn test_find_first_set_all_zeros() {
-        let bv = BitVec::from_bytes_le(&[0, 0, 0]);
-        assert_eq!(bv.find_first_set(), None);
-    }
-
-    #[test]
     fn test_find_last_set() {
         let mut bv = BitVec::new();
         bv.push_bit(true);
@@ -1813,7 +1775,7 @@ mod tests {
         }
         bv.shift_left(64);
         assert_eq!(bv.count_ones(), 64);
-        assert_eq!(bv.find_first_set(), Some(64));
+        assert_eq!(bv.find_first_one(), Some(64));
     }
 
     #[test]
@@ -1960,12 +1922,7 @@ mod tests {
         // parity(a ^ b) == parity(a) ^ parity(b), checked at word-boundary
         // lengths against a bit-by-bit reference parity.
         let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut next = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
+        let mut next = || crate::rng::splitmix64(&mut state);
         for &len in &[0usize, 1, 63, 64, 65, 128, 130] {
             for _ in 0..8 {
                 let words = len.div_ceil(64);
@@ -2029,6 +1986,16 @@ mod tests {
         }
         bv.push_bit(true);
         assert_eq!(bv.find_first_one(), Some(64));
+    }
+
+    #[test]
+    fn find_first_one_finds_a_lone_last_bit_on_both_routes() {
+        for len in [1, 63, 64, 65, 191, 192, 193, 255, 256, 257, 1025] {
+            let mut bv = BitVec::zeros(len);
+            assert_eq!(bv.find_first_one(), None, "{len}");
+            bv.set(len - 1, true);
+            assert_eq!(bv.find_first_one(), Some(len - 1), "{len}");
+        }
     }
 
     #[test]
@@ -2307,7 +2274,7 @@ mod tests {
         mutate(&mut bv);
 
         assert!(bv.rank_select_index.get().is_none());
-        assert_eq!(bv.select(0), bv.find_first_set());
+        assert_eq!(bv.select(0), bv.find_first_one());
         if !bv.is_empty() {
             assert_eq!(bv.rank(bv.len() - 1), bv.count_ones());
         }

@@ -7,8 +7,8 @@
 // the per-step work is O(n) LUT lookups + one O(n) fold). GPU parallelism
 // comes from having many matrices in flight simultaneously.
 //
-// Algorithm mirrors `permanent_bipedal7_singleword` at
-// `crates/gf2-algebra/src/permanent/bipedal7.rs:163` (SSOT). The SSOT
+// Algorithm mirrors `permanent_bipedal7` at
+// `crates/gf2-algebra/src/permanent/bipedal7.rs` (SSOT). The SSOT
 // must be kept bit-identical to this device kernel.
 //
 // Encoding choice (F_7 GPU kernel):
@@ -57,7 +57,7 @@
 //
 // Compile with: hipcc --offload-arch=gfx1030 -fPIC -O3
 
-#include <hip/hip_runtime.h>
+#include "../launch.h"
 #include <stdint.h>
 
 // ---------------------------------------------------------------------------
@@ -260,9 +260,8 @@ __global__ void permanent_bipedal7_lut_checksum_kernel(unsigned long long* __res
 // Init entry point
 //
 // Copies the three host LUTs into the current device's symbols. Safe to call
-// multiple times (idempotent). The Rust shim records this function's return
-// code per device and refuses an F_7 launch on a device whose upload has not
-// succeeded instead of silently producing wrong results.
+// multiple times (idempotent). The Rust shim records each device whose upload
+// succeeded and launches an F_7 kernel only on those.
 //
 // Parameters:
 //   host_add_lut — host pointer to 65536 bytes (ADD_LUT from gf2-algebra).
@@ -303,15 +302,7 @@ extern "C" int permanent_bipedal7_hip_init(const unsigned char* host_add_lut,
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
 extern "C" int permanent_bipedal7_hip_lut_checksum(unsigned long long* out_ptr) {
-    dim3 grid(1, 1, 1);
-    dim3 block(1, 1, 1);
-    hipLaunchKernelGGL(permanent_bipedal7_lut_checksum_kernel,
-                       grid,
-                       block,
-                       /*sharedMemBytes=*/0,
-                       /*stream=*/0,
-                       out_ptr);
-    return (int)hipGetLastError();
+    return launch_kernel(permanent_bipedal7_lut_checksum_kernel, 1, 1, nullptr, out_ptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -326,7 +317,7 @@ extern "C" int permanent_bipedal7_hip_lut_checksum(unsigned long long* out_ptr) 
 //   n            — matrix dimension (square, n×n); must satisfy 1 <= n <= 63.
 //                  n=64 is excluded: the GPU sequential Gray walk at n=64 would
 //                  take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps).
-//                  The CPU reference (permanent_bipedal7_singleword) supports
+//                  The CPU reference (permanent_bipedal7) supports
 //                  n <= 16 (Packed7::LANES); the GPU kernel supports n <= 63
 //                  via direct byte arithmetic.
 //   m            — batch size (number of matrices).
@@ -334,69 +325,15 @@ extern "C" int permanent_bipedal7_hip_lut_checksum(unsigned long long* out_ptr) 
 //
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal7_hip_batch_on_stream(const unsigned char* matrices_ptr,
-                                                       int n,
-                                                       int m,
-                                                       unsigned long long* out_ptr,
-                                                       void* stream,
-                                                       void* kernel_start_event) {
+extern "C" int permanent_bipedal7_hip_batch(const unsigned char* matrices_ptr,
+                                            int n,
+                                            int m,
+                                            unsigned long long* out_ptr) {
     if (m <= 0) return 0; // hipSuccess — nothing to do
     if (n <= 0 || n > 63) return 1; // hipErrorInvalidValue
 
     // One block per matrix, one thread per block.
     // Thread 0 of each block executes the Gray walk; all other threads return
     // immediately (idle). The GPU win comes from M blocks in flight.
-    dim3 grid((unsigned int)m, 1, 1);
-    dim3 block(1, 1, 1);
-    hipStream_t hip_stream = reinterpret_cast<hipStream_t>(stream);
-
-    // The instrumented Rust path supplies this timing event. Record it in the
-    // launch wrapper, immediately before the kernel submission, so its device
-    // timestamp is a real kernel-start boundary rather than a queued marker.
-    if (kernel_start_event != nullptr) {
-        hipError_t record_status = hipEventRecord(
-            reinterpret_cast<hipEvent_t>(kernel_start_event), hip_stream);
-        if (record_status != hipSuccess) return (int)record_status;
-    }
-
-    hipLaunchKernelGGL(permanent_bipedal7_kernel,
-                       grid,
-                       block,
-                       /*sharedMemBytes=*/0,
-                       hip_stream,
-                       matrices_ptr,
-                       n,
-                       m,
-                       out_ptr);
-
-    return (int)hipGetLastError();
+    return launch_kernel(permanent_bipedal7_kernel, m, 1, nullptr, matrices_ptr, n, m, out_ptr);
 }
-
-// Default-stream compatibility entry point. Keep this symbol and its
-// behaviour unchanged for existing Rust and C callers; stream-aware callers
-// use permanent_bipedal7_hip_batch_on_stream directly.
-extern "C" int permanent_bipedal7_hip_batch(const unsigned char* matrices_ptr,
-                                             int n,
-                                             int m,
-                                             unsigned long long* out_ptr) {
-    return permanent_bipedal7_hip_batch_on_stream(
-        matrices_ptr, n, m, out_ptr, nullptr, nullptr);
-}
-
-// ---------------------------------------------------------------------------
-// Single-matrix entry point (delegates to the batched variant with m=1 to
-// avoid code duplication).
-//
-// SSOT: the real computation now lives in permanent_bipedal7_hip_batch.
-// ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal7_hip(const unsigned char* matrix_ptr,
-                                       int n,
-                                       unsigned long long* out_ptr) {
-    return permanent_bipedal7_hip_batch(matrix_ptr, n, 1, out_ptr);
-}
-
-// The horizontal-product F_7 lookup circuit must read this translation unit's
-// established d_MUL_LUT. ROCm device linking is per HIP source under the
-// crate's build, so include the shared micro implementation here rather than
-// duplicate the LUT or introduce an unresolved cross-unit device symbol.
-#include "horizontal_product_micro.hip"

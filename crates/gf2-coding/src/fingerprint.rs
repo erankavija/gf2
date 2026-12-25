@@ -1,10 +1,9 @@
 use gf2_core::field::extension::FieldId;
 use std::fmt;
 
-/// Content identity compared by code workspaces and encoding caches.
+/// Content identity compared by code workspaces.
 ///
 /// The fingerprint catches caller mistakes involving a different code.
-/// Its hexadecimal representation identifies a cached code on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CodeFingerprint(u64);
 
@@ -32,13 +31,6 @@ impl CodeFingerprint {
             }
             node = current.base();
         }
-    }
-    /// Reads the fixed-width hexadecimal representation used on disk.
-    pub(crate) fn from_hex(hex: &str) -> Option<Self> {
-        if hex.len() != 16 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        u64::from_str_radix(hex, 16).ok().map(Self)
     }
 }
 

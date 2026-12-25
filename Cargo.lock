@@ -584,6 +584,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tuning-campaign-support",
 ]
 
 [[package]]
@@ -613,6 +614,7 @@ dependencies = [
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
+ "tuning-campaign-support",
 ]
 
 [[package]]
@@ -652,6 +654,7 @@ name = "gf2-kernels-simd"
 version = "0.1.0"
 dependencies = [
  "f3-bipedal-prototype",
+ "gf2-kernels-simd",
  "proptest",
 ]
 
@@ -675,6 +678,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trybuild",
+ "tuning-campaign-support",
 ]
 
 [[package]]
@@ -682,6 +686,7 @@ name = "gf2-stats"
 version = "0.1.0"
 dependencies = [
  "num-bigint",
+ "rand 0.8.5",
 ]
 
 [[package]]
@@ -1047,6 +1052,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tuning-campaign-support",
 ]
 
 [[package]]

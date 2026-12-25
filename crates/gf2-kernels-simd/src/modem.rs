@@ -18,7 +18,7 @@
 //!   propagation.
 //! * The kernel does not allocate and holds no global state.
 
-/// Signature of the `f32` Gray-PAM squared-distance kernel.
+/// Signature of the `f64` Gray-PAM squared-distance kernel.
 ///
 /// Invoked as `f(z, g, inv_n0_eq, pam_levels, out)` under the module-level
 /// kernel contract:
@@ -29,16 +29,10 @@
 ///   zero-gain guard.
 /// * `pam_levels` — post-normalization Gray-PAM axis levels.
 /// * `out` — symbol-major distance slab.
-pub type PamSqDistancesF32Fn =
-    fn(z: &[f32], g: &[f32], inv_n0_eq: &[f32], pam_levels: &[f32], out: &mut [f32]);
-
-/// Signature of the `f64` Gray-PAM squared-distance kernel.
-///
-/// See [`PamSqDistancesF32Fn`] for the argument contract.
 pub type PamSqDistancesF64Fn =
     fn(z: &[f64], g: &[f64], inv_n0_eq: &[f64], pam_levels: &[f64], out: &mut [f64]);
 
-/// Gray-PAM squared-distance kernel bundle for `f32` scratch.
+/// Gray-PAM squared-distance kernel bundle for `f64` scratch.
 ///
 /// Computes per-level squared distances on one axis for a batch of
 /// pre-rotated received samples. Scalar and SIMD backends share the
@@ -47,19 +41,19 @@ pub type PamSqDistancesF64Fn =
 /// # Examples
 ///
 /// ```
-/// use gf2_kernels_simd::modem::{detect_f32, GrayPamDistanceFnsF32};
+/// use gf2_kernels_simd::modem::{detect, GrayPamDistanceFnsF64};
 ///
-/// let fns: GrayPamDistanceFnsF32 = detect_f32();
-/// let pam_levels = [-3.0_f32, -1.0, 1.0, 3.0]; // 16-QAM half-axis
-/// let z = [0.8_f32];
-/// let g = [1.0_f32];
-/// let inv_n0_eq = [2.0_f32];
-/// let mut out = [0.0_f32; 4];
+/// let fns = detect().unwrap_or_else(GrayPamDistanceFnsF64::portable);
+/// let pam_levels = [-3.0_f64, -1.0, 1.0, 3.0]; // 16-QAM half-axis
+/// let z = [0.8_f64];
+/// let g = [1.0_f64];
+/// let inv_n0_eq = [2.0_f64];
+/// let mut out = [0.0_f64; 4];
 /// (fns.pam_sq_distances_fn)(&z, &g, &inv_n0_eq, &pam_levels, &mut out);
 /// assert!(out[2] < out[0]); // sample is closest to level +1
 /// ```
 #[derive(Copy, Clone)]
-pub struct GrayPamDistanceFnsF32 {
+pub struct GrayPamDistanceFnsF64 {
     /// Compute per-level squared distances for a batch of PAM axis samples.
     ///
     /// For each symbol index `s ∈ 0..num_symbols` and level index
@@ -73,67 +67,19 @@ pub struct GrayPamDistanceFnsF32 {
     /// When `inv_n0_eq[s] == 0.0`, the implementation must write
     /// `axis_len` consecutive zeros into `out[s*axis_len ..]` (the
     /// zero-gain contract).
-    pub pam_sq_distances_fn: PamSqDistancesF32Fn,
-}
-
-/// Gray-PAM squared-distance kernel bundle for `f64` scratch.
-///
-/// Same semantics as [`GrayPamDistanceFnsF32`] but double-precision.
-#[derive(Copy, Clone)]
-pub struct GrayPamDistanceFnsF64 {
-    /// See [`GrayPamDistanceFnsF32::pam_sq_distances_fn`] for the contract.
     pub pam_sq_distances_fn: PamSqDistancesF64Fn,
 }
 
-/// Scalar reference implementation of the `f32` Gray-PAM distance kernel.
+/// Scalar reference implementation of the `f64` Gray-PAM distance kernel.
 ///
 /// The non-SIMD fallback and the parity oracle for the AVX2 backend, under
-/// the module-level kernel contract ([`PamSqDistancesF32Fn`]).
+/// the module-level kernel contract ([`PamSqDistancesF64Fn`]).
 ///
 /// # Panics
 ///
 /// Debug builds panic if `g.len()`, `inv_n0_eq.len()`, or `out.len()` does
 /// not match the contract lengths; release builds panic only on an
 /// out-of-bounds index.
-pub fn scalar_pam_sq_distances_f32(
-    z: &[f32],
-    g: &[f32],
-    inv_n0_eq: &[f32],
-    pam_levels: &[f32],
-    out: &mut [f32],
-) {
-    let num_symbols = z.len();
-    debug_assert_eq!(g.len(), num_symbols);
-    debug_assert_eq!(inv_n0_eq.len(), num_symbols);
-    let axis_len = pam_levels.len();
-    debug_assert_eq!(out.len(), num_symbols * axis_len);
-
-    for s in 0..num_symbols {
-        let inv_n0 = inv_n0_eq[s];
-        let base = s * axis_len;
-        if inv_n0 == 0.0 {
-            for slot in out.iter_mut().skip(base).take(axis_len) {
-                *slot = 0.0;
-            }
-            continue;
-        }
-        let zs = z[s];
-        let gs = g[s];
-        for (l, &level) in pam_levels.iter().enumerate() {
-            let e = zs - gs * level;
-            out[base + l] = e * e * inv_n0;
-        }
-    }
-}
-
-/// Scalar reference implementation of the `f64` Gray-PAM distance kernel.
-///
-/// Double-precision counterpart of [`scalar_pam_sq_distances_f32`], with
-/// the same contract.
-///
-/// # Panics
-///
-/// As [`scalar_pam_sq_distances_f32`].
 pub fn scalar_pam_sq_distances_f64(
     z: &[f64],
     g: &[f64],
@@ -165,105 +111,38 @@ pub fn scalar_pam_sq_distances_f64(
     }
 }
 
-/// Returns the scalar-only `f32` kernel bundle.
-pub fn scalar_fns_f32() -> GrayPamDistanceFnsF32 {
-    GrayPamDistanceFnsF32 {
-        pam_sq_distances_fn: scalar_pam_sq_distances_f32,
-    }
-}
-
-/// Returns the scalar-only `f64` kernel bundle.
-pub fn scalar_fns_f64() -> GrayPamDistanceFnsF64 {
-    GrayPamDistanceFnsF64 {
-        pam_sq_distances_fn: scalar_pam_sq_distances_f64,
-    }
-}
-
-/// Detects the best-available `f32` Gray-PAM kernel bundle for the
-/// current CPU.
-///
-/// Returns the AVX2 bundle on x86 hosts that advertise `avx2`, and
-/// the scalar bundle everywhere else.
-pub fn detect_f32() -> GrayPamDistanceFnsF32 {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            return GrayPamDistanceFnsF32 {
-                pam_sq_distances_fn: avx2::pam_sq_distances_f32_avx2_safe,
-            };
+impl GrayPamDistanceFnsF64 {
+    /// Returns the scalar kernel bundle.
+    pub const fn portable() -> Self {
+        Self {
+            pam_sq_distances_fn: scalar_pam_sq_distances_f64,
         }
     }
-    scalar_fns_f32()
 }
 
-/// Detects the best-available `f64` Gray-PAM kernel bundle for the
-/// current CPU.
-///
-/// Double-precision counterpart of [`detect_f32`].
-pub fn detect_f64() -> GrayPamDistanceFnsF64 {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            return GrayPamDistanceFnsF64 {
-                pam_sq_distances_fn: avx2::pam_sq_distances_f64_avx2_safe,
-            };
-        }
+/// Returns the AVX2 `f64` Gray-PAM kernel bundle, or `None` without AVX2.
+pub fn detect() -> Option<GrayPamDistanceFnsF64> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        return Some(GrayPamDistanceFnsF64 {
+            pam_sq_distances_fn: avx2::pam_sq_distances_f64_avx2_safe,
+        });
     }
-    scalar_fns_f64()
+    None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 mod avx2 {
-    //! AVX2 `f32` / `f64` implementations of the Gray-PAM distance kernel:
-    //! the inner level loop runs in 8-wide (`f32`) / 4-wide (`f64`) chunks,
-    //! and the outer symbol loop is scalar.
+    //! AVX2 `f64` implementation of the Gray-PAM distance kernel: the inner
+    //! level loop runs in 4-wide chunks, and the outer symbol loop is scalar.
 
-    /// AVX2 `f32` kernel under the module-level kernel contract, with the
+    /// AVX2 `f64` kernel under the module-level kernel contract, with the
     /// slice lengths checked.
     ///
     /// # Panics
     ///
     /// Panics if `g.len()`, `inv_n0_eq.len()`, or `out.len()` does not
     /// match the lengths derived from `z.len()` and `pam_levels.len()`.
-    pub fn pam_sq_distances_f32_avx2_safe(
-        z: &[f32],
-        g: &[f32],
-        inv_n0_eq: &[f32],
-        pam_levels: &[f32],
-        out: &mut [f32],
-    ) {
-        let num_symbols = z.len();
-        let axis_len = pam_levels.len();
-        assert_eq!(g.len(), num_symbols, "g.len() must equal z.len()");
-        assert_eq!(
-            inv_n0_eq.len(),
-            num_symbols,
-            "inv_n0_eq.len() must equal z.len()"
-        );
-        // The length assertion below compares with this product.
-        crate::entry_check::checked_cells(
-            "pam_sq_distances_f32_avx2",
-            "out",
-            num_symbols,
-            axis_len,
-        );
-        assert_eq!(
-            out.len(),
-            num_symbols * axis_len,
-            "out.len() must equal num_symbols * pam_levels.len()"
-        );
-        // SAFETY: detect_f32 only returns this function pointer when
-        // `is_x86_feature_detected!("avx2")` succeeded, so AVX2 is
-        // guaranteed available. The asserts above guarantee every slice
-        // access inside the inner function stays within bounds.
-        unsafe { pam_sq_distances_f32_avx2(z, g, inv_n0_eq, pam_levels, out) }
-    }
-
-    /// AVX2 `f64` counterpart of [`pam_sq_distances_f32_avx2_safe`].
-    ///
-    /// # Panics
-    ///
-    /// As [`pam_sq_distances_f32_avx2_safe`].
     pub fn pam_sq_distances_f64_avx2_safe(
         z: &[f64],
         g: &[f64],
@@ -291,75 +170,9 @@ mod avx2 {
             num_symbols * axis_len,
             "out.len() must equal num_symbols * pam_levels.len()"
         );
-        // SAFETY: see `pam_sq_distances_f32_avx2_safe`. AVX2 availability
-        // is guaranteed by the detection path; slice-length invariants
-        // are guaranteed by the asserts above.
+        // SAFETY: `detect` publishes this pointer only with AVX2. The asserts
+        // above keep every slice access of the inner function in bounds.
         unsafe { pam_sq_distances_f64_avx2(z, g, inv_n0_eq, pam_levels, out) }
-    }
-
-    /// AVX2 `f32` Gray-PAM squared-distance kernel.
-    ///
-    /// # Safety
-    ///
-    /// Requires the AVX2 CPU feature. The caller (via
-    /// [`pam_sq_distances_f32_avx2_safe`]) must only reach this function
-    /// after a positive `is_x86_feature_detected!("avx2")` probe.
-    ///
-    /// `out` holds at least `z.len() * pam_levels.len()` lanes; the other
-    /// slices are bounds-checked. The references carry pointer validity and
-    /// exclusive access to `out`.
-    #[target_feature(enable = "avx2")]
-    unsafe fn pam_sq_distances_f32_avx2(
-        z: &[f32],
-        g: &[f32],
-        inv_n0_eq: &[f32],
-        pam_levels: &[f32],
-        out: &mut [f32],
-    ) {
-        #[cfg(target_arch = "x86")]
-        use std::arch::x86::*;
-        #[cfg(target_arch = "x86_64")]
-        use std::arch::x86_64::*;
-
-        let num_symbols = z.len();
-        let axis_len = pam_levels.len();
-        let chunks = axis_len / 8;
-        let rem_start = chunks * 8;
-
-        for s in 0..num_symbols {
-            let inv_n0 = inv_n0_eq[s];
-            let base = s * axis_len;
-            if inv_n0 == 0.0 {
-                for slot in out.iter_mut().skip(base).take(axis_len) {
-                    *slot = 0.0;
-                }
-                continue;
-            }
-            let zs = z[s];
-            let gs = g[s];
-            let v_z = _mm256_set1_ps(zs);
-            let v_g = _mm256_set1_ps(gs);
-            let v_inv = _mm256_set1_ps(inv_n0);
-
-            let levels_ptr = pam_levels.as_ptr();
-            let out_ptr = out.as_mut_ptr().add(base);
-
-            for c in 0..chunks {
-                let v_lv = _mm256_loadu_ps(levels_ptr.add(c * 8));
-                let v_gl = _mm256_mul_ps(v_g, v_lv);
-                let v_e = _mm256_sub_ps(v_z, v_gl);
-                let v_e2 = _mm256_mul_ps(v_e, v_e);
-                let v_d = _mm256_mul_ps(v_e2, v_inv);
-                _mm256_storeu_ps(out_ptr.add(c * 8), v_d);
-            }
-
-            // Scalar tail for axis_len % 8 != 0 (covers axis_len = 2, 4).
-            for l in rem_start..axis_len {
-                let level = *pam_levels.get_unchecked(l);
-                let e = zs - gs * level;
-                *out.get_unchecked_mut(base + l) = e * e * inv_n0;
-            }
-        }
     }
 
     /// AVX2 `f64` Gray-PAM squared-distance kernel.
@@ -379,9 +192,6 @@ mod avx2 {
         pam_levels: &[f64],
         out: &mut [f64],
     ) {
-        #[cfg(target_arch = "x86")]
-        use std::arch::x86::*;
-        #[cfg(target_arch = "x86_64")]
         use std::arch::x86_64::*;
 
         let num_symbols = z.len();
@@ -432,34 +242,9 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "out.len()")]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    fn test_avx2_safe_wrapper_rejects_undersized_out_f32() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            // Force the panic by invoking the wrapper directly; on
-            // non-AVX2 hosts the kernel path would never be reached,
-            // so mimic the failure to keep the test universally valid.
-            panic!("out.len() mismatch (non-AVX2 host forced)");
-        }
-        let fns = detect_f32();
-        // If detect_f32 returned the scalar fallback, the test is
-        // vacuous on this host — force a panic with the same expected
-        // substring so the `#[should_panic]` harness is satisfied.
-        let pam = [1.0_f32; 8];
-        let z = [0.0_f32; 4];
-        let g = [1.0_f32; 4];
-        let inv = [1.0_f32; 4];
-        let mut out = [0.0_f32; 1]; // too small: need 4 * 8 = 32
-        (fns.pam_sq_distances_fn)(&z, &g, &inv, &pam, &mut out);
-    }
-
-    #[test]
-    #[should_panic(expected = "out.len()")]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_avx2_safe_wrapper_rejects_undersized_out_f64() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            panic!("out.len() mismatch (non-AVX2 host forced)");
-        }
-        let fns = detect_f64();
+        let fns = crate::contract::require_detected("avx2", detect());
         let pam = [1.0_f64; 4];
         let z = [0.0_f64; 3];
         let g = [1.0_f64; 3];

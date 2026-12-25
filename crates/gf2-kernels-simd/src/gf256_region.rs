@@ -79,42 +79,42 @@ pub type GemmBlockFn = fn(&GemmBlock<'_>, &mut [u8], usize);
 #[derive(Clone, Copy, Debug)]
 pub struct Gf256RegionFns {
     /// Region multiply-add.
-    pub mul_add: MulAddFn,
+    pub mul_add_fn: MulAddFn,
     /// In-place region scale.
-    pub scale: ScaleFn,
+    pub scale_fn: ScaleFn,
     /// In-place byte-wise XOR.
-    pub xor: XorFn,
+    pub xor_fn: XorFn,
     /// Matrix-product block.
-    pub gemm_block: GemmBlockFn,
-    /// Columns one step of `gemm_block` carries across the inner dimension
+    pub gemm_block_fn: GemmBlockFn,
+    /// Columns one step of `gemm_block_fn` carries across the inner dimension
     /// of a block.
     pub gemm_strip: usize,
     /// The backend, for diagnostics.
     pub name: &'static str,
 }
 
-/// The portable kernels, on every target.
-#[must_use]
-pub const fn portable() -> Gf256RegionFns {
-    Gf256RegionFns {
-        mul_add: mul_add_portable,
-        scale: scale_scalar,
-        xor: xor_portable,
-        gemm_block: gemm_block_portable,
-        gemm_strip: 1,
-        name: "portable",
+impl Gf256RegionFns {
+    /// The portable kernels, on every target.
+    #[must_use]
+    pub const fn portable() -> Self {
+        Self {
+            mul_add_fn: mul_add_portable,
+            scale_fn: scale_scalar,
+            xor_fn: xor_portable,
+            gemm_block_fn: gemm_block_portable,
+            gemm_strip: 1,
+            name: "portable",
+        }
     }
 }
 
-/// The AVX2 kernels on an x86 host that supports AVX2, `None` when only the
+/// The AVX2 kernels on an x86_64 host that supports AVX2, `None` when only the
 /// portable ones apply.
 #[must_use]
 pub fn detect() -> Option<Gf256RegionFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return crate::x86::gf256_region::detect();
-    }
-    #[allow(unreachable_code)]
+    #[cfg(target_arch = "x86_64")]
+    return crate::x86::gf256_region::detect();
+    #[cfg(not(target_arch = "x86_64"))]
     None
 }
 
@@ -206,13 +206,6 @@ pub(crate) fn gemm_block_scalar(
 mod tests {
     use super::*;
 
-    fn lcg(state: &mut u64) -> u8 {
-        *state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (*state >> 56) as u8
-    }
-
     /// Shift-and-add multiplication modulo `x^8 + low`.
     fn multiply(mut a: u8, mut b: u8, low: u8) -> u8 {
         let mut product = 0;
@@ -243,14 +236,10 @@ mod tests {
     }
 
     fn backends() -> Vec<Gf256RegionFns> {
-        let mut backends = vec![portable()];
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        assert_eq!(
-            detect().is_some(),
-            std::arch::is_x86_feature_detected!("avx2")
-        );
-        backends.extend(detect());
-        backends
+        vec![
+            Gf256RegionFns::portable(),
+            crate::contract::require_detected("avx2", detect()),
+        ]
     }
 
     const LENGTHS: [usize; 18] = [
@@ -277,14 +266,26 @@ mod tests {
                 let mut state = 0x6a09_e667;
                 for len in LENGTHS {
                     for offset in [0, 1, 5] {
-                        for c in [0u8, 1, 2, 0x53, 0x80, 0xff, lcg(&mut state)] {
-                            let x: Vec<u8> = (0..len + offset).map(|_| lcg(&mut state)).collect();
-                            let y: Vec<u8> = (0..len + offset).map(|_| lcg(&mut state)).collect();
+                        for c in [
+                            0u8,
+                            1,
+                            2,
+                            0x53,
+                            0x80,
+                            0xff,
+                            crate::contract::splitmix64(&mut state) as u8,
+                        ] {
+                            let x: Vec<u8> = (0..len + offset)
+                                .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                                .collect();
+                            let y: Vec<u8> = (0..len + offset)
+                                .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                                .collect();
                             let table = &tables[usize::from(c)];
                             let mut scaled = x.clone();
                             let mut got = y.clone();
-                            (fns.scale)(table, &mut scaled[offset..]);
-                            (fns.mul_add)(table, &x[offset..], &mut got[offset..]);
+                            (fns.scale_fn)(table, &mut scaled[offset..]);
+                            (fns.mul_add_fn)(table, &x[offset..], &mut got[offset..]);
                             let mut products = x;
                             let mut sums = y;
                             for i in offset..offset + len {
@@ -305,8 +306,12 @@ mod tests {
         for fns in backends() {
             let mut state = 0x84a1_f2b6;
             for len in LENGTHS {
-                let x: Vec<_> = (0..len + 32).map(|_| lcg(&mut state)).collect();
-                let y: Vec<_> = (0..len + 32).map(|_| lcg(&mut state)).collect();
+                let x: Vec<_> = (0..len + 32)
+                    .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                    .collect();
+                let y: Vec<_> = (0..len + 32)
+                    .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                    .collect();
                 let mut got = y.clone();
                 let mut expected = y.clone();
                 for from in 0..32 {
@@ -317,7 +322,7 @@ mod tests {
                         for (dst, &v) in expected[at..at + len].iter_mut().zip(src) {
                             *dst ^= v;
                         }
-                        (fns.xor)(&mut got[at..at + len], src);
+                        (fns.xor_fn)(&mut got[at..at + len], src);
                         assert_eq!(got, expected, "{} len {len} src {from} dst {at}", fns.name);
                     }
                 }
@@ -334,13 +339,17 @@ mod tests {
             for len in [0usize, 1, 31, 32, 33, 63, 64, 65, 159, 160, 161, 300] {
                 for y_phase in 0..=32 {
                     for x_phase in [0usize, 16, 31] {
-                        let x: Vec<u8> = (0..len + 64).map(|_| lcg(&mut state)).collect();
-                        let y: Vec<u8> = (0..len + 64).map(|_| lcg(&mut state)).collect();
+                        let x: Vec<u8> = (0..len + 64)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
+                        let y: Vec<u8> = (0..len + 64)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
                         let mut got = y.clone();
                         // The destination window starts at each byte of a
                         // 32-byte vector, whatever the allocation's alignment.
                         let y_at = (y_phase + 32 - got.as_ptr() as usize % 32) % 32;
-                        (fns.mul_add)(
+                        (fns.mul_add_fn)(
                             table,
                             &x[x_phase..x_phase + len],
                             &mut got[y_at..y_at + len],
@@ -369,9 +378,15 @@ mod tests {
                 for depth in [1usize, 2, 7, 33] {
                     for width in [1usize, 15, 31, 32, 33, 64, 97] {
                         let (a_stride, b_stride, c_stride) = (depth + 3, width + 5, width + 2);
-                        let a: Vec<u8> = (0..rows * a_stride).map(|_| lcg(&mut state)).collect();
-                        let b: Vec<u8> = (0..depth * b_stride).map(|_| lcg(&mut state)).collect();
-                        let c: Vec<u8> = (0..rows * c_stride).map(|_| lcg(&mut state)).collect();
+                        let a: Vec<u8> = (0..rows * a_stride)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
+                        let b: Vec<u8> = (0..depth * b_stride)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
+                        let c: Vec<u8> = (0..rows * c_stride)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
                         let block = GemmBlock {
                             tables: &tables,
                             a: &a,
@@ -383,7 +398,7 @@ mod tests {
                             width,
                         };
                         let mut got = c.clone();
-                        (fns.gemm_block)(&block, &mut got, c_stride);
+                        (fns.gemm_block_fn)(&block, &mut got, c_stride);
                         let mut expected = c.clone();
                         for r in 0..rows {
                             for j in 0..width {
@@ -409,9 +424,10 @@ mod tests {
         let tables = tables(0x1d);
         for fns in backends() {
             let table = tables[3];
-            assert!(std::panic::catch_unwind(|| (fns.xor)(&mut [0; 33], &[0; 32])).is_err());
+            assert!(std::panic::catch_unwind(|| (fns.xor_fn)(&mut [0; 33], &[0; 32])).is_err());
             assert!(
-                std::panic::catch_unwind(|| (fns.mul_add)(&table, &[0; 33], &mut [0; 32])).is_err()
+                std::panic::catch_unwind(|| (fns.mul_add_fn)(&table, &[0; 33], &mut [0; 32]))
+                    .is_err()
             );
             let (a, b) = (vec![0u8; 8], vec![0u8; 64]);
             for (rows, depth, width, c_len, c_stride) in [
@@ -431,7 +447,7 @@ mod tests {
                     width,
                 };
                 let result = std::panic::catch_unwind(|| {
-                    (fns.gemm_block)(&block, &mut vec![0; c_len], c_stride)
+                    (fns.gemm_block_fn)(&block, &mut vec![0; c_len], c_stride)
                 });
                 assert!(
                     result.is_err(),
@@ -449,7 +465,7 @@ mod tests {
                 depth: 0,
                 width: 0,
             };
-            (fns.gemm_block)(&empty, &mut [], 0);
+            (fns.gemm_block_fn)(&empty, &mut [], 0);
         }
     }
 }

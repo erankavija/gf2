@@ -69,7 +69,7 @@ The `test-support` feature of a gf2 crate adds observation stores and route
 overrides for tests. A bench or example inside a library crate carries it
 through the crate's dev-dependency on itself. The table states which gf2
 crates of each timed executable carry it, as Cargo resolves them.
-`experiments/common/test_timed_features.py` compares this column with Cargo.
+`experiments/common/timed_features.test.py` compares this column with Cargo.
 
 The last column states which thread makes the timed gf2 call: the main thread,
 threads of the harness's own outside every Rayon pool, or a pool worker. "No

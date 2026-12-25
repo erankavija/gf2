@@ -9,7 +9,7 @@ mod bch_workloads;
 
 use std::any::type_name;
 
-use bch_workloads::{bench_mode, build, full_id, record, MatrixDigest, BINARY_ROWS};
+use bch_workloads::{build, full_id, record, MatrixDigest, BINARY_ROWS};
 use criterion::measurement::WallTime;
 use criterion::{
     black_box, criterion_group, criterion_main, BenchmarkGroup, BenchmarkId, Criterion,
@@ -26,6 +26,7 @@ use gf2_coding::test_support::{
 use gf2_coding::traits::block::conformance::generator_rows_encode_basis;
 use gf2_coding::traits::block::{BlockCode, GeneratorMatrixAccess, ParityCheckMatrixAccess};
 use gf2_coding::CodeRate;
+use gf2_core::bench_seed::bench_enabled;
 use gf2_core::field::extension::FieldExtension;
 use gf2_core::field::FiniteField;
 use gf2_core::BitMatrix;
@@ -268,7 +269,7 @@ impl BchCorpusVisitor for NonbinaryRows<'_, '_> {
 fn generator_materialization(c: &mut Criterion) {
     let mut group = c.benchmark_group(GENERATOR_GROUP);
     for row in BINARY_ROWS {
-        if row.materialization_bench_mode_only && !bench_mode() {
+        if row.materialization_bench_mode_only && !bench_enabled() {
             continue;
         }
         group.sample_size(samples(row.large));
@@ -287,7 +288,7 @@ fn generator_materialization(c: &mut Criterion) {
         ("T2S", FrameSize::Short, false),
         ("T2N", FrameSize::Normal, true),
     ] {
-        if bench_mode_only && !bench_mode() {
+        if bench_mode_only && !bench_enabled() {
             continue;
         }
         let code = dvb_t2_bch_code(frame, CodeRate::Rate1_2).expect("the DVB-T2 rate-1/2 code");
@@ -340,7 +341,7 @@ fn generator_materialization(c: &mut Criterion) {
 fn parity_check_materialization(c: &mut Criterion) {
     let mut group = c.benchmark_group(PARITY_CHECK_GROUP);
     for row in BINARY_ROWS {
-        if row.materialization_bench_mode_only && !bench_mode() {
+        if row.materialization_bench_mode_only && !bench_enabled() {
             continue;
         }
         group.sample_size(samples(row.large));

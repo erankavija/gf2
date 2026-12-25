@@ -1,7 +1,7 @@
 //! `gf2_algebra::gpu` with every device hidden from the HIP runtime: the batch
-//! permanents return the failure as a value. The test needs no device, and it
-//! is alone in its binary because the runtime reads `HIP_VISIBLE_DEVICES` once,
-//! at its first call in the process.
+//! permanents return the failure as a value and the device probe reports none.
+//! The test needs no device, and it is alone in its binary because the runtime
+//! reads `HIP_VISIBLE_DEVICES` once, at its first call in the process.
 
 #![cfg(feature = "hip")]
 
@@ -21,4 +21,5 @@ fn a_hidden_device_is_returned_as_a_fatal_error() {
         !error.is_recoverable(),
         "a missing device stays explicit: {error}"
     );
+    assert!(!gf2_algebra::gpu::has_usable_device());
 }

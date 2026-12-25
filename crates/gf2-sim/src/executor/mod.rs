@@ -23,5 +23,5 @@ mod topology;
 pub use drain::{CheckpointedSweep, StreamInFlight};
 pub use failure::{default_dump_dir, dispatch_with_fallback, FaultContext};
 pub use results::{SimulationResults, SnrPointResult};
-pub use scheduler::{ActivityInterval, ActivityKind, OverlapTimeline, RunPlan, Scheduler};
+pub use scheduler::{RunPlan, Scheduler};
 pub use topology::{DagOutputs, TopologyExecutor, NO_STREAM};

@@ -7,10 +7,10 @@
 //! `BitVec`); its SIMD and GPU paths dispatch into `gf2-kernels-simd` and
 //! `gf2-kernels-hip` (`@/inv/unsafe-kernel-isolation`).
 //!
-//! The [packed matrix types](packed) share the same layout API across fields.
-//! `row` returns an owned packed row, `from_row_major` and `to_row_major`
-//! convert between packed matrices and scalar row-major data, and `transpose`
-//! returns a packed matrix with the axes swapped.
+//! [`packed::PackedMatrix`] is the matrix over every packed type. `row`
+//! returns an owned packed row, `from_row_major` and `to_row_major` convert
+//! between packed matrices and scalar row-major data, and `transpose` returns
+//! a packed matrix with the axes swapped.
 
 pub mod gray;
 pub mod packed;
@@ -26,7 +26,7 @@ pub mod gpu;
 /// Test-only helpers exposed for integration tests, benchmarks, and downstream
 /// crates via the `test-support` feature.
 #[cfg(any(test, feature = "test-support"))]
-pub mod testutil;
+pub mod test_support;
 
 #[cfg(test)]
 mod tests {

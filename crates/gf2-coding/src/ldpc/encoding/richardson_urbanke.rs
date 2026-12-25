@@ -217,11 +217,6 @@ impl RuEncodingMatrices {
         self.r
     }
 
-    /// Returns the parity part P (k × r) of G = [I_k | P].
-    pub fn parity_part(&self) -> &BitMatrix {
-        &self.parity_matrix
-    }
-
     /// Returns the full generator matrix G = [I_k | P], constructed and
     /// allocated on each call.
     pub fn generator(&self) -> SpBitMatrixDual {
@@ -245,11 +240,6 @@ impl RuEncodingMatrices {
         &self.systematic_cols
     }
 
-    /// Returns the parity bit positions.
-    pub fn parity_cols(&self) -> &[usize] {
-        &self.parity_cols
-    }
-
     /// Returns whether this is a systematic code.
     pub fn is_systematic(&self) -> bool {
         self.is_systematic
@@ -268,30 +258,8 @@ impl RuEncodingMatrices {
         count
     }
 
-    /// Create encoding matrices from pre-computed components, as when loading
-    /// from a cache.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `n < k`, if `parity_matrix` is not k × (n − k), or if
-    /// `systematic_cols` and `parity_cols` do not have lengths k and n − k.
-    pub fn from_components(
-        k: usize,
-        n: usize,
-        parity_matrix: BitMatrix,
-        systematic_cols: Vec<usize>,
-        parity_cols: Vec<usize>,
-    ) -> Self {
-        let r = n - k;
-        assert_eq!(parity_matrix.rows(), k, "Parity matrix rows must equal k");
-        assert_eq!(parity_matrix.cols(), r, "Parity matrix cols must equal r");
-        assert_eq!(systematic_cols.len(), k, "Must have k systematic columns");
-        assert_eq!(parity_cols.len(), r, "Must have r parity columns");
-
-        Self::assemble(k, n, parity_matrix, systematic_cols, parity_cols)
-    }
-
-    /// Fingerprints validated components in O(k⌈r/64⌉ + n).
+    /// Assembles and fingerprints a k × (n − k) parity part and its column
+    /// maps in O(k⌈r/64⌉ + n).
     fn assemble(
         k: usize,
         n: usize,
@@ -410,16 +378,14 @@ impl BlockCode for RuEncodingMatrices {
     }
 }
 
-/// Batch encoding in the layout of [`RuEncodingMatrices::systematic_cols`] and
-/// [`RuEncodingMatrices::parity_cols`], equal to [`RuEncodingMatrices::encode`].
+/// Batch encoding equal to [`RuEncodingMatrices::encode`].
 ///
-/// Preparation is [`RuEncodingMatrices::preprocess`] or
-/// [`RuEncodingMatrices::from_components`]; a workspace costs O(1) and starts
-/// on [`CpuBackend`]. Validation costs O(b) for `b` messages. Each `_into` call
-/// dispatches one [`ComputeBackend::batch_matvec_transpose`] and scatters its
-/// parities: on the dense CPU backend O(k⌈(n−k)/64⌉ + n) per message, with
-/// O(b(n−k)) transient parity bits that the backend allocates. Other backends
-/// carry their own product costs and panic contracts.
+/// Preparation is [`RuEncodingMatrices::preprocess`]; a workspace costs O(1)
+/// and starts on [`CpuBackend`]. Validation costs O(b) for `b` messages. Each
+/// `_into` call dispatches one [`ComputeBackend::batch_matvec_transpose`] and
+/// scatters its parities: on the dense CPU backend O(k⌈(n−k)/64⌉ + n) per
+/// message, with O(b(n−k)) transient parity bits that the backend allocates.
+/// Other backends carry their own product costs and panic contracts.
 impl BatchEncoder for RuEncodingMatrices {
     type EncodeWorkspace = RuEncodeWorkspace;
     type EncodeError = CodeError;
@@ -497,7 +463,7 @@ mod tests {
         let build = |first_parity, parity_cols| {
             let mut parity = BitMatrix::zeros(1, 2);
             parity.set(0, first_parity, true);
-            RuEncodingMatrices::from_components(1, 3, parity, vec![0], parity_cols)
+            RuEncodingMatrices::assemble(1, 3, parity, vec![0], parity_cols)
         };
         let same = || build(0, vec![1, 2]);
         let fingerprint = |code: &RuEncodingMatrices| code.encode_workspace().unwrap().fingerprint;
@@ -658,7 +624,7 @@ mod tests {
             ];
 
             for (systematic_cols, parity_cols) in map_sets {
-                let matrices = RuEncodingMatrices::from_components(
+                let matrices = RuEncodingMatrices::assemble(
                     k,
                     n,
                     BitMatrix::zeros(k, r),
@@ -721,13 +687,8 @@ mod tests {
             }
         }
 
-        let overlap = RuEncodingMatrices::from_components(
-            2,
-            4,
-            BitMatrix::zeros(2, 2),
-            vec![0, 1],
-            vec![1, 2],
-        );
+        let overlap =
+            RuEncodingMatrices::assemble(2, 4, BitMatrix::zeros(2, 2), vec![0, 1], vec![1, 2]);
         let mut output = BitVec::ones(4);
         overlap.scatter(&BitVec::ones(2), &BitVec::zeros(2), &mut output);
         assert_eq!(output.words(), &[0b1001]);

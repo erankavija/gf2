@@ -1,34 +1,17 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::alg::rref::rref_with_block_size_for_test;
 use gf2_core::{BitMatrix, PivotOrder};
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 
 #[path = "common/seed.rs"]
 mod seed;
 
-use seed::{bitmatrix_from_seed, bitmatrix_rank_deficient_from_seed, derive_seed};
-
-fn random_matrix(rows: usize, cols: usize, seed: u64) -> BitMatrix {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = BitMatrix::zeros(rows, cols);
-
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen_bool(0.5) {
-                m.set(r, c, true);
-            }
-        }
-    }
-
-    m
-}
+use seed::{bitmatrix_from_seed, bitmatrix_rank_deficient_from_seed, derive_seed, MASTER_SEED};
 
 fn bench_rref_standard_sizes(c: &mut Criterion) {
     let mut group = c.benchmark_group("rref_standard");
 
     for size in [256, 512, 1024, 2048].iter() {
-        let m = random_matrix(*size, *size, 42 + *size as u64);
+        let m = BitMatrix::random_seeded(*size, *size, 42 + *size as u64);
 
         group.bench_with_input(
             BenchmarkId::new("square", format!("{}x{}", size, size)),
@@ -48,12 +31,11 @@ fn bench_gf2_echelon_target_rows(c: &mut Criterion) {
     let mut group = c.benchmark_group("gf2_echelon_target_rows");
     group.sample_size(10);
 
-    const MASTER: u64 = 0x6F73_AC91_D31E_4A7C;
     for (si, &n) in [64usize, 256, 1024].iter().enumerate() {
         for (ri, &(regime, deficient)) in
             [("uniform", false), ("deficient", true)].iter().enumerate()
         {
-            let seed = derive_seed(MASTER, "echelon", 13, si as u64, ri as u64);
+            let seed = derive_seed(MASTER_SEED, "echelon", 13, si as u64, ri as u64);
             let matrix = if deficient {
                 bitmatrix_rank_deficient_from_seed(n, n, n / 2, seed)
             } else {
@@ -99,7 +81,7 @@ fn bench_rref_rectangular(c: &mut Criterion) {
     ];
 
     for (rows, cols, label) in test_cases {
-        let m = random_matrix(rows, cols, 42 + rows as u64);
+        let m = BitMatrix::random_seeded(rows, cols, 42 + rows as u64);
 
         group.bench_with_input(
             BenchmarkId::new("rect", label),
@@ -121,7 +103,7 @@ fn bench_rref_dvb_t2(c: &mut Criterion) {
     group.sample_size(10);
 
     // DVB-T2 short frame, rate 3/5 (`@/citation/Etsi2015`): 6,480 × 16,200
-    let m_short_35 = random_matrix(6480, 16200, 42);
+    let m_short_35 = BitMatrix::random_seeded(6480, 16200, 42);
     group.bench_function("dvb_t2_short_rate_3_5", |bench| {
         bench.iter(|| {
             let _result = black_box(&m_short_35).rref_with_order(PivotOrder::RightToLeft);
@@ -129,7 +111,7 @@ fn bench_rref_dvb_t2(c: &mut Criterion) {
     });
 
     // DVB-T2 short frame, rate 1/2 (`@/citation/Etsi2015`): 9,000 × 16,200
-    let m_short_12 = random_matrix(9000, 16200, 43);
+    let m_short_12 = BitMatrix::random_seeded(9000, 16200, 43);
     group.bench_function("dvb_t2_short_rate_1_2", |bench| {
         bench.iter(|| {
             let _result = black_box(&m_short_12).rref_with_order(PivotOrder::RightToLeft);

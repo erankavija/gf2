@@ -25,11 +25,9 @@ pub fn pack_signs_portable(values: &[i8], words: &mut [u64]) {
 /// targets or hosts.
 #[must_use]
 pub fn detect() -> Option<PackSignsFn> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return crate::x86::ldpc_signs::detect();
-    }
-    #[allow(unreachable_code)]
+    #[cfg(target_arch = "x86_64")]
+    return crate::x86::ldpc_signs::detect();
+    #[cfg(not(target_arch = "x86_64"))]
     None
 }
 
@@ -54,14 +52,10 @@ mod tests {
     use super::*;
 
     fn packers() -> Vec<PackSignsFn> {
-        let mut packers: Vec<PackSignsFn> = vec![pack_signs_portable];
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        assert_eq!(
-            detect().is_some(),
-            std::arch::is_x86_feature_detected!("avx2")
-        );
-        packers.extend(detect());
-        packers
+        vec![
+            pack_signs_portable,
+            crate::contract::require_detected("avx2", detect()),
+        ]
     }
 
     #[test]
@@ -70,12 +64,7 @@ mod tests {
         for pack in packers() {
             for len in [0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1000] {
                 let values: Vec<i8> = (0..len)
-                    .map(|_| {
-                        state = state
-                            .wrapping_mul(6_364_136_223_846_793_005)
-                            .wrapping_add(1_442_695_040_888_963_407);
-                        (state >> 56) as u8 as i8
-                    })
+                    .map(|_| crate::contract::splitmix64(&mut state) as u8 as i8)
                     .collect();
                 let mut words = vec![u64::MAX; len.div_ceil(64)];
                 pack(&values, &mut words);

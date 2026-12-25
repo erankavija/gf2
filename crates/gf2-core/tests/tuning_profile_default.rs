@@ -1,7 +1,7 @@
 use gf2_core::field::poly::{
-    batch_evaluate_auto_route, batch_evaluate_route, div_rem_auto_route, mul_fast_route, mul_route,
-    BatchEvaluateRoute, DivRemAutoRoute, MulFastRoute, MulRoute, DIV_REM_THRESHOLD,
-    KARATSUBA_THRESHOLD, NTT_THRESHOLD, SUBPRODUCT_THRESHOLD,
+    batch_evaluate_route, div_rem_auto_route, mul_route, mul_two_adic_route, BatchEvaluateRoute,
+    DivRemAutoRoute, MulRoute, MulTwoAdicRoute, DIV_REM_THRESHOLD, KARATSUBA_THRESHOLD,
+    NTT_THRESHOLD, SUBPRODUCT_THRESHOLD,
 };
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -43,8 +43,11 @@ support::fresh_tuning_test!(
             mul_route(KARATSUBA_THRESHOLD, KARATSUBA_THRESHOLD),
             MulRoute::Karatsuba
         );
-        assert_eq!(mul_fast_route(NTT_THRESHOLD), MulFastRoute::Karatsuba);
-        assert_eq!(mul_fast_route(NTT_THRESHOLD + 1), MulFastRoute::Ntt);
+        assert_eq!(
+            mul_two_adic_route(NTT_THRESHOLD),
+            MulTwoAdicRoute::Karatsuba
+        );
+        assert_eq!(mul_two_adic_route(NTT_THRESHOLD + 1), MulTwoAdicRoute::Ntt);
         assert_eq!(
             div_rem_auto_route(DIV_REM_THRESHOLD - 1, DIV_REM_THRESHOLD - 1),
             DivRemAutoRoute::Schoolbook
@@ -59,14 +62,6 @@ support::fresh_tuning_test!(
         );
         assert_eq!(
             batch_evaluate_route(SUBPRODUCT_THRESHOLD, SUBPRODUCT_THRESHOLD),
-            BatchEvaluateRoute::SubproductTree
-        );
-        assert_eq!(
-            batch_evaluate_auto_route(SUBPRODUCT_THRESHOLD - 1, SUBPRODUCT_THRESHOLD - 1),
-            BatchEvaluateRoute::Horner
-        );
-        assert_eq!(
-            batch_evaluate_auto_route(SUBPRODUCT_THRESHOLD, SUBPRODUCT_THRESHOLD),
             BatchEvaluateRoute::SubproductTree
         );
 

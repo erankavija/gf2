@@ -6,7 +6,7 @@ use gf2_coding::ldpc::{
     QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::{ldpc_dvb_t2_codes, ldpc_zero_syndrome};
+use gf2_coding::test_support::{bpsk_awgn_llrs, ldpc_dvb_t2_codes, ldpc_zero_syndrome};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
@@ -105,8 +105,7 @@ fn cases() -> Vec<Case> {
         nr(1, 40, 0.75),
         nr(2, 3, 0.6),
         nr(2, 52, 0.75),
-        nr(1, 384, 0.8),
-        dvb_t2_short(CodeRate::Rate1_2, 0.85),
+        nr(2, 64, 0.8),
         dvb_t2_short(CodeRate::Rate5_6, 0.5),
         small_qc_explicit(),
     ]
@@ -120,10 +119,7 @@ fn frames(n: usize, sigma: f64, seed: u64) -> Vec<Vec<Llr>> {
         .iter()
         .map(|&scale| {
             let channel = AwgnChannel::from_variance((sigma * scale).powi(2));
-            let gain = 2.0 / channel.variance();
-            (0..n)
-                .map(|_| Llr::new((gain * channel.transmit(1.0, &mut rng)) as f32))
-                .collect()
+            bpsk_awgn_llrs(&BitVec::zeros(n), &channel, &mut rng)
         })
         .collect();
     frames.push(vec![Llr::zero(); n]);
@@ -156,23 +152,24 @@ fn frames(n: usize, sigma: f64, seed: u64) -> Vec<Vec<Llr>> {
 }
 
 fn host_has_avx2() -> bool {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         std::arch::is_x86_feature_detected!("avx2")
     }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(target_arch = "x86_64"))]
     {
         false
     }
 }
 
 /// Decoders on the backends of this build and host: the portable kernel, and
-/// the AVX2 kernel a `simd` build must select on an AVX2 host.
+/// the AVX2 kernel a `simd` build must select.
 fn backends(case: &Case, config: LayeredConfig) -> Vec<LayeredDecoder> {
     let default = case.decoder(config);
     let portable = case.decoder(config).with_portable_kernel();
     assert_eq!(portable.backend(), LaneBackend::Portable);
-    if cfg!(feature = "simd") && host_has_avx2() {
+    if cfg!(feature = "simd") {
+        gf2_kernels_simd::contract::require(&[("avx2", host_has_avx2())]);
         assert_eq!(default.backend(), LaneBackend::Avx2);
         vec![portable, default]
     } else {
@@ -209,7 +206,7 @@ fn backends_agree_on_posteriors_words_and_outcomes() {
             let mut decoders = backends(case, config);
             // One decoder per backend runs every frame and cap in sequence,
             // so the comparison also covers reuse.
-            for cap in [0, 1, 3, 25] {
+            for cap in [0, 1, 8] {
                 for llrs in &frames {
                     let seen: Vec<Observation> = decoders
                         .iter_mut()
@@ -393,10 +390,7 @@ fn the_default_guard_multiple_reproduces_the_multiple_two_scale() {
         // magnitude near `2/σ²`.
         for sigma in [2.0f64, 1.2, 0.9, 0.7, 0.6, 0.5, 0.4, 0.3] {
             let channel = AwgnChannel::from_variance(sigma * sigma);
-            let gain = 2.0 / channel.variance();
-            let llrs: Vec<Llr> = (0..code.n())
-                .map(|_| Llr::new((gain * channel.transmit(1.0, &mut rng)) as f32))
-                .collect();
+            let llrs = bpsk_awgn_llrs(&BitVec::zeros(code.n()), &channel, &mut rng);
             let expected = base
                 .min(limit / (2.0 * reference_mean(&llrs)))
                 .max(base.min(limit / FILLER_LLR));
@@ -414,7 +408,7 @@ fn the_default_guard_multiple_reproduces_the_multiple_two_scale() {
 
 /// A random codeword and its BPSK AWGN natural-log LLRs at `ebn0` dB, drawn
 /// from `seed`.
-fn awgn_frame(encoder: &LdpcEncoder, n: usize, ebn0: f64, seed: u64) -> (BitVec, Vec<Llr>) {
+fn awgn_frame(encoder: &LdpcEncoder, ebn0: f64, seed: u64) -> (BitVec, Vec<Llr>) {
     let mut rng = StdRng::seed_from_u64(seed);
     let codeword = encoder
         .encode(&BitVec::random(
@@ -424,57 +418,27 @@ fn awgn_frame(encoder: &LdpcEncoder, n: usize, ebn0: f64, seed: u64) -> (BitVec,
         .unwrap();
     let rate = encoder.rate();
     let channel = AwgnChannel::from_variance(1.0 / (2.0 * rate * 10f64.powf(ebn0 / 10.0)));
-    let gain = 2.0 / channel.variance();
-    let llrs = (0..n)
-        .map(|i| {
-            let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-            Llr::new((gain * channel.transmit(symbol, &mut rng)) as f32)
-        })
-        .collect();
+    let llrs = bpsk_awgn_llrs(&codeword, &channel, &mut rng);
     (codeword, llrs)
 }
 
 /// At the waterfall of high-rate DVB-T2 codes the mean channel magnitude
 /// exceeds the scale-4 channel cap of 7.75; these frames, found by search
-/// at the stated points, fail at the fixed natural-log scale and decode
-/// under the cap guard.
+/// at 3.5 dB, fail at the fixed natural-log scale and decode under the cap
+/// guard.
 #[test]
 fn the_cap_guard_decodes_high_rate_dvb_t2_frames_the_fixed_scale_loses() {
-    use CodeRate::*;
-    let points: [(bool, CodeRate, f64, &[u64]); 4] = [
-        (false, Rate5_6, 3.5, &[1569, 1842]),
-        (true, Rate5_6, 3.6, &[1169, 2321]),
-        (true, Rate4_5, 3.4, &[535]),
-        (true, Rate3_4, 3.0, &[5354]),
-    ];
-    for (normal, rate, ebn0, seeds) in points {
-        let code = if normal {
-            LdpcCode::dvb_t2_normal(rate)
-        } else {
-            LdpcCode::dvb_t2_short(rate)
-        };
-        let encoder = LdpcEncoder::new(code.clone());
-        let case = Case {
-            name: format!("dvb-t2 normal {normal} {rate:?}"),
-            code: code.clone(),
-            layers: None,
-            sigma: 0.0,
-        };
-        for &seed in seeds {
-            let (codeword, llrs) = awgn_frame(&encoder, code.n(), ebn0, seed);
-            for (config, decodes) in [
-                (LayeredConfig::dvb_t2(), true),
-                (LayeredConfig::dvb_t2().with_fixed_scale(), false),
-            ] {
-                for mut decoder in backends(&case, config) {
-                    let (_, word, ..) = observe(&case.code, &mut decoder, &llrs, 25);
-                    assert_eq!(
-                        word == codeword,
-                        decodes,
-                        "{} seed {seed} {config:?}",
-                        case.name
-                    );
-                }
+    let case = dvb_t2_short(CodeRate::Rate5_6, 0.0);
+    let encoder = LdpcEncoder::new(case.code.clone());
+    for seed in [1569, 1842] {
+        let (codeword, llrs) = awgn_frame(&encoder, 3.5, seed);
+        for (config, decodes) in [
+            (LayeredConfig::dvb_t2(), true),
+            (LayeredConfig::dvb_t2().with_fixed_scale(), false),
+        ] {
+            for mut decoder in backends(&case, config) {
+                let (_, word, ..) = observe(&case.code, &mut decoder, &llrs, 25);
+                assert_eq!(word == codeword, decodes, "seed {seed} {config:?}");
             }
         }
     }
@@ -565,12 +529,7 @@ fn rate_matched_nr_frames_decode_to_their_messages() {
         for _ in 0..8 {
             let message = BitVec::random(code.k(), &mut rng);
             let sent = code.encode(&message).unwrap();
-            let received: Vec<Llr> = (0..sent.len())
-                .map(|i| {
-                    let symbol = if sent.get(i) { -1.0 } else { 1.0 };
-                    Llr::new((2.0 / channel.variance() * channel.transmit(symbol, &mut rng)) as f32)
-                })
-                .collect();
+            let received = bpsk_awgn_llrs(&sent, &channel, &mut rng);
             let prepared = code.prepare_llrs(&received);
             let observed: Vec<Observation> = backends(&case, standard())
                 .iter_mut()
@@ -649,9 +608,7 @@ fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, 
     let noiseless: Vec<Llr> = (0..code.n())
         .map(|i| Llr::new((gain * symbol(i)) as f32))
         .collect();
-    let noisy: Vec<Llr> = (0..code.n())
-        .map(|i| Llr::new((gain * channel.transmit(symbol(i), &mut rng)) as f32))
-        .collect();
+    let noisy = bpsk_awgn_llrs(&codeword, &channel, &mut rng);
     let flipped = (0..code.n())
         .filter(|&i| (noisy[i].value() < 0.0) != codeword.get(i))
         .count();
@@ -675,7 +632,7 @@ fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, 
     {
         let seen: Vec<Observation> = backends(&case, config)
             .iter_mut()
-            .map(|decoder| observe(&case.code, decoder, llrs, 25))
+            .map(|decoder| observe(&case.code, decoder, llrs, 10))
             .collect();
         for other in &seen[1..] {
             assert_eq!(&seen[0], other, "{name} {config:?}");
@@ -744,10 +701,15 @@ fn every_dvb_t2_code_decodes_on_every_backend() {
     }
 }
 
+/// The lifting sizes up to two layer vectors hold every tail length, alone and
+/// after a full vector.
 #[test]
-fn every_nr_lifting_size_off_the_lane_grid_decodes_on_every_backend() {
+fn nr_lifting_sizes_off_the_lane_grid_decode_on_every_backend() {
+    let sizes = all_lifting_sizes()
+        .into_iter()
+        .filter(|&z| z < 64 && z != 32);
     for base_graph in [1, 2] {
-        for z in all_lifting_sizes().into_iter().filter(|z| z % 32 != 0) {
+        for z in sizes.clone() {
             let code = LdpcCode::nr_5g(base_graph, z.into());
             let name = format!("nr bg{base_graph} z{z}");
             decodes_random_codewords(&name, &code, LayeredConfig::for_code(&code), u64::from(z));

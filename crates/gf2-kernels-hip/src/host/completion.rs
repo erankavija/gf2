@@ -302,8 +302,7 @@ impl Drop for StreamCompletion<'_> {
 }
 
 pub(super) fn cleanup_diagnostic(cause: &HipError) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr().lock(), "HIP stream cleanup: {cause}");
+    tracing::error!(%cause, "HIP stream cleanup failed");
 }
 
 /// Thread-local fault injection and observation of transfer, wait and free order.
@@ -610,7 +609,7 @@ pub(crate) mod seam {
         })
     }
 
-    pub(crate) fn copy_endpoints() -> Vec<Allocation> {
+    fn copy_endpoints() -> Vec<Allocation> {
         OPERATIONS.with_borrow(|ops| {
             ops.iter()
                 .filter_map(|op| match op {
@@ -714,7 +713,7 @@ mod tests {
             let stream = Arc::new(HipStream::default_stream_for_test());
             let a = allocation();
             let id = a.id();
-            drop(stream.submit([Some(&a)]).unwrap());
+            drop(stream.pending.submit([Some(&a)]).unwrap());
             drop(a);
             let raw_error = first_raw_fails.then_some(HipError::Hip {
                 code: 700,
@@ -740,7 +739,10 @@ mod tests {
             parked.wait();
             first.join().unwrap();
             assert_eq!(stream.synchronize(), Err(seam::injected_failure()));
-            assert_eq!(stream.submit([]).err(), Some(seam::injected_failure()));
+            assert_eq!(
+                stream.pending.submit([]).err(),
+                Some(seam::injected_failure())
+            );
             assert_eq!(seam::wait_count(), 1);
         }
     }
@@ -751,12 +753,12 @@ mod tests {
             let stream = Arc::new(HipStream::default_stream_for_test());
             let [a, b, c] = std::array::from_fn(|_| allocation());
             let ids = [a.id(), b.id(), c.id()];
-            drop(stream.submit([Some(&a)]).unwrap());
+            drop(stream.pending.submit([Some(&a)]).unwrap());
             let (first_parked, first) = parked_wait(&stream, None, vec![], move |result| {
                 assert_eq!(result, Ok(()));
                 assert_eq!(seam::free_count(ids[0]), 0);
             });
-            drop(stream.submit([Some(&a), Some(&b)]).unwrap());
+            drop(stream.pending.submit([Some(&a), Some(&b)]).unwrap());
             drop((a, b));
             let returned = gate();
             let published = gate();
@@ -785,7 +787,7 @@ mod tests {
             );
 
             if submit_first {
-                let submission = stream.submit([Some(&c)]).unwrap();
+                let submission = stream.pending.submit([Some(&c)]).unwrap();
                 drop(c);
                 second_parked.wait();
                 returned.wait();
@@ -806,7 +808,7 @@ mod tests {
                     let stream = stream.clone();
                     thread::spawn(move || {
                         attempting.wait();
-                        let submitted = stream.submit([Some(&c)]).map(|_lock| {
+                        let submitted = stream.pending.submit([Some(&c)]).map(|_lock| {
                             seam::kernel(&stream, [Some(c.id())]);
                         });
                         assert_eq!(submitted, Err(seam::injected_failure()));
@@ -830,17 +832,17 @@ mod tests {
         let stream = Arc::new(HipStream::default_stream_for_test());
         let [a, b, c] = std::array::from_fn(|_| allocation());
         let ids = [a.id(), b.id(), c.id()];
-        drop(stream.submit([Some(&a)]).unwrap());
+        drop(stream.pending.submit([Some(&a)]).unwrap());
         let (w1, first) = parked_wait(&stream, None, vec![], move |result| {
             result.unwrap();
             assert_eq!(ids.map(seam::free_count), [1, 0, 0]);
         });
-        drop(stream.submit([Some(&a), Some(&b)]).unwrap());
+        drop(stream.pending.submit([Some(&a), Some(&b)]).unwrap());
         let (w2, second) = parked_wait(&stream, None, vec![], move |result| {
             result.unwrap();
             assert_eq!(ids.map(seam::free_count), [0, 1, 0]);
         });
-        drop(stream.submit([Some(&c)]).unwrap());
+        drop(stream.pending.submit([Some(&c)]).unwrap());
         drop((a, b, c));
         assert_eq!(ids.map(seam::free_count), [0; 3]);
         w2.wait();
@@ -860,7 +862,7 @@ mod tests {
             let owner = allocation();
             let id = owner.id();
             let weak_storage = Arc::downgrade(&owner);
-            drop(stream.submit([Some(&owner)]).unwrap());
+            drop(stream.pending.submit([Some(&owner)]).unwrap());
             let returned = gate();
             let failure = fail.then(seam::injected_failure);
             let (parked, waiter) = parked_wait(
@@ -901,8 +903,8 @@ mod tests {
             let second = HipStream::default_stream_for_test();
             let owner = allocation();
             let id = owner.id();
-            drop(first.submit([Some(&owner)]).unwrap());
-            drop(second.submit([Some(&owner)]).unwrap());
+            drop(first.pending.submit([Some(&owner)]).unwrap());
+            drop(second.pending.submit([Some(&owner)]).unwrap());
             drop(owner);
             first.synchronize().unwrap();
             assert_eq!(seam::free_count(id), 0);
@@ -928,7 +930,12 @@ mod tests {
         let stream = HipStream::default_stream_for_test();
         let device = DeviceBuffer::<u32>::new(0, 0).unwrap();
         let pinned = PinnedHostBuffer::<u32>::new(0, 0).unwrap();
-        drop(stream.submit([device.owner(), pinned.owner()]).unwrap());
+        drop(
+            stream
+                .pending
+                .submit([device.owner(), pinned.owner()])
+                .unwrap(),
+        );
         drop(stream);
         assert_eq!(seam::wait_count(), 0);
     }
@@ -947,7 +954,7 @@ mod tests {
         let unwind = std::panic::catch_unwind(|| {
             let owner = synthetic(Allocation::PinnedHost(1));
             let _pending = StreamCompletion::new(&stream);
-            drop(stream.submit([Some(&owner)]).unwrap());
+            drop(stream.pending.submit([Some(&owner)]).unwrap());
             panic!("unwind with pending copies");
         });
         assert!(unwind.is_err());
@@ -963,7 +970,7 @@ mod tests {
             address: 1,
         };
         let owner = synthetic(id);
-        drop(stream.submit([Some(&owner)]).unwrap());
+        drop(stream.pending.submit([Some(&owner)]).unwrap());
         let pending = StreamCompletion::new(&stream);
         seam::fail_next_wait(seam::injected_failure());
         assert_eq!(pending.wait(), Err(seam::injected_failure()));
@@ -992,7 +999,7 @@ mod tests {
         assert_eq!(
             {
                 let owner = synthetic(device(0).unwrap());
-                drop(stream.submit([Some(&owner)]).unwrap());
+                drop(stream.pending.submit([Some(&owner)]).unwrap());
                 StreamCompletion::new(&stream).complete()
             },
             Err(seam::injected_failure())
@@ -1013,7 +1020,12 @@ mod tests {
         let device = DeviceBuffer::<u32>::new(4, 0).expect("device buffer");
         let pinned = PinnedHostBuffer::<u32>::new(4, 0).expect("pinned buffer");
         let allocations = [device.allocation(), pinned.allocation()];
-        drop(stream.submit([device.owner(), pinned.owner()]).unwrap());
+        drop(
+            stream
+                .pending
+                .submit([device.owner(), pinned.owner()])
+                .unwrap(),
+        );
         StreamCompletion::new(&stream)
             .complete()
             .expect("wait succeeds");
@@ -1037,7 +1049,12 @@ mod tests {
         let pinned = PinnedHostBuffer::<u32>::new(4, 0).expect("pinned buffer");
         let allocations = [device.allocation(), pinned.allocation()];
         seam::fail_next_wait(seam::injected_failure());
-        drop(stream.submit([device.owner(), pinned.owner()]).unwrap());
+        drop(
+            stream
+                .pending
+                .submit([device.owner(), pinned.owner()])
+                .unwrap(),
+        );
         let waited = StreamCompletion::new(&stream).complete();
         assert_eq!(waited, Err(seam::injected_failure()));
         assert_eq!(
@@ -1086,7 +1103,7 @@ mod tests {
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let owner = owner;
             let _completion = StreamCompletion::new(&stream);
-            drop(stream.submit([Some(&owner)]).unwrap());
+            drop(stream.pending.submit([Some(&owner)]).unwrap());
             panic!("unwind with an armed completion");
         }));
         assert!(unwound.is_err());

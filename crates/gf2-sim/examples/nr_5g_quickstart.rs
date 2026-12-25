@@ -13,7 +13,8 @@ use gf2_coding::modem::DemapMethod;
 use gf2_core::BitVec;
 
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch};
-use gf2_sim::presets::nr_5g::{BaseGraph, Channel, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::Channel;
 use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
 
 fn main() {

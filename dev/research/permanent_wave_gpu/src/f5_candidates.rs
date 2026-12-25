@@ -53,8 +53,8 @@ impl ByteAccumulator {
 
     fn from_column(fixture: &Fixture, column: usize) -> Self {
         let mut accumulator = Self::ZERO;
-        for row in 0..fixture.n() {
-            accumulator.values[row] = fixture.matrix_bytes()[row * fixture.n() + column];
+        for (row, value) in accumulator.values.iter_mut().enumerate().take(fixture.n()) {
+            *value = fixture.matrix_bytes()[row * fixture.n() + column];
         }
         accumulator
     }
@@ -227,7 +227,7 @@ fn packed5_c4_product(sums: Packed5, n: usize) -> Fp<5> {
 /// Product of the active packed lanes through the `F_5*` C4 reduction.
 #[cfg(feature = "fixture-oracle")]
 fn c4_product(sums: Packed5, active: u64) -> u8 {
-    let (b0, b1, b2) = sums.to_raw_planes();
+    let (b0, b1, b2) = sums.to_raw();
     let b0 = b0 & active;
     let b1 = b1 & active;
     let b2 = b2 & active;

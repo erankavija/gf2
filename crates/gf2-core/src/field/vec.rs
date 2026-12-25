@@ -774,6 +774,13 @@ mod tests {
     use crate::field::resources::ResourcePolicy;
     use crate::gf2m::{Gf2mElement, Gf2mField};
 
+    /// In a `simd` build, fails on a host without the kernel behind
+    /// `simd_dot_product`, which would answer with the portable dot.
+    fn require_dot_kernel() {
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected("pclmulqdq+sse4.1", crate::simd::maybe_gf2m());
+    }
+
     #[test]
     fn test_new_is_empty() {
         let v = FieldVec::<Gf2mElement>::new();
@@ -1259,7 +1266,7 @@ mod tests {
 
     #[test]
     fn test_dot_product_gf2m_long_vector() {
-        let field = Gf2mField::new(8, 0x11B);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11B);
         let n = 10000;
         let a: FieldVec<Gf2mElement> = FieldVec::from(
             (0..n)
@@ -1489,6 +1496,7 @@ mod tests {
             xs in proptest::collection::vec(0u64..256, 2..500),
             ys in proptest::collection::vec(0u64..256, 2..500),
         ) {
+            require_dot_kernel();
             let f = Gf2mField::gf256();
             let len = xs.len().min(ys.len());
             let a: FieldVec<Gf2mElement> = xs[..len].iter().map(|&v| f.element(v)).collect();
@@ -1500,6 +1508,7 @@ mod tests {
 
     #[test]
     fn test_simd_dot_product_matches_scalar_all_m() {
+        require_dot_kernel();
         use crate::primitive_polys::PrimitivePolynomialDatabase;
 
         for m in 2..=16usize {
@@ -1529,6 +1538,7 @@ mod tests {
 
     #[test]
     fn test_simd_dot_product_matches_scalar_gf256_1000() {
+        require_dot_kernel();
         let f = Gf2mField::gf256();
         let a_vals: Vec<Gf2mElement> = (0..1000).map(|i| f.element((i * 37 + 13) % 256)).collect();
         let b_vals: Vec<Gf2mElement> = (0..1000).map(|i| f.element((i * 53 + 7) % 256)).collect();
@@ -1541,6 +1551,7 @@ mod tests {
 
     #[test]
     fn test_simd_dot_product_length_one() {
+        require_dot_kernel();
         let f = Gf2mField::gf256();
         let a = FieldVec::from(vec![f.element(0x53)]);
         let b = FieldVec::from(vec![f.element(0xCA)]);
@@ -1549,6 +1560,7 @@ mod tests {
 
     #[test]
     fn test_simd_dot_product_length_two() {
+        require_dot_kernel();
         let f = Gf2mField::gf256();
         let a = FieldVec::from(vec![f.element(0x53), f.element(0xCA)]);
         let b = FieldVec::from(vec![f.element(0x12), f.element(0x34)]);
@@ -1573,7 +1585,7 @@ mod tests {
         dot: fn(&FieldVec<Gf2mElement>, &FieldVec<Gf2mElement>) -> Gf2mElement,
     ) -> Option<String> {
         let f = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
-        let other = Gf2mField::new(8, 0x11B).with_resources(foreign);
+        let other = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(foreign);
         let build = |plant: bool| -> FieldVec<Gf2mElement> {
             (0..n)
                 .map(|i| {
@@ -1642,6 +1654,7 @@ mod tests {
     /// operand bits above bit 15.
     #[test]
     fn simd_dot_product_matches_scalar_at_boundaries() {
+        require_dot_kernel();
         use crate::primitive_polys::PrimitivePolynomialDatabase;
 
         let lengths = [
@@ -1818,11 +1831,9 @@ mod tests {
         }
     }
 
-    /// Reaches the fallback only without the `simd` feature or without a
-    /// runtime batch kernel; otherwise the kernel path runs.
     #[test]
     fn test_simd_dot_product_fallback_correctness() {
-        let f = Gf2mField::new(4, 0b10011); // GF(2^4), x^4 + x + 1
+        let f = Gf2mField::new(4, 0b10011).with_scalar_dispatch(true); // GF(2^4), x^4 + x + 1
         let a = FieldVec::from(vec![
             f.element(0x3),
             f.element(0x7),
@@ -1836,12 +1847,15 @@ mod tests {
             f.element(0x1),
         ]);
 
+        assert!(a
+            .try_simd_dot_product_chunked::<DOT_CHUNK_LEN>(&b)
+            .is_none());
         let scalar = a.dot_product(&b);
         let simd = a.simd_dot_product(&b);
 
         assert_eq!(
             scalar, simd,
-            "simd_dot_product must match dot_product (fallback or SIMD): \
+            "simd_dot_product must match dot_product: \
              scalar={scalar:?}, simd={simd:?}"
         );
 

@@ -37,17 +37,6 @@ fn map_and_demap(mapper: &DvbT2CellMapper, interleaved: &BitVec) -> Vec<Llr> {
     llrs
 }
 
-/// Pseudo-random BBFRAME from the MMIX LCG multiplier (`@/citation/Knuth1997`).
-fn random_bbframe(k_bch: usize, seed: u64) -> BitVec {
-    let mut state = seed;
-    let mut bv = BitVec::with_capacity(k_bch);
-    for _ in 0..k_bch {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        bv.push_bit((state >> 63) != 0);
-    }
-    bv
-}
-
 fn noiseless_llrs_from_bitvec(bv: &BitVec, magnitude: f32) -> Vec<Llr> {
     (0..bv.len())
         .map(|i| {
@@ -112,12 +101,7 @@ fn test_interleaver_llr_path_identity_16qam_normal() {
     let interleaver = DvbT2BitInterleaver::new(modcod);
     let n = interleaver.frame_bits();
 
-    let mut state: u64 = 0xFEED_FACE_DEAD_BEEF;
-    let mut fecframe = BitVec::with_capacity(n);
-    for _ in 0..n {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        fecframe.push_bit((state >> 63) != 0);
-    }
+    let fecframe = BitVec::random_seeded(n, 0xFEED_FACE_DEAD_BEEF);
 
     let interleaved = interleaver.interleave(&fecframe);
 
@@ -145,12 +129,7 @@ fn test_interleaver_llr_path_identity_64qam_normal() {
     let interleaver = DvbT2BitInterleaver::new(modcod);
     let n = interleaver.frame_bits();
 
-    let mut state: u64 = 0xCAFE_BABE_1234_5678;
-    let mut fecframe = BitVec::with_capacity(n);
-    for _ in 0..n {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        fecframe.push_bit((state >> 63) != 0);
-    }
+    let fecframe = BitVec::random_seeded(n, 0xCAFE_BABE_1234_5678);
 
     let interleaved = interleaver.interleave(&fecframe);
     let interleaved_llrs = noiseless_llrs_from_bitvec(&interleaved, 10.0);
@@ -191,7 +170,7 @@ fn run_full_bicm_roundtrip_fs(
         modulation
     );
 
-    let bbframe_in = random_bbframe(concat.k_bch(), seed);
+    let bbframe_in = BitVec::random_seeded(concat.k_bch(), seed);
 
     let fecframe = concat.encode(&bbframe_in);
     assert_eq!(fecframe.len(), concat.n_ldpc());

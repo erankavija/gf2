@@ -8,9 +8,6 @@
 //! enable = "pclmulqdq", enable = "sse4.1")]` context, whose feature scope the
 //! inlined intrinsics inherit.
 
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 /// Single-element carry-less multiply + Barrett reduce.

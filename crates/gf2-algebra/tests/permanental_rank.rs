@@ -1,11 +1,11 @@
 //! Shared behavioural suite for the permanental-rank decision: every case runs
 //! through [`gf2_algebra::permanent::permanental_rank_status`] and the
-//! independent oracle [`gf2_algebra::testutil::permanental_rank_bruteforce`].
+//! independent oracle [`gf2_algebra::test_support::permanental_rank_bruteforce`].
 //! Exhaustive agreement is split one test per `(q, n, k)` to stay inside the
 //! fast tier's per-test kill.
 
 use gf2_algebra::permanent::{permanental_rank_status, PermanentalRank};
-use gf2_algebra::testutil::permanental_rank_bruteforce;
+use gf2_algebra::test_support::permanental_rank_bruteforce;
 use gf2_core::field::FiniteField;
 use gf2_core::gfp::Fp;
 

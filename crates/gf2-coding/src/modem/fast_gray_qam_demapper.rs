@@ -6,21 +6,16 @@ use crate::llr::Llr;
 
 use super::{BatchSoftDemapper, DemapInput, DemapMethod, ModemScalar, ModemSpec, ModemView};
 
-use gf2_kernels_simd::modem::{self as kernel_modem, GrayPamDistanceFnsF64};
+use gf2_kernels_simd::modem::{self, GrayPamDistanceFnsF64};
 use std::sync::OnceLock;
 
-/// Scalar Gray-PAM distance kernels.
-#[inline]
-fn scalar_fns_f64_static() -> &'static GrayPamDistanceFnsF64 {
-    static FNS: OnceLock<GrayPamDistanceFnsF64> = OnceLock::new();
-    FNS.get_or_init(kernel_modem::scalar_fns_f64)
-}
+static SCALAR_FNS: GrayPamDistanceFnsF64 = GrayPamDistanceFnsF64::portable();
 
 /// Gray-PAM distance kernels selected once by CPU-feature detection: AVX2
 /// where the host advertises it, scalar otherwise.
 fn kernel_fns_f64() -> &'static GrayPamDistanceFnsF64 {
     static FNS: OnceLock<GrayPamDistanceFnsF64> = OnceLock::new();
-    FNS.get_or_init(kernel_modem::detect_f64)
+    FNS.get_or_init(|| modem::detect().unwrap_or(SCALAR_FNS))
 }
 
 /// Soft demapper for BPSK and the Gray square-QAM presets of orders 4, 16,
@@ -77,7 +72,7 @@ impl<S: ModemScalar> FastGrayQamDemapper<S> {
     ///
     /// Same conditions as [`Self::new`].
     pub fn new_with_scalar_kernel(spec: ModemSpec<S>) -> Self {
-        Self::new_with_kernel(spec, scalar_fns_f64_static())
+        Self::new_with_kernel(spec, &SCALAR_FNS)
     }
 
     fn new_with_kernel(spec: ModemSpec<S>, kernel_fns: &'static GrayPamDistanceFnsF64) -> Self {
@@ -460,6 +455,8 @@ mod tests {
     /// empty-batch return.
     #[test]
     fn test_batch_size_sweep_crosses_avx2_boundary() {
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::modem::detect());
         let methods = [DemapMethod::ExactLogMap, DemapMethod::MaxLog];
         let sizes = [0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32];
         for &order in &PRESET_ORDERS {

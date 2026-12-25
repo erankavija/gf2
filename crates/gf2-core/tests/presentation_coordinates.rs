@@ -1,6 +1,7 @@
 //! Coordinate availability across gf2-core's field carriers.
 
-mod common;
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
 
 use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::{ConstField, FieldIdentity, FiniteField, PresentationCoordinates};
@@ -55,8 +56,8 @@ fn carrier_answers() {
     answers(Fp::<2147483647>::one());
     answers(Quotient::one());
     answers(Quotient::runtime_field().unwrap().indeterminate());
-    answers(common::Fq4Large::one());
-    answers(common::Fq6Small::one());
+    answers(tower_fields::Fq4Large::one());
+    answers(tower_fields::Fq6Small::one());
     answers(Gf2mField::gf256().one());
     answers(Gf2mWide::<1, Poly11d>::one());
     answers(Gf256::<Poly11d>::one());

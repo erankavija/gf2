@@ -92,6 +92,7 @@ fn matmul_strategy() -> impl Strategy<Value = MatmulFixture> {
 
 #[test]
 fn matmul_word_boundary_lengths_match_scalar_reference() {
+    simd_equiv::require_simd();
     for &n in WORD_BOUNDARY_LENGTHS
         .iter()
         .filter(|&&n| matches!(n, 0 | 1 | 63 | 64 | 65 | 127 | 128 | 129))
@@ -114,6 +115,7 @@ fn matmul_word_boundary_lengths_match_scalar_reference() {
 
 #[test]
 fn production_m4rm_matches_scalar_reference_at_smalln_boundaries_and_targets() {
+    simd_equiv::require_simd();
     for &n in &[0usize, 1, 15, 16, 17, 63, 64, 65, 256] {
         let (lhs, rhs) = patterned_square(n);
         let expected = scalar_matmul_reference(&lhs, &rhs);
@@ -127,6 +129,7 @@ fn production_m4rm_matches_scalar_reference_at_smalln_boundaries_and_targets() {
 
 #[test]
 fn production_m4rm_proptest_smalln_boundary_lengths_match_scalar() {
+    simd_equiv::require_simd();
     use proptest::prelude::ProptestConfig;
     use proptest::test_runner::TestRunner;
 
@@ -136,25 +139,8 @@ fn production_m4rm_proptest_smalln_boundary_lengths_match_scalar() {
         .run(
             &(proptest::sample::select(boundary_ns.to_vec()), any::<u64>()),
             |(n, seed)| {
-                let mut state = seed | 1;
-                let mut next_bit = || {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    (state & 1) == 1
-                };
-                let mut lhs = BitMatrix::zeros(n, n);
-                let mut rhs = BitMatrix::zeros(n, n);
-                for r in 0..n {
-                    for c in 0..n {
-                        if next_bit() {
-                            lhs.set(r, c, true);
-                        }
-                        if next_bit() {
-                            rhs.set(r, c, true);
-                        }
-                    }
-                }
+                let lhs = BitMatrix::random_seeded(n, n, seed);
+                let rhs = BitMatrix::random_seeded(n, n, !seed);
                 let expected = scalar_matmul_reference(&lhs, &rhs);
                 prop_assert_eq!(&lhs * &rhs, expected, "n={}", n);
                 Ok(())

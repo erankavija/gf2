@@ -1,9 +1,7 @@
 //! The [`Pipeline`] — a built, runnable graph of stages.
 
-use std::collections::HashMap;
-
 use crate::config::PipelineConfig;
-use crate::connector::{Edge, StageId};
+use crate::connector::Edge;
 use crate::error::StageError;
 use crate::executor::{CheckpointedSweep, RunPlan, Scheduler, SimulationResults};
 use crate::snr_checkpoint::SweepError;
@@ -12,15 +10,12 @@ use crate::stage::AnyStage;
 /// A built, runnable pipeline.
 ///
 /// Owns a heterogeneous list of type-erased stages ([`AnyStage`]), the edges
-/// connecting them, the registered CPU fallbacks (for GPU-OOM substitution),
-/// and the run configuration.
+/// connecting them and the run configuration.
 pub struct Pipeline {
     /// The type-erased stages, in topological order.
     stages: Vec<Box<dyn AnyStage>>,
     /// The directed edges connecting the stages.
     edges: Vec<Edge>,
-    /// CPU fallbacks registered per GPU stage.
-    fallbacks: HashMap<StageId, Box<dyn AnyStage>>,
     /// The run configuration.
     config: PipelineConfig,
     /// How to run this pipeline (set by a preset builder). `None` for a chain
@@ -36,13 +31,11 @@ impl Pipeline {
     pub(crate) fn from_parts(
         stages: Vec<Box<dyn AnyStage>>,
         edges: Vec<Edge>,
-        fallbacks: HashMap<StageId, Box<dyn AnyStage>>,
         config: PipelineConfig,
     ) -> Self {
         Self {
             stages,
             edges,
-            fallbacks,
             config,
             run_plan: None,
         }
@@ -72,7 +65,7 @@ impl Pipeline {
     ///
     /// The `from` and `to` fields of each [`Edge`] are **positions in
     /// [`stages()`](Pipeline::stages)**, not the original insertion-order
-    /// [`StageId`]s. `pipeline.stages()[edge.from.0]` is the producer stage
+    /// [`StageId`](crate::connector::StageId)s. `pipeline.stages()[edge.from.0]` is the producer stage
     /// and `pipeline.stages()[edge.to.0]` is the consumer stage.
     pub fn edges(&self) -> &[Edge] {
         &self.edges
@@ -81,11 +74,6 @@ impl Pipeline {
     /// Returns the run configuration.
     pub fn config(&self) -> &PipelineConfig {
         &self.config
-    }
-
-    /// Returns the number of registered CPU fallbacks.
-    pub fn fallback_count(&self) -> usize {
-        self.fallbacks.len()
     }
 
     /// Runs the pipeline over the SNR sweep of its [`PipelineConfig`].
@@ -137,7 +125,7 @@ impl Pipeline {
     /// ```no_run
     /// use std::num::NonZeroUsize;
     /// use gf2_sim::Pipeline;
-    /// use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+    /// use gf2_sim::presets::{dvb_t2::Modcod, Channel};
     /// use gf2_coding::CodeRate;
     /// use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
     /// use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
@@ -228,7 +216,7 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::ExactLogMap)
-            .channel(crate::presets::dvb_t2::Channel::awgn(crate::EsN0Db(9.0)))
+            .channel(crate::presets::Channel::awgn(crate::EsN0Db(9.0)))
             .seed(42)
             .build()
             .expect("DVB-T2 r1/2 16-QAM builds");

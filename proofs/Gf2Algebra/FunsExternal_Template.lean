@@ -57,14 +57,6 @@ axiom core.fmt.Formatter.debug_struct
   core.fmt.Formatter → Str → Result (core.fmt.builders.DebugStruct ×
     (core.fmt.builders.DebugStruct → core.fmt.Formatter))
 
-/-- [core::hash::impls::{impl core::hash::Hash for u64}::hash]:
-    Source: '/rustc/library/core/src/hash/mod.rs'; this code is generated from a macro invocation at: '/rustc/library/core/src/hash/mod.rs'
-    Name pattern: [core::hash::impls::{core::hash::Hash<u64>}::hash]
-    Visibility: public -/
-@[rust_fun "core::hash::impls::{core::hash::Hash<u64>}::hash"]
-axiom U64.Insts.CoreHashHash.hash
-  {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U64 → H → Result H
-
 /-- [core::iter::traits::iterator::Iterator::all]:
     Source: '/rustc/library/core/src/iter/traits/iterator.rs'
     Name pattern: [core::iter::traits::iterator::Iterator::all]
@@ -149,16 +141,6 @@ axiom core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
   {T : Type _} {F : Type _} (opsfunctionFnMutFTupleSharedATBoolInst :
   core.ops.function.FnMut F T Bool) :
   core.slice.iter.Iter T → F → Result (Bool × (core.slice.iter.Iter T))
-
-/-- [alloc::vec::{impl core::iter::traits::collect::IntoIterator<&'a T, core::slice::iter::Iter<'a, T>> for &'a alloc::vec::Vec<T>}::into_iter]:
-    Source: '/rustc/library/alloc/src/vec/mod.rs'
-    Name pattern: [alloc::vec::{core::iter::traits::collect::IntoIterator<&'a alloc::vec::Vec<@T>, &'a @T, core::slice::iter::Iter<'a, @T>>}::into_iter]
-    Visibility: public -/
-@[rust_fun
-  "alloc::vec::{core::iter::traits::collect::IntoIterator<&'a alloc::vec::Vec<@T>, &'a @T, core::slice::iter::Iter<'a, @T>>}::into_iter"]
-axiom SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
-  {T : Type _} (A : Type _) :
-  alloc.vec.Vec T → Result (core.slice.iter.Iter T)
 
 /-- [gf2_core::field::resources::{impl core::clone::Clone for gf2_core::field::resources::Ordinary}::clone]:
     Source: 'crates/gf2-core/src/field/resources.rs'
@@ -578,53 +560,13 @@ axiom
   gf2_core.field.resources.ResourceMarker M) :
   gf2_core.gfp.Fp M P → Result Std.U64
 
-/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-axiom packed.bipedal3.Bipedal3.Insts.CoreFmtDebug.fmt
-  :
-  packed.bipedal3.Bipedal3 → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-
-/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-axiom packed.bipedal3.Bipedal3Vec.Insts.CoreFmtDebug.fmt
-  :
-  packed.bipedal3.Bipedal3Vec → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-
-/-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
-    Visibility: public -/
-axiom packed.bipedal3.Bipedal3Matrix.Insts.CoreFmtDebug.fmt
-  :
-  packed.bipedal3.Bipedal3Matrix → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-
-/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-axiom packed.packed5.Packed5.Insts.CoreFmtDebug.fmt
-  :
-  packed.packed5.Packed5 → core.fmt.Formatter → Result ((core.result.Result
-    Unit core.fmt.Error) × core.fmt.Formatter)
-
-/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Vec}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-axiom packed.packed5.Packed5Vec.Insts.CoreFmtDebug.fmt
-  :
-  packed.packed5.Packed5Vec → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-
-/-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
-    Visibility: public -/
-axiom packed.packed5.Packed5Matrix.Insts.CoreFmtDebug.fmt
-  :
-  packed.packed5.Packed5Matrix → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+/-- [gf2_algebra::packed::fmt_lanes]:
+    Source: 'crates/gf2-algebra/src/packed/mod.rs' -/
+axiom packed.fmt_lanes
+  {T0 : Type _} (coreitertraitsiteratorIteratorT0U64Inst :
+  core.iter.traits.iterator.Iterator T0 Std.U64) :
+  core.fmt.Formatter → Str → T0 → Result ((core.result.Result Unit
+    core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_algebra::packed::packed7::ADD_LUT]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
@@ -640,20 +582,4 @@ axiom packed.packed7.SUB_LUT : Result (Array Std.U8 65536#usize)
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 axiom packed.packed7.MUL_LUT : Result (Array Std.U8 65536#usize)
-
-/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-axiom packed.packed7.Packed7Vec.Insts.CoreFmtDebug.fmt
-  :
-  packed.packed7.Packed7Vec → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-
-/-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
-    Visibility: public -/
-axiom packed.packed7.Packed7Matrix.Insts.CoreFmtDebug.fmt
-  :
-  packed.packed7.Packed7Matrix → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 

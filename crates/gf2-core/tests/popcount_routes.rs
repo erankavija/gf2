@@ -49,14 +49,12 @@ fn lengths() -> Vec<usize> {
     ]
 }
 
-/// Deterministic words, independent of the crate's own generators.
+/// Deterministic words.
 fn seeded(len: usize, seed: u64) -> Vec<u64> {
-    let mut state = seed;
+    let mut rng = gf2_core::rng::Lcg::new(seed);
     (0..len)
         .map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
+            let state = rng.next_u64();
             state ^ (state >> 31)
         })
         .collect()
@@ -74,16 +72,19 @@ fn patterns(len: usize, seed: u64) -> Vec<(&'static str, Vec<u64>)> {
     ]
 }
 
+fn kernel_bundle() -> gf2_kernels_simd::LogicalFns {
+    gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::detect())
+}
+
 fn popcount_routes(len: usize) -> Vec<(String, PopcountFn)> {
     let mut routes: Vec<(String, PopcountFn)> = vec![
         ("ops::popcount".to_owned(), popcount as PopcountFn),
         ("resolve_popcount".to_owned(), resolve_popcount(len)),
     ];
-    if let Some(fns) = gf2_kernels_simd::detect() {
-        routes.push(("bundle popcnt_fn".to_owned(), fns.popcnt_fn));
-        routes.push(("bundle popcnt_scalar_fn".to_owned(), fns.popcnt_scalar_fn));
-        routes.push(("bundle popcnt_csa_fn".to_owned(), fns.popcnt_csa_fn));
-    }
+    let fns = kernel_bundle();
+    routes.push(("bundle popcnt_fn".to_owned(), fns.popcnt_fn));
+    routes.push(("bundle popcnt_scalar_fn".to_owned(), fns.popcnt_scalar_fn));
+    routes.push(("bundle popcnt_csa_fn".to_owned(), fns.popcnt_csa_fn));
     routes
 }
 
@@ -95,10 +96,9 @@ fn and_routes(len: usize) -> Vec<(String, AndPopcountFn)> {
         ),
         ("resolve_and_popcount".to_owned(), resolve_and_popcount(len)),
     ];
-    if let Some(fns) = gf2_kernels_simd::detect() {
-        routes.push(("bundle and_popcnt_fn".to_owned(), fns.and_popcnt_fn));
-        routes.push(("bundle and_popcnt_csa_fn".to_owned(), fns.and_popcnt_csa_fn));
-    }
+    let fns = kernel_bundle();
+    routes.push(("bundle and_popcnt_fn".to_owned(), fns.and_popcnt_fn));
+    routes.push(("bundle and_popcnt_csa_fn".to_owned(), fns.and_popcnt_csa_fn));
     routes
 }
 
@@ -115,12 +115,11 @@ fn parity_routes(len: usize) -> Vec<(String, AndParity)> {
             (format!("{route} low bit"), parity)
         })
         .collect();
-    if let Some(fns) = gf2_kernels_simd::detect() {
-        routes.push((
-            "bundle and_parity_fn".to_owned(),
-            Box::new(fns.and_parity_fn),
-        ));
-    }
+    let fns = kernel_bundle();
+    routes.push((
+        "bundle and_parity_fn".to_owned(),
+        Box::new(fns.and_parity_fn),
+    ));
     routes
 }
 

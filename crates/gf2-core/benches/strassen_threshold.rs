@@ -6,52 +6,26 @@ use criterion::{
     black_box, criterion_group, criterion_main, BenchmarkId, Criterion, SamplingMode, Throughput,
 };
 use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
 use gf2_core::field::winograd::{gemm_winograd, gemm_winograd_with_threshold};
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf256, Gf2mWide, Poly11b, Poly11d};
-use gf2_core::gfp::Fp;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use gf2_core::gf2m::{Gf256, Poly11b, Poly11d};
 
 #[path = "common/seed.rs"]
 mod seed;
 
 const MERSENNE_31: u64 = 2_147_483_647;
 
-type Gf2m8 = Gf2mWide<1, Poly11b>;
-
 // `gemm_winograd` peels where the half-L2 rule admits a size and the field's
 // own product is cubic; smaller sizes measure its classical base case.
 const COMPARE_SIZES: &[usize] = &[256, 512, 1024, 2048, 4096];
-
-fn random_fp_matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<Fp<P>>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            m.set(r, c, Fp::<P>::new(rng.gen::<u64>() % P));
-        }
-    }
-    m
-}
-
-fn random_gf2m8_matrix(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<Gf2m8>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            m.set(r, c, Gf2m8::new([rng.gen::<u64>() & 0xFF]));
-        }
-    }
-    m
-}
 
 fn bench_gemm_vs_winograd_fp(c: &mut Criterion) {
     let mut group = c.benchmark_group("strassen_threshold/fp_mersenne31");
     for &n in COMPARE_SIZES {
         group.throughput(Throughput::Elements((n * n * n) as u64));
-        let a = random_fp_matrix::<MERSENNE_31>(n, n, 0xAA ^ n as u64);
-        let b = random_fp_matrix::<MERSENNE_31>(n, n, 0xBB ^ n as u64);
+        let a = random_fp::<MERSENNE_31>(n, n, 0xAA ^ n as u64);
+        let b = random_fp::<MERSENNE_31>(n, n, 0xBB ^ n as u64);
         group.bench_with_input(BenchmarkId::new("classical", n), &n, |bench, _| {
             bench.iter(|| {
                 let out = gemm(black_box(&a), black_box(&b));
@@ -72,8 +46,8 @@ fn bench_gemm_vs_winograd_gf2m8(c: &mut Criterion) {
     let mut group = c.benchmark_group("strassen_threshold/gf2m8_aes");
     for &n in COMPARE_SIZES {
         group.throughput(Throughput::Elements((n * n * n) as u64));
-        let a = random_gf2m8_matrix(n, n, 0xCC ^ n as u64);
-        let b = random_gf2m8_matrix(n, n, 0xDD ^ n as u64);
+        let a = random_gf2m_wide_1::<Poly11b>(n, n, 0xCC ^ n as u64);
+        let b = random_gf2m_wide_1::<Poly11b>(n, n, 0xDD ^ n as u64);
         group.bench_with_input(BenchmarkId::new("classical", n), &n, |bench, _| {
             bench.iter(|| {
                 let out = gemm(black_box(&a), black_box(&b));
@@ -93,8 +67,8 @@ fn bench_gemm_vs_winograd_gf2m8(c: &mut Criterion) {
 fn bench_threshold_sweep(c: &mut Criterion) {
     let mut group = c.benchmark_group("strassen_threshold/sweep_fp_mersenne31_n2048");
     let n = 2048;
-    let a = random_fp_matrix::<MERSENNE_31>(n, n, 0xEE);
-    let b = random_fp_matrix::<MERSENNE_31>(n, n, 0xFF);
+    let a = random_fp::<MERSENNE_31>(n, n, 0xEE);
+    let b = random_fp::<MERSENNE_31>(n, n, 0xFF);
     for &threshold in &[32usize, 64, 128, 256, 512, 1024] {
         group.bench_with_input(
             BenchmarkId::from_parameter(threshold),
@@ -151,8 +125,8 @@ fn bench_winograd_rules(c: &mut Criterion) {
         &[128, 364, 514],
         |n| {
             (
-                random_fp_matrix::<MERSENNE_31>(n, n, 0xAA ^ n as u64),
-                random_fp_matrix::<MERSENNE_31>(n, n, 0xBB ^ n as u64),
+                random_fp::<MERSENNE_31>(n, n, 0xAA ^ n as u64),
+                random_fp::<MERSENNE_31>(n, n, 0xBB ^ n as u64),
             )
         },
     );

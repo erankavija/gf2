@@ -148,6 +148,11 @@ mod property_tests {
         fn dispersion_nonnegative(es_n0_db in -20.0..20.0) {
             prop_assert!(bi_awgn_dispersion(EsN0Db(es_n0_db)) >= 0.0);
         }
+    }
+
+    // One limit takes 64 capacity quadratures.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
 
         #[test]
         fn capacity_at_shannon_limit_equals_rate(rate in 0.02..0.98) {

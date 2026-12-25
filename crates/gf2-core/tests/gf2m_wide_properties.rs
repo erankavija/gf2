@@ -4,7 +4,7 @@ mod tests {
     use gf2_core::gf2m::wide::clmul_wide_slice_portable;
     #[cfg(feature = "test-support")]
     use gf2_core::gf2m::ScalarDispatch;
-    use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+    use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11d};
     use proptest::prelude::*;
 
     include!("support/gf2m_wide_configs.rs");
@@ -279,6 +279,16 @@ mod tests {
                 })
         }
 
+        /// In a `simd` build, fails on a host where the dispatch would take
+        /// the portable lane the reference runs on.
+        fn require_wide_kernel() {
+            #[cfg(feature = "simd")]
+            gf2_kernels_simd::contract::require_detected(
+                "pclmulqdq+sse4.1",
+                gf2_kernels_simd::gf2m_wide::detect(),
+            );
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(32))]
 
@@ -360,6 +370,7 @@ mod tests {
                 xs in any_4_words(),
                 ys in any_4_words(),
             ) {
+                require_wide_kernel();
                 let a = Gf2mWide::<4, Gf2m256TestConfig>::new(xs);
                 let b = Gf2mWide::<4, Gf2m256TestConfig>::new(ys);
                 let got = a * b;
@@ -375,6 +386,7 @@ mod tests {
                 xs in any_9_words_m571(),
                 ys in any_9_words_m571(),
             ) {
+                require_wide_kernel();
                 let a = Gf2mWide::<9, Gf2m571TestConfig>::new(xs);
                 let b = Gf2mWide::<9, Gf2m571TestConfig>::new(ys);
                 let got = a * b;
@@ -401,11 +413,9 @@ mod tests {
                     const M: usize = $m;
                     const MODULUS: [u64; $n] = $modulus;
                 }
-                let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ ($m as u64);
+                let mut rng = gf2_core::rng::Lcg::new(0x9E37_79B9_7F4A_7C15u64 ^ ($m as u64));
                 let mut word = || {
-                    state = state
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
+                    let state = rng.next_u64();
                     state ^ (state >> 29)
                 };
                 let mut operands = vec![
@@ -442,7 +452,7 @@ mod tests {
         }
         check!(1, 1, [1]);
         check!(1, 2, [3]);
-        check!(1, 8, [0x1d]);
+        check!(1, 8, Poly11d::MODULUS);
         check!(1, 63, [3]);
         check!(1, 64, [0x1b]);
         check!(2, 65, [(1 << 18) | 1, 0]);

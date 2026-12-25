@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.95"
 authors = ["Vesa Kaskivuo <vesa.kaskivuo@iki.fi>"]
 publish = false
-description = "GPU-accelerated high-N perm-vs-det uniformity resample over F_3/F_5/F_7 (JIT issue b293af5a). Standalone non-workspace prototype, supersedes the 8e4e19a0 noise-limited cells."
+description = "GPU-accelerated high-N perm-vs-det uniformity resample over F_3/F_5/F_7. Standalone non-workspace prototype."
 
 # This crate is intentionally excluded from the root workspace so it does not
 # slow the default `cargo nextest` build.  Canonical build invocations:
@@ -32,7 +32,7 @@ default = []
 hip = ["gf2-algebra/hip"]
 
 [dependencies]
-# Reuse the existing 8e4e19a0 harness as a path dependency: TVD, bootstrap CI,
+# Reuse the existing perm_uniformity harness as a path dependency: TVD, bootstrap CI,
 # the difference statistic, CellResult, the CSV schema, and the PNG encoder.
 perm-uniformity = { path = "../perm_uniformity" }
 gf2-algebra = { path = "../../../crates/gf2-algebra", features = ["simd", "parallel", "f5", "f7", "test-support"] }

@@ -1,6 +1,6 @@
 """Common D-37 witness and run records.
 
-Self-test: python3 dev/scripts/d37_test.py, from the repository root.
+Self-test: python3 dev/scripts/d37.test.py, from the repository root.
 """
 
 import argparse

@@ -38,6 +38,8 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 
+#[path = "common/seed.rs"]
+mod seed;
 use gf2_core::bench_seed::{
     fp_matrix_from_seed, fp_vec_from_seed, gf2m_wide_1_matrix_from_seed, gf2m_wide_1_vec_from_seed,
 };
@@ -52,7 +54,9 @@ use gf2_core::field::triangular::{
     trmm_upper, trsm_lower, trsm_upper, trtri_lower, trtri_upper, trtrm,
 };
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
-use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
+use gf2_core::gf2m::{
+    DvbT2Degree16, Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d,
+};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
 use gf2_core::matrix::BitMatrix;
@@ -61,6 +65,7 @@ use gf2_core::tuning::{
     self, CompiledProfileProvenance, CoreSelectors, CoreTuning, GemmSelectors, PreparedEnvelope,
     ProfileError, ProfileId,
 };
+use seed::splitmix_bits;
 
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 /// The native drivers draw the second product operand from this seed salt.
@@ -481,16 +486,6 @@ fn install_per_cell_axpy([m, k, n]: [usize; 3]) {
             .unwrap();
     tuning::install(prepared).expect("no tuning is resolved before the operands");
     assert_eq!(gemm_axpy_route(m, k, n), GemmAxpyRoute::PerCell);
-}
-
-fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
-    let mut matrix = BitMatrix::zeros(rows, cols);
-    for row in 0..rows {
-        for col in 0..cols {
-            matrix.set(row, col, splitmix64(&mut seed) & 1 != 0);
-        }
-    }
-    matrix
 }
 
 /// Runs `Cell::repeated` with the operation written into the timing loop.
@@ -1512,7 +1507,7 @@ impl Cell<'_> {
         let n = self.order;
         let mut state = self.seed;
         let bytes: Vec<_> = (0..n * n).map(|_| splitmix64(&mut state) as u8).collect();
-        let field = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
         let construct = matches!(self.operation, Operation::Construct);
         macro_rules! arm {
             ($label:literal, $element:expr, $residue:expr) => {
@@ -1771,7 +1766,7 @@ fn run(args: Vec<String>) -> ExitCode {
             cell.compare_gf256()
         }
         0x11d => cell.extension::<Poly11d>("GF(2^8)"),
-        0x1002d => cell.extension::<BinaryModulus<16, 0x2d>>("GF(2^16)"),
+        0x1002d => cell.extension::<DvbT2Degree16>("GF(2^16)"),
         0x100008299 => cell.extension::<BinaryModulus<32, 0x8299>>("GF(2^32)"),
         _ => usage(),
     }

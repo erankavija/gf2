@@ -494,7 +494,7 @@ pub(crate) unsafe fn fp_small_gemm_row_panel_chunk<const MERGE: bool>(
 pub unsafe fn fp_small_sub_scaled(buf: &mut [u8], chain_j: &[u8], alpha: u8, p: u8, mu: u16) {
     // SAFETY: the kernel is annotated `#[target_feature(enable = "avx2")]`
     // and the caller has already verified AVX2 availability via the
-    // `SmallPrimeFns` dispatch table returned by `detect_x86`. All
+    // `SmallPrimeFns` dispatch table returned by `crate::fp_small::detect`. All
     // intrinsics below are AVX2 (256-bit lane) or SSE2 (128-bit lane)
     // and require no fences. The inline `asm!` block is a single
     // `vpmulhuw` (AVX2 packed 16-bit unsigned high-multiply) with pure
@@ -1099,8 +1099,9 @@ mod tests {
                 let primes: [u8; 9] = [3, 5, 7, 11, 13, 17, 31, 127, 251];
                 let p = primes[p_idx];
                 let mu = barrett_mu_u16(p);
-                let s1 = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let s2 = s1.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let mut stream = seed;
+                let s1 = crate::contract::splitmix64(&mut stream);
+                let s2 = crate::contract::splitmix64(&mut stream);
                 let alpha = ((s1 >> 32) % p as u64) as u8;
                 let chain_j: Vec<u8> = (0..len)
                     .map(|i| {
@@ -1186,14 +1187,9 @@ mod tests {
     fn sub_scaled_matches_scalar_random_lengths() {
         run_for_primes(|p| {
             let mu = barrett_mu_u16(p);
-            // Simple LCG for reproducible pseudo-random byte values.
+            // Reproducible pseudo-random byte values.
             let mut state: u64 = 0xDEAD_BEEF_CAFE_BABE;
-            let mut step = || {
-                state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                state
-            };
+            let mut step = || crate::contract::splitmix64(&mut state);
             for &len in &[2usize, 7, 8, 18, 30, 31, 32, 47, 96, 113, 200, 257, 511] {
                 let chain_j: Vec<u8> = (0..len).map(|_| (step() as u32 % p as u32) as u8).collect();
                 let mut buf: Vec<u8> = (0..len).map(|_| (step() as u32 % p as u32) as u8).collect();

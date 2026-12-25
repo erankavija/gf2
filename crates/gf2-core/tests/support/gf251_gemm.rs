@@ -4,10 +4,7 @@ use gf2_core::gfp::simd_ops::try_canonical_byte_lane_gemm;
 use gf2_core::gfp::Fp;
 
 pub(crate) fn check_parity(m: usize, k: usize, n: usize, seed_a: u64, seed_b: u64) {
-    // The conformance suite checks portable fallback against schoolbook.
-    if gf2_kernels_simd::fp_small::detect().is_none() {
-        return;
-    }
+    gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::fp_small::detect());
     let a = fp_matrix_from_seed::<251>(m, k, seed_a);
     let b = fp_matrix_from_seed::<251>(k, n, seed_b);
     let a_flat: Vec<_> = (0..m).flat_map(|i| a.row(i).iter().copied()).collect();

@@ -156,7 +156,11 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
     // directly at 32 columns, and at 8 columns only from the word driver the
     // resident route falls back to. A scalar base over the whole order runs
     // that driver's direct elimination.
-    if cfg!(feature = "simd") && gf2_kernels_simd::fp_medium_ple::detect().is_some() {
+    if cfg!(feature = "simd") {
+        gf2_kernels_simd::contract::require_detected(
+            "avx2",
+            gf2_kernels_simd::fp_medium_ple::detect(),
+        );
         assert_eq!(panel.is_some(), scalar_base_max_cols < n);
     }
     let check_ple = |op: &str| {
@@ -306,7 +310,7 @@ support::fresh_tuning_test!(
         ));
         byte_neighbour_cases();
     },
-    forced_f32_depth,
+    f32_depth_override_follows_the_kernel,
     {
         #[cfg(feature = "simd")]
         {

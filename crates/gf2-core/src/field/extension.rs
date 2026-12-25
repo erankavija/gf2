@@ -983,6 +983,21 @@ fn binomial_field_id<B: FieldIdentity>(
     FieldId::quotient(base, modulus, Basis::Polynomial)
 }
 
+/// Returns the identity of the modulus `polynomial` in the canonical
+/// coordinates of `base`.
+pub(crate) fn modulus_id<F: FieldIdentity>(
+    base: &FieldId,
+    polynomial: &FieldPoly<F>,
+) -> Result<ModulusId, FieldError> {
+    let mut coordinates = Vec::with_capacity(polynomial.len() * base.degree());
+    let mut coefficient_coordinates = Vec::new();
+    for coefficient in polynomial.iter() {
+        coefficient.write_prime_coords(&mut coefficient_coordinates);
+        coordinates.extend_from_slice(&coefficient_coordinates);
+    }
+    ModulusId::new(base, coordinates)
+}
+
 /// Returns the modulus $x^{r} - \beta$ in the canonical coordinates of
 /// `base`.
 fn binomial_modulus_id<B: FieldIdentity>(
@@ -1576,22 +1591,6 @@ pub(super) fn modular_pow(mut base: u64, mut exponent: u64, modulus: u64) -> u64
     result
 }
 
-/// Raises a `u64` to a `usize` power modulo `modulus`.
-fn modular_pow_usize(mut base: u64, mut exponent: usize, modulus: u64) -> u64 {
-    let mut result = 1u64 % modulus;
-    base %= modulus;
-    while exponent != 0 {
-        if exponent & 1 == 1 {
-            result = modular_mul(result, base, modulus);
-        }
-        exponent >>= 1;
-        if exponent != 0 {
-            base = modular_mul(base, base, modulus);
-        }
-    }
-    result
-}
-
 /// Deterministic Miller–Rabin primality test for a `u64`.
 pub(super) fn is_prime_u64(value: u64) -> bool {
     if value < 2 {
@@ -2055,9 +2054,9 @@ fn base_order_mod<X: FieldExtension>(ext: &X, n: u64) -> Result<u64, FieldError>
     if n == 0 {
         return Err(FieldError::InvalidCyclotomicModulus { modulus: n });
     }
-    Ok(modular_pow_usize(
+    Ok(modular_pow(
         ext.characteristic(),
-        ext.base_degree(),
+        ext.base_degree() as u64,
         n,
     ))
 }
@@ -2399,18 +2398,18 @@ pub trait FieldExtension: Clone + fmt::Debug + Eq {
 ///
 /// ```
 /// use gf2_core::field::extension::{convert_element, FieldError, FieldIdentity};
-/// use gf2_core::gf2m::{Gf2mField, Gf2mField_};
+/// use gf2_core::gf2m::{Gf2mField, Gf2mField_, Gf2mWideConfig, Poly11b, Poly11d};
 ///
 /// // Two carriers of the same GF(2^8) presentation: u64-backed and u128-backed.
 /// let narrow = Gf2mField::gf256();
-/// let wide = Gf2mField_::<u128>::new(8, 0b100011101);
+/// let wide = Gf2mField_::<u128>::new(8, 0x100 | u128::from(Poly11d::MODULUS[0]));
 /// assert_eq!(narrow.element(0x53).field_id(), wide.element(0x53).field_id());
 ///
 /// let transported = convert_element(&narrow.element(0x53), &wide.zero())?;
 /// assert_eq!(transported, wide.element(0x53));
 ///
 /// // A different defining polynomial is a different presentation.
-/// let other = Gf2mField::new(8, 0b100011011);
+/// let other = Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]);
 /// assert!(matches!(
 ///     convert_element(&narrow.element(0x53), &other.zero()),
 ///     Err(FieldError::IdentityMismatch { .. })
@@ -3239,7 +3238,7 @@ mod tests {
     #[test]
     fn convert_element_rejects_a_different_presentation() {
         let narrow = Gf2mField::gf256();
-        let other = Gf2mField::new(8, 0b100011011);
+        let other = Gf2mField::new(8, crate::gf2m::POLY_11B);
         let error = convert_element(&narrow.element(0x53), &other.zero()).unwrap_err();
         assert!(matches!(error, FieldError::IdentityMismatch { .. }));
     }

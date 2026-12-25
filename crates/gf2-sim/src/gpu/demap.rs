@@ -18,7 +18,7 @@ mod imp {
     use gf2_coding::modem::{DemapMethod, FastGrayQamDemapper};
     use gf2_coding::Llr;
     use gf2_kernels_hip::host::HipStream;
-    use gf2_kernels_hip::{DemapStreamScratch, GpuGrayQamDemapper as KernelGpuDemapper};
+    use gf2_kernels_hip::{GpuGrayQamDemapper as KernelGpuDemapper, HipError};
 
     use crate::batch::{LlrBatch, SymbolBatch};
     use crate::error::StageError;
@@ -115,8 +115,7 @@ mod imp {
     /// LLRs in the canonical symbol-major, MSB-first layout).
     ///
     /// Construction touches no device: [`process`](Stage::process) builds a
-    /// device demapper per call, and [`demap_batch`](Self::demap_batch) reuses
-    /// one from [`build_demapper`](Self::build_demapper).
+    /// device demapper per call.
     ///
     /// The GPU kernel computes max-log LLRs only. A stage constructed for
     /// [`DemapMethod::ExactLogMap`] reports [`ExecutionClass::CpuOnly`] and is
@@ -226,7 +225,7 @@ mod imp {
             &self.pam_levels
         }
 
-        /// Builds a per-worker device demapper sized for up to `max_batch`
+        /// Builds a per-worker demapper on [`device_id`](Self::device_id) sized for up to `max_batch`
         /// symbols, pre-uploading the shared Gray-PAM level table.
         ///
         /// # Errors
@@ -236,101 +235,23 @@ mod imp {
         pub fn build_demapper(&self, max_batch: usize) -> Result<KernelGpuDemapper, StageError> {
             // `new` accepts only m = 4 or 6, so the kernel's
             // `is_bpsk == (m == 1)` invariant holds with `false`.
-            KernelGpuDemapper::new(&self.pam_levels, self.m, false, max_batch)
+            KernelGpuDemapper::new(&self.pam_levels, self.m, false, max_batch, self.device_id)
                 .map_err(|e| map_hip_error(e, "GpuGrayQamDemapper::new"))
         }
 
-        /// Demaps a [`SymbolBatch`] to an [`LlrBatch`] using the caller-owned
-        /// device demapper, one device launch per frame.
-        ///
-        /// Each frame yields `num_symbols * m` max-log LLRs in symbol-major,
-        /// MSB-first layout. `demapper` must come from
-        /// [`build_demapper`](Self::build_demapper) with `max_batch >=` the
-        /// largest frame's symbol count.
-        ///
-        /// # Errors
-        ///
-        /// Returns a [`StageError`] on a device fault (recoverable for OOM /
-        /// unsupported arch; fatal otherwise).
-        ///
-        /// # Complexity
-        ///
-        /// O(total symbols * sqrt(M) * m) device work plus per-frame H2D / D2H
-        /// transfers.
-        pub fn demap_batch(
+        /// Demaps each frame with one call of `demap`, given the frame's I and Q
+        /// lanes and noise variances.
+        fn demap_frames(
             &self,
             input: &SymbolBatch,
-            demapper: &KernelGpuDemapper,
+            mut demap: impl FnMut(&[f32], &[f32], &[f32]) -> Result<Vec<f32>, HipError>,
         ) -> Result<LlrBatch, StageError> {
-            let m = self.m as usize;
             let mut frames = Vec::with_capacity(input.i.len());
             for (rx_i, rx_q) in input.i.iter().zip(input.q.iter()) {
-                let num_symbols = rx_i.len();
-                let noise_var = vec![self.noise_var; num_symbols];
-                let raw = demapper
-                    .demap_batch(rx_i, rx_q, None, None, &noise_var)
-                    .map_err(|e| map_hip_error(e, "GpuGrayQamDemapper::demap_batch"))?;
-                debug_assert_eq!(raw.len(), num_symbols * m);
-                let llrs = raw.into_iter().map(Llr::new).collect();
-                frames.push(llrs);
-            }
-            Ok(LlrBatch::new(frames))
-        }
-
-        /// Allocates the pinned host staging
-        /// [`demap_batch_on_stream`](Self::demap_batch_on_stream) requires,
-        /// sized for `demapper`.
-        ///
-        /// # Errors
-        ///
-        /// Returns a [`StageError`] (via [`map_hip_error`](crate::gpu::map_hip_error))
-        /// if a pinned allocation fails (an OOM is recoverable).
-        pub fn build_stream_scratch(
-            &self,
-            demapper: &KernelGpuDemapper,
-        ) -> Result<DemapStreamScratch, StageError> {
-            demapper
-                .new_stream_scratch()
-                .map_err(|e| map_hip_error(e, "GpuGrayQamDemapper::new_stream_scratch"))
-        }
-
-        /// Like [`demap_batch`](Self::demap_batch), but with every kernel
-        /// launch and H2D / D2H transfer ordered on the caller-owned `stream`
-        /// and synchronized per stream. The LLRs are byte-identical to
-        /// [`demap_batch`](Self::demap_batch). `scratch` comes from
-        /// [`build_stream_scratch`](Self::build_stream_scratch).
-        ///
-        /// # Errors
-        ///
-        /// Returns a [`StageError`] on a device fault (recoverable for OOM /
-        /// unsupported arch; fatal otherwise).
-        ///
-        /// # Panics
-        ///
-        /// Panics if a frame's symbol count exceeds the demapper's `max_batch`,
-        /// or if `scratch` was sized for a different demapper.
-        ///
-        /// # Complexity
-        ///
-        /// Identical to [`demap_batch`](Self::demap_batch).
-        pub fn demap_batch_on_stream(
-            &self,
-            input: &SymbolBatch,
-            demapper: &KernelGpuDemapper,
-            stream: &HipStream,
-            scratch: &mut DemapStreamScratch,
-        ) -> Result<LlrBatch, StageError> {
-            let m = self.m as usize;
-            let mut frames = Vec::with_capacity(input.i.len());
-            for (rx_i, rx_q) in input.i.iter().zip(input.q.iter()) {
-                let num_symbols = rx_i.len();
-                let noise_var = vec![self.noise_var; num_symbols];
-                let raw = demapper
-                    .demap_batch_on_stream(rx_i, rx_q, None, None, &noise_var, stream, scratch)
-                    .map_err(|e| map_hip_error(e, "GpuGrayQamDemapper::demap_batch_on_stream"))?;
-                debug_assert_eq!(raw.len(), num_symbols * m);
-                let llrs = raw.into_iter().map(Llr::new).collect();
-                frames.push(llrs);
+                let raw = demap(rx_i, rx_q, &vec![self.noise_var; rx_i.len()])
+                    .map_err(|e| map_hip_error(e, "GpuGrayQamDemapper demap"))?;
+                debug_assert_eq!(raw.len(), rx_i.len() * self.m as usize);
+                frames.push(raw.into_iter().map(Llr::new).collect());
             }
             Ok(LlrBatch::new(frames))
         }
@@ -358,7 +279,27 @@ mod imp {
                 return Ok(LlrBatch::new(vec![Vec::new(); input.i.len()]));
             }
             let demapper = self.build_demapper(max_symbols)?;
-            self.demap_batch(input, &demapper)
+            self.demap_frames(input, |i, q, noise_var| {
+                demapper.demap_batch(i, q, None, None, noise_var)
+            })
+        }
+
+        fn process_on_stream(
+            &self,
+            input: &SymbolBatch,
+            stream: &HipStream,
+        ) -> Result<LlrBatch, StageError> {
+            let max_symbols = input.i.iter().map(Vec::len).max().unwrap_or(0);
+            if max_symbols == 0 {
+                return Ok(LlrBatch::new(vec![Vec::new(); input.i.len()]));
+            }
+            let demapper = self.build_demapper(max_symbols)?;
+            let mut staging = demapper
+                .new_stream_scratch()
+                .map_err(|e| map_hip_error(e, "GpuGrayQamDemapper::new_stream_scratch"))?;
+            self.demap_frames(input, |i, q, noise_var| {
+                demapper.demap_batch_on_stream(i, q, None, None, noise_var, stream, &mut staging)
+            })
         }
 
         fn execution_class(&self) -> ExecutionClass {
@@ -453,15 +394,16 @@ mod imp {
             assert_send::<CpuGrayQamDemapper>();
         }
 
+        /// A missing device shows on one GPU that the setting reaches the kernel.
         #[test]
-        fn test_demap_on_stream_matches_default_stream() {
-            use gf2_kernels_hip::host::{device_mem_info, HipStream};
+        fn test_build_demapper_targets_the_configured_device() {
+            let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+            assert!(stage.build_demapper(1).is_ok());
+            assert!(stage.on_device(i32::MAX).build_demapper(1).is_err());
+        }
 
-            if device_mem_info().is_err() {
-                eprintln!("skipping test_demap_on_stream_matches_default_stream: no usable GPU");
-                return;
-            }
-
+        #[test]
+        fn test_process_on_stream_matches_process() {
             let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
             let n = 48usize;
             let i: Vec<f32> = (0..n).map(|k| 0.09 * k as f32 - 2.0).collect();
@@ -469,18 +411,13 @@ mod imp {
             // Two frames so the per-frame loop indexes 0 and 1 distinctly.
             let input = SymbolBatch::new(vec![i.clone(), i], vec![q.clone(), q]);
 
-            let demapper = stage.build_demapper(n).expect("device demapper");
             let default = stage
-                .demap_batch(&input, &demapper)
-                .expect("default-stream demap");
-
+                .process(&input, &mut ())
+                .expect("default-stream process");
             let stream = HipStream::new().expect("create stream");
-            let mut scratch = stage
-                .build_stream_scratch(&demapper)
-                .expect("pinned staging");
             let streamed = stage
-                .demap_batch_on_stream(&input, &demapper, &stream, &mut scratch)
-                .expect("stream-ordered demap");
+                .process_on_stream(&input, &stream)
+                .expect("stream-ordered process");
 
             assert_eq!(default.frames.len(), streamed.frames.len());
             for (f, (df, sf)) in default

@@ -1,5 +1,6 @@
 mod common;
 use std::{fs, path::Path, process::Command};
+/// Runs the campaign binary with every HIP device hidden.
 fn campaign(config: &Path, output: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_permanent_campaign"))
         .arg("--config")
@@ -7,6 +8,7 @@ fn campaign(config: &Path, output: &Path, args: &[&str]) -> std::process::Output
         .arg("--output")
         .arg(output)
         .args(args)
+        .env("HIP_VISIBLE_DEVICES", "-1")
         .output()
         .unwrap()
 }
@@ -102,10 +104,7 @@ fn campaign_and_dataset_exit_codes_follow_bounded_progress() {
 }
 #[test]
 fn default_unavailable_refusal_writes_nothing_and_halt_retains_zero_evidence() {
-    use permanent_statistics::campaign::{backend_available, Backend};
-    if backend_available(Backend::Accelerator) {
-        return;
-    }
+    use permanent_statistics::campaign::Backend;
     let mut configuration = common::config();
     for g in &mut configuration.cell_groups {
         g.backend = Backend::Accelerator;

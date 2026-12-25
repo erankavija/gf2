@@ -24,7 +24,7 @@
  * `ref_gf2pow32_mul(a, b)` — a self-contained scalar GF(2^32) multiply
  * used by `ntl_gf2pow32_smoke.cpp`'s transitive (NTL ↔ scalar) oracle.
  * The R2 rewrite of the smoke replaced the transitive form with a direct
- * (NTL ↔ gf2-core ground-truth) oracle (jit:b13799ac criterion 3), so the
+ * (NTL ↔ gf2-core ground-truth) oracle (@/issue/b13799ac criterion 3), so the
  * scalar multiply is no longer needed in C++ and was removed to keep the
  * header to a single SSOT (the Conway polynomial bits) — there is now
  * exactly one reason for this header to exist. The Rust scalar reference

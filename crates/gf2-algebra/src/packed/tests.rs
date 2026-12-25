@@ -1,9 +1,12 @@
 use gf2_core::gfp::Fp;
+#[cfg(any(feature = "f5", feature = "f7"))]
 use proptest::prelude::*;
+#[cfg(any(feature = "f5", feature = "f7"))]
 use proptest::test_runner::{TestCaseError, TestRunner};
 
 use super::PackedField;
 
+#[cfg(any(feature = "f5", feature = "f7"))]
 pub(super) fn check_arithmetic<const P: u64, T: PackedField<Fp<P>>>(pack: impl Fn(&[Fp<P>]) -> T) {
     // Rotate the residue pattern so every lane sees every residue, including
     // zero and one, even when the random cases change.
@@ -34,6 +37,7 @@ pub(super) fn check_arithmetic<const P: u64, T: PackedField<Fp<P>>>(pack: impl F
         .expect("packed arithmetic on generated residues");
 }
 
+#[cfg(any(feature = "f5", feature = "f7"))]
 fn check_case<const P: u64, T: PackedField<Fp<P>>>(
     a_values: &[u64],
     b_values: &[u64],
@@ -68,6 +72,26 @@ fn check_case<const P: u64, T: PackedField<Fp<P>>>(
     Ok(())
 }
 
+/// `fold(word, n)` is the product of lanes `0..n` for every `n`, whichever lane
+/// holds a zero. Permanents of an order out of reach of a `2^n` walk rest on
+/// this check of the high lanes.
+pub(super) fn check_fold<const P: u64, T: PackedField<Fp<P>>>(fold: fn(T, usize) -> Fp<P>) {
+    // Consecutive nonzero residues: the prefix products change at each lane
+    // whose residue is not one.
+    let lane = |i: usize| Fp::new(1 + i as u64 % (P - 1));
+    let units = (0..T::LANES).fold(T::zero(), |word, i| word.with_lane(i, lane(i)));
+    for n in 1..=T::LANES {
+        let product = (0..n).fold(Fp::new(1), |acc, i| acc * lane(i));
+        assert_eq!(fold(units, n), product, "F_{P}, n={n}");
+        for zero in 0..T::LANES {
+            let expected = if zero < n { Fp::new(0) } else { product };
+            let word = units.with_lane(zero, Fp::new(0));
+            assert_eq!(fold(word, n), expected, "F_{P}, n={n}, zero lane {zero}");
+        }
+    }
+}
+
+#[cfg(any(feature = "f5", feature = "f7"))]
 macro_rules! matrix_layout_tests {
     ($module:ident, $matrix:ident, $packed:ident, $prime:literal) => {
         mod $module {

@@ -6,8 +6,6 @@ use criterion::{criterion_group, criterion_main, Criterion};
 #[cfg(feature = "parallel")]
 use criterion::{black_box, BenchmarkId, Throughput};
 #[cfg(feature = "parallel")]
-use gf2_coding::ldpc::encoding::EncodingCache;
-#[cfg(feature = "parallel")]
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcEncoder};
 #[cfg(feature = "parallel")]
 use gf2_coding::llr::Llr;
@@ -23,27 +21,11 @@ use gf2_coding::CodeRate;
 use gf2_coding::DecoderConfig;
 #[cfg(feature = "parallel")]
 use gf2_core::BitVec;
-#[cfg(feature = "parallel")]
-use std::path::PathBuf;
-
-#[cfg(feature = "parallel")]
-fn load_cache() -> Option<EncodingCache> {
-    let cache_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ldpc/dvb_t2");
-    if cache_dir.exists() {
-        EncodingCache::from_directory(&cache_dir).ok()
-    } else {
-        None
-    }
-}
 
 #[cfg(feature = "parallel")]
 fn bench_ldpc_encode_quick(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let cache = load_cache();
-    let encoder = match cache.as_ref() {
-        Some(c) => LdpcEncoder::with_cache(code.clone(), c),
-        None => LdpcEncoder::new(code.clone()),
-    };
+    let encoder = LdpcEncoder::new(code.clone());
 
     let message = BitVec::zeros(code.k());
     let batch_size = 10;

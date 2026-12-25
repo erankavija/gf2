@@ -89,14 +89,6 @@ fn a_selected_fold_family_allocates_nothing_over_a_workspace() {
     }
 }
 
-#[test]
-fn fresh_tuning_process_child() {
-    let Some(case) = fresh::child_case().expect("fresh-process protocol is valid") else {
-        return;
-    };
-    fresh::emit_result(fresh::execute_child(case));
-}
-
 struct PartitionFailures(std::sync::atomic::AtomicUsize);
 impl gf2_coding::traits::block::BlockCode for PartitionFailures {
     type Symbol = gf2_core::gfp::Fp<2>;

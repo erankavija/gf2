@@ -50,7 +50,7 @@ pub mod rng;
 #[cfg(any(test, feature = "bench-seed"))]
 pub mod bench_seed;
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod dispatch_contract;
 
 #[cfg(feature = "test-scratch")]
@@ -90,7 +90,7 @@ pub(crate) fn gf256_region(
     #[cfg(feature = "simd")]
     {
         const PORTABLE: gf2_kernels_simd::gf256_region::Gf256RegionFns =
-            gf2_kernels_simd::gf256_region::portable();
+            gf2_kernels_simd::gf256_region::Gf256RegionFns::portable();
         if scalar_only {
             return &PORTABLE;
         }
@@ -98,14 +98,14 @@ pub(crate) fn gf256_region(
             std::sync::OnceLock::new();
         FNS.get_or_init(|| {
             gf2_kernels_simd::gf256_region::detect()
-                .unwrap_or_else(gf2_kernels_simd::gf256_region::portable)
+                .unwrap_or_else(gf2_kernels_simd::gf256_region::Gf256RegionFns::portable)
         })
     }
     #[cfg(not(feature = "simd"))]
     {
         let _ = scalar_only;
         static FNS: gf2_kernels_simd::gf256_region::Gf256RegionFns =
-            gf2_kernels_simd::gf256_region::portable();
+            gf2_kernels_simd::gf256_region::Gf256RegionFns::portable();
         &FNS
     }
 }
@@ -165,8 +165,7 @@ pub(crate) mod simd {
             .as_ref()
     }
 
-    /// Returns the 64×64 bit-block transpose kernel of the first lane in
-    /// `gf2_kernels_simd::transpose::PRODUCTION_PREFERENCE` the host supports.
+    /// Returns the AVX2 64×64 bit-block transpose kernel, if any.
     #[inline]
     pub fn maybe_transpose() -> Option<&'static TransposeFns> {
         TRANSPOSE_FNS
@@ -334,7 +333,7 @@ pub(crate) mod simd {
     #[inline]
     pub fn maybe_gf2m_wide() -> Option<&'static Gf2mWideFns> {
         GF2M_WIDE_FNS
-            .get_or_init(gf2_kernels_simd::gf2m_wide::detect_wide)
+            .get_or_init(gf2_kernels_simd::gf2m_wide::detect)
             .as_ref()
     }
 
@@ -355,6 +354,11 @@ pub(crate) mod simd {
 
 #[cfg(not(feature = "simd"))]
 pub(crate) mod simd {
+    #[inline]
+    pub fn maybe_gf2m() -> Option<&'static gf2_kernels_simd::gf2m::Gf2mFns> {
+        None
+    }
+
     #[allow(dead_code)]
     #[inline]
     pub fn maybe_simd() -> Option<()> {

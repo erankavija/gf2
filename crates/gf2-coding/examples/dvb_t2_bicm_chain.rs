@@ -46,12 +46,7 @@ fn main() {
     );
     println!();
 
-    let mut state: u64 = 0xDEAD_BEEF_CAFE_1234;
-    let mut bbframe_in = BitVec::with_capacity(concat.k_bch());
-    for _ in 0..concat.k_bch() {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        bbframe_in.push_bit((state >> 63) != 0);
-    }
+    let bbframe_in = BitVec::random_seeded(concat.k_bch(), 0xDEAD_BEEF_CAFE_1234);
     println!(
         "BBFRAME: {} bits (first byte = {:08b})",
         bbframe_in.len(),

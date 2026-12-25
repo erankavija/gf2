@@ -12,9 +12,10 @@ use thread_allocations::{count, CountingAllocator};
 
 #[path = "support/carrier_families.rs"]
 mod carriers;
-mod common;
 #[path = "support/core_tuning.rs"]
 mod support;
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -392,8 +393,8 @@ fn tower_product() {
     install_bound(usize::MAX);
     on_serial_worker(|| {
         let n = 64;
-        let a = FieldMatrix::<common::Fq6Small>::identity(n);
-        let output = n * n * size_of::<common::Fq6Small>();
+        let a = FieldMatrix::<tower_fields::Fq6Small>::identity(n);
+        let output = n * n * size_of::<tower_fields::Fq6Small>();
         let prime_plane = n * n * size_of::<Fp<7>>();
         check_warm_allocations(
             || gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba),
@@ -418,19 +419,19 @@ fn tower_ple() {
     .unwrap();
     on_serial_worker(|| {
         let n = 128;
-        let a = FieldMatrix::<common::Fq6Small>::identity(n);
+        let a = FieldMatrix::<tower_fields::Fq6Small>::identity(n);
         // The top-level Schur update is an order-n/2 tower product.
         let prime_plane = (n / 2) * (n / 2) * size_of::<Fp<7>>();
         check_warm_consuming_ple(&a, prime_plane);
         // The elimination's panel part over GF(7^2) holds the prime planes
         // of its base products.
-        assert_retained_plane::<common::Fq2Small>(prime_plane);
+        assert_retained_plane::<tower_fields::Fq2Small>(prime_plane);
     });
 }
 
 fn aggregate_cap() {
     type Prime = Fp<7>;
-    type Base = common::Fq2Small;
+    type Base = tower_fields::Fq2Small;
     let prime = size_of::<PanelWorkspace<Prime>>();
     let base = size_of::<PanelWorkspace<Base>>();
     let bound = prime.max(base) + prime.min(base) / 2;
@@ -632,9 +633,8 @@ fn partial_fit_boundaries(module: &str) {
         );
         let joint = elimination + panels;
         for bound in [joint, joint - 1, elimination, elimination - 1] {
-            let case = support::FreshProcessCase::named("partial_fit_at_the_part_boundaries");
             support::fresh_tuning_process_with_env(
-                case.unwrap(),
+                "partial_fit_at_the_part_boundaries",
                 module,
                 &[
                     (BOUND_VAR, bound.to_string()),
@@ -752,9 +752,8 @@ fn external_default_retains() {
 
 #[test]
 fn external_thread_retains_at_global_width_one() {
-    let case = support::FreshProcessCase::named("external_default_retains_child").unwrap();
     support::fresh_tuning_process_with_env(
-        case,
+        "external_default_retains_child",
         module_path!(),
         &[("RAYON_NUM_THREADS", "1".to_owned())],
     )
@@ -1144,13 +1143,13 @@ mod elimination_loans {
 
     /// The unlent prime products of a cold and a warm elimination of `a` on
     /// `workers` threads, with its outcome and whether the Schur product over
-    /// `common::Fq2Small` at half the order takes the concurrent batch.
+    /// `tower_fields::Fq2Small` at half the order takes the concurrent batch.
     fn unlent_products<F: FiniteField>(
         workers: usize,
         a: &FieldMatrix<F>,
     ) -> (usize, Outcome<F>, bool) {
         let half = a.rows() / 2;
-        let sample = common::Fq2Small::one();
+        let sample = tower_fields::Fq2Small::one();
         let run = || {
             let batch = concurrent(panel_route(
                 &sample,
@@ -1232,7 +1231,7 @@ mod elimination_loans {
         check("GF(2^8)", &dense(n, |x| Gf256::<Poly11d>::new(x as u8)));
         check(
             "GF(7^2)",
-            &dense(n, |x| common::Fq2Small::new(fp(x), fp(x >> 8))),
+            &dense(n, |x| tower_fields::Fq2Small::new(fp(x), fp(x >> 8))),
         );
         check(
             "cubic quotient over F_251",
@@ -1246,7 +1245,7 @@ mod elimination_loans {
         check(
             "GF(7^6) tower",
             &dense(n, |x| {
-                common::fq6_from_flat(std::array::from_fn(|i| (x >> (8 * i)) % 7))
+                tower_fields::fq6_from_flat(std::array::from_fn(|i| (x >> (8 * i)) % 7))
             }),
         );
     }

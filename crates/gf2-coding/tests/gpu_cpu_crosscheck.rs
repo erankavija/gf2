@@ -7,7 +7,7 @@ use gf2_coding::drm::DrmCode;
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::{BlockEncoder, ParityCheckMatrixAccess};
 use gf2_core::BitVec;
-use gf2_kernels_hip::{extract_h_cols, host::device_mem_info, GpuBcjrBatch};
+use gf2_kernels_hip::{extract_h_cols, GpuBcjrBatch};
 
 #[test]
 fn test_gpu_cpu_hamming74_crosscheck() {
@@ -18,7 +18,7 @@ fn test_gpu_cpu_hamming74_crosscheck() {
     ];
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h);
-    let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 32).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 32, 0).unwrap();
 
     let test_vectors: Vec<Vec<f32>> = vec![
         vec![5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
@@ -79,7 +79,7 @@ fn test_gpu_cpu_drm32_noiseless_crosscheck() {
     let h = code.parity_check_matrix().unwrap();
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h);
-    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16, 0).unwrap();
 
     let mut inputs = Vec::new();
     for seed in 0..10u64 {
@@ -133,7 +133,7 @@ fn test_gpu_cpu_drm32_noisy_crosscheck() {
     let h = code.parity_check_matrix().unwrap();
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h);
-    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16, 0).unwrap();
 
     let test_vectors: Vec<Vec<f32>> = vec![
         (0..32).map(|j| 1.5 * ((j % 3) as f32 - 1.0)).collect(),
@@ -187,7 +187,7 @@ fn test_gpu_batch64_matches_serial_cpu() {
     let h = code.parity_check_matrix().unwrap();
     let h_cols = extract_h_cols(&h);
     let cpu = BcjrDecoder::new(&h);
-    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 64).unwrap();
+    let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 64, 0).unwrap();
 
     let inputs: Vec<Vec<f32>> = (0..64)
         .map(|idx| {
@@ -231,11 +231,6 @@ fn test_gpu_turbo_ebch16_convergence() {
         ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig,
     };
 
-    if device_mem_info().is_err() {
-        eprintln!("skipping test_gpu_turbo_ebch16_convergence: no usable GPU");
-        return;
-    }
-
     let component = ExtendedBchComponent::ebch_16_11();
     let product = ProductCode::new(component.clone());
     let config = TurboDecoderConfig {
@@ -265,14 +260,9 @@ use proptest::prelude::*;
 
 proptest! {
     #[test]
-    #[ignore = "slow: gfx1030 device required"]
     fn prop_gpu_cpu_hamming74_equivalence(
         llrs in proptest::collection::vec(-10.0f32..10.0f32, 7..=7)
     ) {
-        if gf2_kernels_hip::host::device_mem_info().is_err() {
-            eprintln!("skipping prop_gpu_cpu_hamming74_equivalence: no usable GPU (device_mem_info failed)");
-            return Ok(());
-        }
         let h = gf2_core::bitmatrix![
             1, 1, 0, 1, 1, 0, 0;
             1, 0, 1, 1, 0, 1, 0;
@@ -280,7 +270,7 @@ proptest! {
         ];
         let h_cols = extract_h_cols(&h);
         let cpu = BcjrDecoder::new(&h);
-        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 4).unwrap();
+        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 4, 0).unwrap();
 
         let cpu_input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
         let cpu_result = cpu.decode_siso(&cpu_input);
@@ -302,51 +292,32 @@ proptest! {
             );
         }
     }
+}
 
-    #[test]
-    #[ignore = "slow: gfx1030 device required"]
-    fn prop_gpu_batch_matches_serial_cpu(
-        batch_size in 1usize..=16,
-        seed in 0u64..1000,
-    ) {
-        if gf2_kernels_hip::host::device_mem_info().is_err() {
-            eprintln!("skipping prop_gpu_batch_matches_serial_cpu: no usable GPU (device_mem_info failed)");
-            return Ok(());
-        }
-        let code = DrmCode::drm_32_21();
-        let h = code.parity_check_matrix().unwrap();
-        let h_cols = extract_h_cols(&h);
-        let cpu = BcjrDecoder::new(&h);
-        let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16).unwrap();
-
+/// Batches of one frame, one below and at the capacity of the decoder.
+#[test]
+fn gpu_batches_match_serial_cpu() {
+    let h = DrmCode::drm_32_21().parity_check_matrix().unwrap();
+    let cpu = BcjrDecoder::new(&h);
+    let gpu = GpuBcjrBatch::new(&extract_h_cols(&h), 32, 21, 16, 0).unwrap();
+    for (seed, batch_size) in [1, 2, 15, 16].into_iter().enumerate() {
         let inputs: Vec<Vec<f32>> = (0..batch_size)
             .map(|i| {
                 (0..32)
-                    .map(|j| ((seed.wrapping_mul(7) as usize + i * 13 + j * 11) % 20) as f32 * 0.3 - 3.0)
+                    .map(|j| ((seed * 7 + i * 13 + j * 11) % 20) as f32 * 0.3 - 3.0)
                     .collect()
             })
             .collect();
-
         let (gpu_app, _) = gpu.decode_batch(&inputs).unwrap();
-
-        for (idx, llrs) in inputs.iter().enumerate() {
-            let cpu_input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
-            let cpu_result = cpu.decode_siso(&cpu_input);
-
-            for (j, (gpu_val, cpu_llr)) in gpu_app[idx]
-                .iter()
-                .zip(cpu_result.app_llrs.iter())
-                .enumerate()
-            {
-                let diff = (gpu_val - cpu_llr.value()).abs();
-                prop_assert!(
-                    diff < 0.2,
-                    "batch={}, idx={}, bit {}: GPU={:.4}, CPU={:.4}",
-                    batch_size,
-                    idx,
-                    j,
-                    gpu_val,
-                    cpu_llr.value()
+        assert_eq!(gpu_app.len(), batch_size);
+        for (frame, (gpu_app, input)) in gpu_app.iter().zip(&inputs).enumerate() {
+            let input: Vec<Llr> = input.iter().map(|&v| Llr::new(v)).collect();
+            let expected = cpu.decode_siso(&input).app_llrs;
+            for (j, (gpu, cpu)) in gpu_app.iter().zip(&expected).enumerate() {
+                let difference = (gpu - cpu.value()).abs();
+                assert!(
+                    difference < 0.2,
+                    "batch {batch_size}, frame {frame}, bit {j}"
                 );
             }
         }

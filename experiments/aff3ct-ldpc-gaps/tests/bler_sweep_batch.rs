@@ -11,7 +11,7 @@ use gf2_coding::{LdpcCode, Llr};
 use gf2_core::BitVec;
 use gf2_sim::channels::es_n0_db_to_sigma_f64;
 use gf2_sim::parallel::{frame_word_pos, point_key};
-use gf2_sim::testutil::AwgnLlrSource;
+use gf2_sim::test_support::AwgnLlrSource;
 use gf2_sim::EsN0Db;
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng as _;

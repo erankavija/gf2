@@ -402,11 +402,6 @@ impl<F: FiniteField> FieldMatrix<F> {
 }
 
 impl<F: ConstField> FieldMatrix<F> {
-    /// Equivalent to [`FieldMatrix::zeros`]; named for Armadillo parity.
-    pub fn with_capacity(rows: usize, cols: usize) -> Self {
-        Self::zeros(rows, cols)
-    }
-
     /// Returns a `rows × cols` zero matrix.
     ///
     /// # Panics
@@ -3926,6 +3921,7 @@ fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
     use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
@@ -4330,22 +4326,6 @@ pub(crate) mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn test_with_capacity_honours_requested_shape() {
-        let m = FieldMatrix::<F>::with_capacity(4, 5);
-        assert_eq!(m.shape(), (4, 5));
-        assert_eq!(m.rows(), 4);
-        assert_eq!(m.cols(), 5);
-        for r in 0..4 {
-            for c in 0..5 {
-                assert_eq!(m.get(r, c), f(0));
-            }
-        }
-        let mut m = FieldMatrix::<F>::with_capacity(4, 5);
-        m.set(3, 4, f(2));
-        assert_eq!(m.get(3, 4), f(2));
     }
 
     #[test]
@@ -4793,18 +4773,6 @@ pub(crate) mod tests {
     // Dimensions stay ≤ 6 to keep the `n³` proptest cases inside the
     // fast-tier budget.
 
-    fn random_fp7_matrix(rows: usize, cols: usize, seed: u64) -> FieldMatrix<F> {
-        use rand::{Rng, SeedableRng};
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-        let mut m = FieldMatrix::<F>::zeros(rows, cols);
-        for r in 0..rows {
-            for c in 0..cols {
-                m.set(r, c, f(rng.gen::<u64>() % 7));
-            }
-        }
-        m
-    }
-
     fn random_gf2m_matrix_with_mask(
         field: &Gf2mField,
         rows: usize,
@@ -4975,8 +4943,8 @@ pub(crate) mod tests {
             seed_a in any::<u64>(),
             seed_b in any::<u64>(),
         ) {
-            let a = random_fp7_matrix(rows, cols, seed_a);
-            let b = random_fp7_matrix(rows, cols, seed_b);
+            let a = random_fp::<7>(rows, cols, seed_a);
+            let b = random_fp::<7>(rows, cols, seed_b);
             let ab: FieldMatrix<F> = (&a + &b).into();
             let ba: FieldMatrix<F> = (&b + &a).into();
             prop_assert_eq!(ab, ba);
@@ -4990,9 +4958,9 @@ pub(crate) mod tests {
             seed_b in any::<u64>(),
             seed_c in any::<u64>(),
         ) {
-            let a = random_fp7_matrix(rows, cols, seed_a);
-            let b = random_fp7_matrix(rows, cols, seed_b);
-            let c = random_fp7_matrix(rows, cols, seed_c);
+            let a = random_fp::<7>(rows, cols, seed_a);
+            let b = random_fp::<7>(rows, cols, seed_b);
+            let c = random_fp::<7>(rows, cols, seed_c);
             let t1: FieldMatrix<F> = (&a + &b).into();
             let lhs: FieldMatrix<F> = (&t1 + &c).into();
             let t2: FieldMatrix<F> = (&b + &c).into();
@@ -5007,9 +4975,9 @@ pub(crate) mod tests {
             seed_b in any::<u64>(),
             seed_c in any::<u64>(),
         ) {
-            let a = random_fp7_matrix(n, n, seed_a);
-            let b = random_fp7_matrix(n, n, seed_b);
-            let c = random_fp7_matrix(n, n, seed_c);
+            let a = random_fp::<7>(n, n, seed_a);
+            let b = random_fp::<7>(n, n, seed_b);
+            let c = random_fp::<7>(n, n, seed_c);
             let bc: FieldMatrix<F> = (&b + &c).into();
             let lhs: FieldMatrix<F> = (&a * &bc).into();
             let ab: FieldMatrix<F> = (&a * &b).into();
@@ -5024,7 +4992,7 @@ pub(crate) mod tests {
             cols in 1usize..=6,
             seed in any::<u64>(),
         ) {
-            let a = random_fp7_matrix(rows, cols, seed);
+            let a = random_fp::<7>(rows, cols, seed);
             prop_assert_eq!(a.transpose().transpose(), a);
         }
 
@@ -5033,7 +5001,7 @@ pub(crate) mod tests {
             n in 1usize..=5,
             seed in any::<u64>(),
         ) {
-            let a = random_fp7_matrix(n, n, seed);
+            let a = random_fp::<7>(n, n, seed);
             let id = FieldMatrix::<F>::identity(n);
             let aid: FieldMatrix<F> = (&a * &id).into();
             let ida: FieldMatrix<F> = (&id * &a).into();
@@ -5048,8 +5016,8 @@ pub(crate) mod tests {
             seed_a in any::<u64>(),
             seed_x in any::<u64>(),
         ) {
-            let a = random_fp7_matrix(rows, cols, seed_a);
-            let x_mat = random_fp7_matrix(cols, 1, seed_x);
+            let a = random_fp::<7>(rows, cols, seed_a);
+            let x_mat = random_fp::<7>(cols, 1, seed_x);
             let x_vec: FieldVec<F> =
                 (0..cols).map(|i| x_mat.get(i, 0)).collect();
             let ax: FieldMatrix<F> = (&a * &x_mat).into();
@@ -5205,34 +5173,14 @@ pub(crate) mod tests {
         out
     }
 
-    fn random_fp_matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-        use rand::{Rng, SeedableRng};
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-        if rows == 0 || cols == 0 {
-            return FieldMatrix::<Fp<P>>::zeros(rows, cols);
-        }
-        let mut m = FieldMatrix::<Fp<P>>::zeros(rows, cols);
-        for r in 0..rows {
-            for c in 0..cols {
-                m.set(r, c, Fp::<P>::new(rng.gen::<u64>() % P));
-            }
-        }
-        m
-    }
-
-    fn random_gf2m8_matrix(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-        use rand::{Rng, SeedableRng};
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-        if rows == 0 || cols == 0 {
-            return FieldMatrix::<Gf2m8>::zeros(rows, cols);
-        }
-        let mut m = FieldMatrix::<Gf2m8>::zeros(rows, cols);
-        for r in 0..rows {
-            for c in 0..cols {
-                m.set(r, c, Gf2m8::new([rng.gen::<u64>() & 0xFF]));
-            }
-        }
-        m
+    /// In a `simd` build, fails on a host where the GEMM tests would run
+    /// without their kernel.
+    fn require_gemm_kernel() {
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+vpclmulqdq+pclmulqdq+sse4.1",
+            crate::simd::maybe_gf2m_gemm(),
+        );
     }
 
     fn random_gf2m_wide1_matrix<F>(rows: usize, cols: usize, seed: u64, mask: u64) -> FieldMatrix<F>
@@ -5263,8 +5211,8 @@ pub(crate) mod tests {
     #[test]
     fn test_gemm_matches_naive_fp7_small() {
         for (m, k, n) in [(1, 1, 1), (2, 3, 4), (5, 5, 5), (7, 13, 3)] {
-            let a = random_fp_matrix::<7>(m, k, 0xA1 ^ (m * k * n) as u64);
-            let b = random_fp_matrix::<7>(k, n, 0xB2 ^ (m * k * n) as u64);
+            let a = random_fp::<7>(m, k, 0xA1 ^ (m * k * n) as u64);
+            let b = random_fp::<7>(k, n, 0xB2 ^ (m * k * n) as u64);
             let got: FieldMatrix<Fp<7>> = (&a * &b).into();
             assert_eq!(got, naive_gemm(&a, &b), "{}x{}x{}", m, k, n);
         }
@@ -5273,8 +5221,8 @@ pub(crate) mod tests {
     #[test]
     fn test_gemm_matches_naive_fp65521() {
         for (m, k, n) in [(1, 1, 1), (3, 5, 2), (7, 11, 5)] {
-            let a = random_fp_matrix::<65521>(m, k, 0xCAFEu64 ^ (m * k) as u64);
-            let b = random_fp_matrix::<65521>(k, n, 0xBEEFu64 ^ (k * n) as u64);
+            let a = random_fp::<65521>(m, k, 0xCAFEu64 ^ (m * k) as u64);
+            let b = random_fp::<65521>(k, n, 0xBEEFu64 ^ (k * n) as u64);
             let got: FieldMatrix<Fp<65521>> = (&a * &b).into();
             assert_eq!(got, naive_gemm(&a, &b), "{}x{}x{}", m, k, n);
         }
@@ -5284,8 +5232,8 @@ pub(crate) mod tests {
     fn test_gemm_matches_naive_fp_mersenne31() {
         const M31: u64 = 2_147_483_647;
         for (m, k, n) in [(1, 1, 1), (4, 6, 3), (5, 17, 5)] {
-            let a = random_fp_matrix::<M31>(m, k, 0xD00Du64 ^ (m * k) as u64);
-            let b = random_fp_matrix::<M31>(k, n, 0xE11Eu64 ^ (k * n) as u64);
+            let a = random_fp::<M31>(m, k, 0xD00Du64 ^ (m * k) as u64);
+            let b = random_fp::<M31>(k, n, 0xE11Eu64 ^ (k * n) as u64);
             let got: FieldMatrix<Fp<M31>> = (&a * &b).into();
             assert_eq!(got, naive_gemm(&a, &b), "{}x{}x{}", m, k, n);
         }
@@ -5294,8 +5242,8 @@ pub(crate) mod tests {
     #[test]
     fn test_gemm_matches_naive_gf2_8_const() {
         for (m, k, n) in [(1, 1, 1), (3, 5, 2), (7, 11, 5)] {
-            let a = random_gf2m8_matrix(m, k, 0xF00Du64 ^ (m * k) as u64);
-            let b = random_gf2m8_matrix(k, n, 0x1234u64 ^ (k * n) as u64);
+            let a = random_gf2m_wide_1::<Poly11b>(m, k, 0xF00Du64 ^ (m * k) as u64);
+            let b = random_gf2m_wide_1::<Poly11b>(k, n, 0x1234u64 ^ (k * n) as u64);
             let got: FieldMatrix<Gf2m8> = (&a * &b).into();
             assert_eq!(got, naive_gemm(&a, &b), "{}x{}x{}", m, k, n);
         }
@@ -5303,15 +5251,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gemm_matches_naive_gf2_16_const() {
-        struct MatGf2m16Cfg;
-        impl crate::gf2m::Gf2mWideConfig<1> for MatGf2m16Cfg {
-            const M: usize = 16;
-            // x^16 + x^5 + x^3 + x^2 + 1, the DVB-T2 GF(2^16), without its
-            // implicit leading term.
-            const MODULUS: [u64; 1] = [0x002D];
-            const NAME: &'static str = "MatGf2m16Cfg";
-        }
-        type Gf2m16 = crate::gf2m::Gf2mWide<1, MatGf2m16Cfg>;
+        type Gf2m16 = crate::gf2m::Gf2mWide<1, crate::gf2m::DvbT2Degree16>;
         use rand::{Rng, SeedableRng};
         let mk_mat = |rows: usize, cols: usize, seed: u64| {
             let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -5333,6 +5273,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gf2m_batch_gemm_matches_scalar_for_supported_degrees_and_boundaries() {
+        require_gemm_kernel();
         struct MatGf2m16Cfg;
         impl crate::gf2m::Gf2mWideConfig<1> for MatGf2m16Cfg {
             const M: usize = 16;
@@ -5385,6 +5326,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_runtime_gf2m_batch_gemm_matches_scalar_for_rectangular_shapes() {
+        require_gemm_kernel();
         for (field, mask) in [
             (crate::gf2m::Gf2mField::gf256(), 0xFF),
             (crate::gf2m::Gf2mField::gf65536(), 0xFFFF),
@@ -5402,6 +5344,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gf2m_batch_gemm_covers_rectangular_shapes() {
+        require_gemm_kernel();
         struct RectGf2m16Cfg;
         impl crate::gf2m::Gf2mWideConfig<1> for RectGf2m16Cfg {
             const M: usize = 16;
@@ -5470,8 +5413,8 @@ pub(crate) mod tests {
             (35, 7, 70),
         ];
         for (m, k, n) in cases {
-            let a = random_fp_matrix::<7>(m, k, 0x77u64 ^ (m * n) as u64);
-            let b = random_fp_matrix::<7>(k, n, 0x88u64 ^ (k * n) as u64);
+            let a = random_fp::<7>(m, k, 0x77u64 ^ (m * n) as u64);
+            let b = random_fp::<7>(k, n, 0x88u64 ^ (k * n) as u64);
             let got: FieldMatrix<Fp<7>> = (&a * &b).into();
             assert_eq!(got, naive_gemm(&a, &b), "{}x{}x{}", m, k, n);
         }
@@ -5482,8 +5425,8 @@ pub(crate) mod tests {
         let m = 2;
         let k = 1001;
         let n = 2;
-        let a = random_fp_matrix::<7>(m, k, 0x5A);
-        let b = random_fp_matrix::<7>(k, n, 0xA5);
+        let a = random_fp::<7>(m, k, 0x5A);
+        let b = random_fp::<7>(k, n, 0xA5);
         let got: FieldMatrix<Fp<7>> = (&a * &b).into();
         assert_eq!(got, naive_gemm(&a, &b));
     }
@@ -5528,8 +5471,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gemm_all_four_owned_ref_combos_agree() {
-        let a = random_fp_matrix::<7>(3, 3, 0xABCD);
-        let b = random_fp_matrix::<7>(3, 3, 0xDCBA);
+        let a = random_fp::<7>(3, 3, 0xABCD);
+        let b = random_fp::<7>(3, 3, 0xDCBA);
         let r1: FieldMatrix<Fp<7>> = (&a * &b).into();
         let r2 = a.clone() * &b;
         let r3 = &a * b.clone();
@@ -5541,8 +5484,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_sub_all_four_owned_ref_combos_agree() {
-        let a = random_fp_matrix::<7>(3, 4, 0x11);
-        let b = random_fp_matrix::<7>(3, 4, 0x22);
+        let a = random_fp::<7>(3, 4, 0x11);
+        let b = random_fp::<7>(3, 4, 0x22);
         let r1: FieldMatrix<Fp<7>> = &a - &b;
         let r2 = a.clone() - &b;
         let r3 = &a - b.clone();
@@ -5554,8 +5497,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_add_all_four_owned_ref_combos_agree() {
-        let a = random_fp_matrix::<7>(3, 4, 0x33);
-        let b = random_fp_matrix::<7>(3, 4, 0x44);
+        let a = random_fp::<7>(3, 4, 0x33);
+        let b = random_fp::<7>(3, 4, 0x44);
         let r1: FieldMatrix<Fp<7>> = (&a + &b).into();
         let r2 = a.clone() + &b;
         let r3 = &a + b.clone();
@@ -5567,7 +5510,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_neg_owned_and_ref_agree() {
-        let a = random_fp_matrix::<7>(3, 4, 0x55);
+        let a = random_fp::<7>(3, 4, 0x55);
         let r_owned: FieldMatrix<Fp<7>> = (-a.clone()).into();
         let r_ref: FieldMatrix<Fp<7>> = (-&a).into();
         assert_eq!(r_owned, r_ref);
@@ -5580,7 +5523,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_indexing_matches_get() {
-        let a = random_fp_matrix::<7>(3, 4, 0x66);
+        let a = random_fp::<7>(3, 4, 0x66);
         for r in 0..3 {
             for c in 0..4 {
                 assert_eq!(a[(r, c)], a.get(r, c));
@@ -5599,8 +5542,8 @@ pub(crate) mod tests {
             seed_a in any::<u64>(),
             seed_b in any::<u64>(),
         ) {
-            let a = random_fp_matrix::<65521>(m, k, seed_a);
-            let b = random_fp_matrix::<65521>(k, n, seed_b);
+            let a = random_fp::<65521>(m, k, seed_a);
+            let b = random_fp::<65521>(k, n, seed_b);
             let got: FieldMatrix<Fp<65521>> = (&a * &b).into();
             prop_assert_eq!(got, naive_gemm(&a, &b));
         }
@@ -5615,9 +5558,9 @@ pub(crate) mod tests {
             seed_b in any::<u64>(),
             seed_c in any::<u64>(),
         ) {
-            let a = random_fp_matrix::<7>(m, k, seed_a);
-            let b = random_fp_matrix::<7>(k, n, seed_b);
-            let c = random_fp_matrix::<7>(n, p, seed_c);
+            let a = random_fp::<7>(m, k, seed_a);
+            let b = random_fp::<7>(k, n, seed_b);
+            let c = random_fp::<7>(n, p, seed_c);
             let ab: FieldMatrix<Fp<7>> = (&a * &b).into();
             let bc: FieldMatrix<Fp<7>> = (&b * &c).into();
             let lhs: FieldMatrix<Fp<7>> = (&ab * &c).into();
@@ -5634,9 +5577,9 @@ pub(crate) mod tests {
             seed_b in any::<u64>(),
             seed_c in any::<u64>(),
         ) {
-            let a = random_fp_matrix::<7>(m, k, seed_a);
-            let b = random_fp_matrix::<7>(m, k, seed_b);
-            let c = random_fp_matrix::<7>(k, n, seed_c);
+            let a = random_fp::<7>(m, k, seed_a);
+            let b = random_fp::<7>(m, k, seed_b);
+            let c = random_fp::<7>(k, n, seed_c);
             let apb: FieldMatrix<Fp<7>> = (&a + &b).into();
             let lhs: FieldMatrix<Fp<7>> = (&apb * &c).into();
             let ac: FieldMatrix<Fp<7>> = (&a * &c).into();
@@ -5653,8 +5596,8 @@ pub(crate) mod tests {
             seed_a in any::<u64>(),
             seed_b in any::<u64>(),
         ) {
-            let a = random_gf2m8_matrix(m, k, seed_a);
-            let b = random_gf2m8_matrix(k, n, seed_b);
+            let a = random_gf2m_wide_1::<Poly11b>(m, k, seed_a);
+            let b = random_gf2m_wide_1::<Poly11b>(k, n, seed_b);
             let got: FieldMatrix<Gf2m8> = (&a * &b).into();
             prop_assert_eq!(got, naive_gemm(&a, &b));
         }
@@ -5718,9 +5661,9 @@ pub(crate) mod tests {
             diag_b,
             seed,
         } = case;
-        let mut a = random_fp_matrix::<P>(m, k, seed);
-        let mut b = random_fp_matrix::<P>(k, n, seed.wrapping_add(11));
-        let out0 = random_fp_matrix::<P>(m, n, seed.wrapping_add(23));
+        let mut a = random_fp::<P>(m, k, seed);
+        let mut b = random_fp::<P>(k, n, seed.wrapping_add(11));
+        let out0 = random_fp::<P>(m, n, seed.wrapping_add(23));
         if diag_a == UnitDiag::Implicit {
             for d in 0..m.min(k) {
                 a.set(
@@ -5815,9 +5758,9 @@ pub(crate) mod tests {
     /// `α = −1, β = 1` and with general coefficients agree with the naive
     /// reference.
     fn check_whole_gemm_axpy_strided<const P: u64>(m: usize, k: usize, n: usize, seed: u64) {
-        let a = random_fp_matrix::<P>(m + 2, k + 1, seed);
-        let b = random_fp_matrix::<P>(k + 1, n + 3, seed.wrapping_add(11));
-        let out0 = random_fp_matrix::<P>(m + 1, n + 2, seed.wrapping_add(23));
+        let a = random_fp::<P>(m + 2, k + 1, seed);
+        let b = random_fp::<P>(k + 1, n + 3, seed.wrapping_add(11));
+        let out0 = random_fp::<P>(m + 1, n + 2, seed.wrapping_add(23));
         let a_view = a.submat(1..m + 1, 1..k + 1);
         let b_view = b.submat(..k, 2..n + 2);
         let (a_ref, b_ref) = (a_view.to_owned(), b_view.to_owned());
@@ -5863,9 +5806,9 @@ pub(crate) mod tests {
     }
 
     fn check_schur_views<const P: u64>(m: usize, k: usize, n: usize) {
-        let a = random_fp_matrix::<P>(m + 2, k + 5, 113);
-        let b = random_fp_matrix::<P>(k + 2, n + 4, 223);
-        let c = random_fp_matrix::<P>(m + 3, n + 6, 331);
+        let a = random_fp::<P>(m + 2, k + 5, 113);
+        let b = random_fp::<P>(k + 2, n + 4, 223);
+        let c = random_fp::<P>(m + 3, n + 6, 331);
         let a = a.submat(1..=m, 3..3 + k);
         let b = b.submat(2.., 1..=n);
         let mut expected = c.clone();
@@ -6041,13 +5984,13 @@ pub(crate) mod tests {
                 use rand::SeedableRng;
                 rand::rngs::StdRng::seed_from_u64(0xF0 + (m * k * n) as u64)
             };
-            let a = random_gf2m8_matrix(m, k, 0xF0 + (m * k * n) as u64);
-            let mut b = random_gf2m8_matrix(k, n, 0xF1 + (m * k * n) as u64);
+            let a = random_gf2m_wide_1::<Poly11b>(m, k, 0xF0 + (m * k * n) as u64);
+            let mut b = random_gf2m_wide_1::<Poly11b>(k, n, 0xF1 + (m * k * n) as u64);
             for d in 0..k.min(n) {
                 use rand::Rng;
                 b.set(d, d, Gf2m8::new([(rng.gen::<u64>() & 0xFF).max(2)]));
             }
-            let out0 = random_gf2m8_matrix(m, n, 0xF2 + (m * k * n) as u64);
+            let out0 = random_gf2m_wide_1::<Poly11b>(m, n, 0xF2 + (m * k * n) as u64);
             let alpha = Gf2m8::new([3]);
             let beta = Gf2m8::new([5]);
             let mut got = out0.clone();
@@ -6128,9 +6071,9 @@ pub(crate) mod tests {
     fn test_gemm_axpy_into_view_diag_zero_inner_dim_only_betas_out() {
         let m = 3;
         let n = 4;
-        let a = random_fp_matrix::<7>(m, 0, 1);
-        let b = random_fp_matrix::<7>(0, n, 2);
-        let out0 = random_fp_matrix::<7>(m, n, 3);
+        let a = random_fp::<7>(m, 0, 1);
+        let b = random_fp::<7>(0, n, 2);
+        let out0 = random_fp::<7>(m, n, 3);
         let mut got = out0.clone();
         let beta = f(2);
         gemm_axpy_into_view_diag(
@@ -6155,9 +6098,9 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gemm_axpy_into_view_diag_empty_outer_dim() {
-        let a = random_fp_matrix::<7>(0, 3, 1);
-        let b = random_fp_matrix::<7>(3, 4, 2);
-        let mut out = random_fp_matrix::<7>(0, 4, 3);
+        let a = random_fp::<7>(0, 3, 1);
+        let b = random_fp::<7>(3, 4, 2);
+        let mut out = random_fp::<7>(0, 4, 3);
         gemm_axpy_into_view_diag(
             Routes::AUTOMATIC,
             UnitDiag::Stored,
@@ -6172,21 +6115,19 @@ pub(crate) mod tests {
         assert_eq!(out.shape(), (0, 4));
     }
 
-    /// `a · b` through the scalar `Fp<P>` operators, bypassing every SIMD
-    /// path.
+    /// `a · b` in `u64` arithmetic with one reduction per cell, for `P` small
+    /// enough that no sum overflows.
     fn scalar_gemm_reference<const P: u64>(
         a: &FieldMatrix<Fp<P>>,
         b: &FieldMatrix<Fp<P>>,
     ) -> FieldMatrix<Fp<P>> {
         assert_eq!(a.cols, b.rows);
+        let [x, y] = [a, b].map(|m| m.data.iter().map(|v| v.value()).collect::<Vec<u64>>());
         let mut out = FieldMatrix::<Fp<P>>::zeros(a.rows, b.cols);
         for i in 0..a.rows {
             for j in 0..b.cols {
-                let mut acc = Fp::<P>::new(0);
-                for t in 0..a.cols {
-                    acc += a.get(i, t) * b.get(t, j);
-                }
-                out.set(i, j, acc);
+                let sum = (0..a.cols).map(|t| x[i * a.cols + t] * y[t * b.cols + j]);
+                out.set(i, j, Fp::new(sum.sum()));
             }
         }
         out
@@ -6208,8 +6149,8 @@ pub(crate) mod tests {
             let k = if n > 257 { n / 4 } else { n };
             let m = if n > 257 { n / 4 } else { n };
 
-            let a = random_fp_matrix::<P>(m, k, 0xA5A5_A5A5 ^ n as u64);
-            let b = random_fp_matrix::<P>(k, n, 0x5A5A_5A5A ^ n as u64);
+            let a = random_fp::<P>(m, k, 0xA5A5_A5A5 ^ n as u64);
+            let b = random_fp::<P>(k, n, 0x5A5A_5A5A ^ n as u64);
 
             let got = gemm(&a, &b);
             let want = scalar_gemm_reference::<P>(&a, &b);
@@ -6232,19 +6173,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=7; scalar reference at n=1024"]
     fn check_small_prime_f32_p7() {
         check_small_prime_f32::<7>();
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=31; scalar reference at n=1024"]
     fn check_small_prime_f32_p31() {
         check_small_prime_f32::<31>();
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=251; scalar reference at n=1024"]
     fn check_small_prime_f32_p251() {
         check_small_prime_f32::<251>();
     }
@@ -6283,9 +6221,9 @@ pub(crate) mod tests {
         for &n in &[16usize, 64, 256] {
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0x4019_5C09 ^ n as u64);
-            let b = random_fp_matrix::<P>(k, n, 0x5C09_4019 ^ n as u64);
-            let c = random_fp_matrix::<P>(m, n, 0xCCCC_DDDD ^ n as u64);
+            let a = random_fp::<P>(m, k, 0x4019_5C09 ^ n as u64);
+            let b = random_fp::<P>(k, n, 0x5C09_4019 ^ n as u64);
+            let c = random_fp::<P>(m, n, 0xCCCC_DDDD ^ n as u64);
 
             let alpha = Fp::<P>::new(3);
             let beta = Fp::<P>::new(5);
@@ -6321,8 +6259,8 @@ pub(crate) mod tests {
             const LENS: &[usize] = &[0, 1, 15, 16, 17, 63, 64, 65];
             for &n in LENS {
                 if n == 0 {
-                    let a = random_fp_matrix::<P>(2, 3, 0xA000 ^ n as u64);
-                    let b = random_fp_matrix::<P>(3, 0, 0xB000 ^ n as u64);
+                    let a = random_fp::<P>(2, 3, 0xA000 ^ n as u64);
+                    let b = random_fp::<P>(3, 0, 0xB000 ^ n as u64);
                     let mut got = FieldMatrix::<Fp<P>>::zeros(2, 0);
                     gemm_axpy_into_view(
                         Fp::<P>::new(1),
@@ -6339,9 +6277,9 @@ pub(crate) mod tests {
                 let pairs: &[(u64, u64)] = &[(P - 1, 1), (1, 1), (0, 1), (1, 0), (3, 5)];
                 let m = n;
                 let k = n;
-                let a = random_fp_matrix::<P>(m, k, 0xA1A1 ^ (n as u64 * 1031));
-                let b = random_fp_matrix::<P>(k, n, 0xB2B2 ^ (n as u64 * 2069));
-                let c = random_fp_matrix::<P>(m, n, 0xC3C3 ^ (n as u64 * 4093));
+                let a = random_fp::<P>(m, k, 0xA1A1 ^ (n as u64 * 1031));
+                let b = random_fp::<P>(k, n, 0xB2B2 ^ (n as u64 * 2069));
+                let c = random_fp::<P>(m, n, 0xC3C3 ^ (n as u64 * 4093));
                 for &(av, bv) in pairs {
                     let alpha = Fp::<P>::new(av);
                     let beta = Fp::<P>::new(bv);
@@ -6381,8 +6319,8 @@ pub(crate) mod tests {
         const LENS: &[usize] = &[0, 1, 15, 16, 17, 63, 64, 65];
         for &n in LENS {
             if n == 0 {
-                let a = random_fp_matrix::<P>(2, 3, 0xA0A0 ^ n as u64);
-                let b = random_fp_matrix::<P>(3, 0, 0xB0B0 ^ n as u64);
+                let a = random_fp::<P>(2, 3, 0xA0A0 ^ n as u64);
+                let b = random_fp::<P>(3, 0, 0xB0B0 ^ n as u64);
                 let mut got = FieldMatrix::<Fp<P>>::zeros(2, 0);
                 gemm_axpy_into_view(
                     Fp::<P>::new(1),
@@ -6397,9 +6335,9 @@ pub(crate) mod tests {
             let pairs: &[(u64, u64)] = &[(P - 1, 1), (1, 1), (0, 1), (1, 0), (7, 11)];
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0xA9A9 ^ (n as u64 * 1031));
-            let b = random_fp_matrix::<P>(k, n, 0xB8B8 ^ (n as u64 * 2069));
-            let c = random_fp_matrix::<P>(m, n, 0xC7C7 ^ (n as u64 * 4093));
+            let a = random_fp::<P>(m, k, 0xA9A9 ^ (n as u64 * 1031));
+            let b = random_fp::<P>(k, n, 0xB8B8 ^ (n as u64 * 2069));
+            let c = random_fp::<P>(m, n, 0xC7C7 ^ (n as u64 * 4093));
             for &(av, bv) in pairs {
                 let alpha = Fp::<P>::new(av);
                 let beta = Fp::<P>::new(bv);
@@ -6432,13 +6370,13 @@ pub(crate) mod tests {
     #[test]
     fn test_gemm_axpy_into_view_fp251_strided_a() {
         const P: u64 = 251;
-        let parent_a = random_fp_matrix::<P>(128, 128, 0xAB12_CD34);
+        let parent_a = random_fp::<P>(128, 128, 0xAB12_CD34);
         let a_view = parent_a.submat(32..96, 16..48);
         let m = a_view.rows();
         let k = a_view.cols();
         let n = 32;
-        let b = random_fp_matrix::<P>(k, n, 0xDE56_F789);
-        let c = random_fp_matrix::<P>(m, n, 0x9999_8888);
+        let b = random_fp::<P>(k, n, 0xDE56_F789);
+        let c = random_fp::<P>(m, n, 0x9999_8888);
         let alpha = Fp::<P>::new(P - 1);
         let beta = Fp::<P>::new(1);
         let mut got = c.clone();
@@ -6481,9 +6419,9 @@ pub(crate) mod tests {
             let n = LENS[n_idx];
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0xA000 ^ seed);
-            let b = random_fp_matrix::<P>(k, n, 0xB000 ^ seed);
-            let c = random_fp_matrix::<P>(m, n, 0xC000 ^ seed);
+            let a = random_fp::<P>(m, k, 0xA000 ^ seed);
+            let b = random_fp::<P>(k, n, 0xB000 ^ seed);
+            let c = random_fp::<P>(m, n, 0xC000 ^ seed);
             let alpha = Fp::<P>::new(alpha_v);
             let beta = Fp::<P>::new(beta_v);
             let mut got = c.clone();
@@ -6517,9 +6455,9 @@ pub(crate) mod tests {
             let n = LENS[n_idx];
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0xA100 ^ seed);
-            let b = random_fp_matrix::<P>(k, n, 0xB100 ^ seed);
-            let c = random_fp_matrix::<P>(m, n, 0xC100 ^ seed);
+            let a = random_fp::<P>(m, k, 0xA100 ^ seed);
+            let b = random_fp::<P>(k, n, 0xB100 ^ seed);
+            let c = random_fp::<P>(m, n, 0xC100 ^ seed);
             let alpha = Fp::<P>::new(alpha_v);
             let beta = Fp::<P>::new(beta_v);
             let mut got = c.clone();
@@ -6553,9 +6491,9 @@ pub(crate) mod tests {
             let n = LENS[n_idx];
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0xA200 ^ seed);
-            let b = random_fp_matrix::<P>(k, n, 0xB200 ^ seed);
-            let c = random_fp_matrix::<P>(m, n, 0xC200 ^ seed);
+            let a = random_fp::<P>(m, k, 0xA200 ^ seed);
+            let b = random_fp::<P>(k, n, 0xB200 ^ seed);
+            let c = random_fp::<P>(m, n, 0xC200 ^ seed);
             let alpha = Fp::<P>::new(alpha_v);
             let beta = Fp::<P>::new(beta_v);
             let mut got = c.clone();
@@ -6589,9 +6527,9 @@ pub(crate) mod tests {
             let n = LENS[n_idx];
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0xA300 ^ seed);
-            let b = random_fp_matrix::<P>(k, n, 0xB300 ^ seed);
-            let c = random_fp_matrix::<P>(m, n, 0xC300 ^ seed);
+            let a = random_fp::<P>(m, k, 0xA300 ^ seed);
+            let b = random_fp::<P>(k, n, 0xB300 ^ seed);
+            let c = random_fp::<P>(m, n, 0xC300 ^ seed);
             let alpha = Fp::<P>::new(alpha_v);
             let beta = Fp::<P>::new(beta_v);
             let mut got = c.clone();
@@ -6625,9 +6563,9 @@ pub(crate) mod tests {
             let n = LENS[n_idx];
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0xA400 ^ seed);
-            let b = random_fp_matrix::<P>(k, n, 0xB400 ^ seed);
-            let c = random_fp_matrix::<P>(m, n, 0xC400 ^ seed);
+            let a = random_fp::<P>(m, k, 0xA400 ^ seed);
+            let b = random_fp::<P>(k, n, 0xB400 ^ seed);
+            let c = random_fp::<P>(m, n, 0xC400 ^ seed);
             let alpha = Fp::<P>::new(alpha_v);
             let beta = Fp::<P>::new(beta_v);
             let mut got = c.clone();
@@ -6661,9 +6599,9 @@ pub(crate) mod tests {
             let n = LENS[n_idx];
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0xA500 ^ seed);
-            let b = random_fp_matrix::<P>(k, n, 0xB500 ^ seed);
-            let c = random_fp_matrix::<P>(m, n, 0xC500 ^ seed);
+            let a = random_fp::<P>(m, k, 0xA500 ^ seed);
+            let b = random_fp::<P>(k, n, 0xB500 ^ seed);
+            let c = random_fp::<P>(m, n, 0xC500 ^ seed);
             let alpha = Fp::<P>::new(alpha_v);
             let beta = Fp::<P>::new(beta_v);
             let mut got = c.clone();
@@ -6686,6 +6624,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gemm_axpy_into_view_mersenne31_simd_path() {
+        #[cfg(feature = "simd")]
+        gf2_kernels_simd::contract::require_detected("avx2", crate::simd::maybe_mersenne());
         const P: u64 = (1u64 << 31) - 1;
         // 16³ equals the conservative default of
         // `gemm.axpy_fast_path_min_volume`, which the inclusive dispatch
@@ -6693,9 +6633,9 @@ pub(crate) mod tests {
         for &n in &[16usize, 64, 256] {
             let m = n;
             let k = n;
-            let a = random_fp_matrix::<P>(m, k, 0x6A7D_4C8E ^ n as u64);
-            let b = random_fp_matrix::<P>(k, n, 0x4C8E_6A7D ^ n as u64);
-            let c = random_fp_matrix::<P>(m, n, 0x8E7D_4A6C ^ n as u64);
+            let a = random_fp::<P>(m, k, 0x6A7D_4C8E ^ n as u64);
+            let b = random_fp::<P>(k, n, 0x4C8E_6A7D ^ n as u64);
+            let c = random_fp::<P>(m, n, 0x8E7D_4A6C ^ n as u64);
 
             let alpha = Fp::<P>::new(3);
             let beta = Fp::<P>::new(5);
@@ -6733,8 +6673,8 @@ pub(crate) mod tests {
         let pairs: &[(u64, u64)] = &[(P - 1, 1), (1, 1), (0, 1), (1, 0), (3, 5)];
         for &n in LENS {
             if n == 0 {
-                let a = random_fp_matrix::<P>(2, 3, 0xBB00 ^ n as u64);
-                let b = random_fp_matrix::<P>(3, 0, 0xCC00 ^ n as u64);
+                let a = random_fp::<P>(2, 3, 0xBB00 ^ n as u64);
+                let b = random_fp::<P>(3, 0, 0xCC00 ^ n as u64);
                 let mut got = FieldMatrix::<Fp<P>>::zeros(2, 0);
                 gemm_axpy_into_view(
                     Fp::<P>::new(1),
@@ -6751,9 +6691,9 @@ pub(crate) mod tests {
             for &(av, bv) in pairs {
                 let alpha = Fp::<P>::new(av);
                 let beta = Fp::<P>::new(bv);
-                let a = random_fp_matrix::<P>(m, k, 0xAA00 ^ n as u64 ^ av);
-                let b = random_fp_matrix::<P>(k, n, 0xBB00 ^ n as u64 ^ av);
-                let c = random_fp_matrix::<P>(m, n, 0xCC00 ^ n as u64 ^ av);
+                let a = random_fp::<P>(m, k, 0xAA00 ^ n as u64 ^ av);
+                let b = random_fp::<P>(k, n, 0xBB00 ^ n as u64 ^ av);
+                let c = random_fp::<P>(m, n, 0xCC00 ^ n as u64 ^ av);
                 let mut got = c.clone();
                 gemm_axpy_into_view(
                     alpha,
@@ -6793,9 +6733,9 @@ pub(crate) mod tests {
             if n == 0 {
                 return Ok(());
             }
-            let a = random_fp_matrix::<P>(m, k, 0xA500 ^ seed);
-            let b = random_fp_matrix::<P>(k, n, 0xB500 ^ seed);
-            let c = random_fp_matrix::<P>(m, n, 0xC500 ^ seed);
+            let a = random_fp::<P>(m, k, 0xA500 ^ seed);
+            let b = random_fp::<P>(k, n, 0xB500 ^ seed);
+            let c = random_fp::<P>(m, n, 0xC500 ^ seed);
             let alpha = Fp::<P>::new(alpha_v);
             let beta = Fp::<P>::new(beta_v);
             let mut got = c.clone();

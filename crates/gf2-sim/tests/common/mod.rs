@@ -1,10 +1,8 @@
-//! Helpers shared by the `gf2-sim` integration tests. They use only items
-//! available without the `hip` feature.
+//! Helpers shared by the `gf2-sim` integration tests.
 
 #![allow(dead_code)] // each test binary uses a subset of these helpers.
 
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -12,12 +10,20 @@ use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
+use gf2_core::BitVec;
 use gf2_sim::error::{FatalError, RecoverableError, StageError};
 use gf2_sim::executor::{SimulationResults, SnrPointResult};
 use gf2_sim::parallel::WorkerCounters;
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{BatchSize, ExecutionClass, Stage};
 use gf2_sim::{EsN0Db, Pipeline};
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+
+/// `k` uniform bits from `StdRng` seeded with `seed`.
+pub fn random_bbframe(k: usize, seed: u64) -> BitVec {
+    gf2_sim::test_support::random_bitvec(k, &mut StdRng::seed_from_u64(seed))
+}
 
 /// Asserts `frames`, `errors`, `total_iterations` and the bit patterns of
 /// `fer` and `mean_iters` equal between `actual` and `baseline`. BER is not
@@ -75,14 +81,12 @@ pub fn snr_point_to_counters(p: &SnrPointResult) -> WorkerCounters {
     }
 }
 
-/// A DVB-T2 1/2 16-QAM sweep of four frames per point for Es/N0 values below
-/// the waterfall, where every frame has bit errors. The graph's channel stage
-/// is at `points[0]`.
-pub fn dvb_t2_waterfall_sweep(
-    points: &[EsN0Db],
-    gpu: bool,
-    checkpoint_dir: Option<PathBuf>,
-) -> Pipeline {
+/// Frames of [`dvb_t2_waterfall_sweep`] both fail and decode at this Es/N0.
+pub const WATERFALL: EsN0Db = EsN0Db(6.8);
+
+/// A DVB-T2 1/2 16-QAM min-sum sweep of four frames per point. The graph's
+/// channel stage is at `points[0]`.
+pub fn dvb_t2_waterfall_sweep(points: &[EsN0Db], gpu: bool) -> Pipeline {
     Pipeline::dvb_t2()
         .modcod(Modcod::Normal {
             rate: CodeRate::Rate1_2,
@@ -94,9 +98,8 @@ pub fn dvb_t2_waterfall_sweep(
         .es_n0_points_db(points)
         .target_errors(0)
         .max_frames(4)
-        .seed(42)
+        .seed(51)
         .parallelism(NonZeroUsize::new(2).unwrap())
-        .checkpoint_dir(checkpoint_dir)
         .with_gpu(gpu)
         .build()
         .expect("in-scope MODCOD builds")
@@ -193,74 +196,15 @@ pub fn build_dvb_t2_graph_chain(
     seed: u64,
     parallelism: std::num::NonZeroUsize,
 ) -> gf2_sim::pipeline::Pipeline {
-    build_dvb_t2_graph_chain_with_decode(
-        rate,
-        modulation,
-        decoder,
-        demap,
-        es_n0_db,
-        demap_n0,
-        seed,
-        parallelism,
-        gf2_sim::stages::DvbT2Decode::new,
-    )
-}
-
-/// [`build_dvb_t2_graph_chain`] with the decode stage `decode` builds over the
-/// chain's codec.
-///
-/// # Panics
-///
-/// As [`build_dvb_t2_graph_chain`].
-#[allow(clippy::too_many_arguments)]
-pub fn build_dvb_t2_graph_chain_with_decode(
-    rate: gf2_coding::CodeRate,
-    modulation: gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation,
-    decoder: gf2_coding::ldpc::DecoderConfig,
-    demap: gf2_coding::modem::DemapMethod,
-    es_n0_db: f32,
-    demap_n0: f32,
-    seed: u64,
-    parallelism: std::num::NonZeroUsize,
-    decode: impl FnOnce(
-        Arc<gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat>,
-    ) -> gf2_sim::stages::DvbT2Decode,
-) -> gf2_sim::pipeline::Pipeline {
-    let mut factory =
-        gf2_sim::stages::dvb_t2_bicm_stages(rate, modulation, decoder, demap, demap_n0);
-    let replaced = factory.inverse.pop();
-    assert!(
-        replaced.is_some(),
-        "the inverse chain ends in the decode stage"
-    );
-    factory
-        .inverse
-        .push(gf2_sim::stage::erase(decode(factory.codec.clone())));
-
-    let mut chain = gf2_sim::graph::Chain::new();
-    let mut ids = Vec::with_capacity(7);
-    for stage in factory.forward {
-        ids.push(chain.add(stage));
-    }
-    ids.push(
-        chain.add(gf2_sim::stage::erase(gf2_sim::channels::Awgn::new(
-            gf2_sim::EsN0Db(f64::from(es_n0_db)),
-            modulation.bits_per_cell(),
-        ))),
-    );
-    for stage in factory.inverse {
-        ids.push(chain.add(stage));
-    }
-    for pair in ids.windows(2) {
-        chain
-            .connect(pair[0], pair[1])
-            .expect("each consecutive BICM hop is type-compatible");
-    }
-
-    chain
-        .with_config(graph_chain_config(seed, parallelism))
-        .build()
-        .expect("the full BICM chain is a valid DAG")
+    let factory = gf2_sim::stages::dvb_t2_bicm_stages(rate, modulation, decoder, demap, demap_n0);
+    let channel = gf2_sim::stage::erase(gf2_sim::channels::Awgn::new(
+        gf2_sim::EsN0Db(f64::from(es_n0_db)),
+        modulation.bits_per_cell(),
+    ));
+    let mut stages = factory.forward;
+    stages.push(channel);
+    stages.extend(factory.inverse);
+    linear_pipeline(stages, seed, parallelism)
 }
 
 /// Builds the 5G NR LDPC BICM chain of the rate-matched `(target_n, target_k)`

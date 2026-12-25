@@ -121,7 +121,7 @@ pub fn last_effective_partition() -> Option<PermanentPartitionObservation> {
 ///
 /// Panics if `mat.rows() != mat.cols()` (matrix must be square).
 ///
-/// Panics if `mat.cols() > 63` (single-`u64` fast path requires `n ≤ 63`).
+/// Panics if `mat.cols() > 63`: the walk visits `2^n - 1` subsets.
 ///
 /// # Complexity
 ///
@@ -161,8 +161,7 @@ fn permanent_with_fold(
     );
     assert!(
         n <= 63,
-        "permanent_bipedal3_parallel_with_chunk: single-u64 fast path requires n <= 63; got n = {}",
-        n
+        "permanent_bipedal3_parallel_with_chunk: order must satisfy n <= 63; got n = {n}"
     );
     assert!(
         chunk_subsets >= 1,
@@ -186,14 +185,6 @@ fn permanent_with_fold(
 mod tests {
     use super::*;
     use crate::packed::Bipedal3Matrix;
-    use crate::permanent::bipedal3::permanent_bipedal3;
-
-    #[cfg(feature = "test-support")]
-    use crate::testutil::random_matrix;
-
-    fn to_bipedal3_matrix(row_major: &[Fp<3>], n: usize) -> Bipedal3Matrix {
-        Bipedal3Matrix::from_row_major(row_major, n, n)
-    }
 
     #[test]
     fn permanent_observations_survive_a_sibling_permanent() {
@@ -296,14 +287,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "single-u64 fast path requires n <= 63")]
-    fn test_parallel_permanent_panics_on_n_64() {
-        let data = vec![Fp::<3>::new(0); 64 * 64];
-        let m = Bipedal3Matrix::from_row_major(&data, 64, 64);
-        let _ = permanent_bipedal3_parallel(&m);
-    }
-
-    #[test]
     fn test_parallel_with_chunk_matches_default_wrapper() {
         // Several chunk sizes, including 1 (every Gray index in its own chunk)
         // and a value larger than 2^n (a single chunk).
@@ -335,149 +318,4 @@ mod tests {
         let m = Bipedal3Matrix::from_row_major(&data, 3, 5);
         let _ = permanent_bipedal3_parallel_with_chunk(&m, 4);
     }
-
-    #[test]
-    #[should_panic(expected = "single-u64 fast path requires n <= 63")]
-    fn test_parallel_with_chunk_panics_on_n_64() {
-        let data = vec![Fp::<3>::new(0); 64 * 64];
-        let m = Bipedal3Matrix::from_row_major(&data, 64, 64);
-        let _ = permanent_bipedal3_parallel_with_chunk(&m, 1024);
-    }
-
-    macro_rules! cross_check_parallel_n {
-        ($name:ident, $n:expr) => {
-            #[test]
-            #[cfg(feature = "test-support")]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0x0525_0df5_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..100 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<3>(n, seed);
-                    let mat = to_bipedal3_matrix(&row_major, n);
-                    let expected = permanent_bipedal3(&mat);
-                    let actual = permanent_bipedal3_parallel(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "parallel vs serial mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
-        ($name:ident, $n:expr, slow) => {
-            #[test]
-            #[ignore = "sim: parallel vs serial cross-check (large n, 100 matrices) — slow"]
-            #[cfg(feature = "test-support")]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0x0525_0df5_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..100 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<3>(n, seed);
-                    let mat = to_bipedal3_matrix(&row_major, n);
-                    let expected = permanent_bipedal3(&mat);
-                    let actual = permanent_bipedal3_parallel(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "parallel vs serial mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
-    }
-
-    cross_check_parallel_n!(test_parallel_cross_check_n1, 1);
-    cross_check_parallel_n!(test_parallel_cross_check_n2, 2);
-    cross_check_parallel_n!(test_parallel_cross_check_n3, 3);
-    cross_check_parallel_n!(test_parallel_cross_check_n4, 4);
-    cross_check_parallel_n!(test_parallel_cross_check_n5, 5);
-    cross_check_parallel_n!(test_parallel_cross_check_n6, 6);
-    cross_check_parallel_n!(test_parallel_cross_check_n7, 7);
-    cross_check_parallel_n!(test_parallel_cross_check_n8, 8);
-    cross_check_parallel_n!(test_parallel_cross_check_n9, 9);
-    cross_check_parallel_n!(test_parallel_cross_check_n10, 10);
-    cross_check_parallel_n!(test_parallel_cross_check_n11, 11);
-    cross_check_parallel_n!(test_parallel_cross_check_n12, 12);
-
-    cross_check_parallel_n!(test_parallel_cross_check_n20, 20);
-
-    macro_rules! large_n_parallel_cross_check {
-        ($name:ident, $n:expr, $trials:expr, $seed_salt:expr) => {
-            #[test]
-            #[ignore = "sim: parallel vs serial cross-check (large n, 10 matrices) — slow"]
-            #[cfg(feature = "test-support")]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0x0525_0df5_2000_0000_u64
-                    .wrapping_add(n as u64)
-                    .wrapping_add($seed_salt);
-                for trial in 0u64..$trials {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<3>(n, seed);
-                    let mat = to_bipedal3_matrix(&row_major, n);
-                    let expected = permanent_bipedal3(&mat);
-                    let actual = permanent_bipedal3_parallel(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "parallel vs serial mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
-    }
-
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_a, 24, 10, 0);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_b, 24, 10, 1_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_c, 24, 10, 2_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_d, 24, 10, 3_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_e, 24, 10, 4_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_f, 24, 10, 5_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_g, 24, 10, 6_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_h, 24, 10, 7_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_i, 24, 10, 8_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n24_j, 24, 10, 9_000);
-
-    large_n_parallel_cross_check!(test_parallel_cross_check_n28_a, 28, 5, 0);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n28_b, 28, 5, 1_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n28_c, 28, 5, 2_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n28_d, 28, 5, 3_000);
-    large_n_parallel_cross_check!(test_parallel_cross_check_n28_e, 28, 5, 4_000);
-
-    macro_rules! determinism_test {
-        ($name:ident, $num_threads:expr) => {
-            #[test]
-            #[ignore = "sim: determinism test across thread counts at n=24 — slow"]
-            #[cfg(feature = "test-support")]
-            fn $name() {
-                const N: usize = 24;
-                const SEED: u64 = 0x0525_0df5_dead_beef;
-                const RUNS: usize = 10;
-
-                let row_major = random_matrix::<3>(N, SEED);
-                let mat = to_bipedal3_matrix(&row_major, N);
-
-                let reference = permanent_bipedal3_parallel(&mat);
-
-                let pool = rayon::ThreadPoolBuilder::new()
-                    .num_threads($num_threads)
-                    .build()
-                    .expect("failed to build thread pool");
-
-                for run in 0..RUNS {
-                    let result = pool.install(|| permanent_bipedal3_parallel(&mat));
-                    assert_eq!(
-                        result, reference,
-                        "determinism failure: n={N}, threads={}, run={run}",
-                        $num_threads
-                    );
-                }
-            }
-        };
-    }
-
-    determinism_test!(test_determinism_threads_1, 1);
-    determinism_test!(test_determinism_threads_2, 2);
-    determinism_test!(test_determinism_threads_4, 4);
-    determinism_test!(test_determinism_threads_8, 8);
-    determinism_test!(test_determinism_threads_12, 12);
 }

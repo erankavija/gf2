@@ -1,17 +1,9 @@
+use gf2_kernels_simd::contract::require_detected;
 use gf2_kernels_simd::ldpc_lanes::{lane_check_step_portable, F32x8, LaneMinSumRule};
 use gf2_kernels_simd::ldpc_qc::{detect, QcAccumulation, QcBlock, QcKernels, QcSegment, QcTerm};
 
 fn backends() -> Vec<QcKernels> {
-    let mut kernels = vec![QcKernels::portable()];
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    assert_eq!(
-        detect().is_some(),
-        std::arch::is_x86_feature_detected!("avx2")
-    );
-    if let Some(kernel) = detect() {
-        kernels.push(kernel);
-    }
-    kernels
+    vec![QcKernels::portable(), require_detected("avx2", detect())]
 }
 
 #[test]
@@ -111,10 +103,8 @@ fn every_backend_matches_the_check_contract_on_ties() {
     ];
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        alphabet[(state % alphabet.len() as u64) as usize]
+        alphabet
+            [(gf2_kernels_simd::contract::splitmix64(&mut state) % alphabet.len() as u64) as usize]
     };
     for kernel in backends() {
         for z in [1, 5, 8, 13, 24] {

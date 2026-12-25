@@ -17,6 +17,7 @@ case "$#:${1:-}" in
 esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_ROOT"
 PROOFS_DIR="$REPO_ROOT/proofs"
 # The extracted crates and the scripts this check runs, relative to REPO_ROOT.
 CORE_MANIFEST="crates/gf2-core/Cargo.toml"
@@ -260,12 +261,11 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$LEAN_CFG" charon cargo \
   --opaque 'gf2_kernels_simd::bipedal::packed7::build_sub7_lut' \
   --opaque 'gf2_kernels_simd::bipedal::packed7::build_mul7_lut' \
   --opaque 'gf2_algebra::permanent::bipedal3' \
-  --opaque 'gf2_algebra::permanent::bipedal3_multiword' \
   --opaque 'gf2_algebra::permanent::ryser' \
   --opaque 'gf2_algebra::permanent::reference' \
   --opaque 'gf2_algebra::permanent::parallel_bipedal3' \
   --opaque 'gf2_algebra::packed::scalar' \
-  --opaque 'gf2_algebra::testutil' \
+  --opaque 'gf2_algebra::test_support' \
   --opaque 'gf2_core::gfp' \
   --opaque 'gf2_core::gfpn' \
   --opaque 'gf2_core::field' \

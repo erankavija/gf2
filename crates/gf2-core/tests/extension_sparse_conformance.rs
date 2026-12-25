@@ -18,12 +18,13 @@ use gf2_core::{gfp, gfpn};
 
 #[path = "support/carrier_families.rs"]
 mod carrier_families;
-mod common;
 #[path = "support/core_tuning.rs"]
 mod support;
 #[path = "support/quotient_fields.rs"]
 #[allow(dead_code)]
 mod test_fields;
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
 
 use carrier_families::{Gf243, Gf343, Gf49A, Gf961, ORDERS};
 
@@ -482,12 +483,12 @@ support::fresh_tuning_test!(
 
 #[test]
 fn quadratic_sparse_products() {
-    conformance(common::Fq2Small::zero(), false);
+    conformance(tower_fields::Fq2Small::zero(), false);
 }
 
 #[test]
 fn cubic_sparse_products() {
-    conformance(common::Fq3Fp7Beta3::zero(), false);
+    conformance(tower_fields::Fq3Fp7Beta3::zero(), false);
 }
 
 #[test]
@@ -513,7 +514,7 @@ fn runtime_quotient_sparse_products() {
 
 #[test]
 fn large_field_sparse_products() {
-    conformance(common::Fq2Large::zero(), false);
+    conformance(tower_fields::Fq2Large::zero(), false);
 }
 
 #[test]

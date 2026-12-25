@@ -10,9 +10,7 @@ use gf2_coding::modem::{
 };
 use gf2_core::rng::Lcg;
 
-#[path = "common/gpu_bench_support.rs"]
-mod gpu_bench_support;
-use gpu_bench_support::{gen_batch, spec_for_order};
+use gf2_coding::test_support::{gen_batch, spec_for_order};
 
 fn assert_close(gpu: &[Llr], cpu: &[Llr], tol: f32, ctx: &str) {
     assert_eq!(gpu.len(), cpu.len(), "{ctx}: length mismatch");

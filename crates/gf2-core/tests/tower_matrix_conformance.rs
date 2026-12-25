@@ -16,10 +16,11 @@ use gf2_core::reference::{
     self, DenseInverse, PivotWindow, Routes, SparseProduct, TowerPresentation,
 };
 
-mod common;
-#[path = "common/tower_presentations.rs"]
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
+#[path = "support/tower_presentations.rs"]
 mod tower_presentations;
-use common::Fq6Small;
+use tower_fields::Fq6Small;
 use tower_presentations::*;
 
 fn matrix<F: ConstField>(
@@ -217,8 +218,8 @@ impl ConstQuotientConfig<12> for Flat7 {
 
 struct CubicOuter;
 impl ExtConfig for CubicOuter {
-    type BaseField = common::Fq2Small;
-    const NON_RESIDUE: Self::BaseField = common::Fp7Ext6::NON_RESIDUE;
+    type BaseField = tower_fields::Fq2Small;
+    const NON_RESIDUE: Self::BaseField = tower_fields::Fp7Ext6::NON_RESIDUE;
     fn cubic_flat(shape: FlatShape) -> Option<FlatPresentation<CubicExt<Self>, impl FiniteField>> {
         ConstQuotient::<6, Flat6<7, 3>>::for_tower(
             shape,
@@ -245,7 +246,7 @@ fn cubic_over_quadratic(routes: Routes) {
 struct DepthThree;
 impl ExtConfig for DepthThree {
     type BaseField = Fq6Small;
-    const NON_RESIDUE: Fq6Small = common::Fp7Ext12::NON_RESIDUE;
+    const NON_RESIDUE: Fq6Small = tower_fields::Fp7Ext12::NON_RESIDUE;
     fn quadratic_flat(
         shape: FlatShape,
     ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {

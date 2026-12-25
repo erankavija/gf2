@@ -102,29 +102,6 @@ pub fn permanent_mod3_reference(matrix: &[Fp<3>], n: usize) -> Fp<3> {
 mod tests {
     use super::*;
     use gf2_core::gfp::Fp;
-    use gf2_core::rng::Lcg;
-
-    use crate::permanent::permanent_ryser;
-    use crate::testutil::random_matrix_with_rng;
-
-    /// Run `n_matrices` cross-checks of `permanent_mod3_reference` vs
-    /// `permanent_ryser::<Fp<3>>` for matrices of dimension `n`.
-    ///
-    /// Seed is derived from `n` so each dimension gets an independent RNG
-    /// stream, making failures from a given `n` reproducible.
-    fn run_cross_check(n: usize, n_matrices: usize) {
-        let mut rng = Lcg::new(0xBA5E_BA11_DEC0_DE57u64.wrapping_add(n as u64));
-        for trial in 0..n_matrices {
-            let m = random_matrix_with_rng::<3>(&mut rng, n);
-            let expected = permanent_ryser::<Fp<3>>(&m, n);
-            let actual = permanent_mod3_reference(&m, n);
-            assert_eq!(
-                actual, expected,
-                "permanent_mod3_reference != permanent_ryser for n={n} trial={trial}"
-            );
-        }
-    }
-
     /// n=0: permanent of the 0×0 matrix is 1 (vacuous product).
     #[test]
     fn test_reference_empty_matrix() {
@@ -199,65 +176,5 @@ mod tests {
     fn test_reference_panics_shape_mismatch() {
         let matrix: Vec<Fp<3>> = vec![Fp::<3>::new(0); 3];
         let _ = permanent_mod3_reference(&matrix, 2);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n1() {
-        run_cross_check(1, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n2() {
-        run_cross_check(2, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n3() {
-        run_cross_check(3, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n4() {
-        run_cross_check(4, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n5() {
-        run_cross_check(5, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n6() {
-        run_cross_check(6, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n7() {
-        run_cross_check(7, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n8() {
-        run_cross_check(8, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n9() {
-        run_cross_check(9, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n10() {
-        run_cross_check(10, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n11() {
-        run_cross_check(11, 1000);
-    }
-
-    #[test]
-    fn test_reference_cross_check_random_n12() {
-        run_cross_check(12, 1000);
     }
 }

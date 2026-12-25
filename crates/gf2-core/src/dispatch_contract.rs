@@ -215,7 +215,7 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     ));
 
     let wide_kernels = if simd {
-        gf2_kernels_simd::gf2m_wide::detect_wide()
+        gf2_kernels_simd::gf2m_wide::detect()
     } else {
         None
     };

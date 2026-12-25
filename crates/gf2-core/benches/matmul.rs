@@ -4,27 +4,10 @@ use gf2_core::kernels::scalar::SCALAR_BACKEND;
 use gf2_core::kernels::select_backend_for_size;
 use gf2_core::kernels::Backend;
 use gf2_core::matrix::BitMatrix;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 
 const FALLBACK_ROWS: usize = 512;
 const FALLBACK_INNER: usize = 1;
 const FALLBACK_COLS: usize = 8_192;
-
-fn random_matrix(rows: usize, cols: usize, seed: u64) -> BitMatrix {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = BitMatrix::zeros(rows, cols);
-
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen_bool(0.5) {
-                m.set(r, c, true);
-            }
-        }
-    }
-
-    m
-}
 
 fn row_xor_fallback_inputs() -> (BitMatrix, BitMatrix) {
     // k = 1 forces a panel width of 1, and the row width routes as the
@@ -40,7 +23,7 @@ fn row_xor_fallback_inputs() -> (BitMatrix, BitMatrix) {
         lhs.set(row, 0, true);
     }
 
-    let rhs = random_matrix(FALLBACK_INNER, FALLBACK_COLS, 0x5223_bb04);
+    let rhs = BitMatrix::random_seeded(FALLBACK_INNER, FALLBACK_COLS, 0x5223_bb04);
     (lhs, rhs)
 }
 
@@ -77,8 +60,8 @@ fn bench_matmul_square(c: &mut Criterion) {
     let mut group = c.benchmark_group("matmul_square");
 
     for size in [64, 128, 256, 512, 1024, 2048, 4096].iter() {
-        let a = random_matrix(*size, *size, 42);
-        let b = random_matrix(*size, *size, 43);
+        let a = BitMatrix::random_seeded(*size, *size, 42);
+        let b = BitMatrix::random_seeded(*size, *size, 43);
 
         group.bench_with_input(BenchmarkId::from_parameter(size), size, |bench, _| {
             bench.iter(|| {
@@ -95,8 +78,8 @@ fn bench_matmul_square_strassen_compare(c: &mut Criterion) {
     group.sample_size(10);
 
     for size in [1024, 2048, 4096, 8192].iter() {
-        let a = random_matrix(*size, *size, 0x59c4_87c3);
-        let b = random_matrix(*size, *size, 0x59c4_87c4);
+        let a = BitMatrix::random_seeded(*size, *size, 0x59c4_87c3);
+        let b = BitMatrix::random_seeded(*size, *size, 0x59c4_87c4);
 
         group.bench_with_input(BenchmarkId::new("m4rm_base", size), size, |bench, _| {
             bench.iter(|| {
@@ -133,8 +116,8 @@ fn bench_matmul_rectangular(c: &mut Criterion) {
     let configs = [(100, 200, 100), (256, 128, 256), (512, 256, 512)];
 
     for (m, k, n) in configs.iter() {
-        let a = random_matrix(*m, *k, 100);
-        let b = random_matrix(*k, *n, 101);
+        let a = BitMatrix::random_seeded(*m, *k, 100);
+        let b = BitMatrix::random_seeded(*k, *n, 101);
 
         let label = format!("{}x{}x{}", m, k, n);
         group.bench_with_input(BenchmarkId::new("dims", &label), &label, |bench, _| {

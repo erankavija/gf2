@@ -1779,13 +1779,10 @@ mod tests {
         ];
         for &(ar, ak, bc, seed) in cases {
             let mut a_entries = Vec::new();
-            let mut x = seed;
+            let mut x = crate::rng::Lcg::new(seed);
             for r in 0..ar {
                 for k in 0..ak {
-                    x = x
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    if (x >> 60) & 0xF == 0 {
+                    if (x.next_u64() >> 60) & 0xF == 0 {
                         a_entries.push((r, k));
                     }
                 }
@@ -1793,13 +1790,10 @@ mod tests {
             let a = SpBitMatrix::from_coo(ar, ak, &a_entries);
 
             let mut b_entries = Vec::new();
-            let mut y = !seed;
+            let mut y = crate::rng::Lcg::new(!seed);
             for k in 0..ak {
                 for c in 0..bc {
-                    y = y
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    if (y >> 60) & 0xF == 0 {
+                    if (y.next_u64() >> 60) & 0xF == 0 {
                         b_entries.push((k, c));
                     }
                 }
@@ -1868,7 +1862,7 @@ mod tests {
     /// LCG with the multiplier of `@/citation/Knuth1997`.
     fn matmat_sparse_from_seed(m: usize, n: usize, density: f64, seed: u64) -> SpBitMatrix {
         let mut entries: Vec<(usize, usize)> = Vec::new();
-        let mut st = seed;
+        let mut rng = crate::rng::Lcg::new(seed);
         let threshold = if density >= 1.0 {
             u64::MAX
         } else {
@@ -1876,9 +1870,7 @@ mod tests {
         };
         for r in 0..m {
             for c in 0..n {
-                st = st
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
+                let st = rng.next_u64();
                 let mix = st ^ (st >> 31);
                 if mix < threshold {
                     entries.push((r, c));
@@ -1890,13 +1882,10 @@ mod tests {
 
     fn matmat_dense_from_seed(m: usize, n: usize, seed: u64) -> BitMatrix {
         let mut out = BitMatrix::zeros(m, n);
-        let mut st = seed;
+        let mut rng = crate::rng::Lcg::new(seed);
         for r in 0..m {
             for c in 0..n {
-                st = st
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                if (st >> 33) & 1 == 1 {
+                if (rng.next_u64() >> 33) & 1 == 1 {
                     out.set(r, c, true);
                 }
             }
@@ -2179,18 +2168,11 @@ mod tests {
         ) {
             // splitmix64, for reproducibility under proptest shrinking.
             let mut st = seed;
-            fn next(st: &mut u64) -> u64 {
-                *st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                let mut z = *st;
-                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                z ^ (z >> 31)
-            }
             let mut entries: Vec<(usize, usize)> = Vec::new();
             if rows > 0 && cols > 0 {
                 for _ in 0..entry_count {
-                    let r = (next(&mut st) as usize) % rows;
-                    let c = (next(&mut st) as usize) % cols;
+                    let r = (crate::rng::splitmix64(&mut st) as usize) % rows;
+                    let c = (crate::rng::splitmix64(&mut st) as usize) % cols;
                     entries.push((r, c));
                 }
             }

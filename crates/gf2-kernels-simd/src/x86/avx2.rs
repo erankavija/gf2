@@ -445,7 +445,7 @@ unsafe fn avx2_popcnt(buf: &[u64]) -> u64 {
 ///
 /// # Safety
 ///
-/// The host supports AVX2; `super::detect_x86` establishes that before
+/// The host supports AVX2; `crate::detect` establishes that before
 /// building the bundle that calls this function, and other hosts keep the
 /// scalar route. Both slices are only read, so they may alias. Every
 /// unaligned 32-byte load and every tail byte lies inside the common prefix.
@@ -510,7 +510,7 @@ const TAIL_WORD_MASKS: [[i64; 4]; 4] =
 ///
 /// # Safety
 ///
-/// The host supports AVX2; `super::detect_x86` establishes that before
+/// The host supports AVX2; `crate::detect` establishes that before
 /// building the bundle that calls this function, and other hosts keep the
 /// scalar route. Both slices are only read, so they may alias. Every
 /// unaligned 32-byte load lies inside the common prefix, and the masked load
@@ -937,21 +937,21 @@ pub(crate) fn fns() -> LogicalFns {
         if dst.is_empty() {
             return;
         }
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_and_into(dst, src) }
     }
     fn or_fn(dst: &mut [u64], src: &[u64]) {
         if dst.is_empty() {
             return;
         }
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_or_into(dst, src) }
     }
     fn xor_fn(dst: &mut [u64], src: &[u64]) {
         if dst.is_empty() {
             return;
         }
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_xor_into(dst, src) }
     }
     fn xor_sources_fn(dst: &mut [u64], sources: &[&[u64]]) {
@@ -1057,15 +1057,15 @@ pub(crate) fn fns() -> LogicalFns {
         if dst.is_empty() {
             return;
         }
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_not_into(dst) }
     }
     fn popcnt_fn(src: &[u64]) -> u64 {
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_popcnt(src) }
     }
     fn and_popcnt_fn(lhs: &[u64], rhs: &[u64]) -> u64 {
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_and_popcnt(lhs, rhs) }
     }
     fn batched_parity_fn(left: &[u64], depth: usize, groups: &[[u64; 4]], out: &mut [u64]) {
@@ -1074,15 +1074,15 @@ pub(crate) fn fns() -> LogicalFns {
     }
 
     fn and_parity_fn(lhs: &[u64], rhs: &[u64]) -> bool {
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_and_parity(lhs, rhs) }
     }
     fn popcnt_csa_fn(src: &[u64]) -> u64 {
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { super::popcount::avx2_popcnt_csa(src) }
     }
     fn and_popcnt_csa_fn(lhs: &[u64], rhs: &[u64]) -> u64 {
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { super::popcount::avx2_and_popcnt_csa(lhs, rhs) }
     }
     fn popcnt_instruction_fn(src: &[u64]) -> u64 {
@@ -1090,25 +1090,25 @@ pub(crate) fn fns() -> LogicalFns {
         unsafe { super::popcount::popcnt_words(src) }
     }
     fn find_first_one_fn(src: &[u64]) -> Option<usize> {
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_find_first_one(src) }
     }
     fn find_first_zero_fn(src: &[u64]) -> Option<usize> {
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_find_first_zero(src) }
     }
     fn shift_left_words_fn(buf: &mut [u64], word_shift: usize) {
         if buf.is_empty() {
             return;
         }
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_shift_left_words(buf, word_shift) }
     }
     fn shift_right_words_fn(buf: &mut [u64], word_shift: usize) {
         if buf.is_empty() {
             return;
         }
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_shift_right_words(buf, word_shift) }
     }
     fn xor_table_rows_indexed_fn(
@@ -1165,7 +1165,7 @@ pub(crate) fn fns() -> LogicalFns {
             tables.len(),
             order,
         );
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        // SAFETY: `crate::detect` returns this bundle only after detecting AVX2.
         unsafe { avx2_xor_table_rows_accumulate(rows, words, indices, depth, tables, order) }
     }
 
@@ -1239,11 +1239,7 @@ mod tests {
     fn xor_table_rows_matches_the_scalar_update() {
         let fns = crate::contract::require_detected("detect()", crate::detect());
         let mut state = 0x79e5_4637_u64;
-        let mut next = || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let z = (state ^ state >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z ^ z >> 27
-        };
+        let mut next = || crate::contract::splitmix64(&mut state);
         for stride in [1usize, 2, 3, 7, 8, 9, 12, 17] {
             for lo in [0, 1, 32, 63, 64, 65, 120, 64 * stride - 1] {
                 if lo >= 64 * stride {

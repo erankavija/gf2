@@ -729,19 +729,11 @@ pub mod block {
         messages: &[S],
         outputs: &[S],
     ) -> Result<(), CodeError> {
-        if messages.len() != outputs.len() {
-            return Err(CodeError::BufferLengthMismatch {
-                expected: messages.len(),
-                actual: outputs.len(),
-            });
-        }
+        validate_length(messages.len(), outputs.len())?;
         let runtime_field = (!F::has_field_id_hint()).then(|| zero.field_id());
         for (message, output) in messages.iter().zip(outputs) {
-            for (expected, actual) in [(k, message.len()), (n, output.len())] {
-                if expected != actual {
-                    return Err(CodeError::BufferLengthMismatch { expected, actual });
-                }
-            }
+            validate_length(k, message.len())?;
+            validate_length(n, output.len())?;
             if let Some(expected) = &runtime_field {
                 validate_runtime_symbol_field(expected, message)?;
                 validate_runtime_symbol_field(expected, output)?;
@@ -1572,18 +1564,8 @@ pub mod block {
                 message: &Self::Symbols,
                 codeword: &mut Self::Symbols,
             ) -> Result<(), CodeError> {
-                if message.len() != self.k() {
-                    return Err(CodeError::BufferLengthMismatch {
-                        expected: self.k(),
-                        actual: message.len(),
-                    });
-                }
-                if codeword.len() != self.n() {
-                    return Err(CodeError::BufferLengthMismatch {
-                        expected: self.n(),
-                        actual: codeword.len(),
-                    });
-                }
+                validate_length(self.k(), message.len())?;
+                validate_length(self.n(), codeword.len())?;
                 let value = <FieldVec<F> as SymbolSequence<F>>::get(message, 0)
                     .expect("validated message length");
                 for index in 0..self.n() {
@@ -1600,14 +1582,7 @@ pub mod block {
                 &self,
                 out: &mut Self::GeneratorMatrix,
             ) -> Result<(), CodeError> {
-                if out.rows() != self.k() || out.cols() != self.n() {
-                    return Err(CodeError::ShapeMismatch {
-                        expected_rows: self.k(),
-                        expected_cols: self.n(),
-                        actual_rows: out.rows(),
-                        actual_cols: out.cols(),
-                    });
-                }
+                validate_matrix_shape(out, self.k(), self.n())?;
                 let one = self.zero.one_like();
                 for col in 0..self.n() {
                     <FieldMatrix<F> as SymbolMatrix<F>>::set(out, 0, col, one.clone())?;

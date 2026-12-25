@@ -10,7 +10,7 @@ categories = ["algorithms", "encoding", "mathematics"]
 rust-version = "1.95"
 
 [dependencies]
-gf2-core = { path = "../gf2-core", default-features = false, features = ["rand", "io"] }
+gf2-core = { path = "../gf2-core", default-features = false, features = ["rand"] }
 gf2-kernels-simd = { path = "../gf2-kernels-simd" }
 gf2-kernels-hip = { path = "../gf2-kernels-hip", optional = true }
 rand = { workspace = true }
@@ -22,6 +22,7 @@ toml = "0.8"
 # sim-observability feature dependencies (default on)
 blake3 = { version = "1.5", optional = true }
 ctrlc = { version = "3.4", optional = true }
+serde_json = { version = "1.0", optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", optional = true, features = ["json", "env-filter"] }
 
@@ -36,10 +37,11 @@ tempfile = "3.8"
 thiserror = "1.0"
 num_cpus = "1.17.0"
 serde_json = "1.0"
+# The fresh-process test protocol of the integration tests.
+tuning-campaign-support = { workspace = true }
 # Per-thread counting allocator of the allocation-witness tests.
 thread-allocations = { workspace = true }
-# Digests the ETSI verification streams the oracle-agreement suite reads, so
-# the run receipt carries the identity of the exact bytes that were compared.
+# Digests the executable the `weight_benchmark` example reports.
 sha2 = "0.10"
 # Self-dev-dependency enabling `test-support` for integration tests that
 # share helpers with crate-internal unit tests (ETSI CSP test-point
@@ -59,7 +61,7 @@ visualization = ["gf2-core/visualization"]
 # resolve for the `compute_syndromes_batch_gpu` / `correct_batch_gpu` hooks.
 hip = ["dep:gf2-kernels-hip", "gf2-kernels-hip/hip"]
 # Seeded external-oracle fixtures use `gf2-core::bench_seed`.
-bench-csv = ["gf2-core/test-support"]
+bench-csv = ["gf2-core/bench-seed"]
 # Observability and resume support for long-running campaigns.
 # Enables: per-SNR JSON checkpoints, the SIGINT handler of the bundled
 # binaries via `ctrlc`, an interrupt token per sweep and
@@ -68,7 +70,7 @@ bench-csv = ["gf2-core/test-support"]
 # who need the smallest possible binary can opt out with
 # `default-features = false`.
 sim-observability = [
-    "dep:blake3", "dep:ctrlc",
+    "dep:blake3", "dep:ctrlc", "dep:serde_json",
     "dep:tracing", "dep:tracing-subscriber",
 ]
 # Strict format-2 owner codec for coding-owned tuning. The typed selector
@@ -83,12 +85,7 @@ tuning-profile = ["gf2-core/tuning-profile"]
 # self-referenced dev-dependency.
 test-support = ["gf2-kernels-simd/test-support", "gf2-kernels-hip?/test-support"]
 
-# Binaries are auto-discovered in src/bin/
-# - generate_ldpc_cache: Generate DVB-T2 LDPC encoding cache files
-# - validate_ldpc_cache: Comprehensive LDPC validation with error correction
-# - check_encoding: Quick encoding sanity check
-
-# Sparse-smoke ground-truth emitter (jit:96fde7c7). Emits the binary
+# Sparse-smoke ground-truth emitter. Emits the binary
 # `target/reference-benchmarks/sparse_smoke_n16.bin` consumed by the C++
 # `benchmarks/reference/sparse_smoke.cpp` cross-equality oracle. The
 # `bench-csv` gate supplies `gf2-core::bench_seed`.
@@ -96,16 +93,16 @@ test-support = ["gf2-kernels-simd/test-support", "gf2-kernels-hip?/test-support"
 name = "sparse_smoke_emit_expected"
 required-features = ["bench-csv"]
 
-# GF(2^32) matmul smoke ground-truth emitter (jit:b13799ac R2). Emits
+# GF(2^32) matmul smoke ground-truth emitter. Emits
 # `target/reference-benchmarks/gf2pow32_smoke_n16.bin` consumed by the C++
 # `benchmarks/reference/ntl_gf2pow32_smoke.cpp` direct gf2-core ↔ NTL
 # bitwise-equality oracle. Same `bench-csv` gate as the sparse emitter
-# so both share the `gf2-core/test-support` (bench_seed) dependency.
+# so both share the `gf2-core/bench-seed` dependency.
 [[example]]
 name = "gf2pow32_smoke_emit_expected"
 required-features = ["bench-csv"]
 
-# Corpus emitter for the external BCH oracles (jit:3f7edef1). The corpus
+# Corpus emitter for the external BCH oracles. The corpus
 # construction lives in `test_support`, which both this emitter and the
 # `bch_oracle_agreement` suite consume, so the emitter needs that feature.
 [[example]]
@@ -190,6 +187,11 @@ required-features = ["parallel"]
 
 [[bench]]
 name = "gpu_vs_cpu_gray_qam"
+harness = false
+required-features = ["hip"]
+
+[[bench]]
+name = "gpu_bcjr_batch"
 harness = false
 required-features = ["hip"]
 

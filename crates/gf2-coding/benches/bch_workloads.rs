@@ -13,6 +13,7 @@ use gf2_core::field::extension::{BinaryPrimeExt, FieldIdentity};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{FieldVec, FiniteField};
 use gf2_core::gf2m::Gf2mField;
+use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
 use gf2_core::{BitMatrix, BitVec};
 
 /// Batch sizes $B$ of the contract's § 3.
@@ -28,10 +29,9 @@ pub const DISPATCH_RECORD_ENV: &str = "GF2_BCH_DISPATCH_RECORD";
 pub struct BinaryRow {
     /// Contract row name, used as the Criterion parameter prefix.
     pub name: &'static str,
-    /// Extension degree of the mother field.
+    /// Extension degree of the mother field, over its standard primitive
+    /// polynomial.
     pub degree: usize,
-    /// Primitive polynomial, matching the contract's `prim` column.
-    pub modulus: u64,
     pub designed_distance: u64,
     /// Whether a cell on this row costs enough per iteration to run at ten
     /// flat samples rather than Criterion's default hundred.
@@ -47,7 +47,6 @@ pub const BINARY_ROWS: &[BinaryRow] = &[
     BinaryRow {
         name: "B1",
         degree: 4,
-        modulus: 0b1_0011,
         designed_distance: 7,
         large: false,
         materialization_bench_mode_only: false,
@@ -55,7 +54,6 @@ pub const BINARY_ROWS: &[BinaryRow] = &[
     BinaryRow {
         name: "B2",
         degree: 7,
-        modulus: 0b1000_0011,
         designed_distance: 21,
         large: false,
         materialization_bench_mode_only: false,
@@ -63,7 +61,6 @@ pub const BINARY_ROWS: &[BinaryRow] = &[
     BinaryRow {
         name: "B3",
         degree: 8,
-        modulus: 0b1_0001_1101,
         designed_distance: 9,
         large: false,
         materialization_bench_mode_only: false,
@@ -72,7 +69,6 @@ pub const BINARY_ROWS: &[BinaryRow] = &[
     BinaryRow {
         name: "T2S-mother",
         degree: 14,
-        modulus: 0b100_0000_0010_1011,
         designed_distance: 25,
         large: true,
         materialization_bench_mode_only: false,
@@ -80,16 +76,11 @@ pub const BINARY_ROWS: &[BinaryRow] = &[
     BinaryRow {
         name: "T2N-mother",
         degree: 16,
-        modulus: 0b1_0000_0000_0010_1101,
         designed_distance: 25,
         large: true,
         materialization_bench_mode_only: true,
     },
 ];
-
-pub fn bench_mode() -> bool {
-    matches!(std::env::var("GF2_BENCH"), Ok(ref value) if value != "0")
-}
 
 /// Builds the primitive narrow-sense code of `row`.
 ///
@@ -97,7 +88,8 @@ pub fn bench_mode() -> bool {
 ///
 /// Panics if `row` describes no primitive narrow-sense BCH code.
 pub fn build(row: &BinaryRow) -> BinaryBchCode {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(row.degree, row.modulus))
+    let modulus = PrimitivePolynomialDatabase::standard(row.degree).expect("a standard polynomial");
+    let extension = BinaryPrimeExt::new(Gf2mField::new(row.degree, modulus))
         .expect("the contract's prim column is a primitive polynomial");
     BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
         extension,

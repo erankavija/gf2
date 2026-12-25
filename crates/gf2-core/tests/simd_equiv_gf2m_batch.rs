@@ -8,16 +8,21 @@ mod simd_equiv;
 
 use gf2_core::gf2m::barrett::{clmul, naive_reduce};
 use gf2_core::gf2m::batch::{batch_mul, batch_square};
-use gf2_core::gf2m::Gf2mField;
+use gf2_core::gf2m::{Gf2mField, Gf2mWideConfig, Poly11d};
 use gf2_core::kernels::backend::contract::{assert_each, Implementation};
 use simd_equiv::{assert_simd_matches_scalar, WORD_BOUNDARY_LENGTHS};
 
 /// The kernel `batch_mul` and `batch_square` run for `m ∈ {8, 16, 32}`.
 fn dispatched_kernel() -> &'static str {
     #[cfg(feature = "simd")]
-    if gf2_core::kernels::simd::maybe_gf2m_batch().is_some() {
-        return "the GF(2^m) batch SIMD kernel";
+    {
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+vpclmulqdq+pclmulqdq+sse4.1",
+            gf2_core::kernels::simd::maybe_gf2m_batch(),
+        );
+        "the GF(2^m) batch SIMD kernel"
     }
+    #[cfg(not(feature = "simd"))]
     "the scalar loop"
 }
 
@@ -125,7 +130,7 @@ fn run_boundary_test(m: u32, poly: u64) {
 
 #[test]
 fn boundary_lengths_gf2_8() {
-    run_boundary_test(8, 0b100011101);
+    run_boundary_test(8, 0x100 | Poly11d::MODULUS[0]);
 }
 
 #[test]
@@ -172,7 +177,7 @@ fn check_batch_products(m: u32, poly: u64) {
 
 #[test]
 fn proptest_batch_products_gf2_8() {
-    check_batch_products(8, 0b100011101);
+    check_batch_products(8, 0x100 | Poly11d::MODULUS[0]);
 }
 
 #[test]

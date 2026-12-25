@@ -22,7 +22,8 @@ fn products_resolve_the_last_participant_on_either_side() {
 
 fn mixed_products<V: UintExt>() {
     use ResourcePolicy::*;
-    let prepared = Gf2mField_::<V>::new(8, V::from_u64(0x11d)).with_resources(Prepare);
+    let prepared =
+        Gf2mField_::<V>::new(8, V::from_u64(crate::gf2m::POLY_11D)).with_resources(Prepare);
     prepared.element(V::from_u64(1)).prepare_resources();
     let unused = Gf2mField_::<V>::new(4, V::from_u64(0x13))
         .with_resources(Prohibit)
@@ -96,7 +97,7 @@ fn mixed_products<V: UintExt>() {
 #[test]
 fn sparse_rref_resolves_before_first_pivot() {
     use ResourcePolicy::*;
-    let prepared = Gf2mField::new(8, 0x11d).with_resources(Prepare);
+    let prepared = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(Prepare);
     prepared.element(1).prepare_resources();
     let strict = prepared.clone().with_resources(Prohibit);
     let a = SparseFieldMatrix::from_triplets(
@@ -111,7 +112,11 @@ fn sparse_rref_resolves_before_first_pivot() {
 #[test]
 #[should_panic(expected = "different fields")]
 fn a_participating_foreign_value_still_fails_multiplication() {
-    let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, Gf2mField::new(8, 0x11d).element(2))]);
+    let a = SparseFieldMatrix::from_triplets(
+        1,
+        1,
+        [(0, 0, Gf2mField::new(8, crate::gf2m::POLY_11D).element(2))],
+    );
     let other = Gf2mField::new(4, 0x13).with_resources(ResourcePolicy::Prohibit);
     a.matvec(&vec![other.element(2)].into());
 }
@@ -145,7 +150,7 @@ fn raw_hooks(
 #[test]
 fn raw_word_hooks_bind_every_destination_to_the_exact_winner() {
     use ResourcePolicy::*;
-    let prepared = Gf2mField::new(8, 0x11d).with_resources(Prepare);
+    let prepared = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(Prepare);
     prepared.element(1).prepare_resources();
     // Neither a forced nor a prohibited unused entry participates.
     let foreign = Gf2mField::new(4, 0x13)
@@ -184,7 +189,7 @@ fn raw_word_hooks_bind_every_destination_to_the_exact_winner() {
 fn a_forced_losing_operand_takes_the_portable_word_lane() {
     use crate::gf2m::WordDotLane::Portable;
     use ResourcePolicy::*;
-    let prepared = Gf2mField::new(8, 0x11d).with_resources(Prepare);
+    let prepared = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(Prepare);
     prepared.element(1).prepare_resources();
     let forced = prepared.clone().with_scalar_dispatch(true);
     for policy in [Ordinary, Prohibit] {

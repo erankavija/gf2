@@ -4,12 +4,9 @@
 //! `sgn & !mag == 0`, and the alt-zero `(0, 1)` also decodes to 0.
 
 use super::framework::BipedalLikeConfig;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 use super::lanes::Avx2Lane;
 use super::lanes::BipedalLogicalLanes;
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub use crate::cpu_features::has_avx2;
 
 /// F_3 arithmetic recipe for the generic bipedal-like framework.
 ///
@@ -18,7 +15,7 @@ pub use crate::cpu_features::has_avx2;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Config3;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 impl BipedalLikeConfig for Config3 {
     type MagLane = Avx2Lane;
     type SgnLane = Avx2Lane;
@@ -103,7 +100,7 @@ impl BipedalLikeConfig for Config3 {
 
 /// F_3 instantiation over [`Avx2Lane`]: 256 logical F_3 lanes per
 /// `(mag, sgn)` lane pair.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type Bipedal3x4 = super::framework::BatchedBipedalLike<Config3>;
 
 #[cfg(test)]
@@ -168,7 +165,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     mod simd_parity {
         use super::*;
         use crate::x86::bipedal_avx2 as avx2;
@@ -307,10 +304,7 @@ mod tests {
             let mut state = seed;
             let mut out = Vec::with_capacity(n_elems);
             while out.len() < n_elems {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                let mut x = state;
+                let mut x = crate::contract::splitmix64(&mut state);
                 for _ in 0..30 {
                     let r = (x & 0x3) as u8;
                     x >>= 2;
@@ -326,7 +320,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_add_matches_reference_l0() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(0, 0xDEAD_BEEF);
             let b = make_canonical_vec(0, 0xCAFE_F00D);
             run_parity_add(&a, &b);
@@ -334,7 +328,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_sub_matches_reference_l0() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(0, 0xDEAD_BEEF);
             let b = make_canonical_vec(0, 0xCAFE_F00D);
             run_parity_sub(&a, &b);
@@ -342,7 +336,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_mul_matches_reference_l0() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(0, 0xDEAD_BEEF);
             let b = make_canonical_vec(0, 0xCAFE_F00D);
             run_parity_mul(&a, &b);
@@ -350,14 +344,14 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_neg_matches_reference_l0() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(0, 0xDEAD_BEEF);
             run_parity_neg(&a);
         }
 
         #[test]
         fn test_bipedal3_avx2_add_matches_reference_l256() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(256, 1);
             let b = make_canonical_vec(256, 2);
             run_parity_add(&a, &b);
@@ -365,7 +359,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_sub_matches_reference_l256() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(256, 3);
             let b = make_canonical_vec(256, 4);
             run_parity_sub(&a, &b);
@@ -373,7 +367,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_mul_matches_reference_l256() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(256, 5);
             let b = make_canonical_vec(256, 6);
             run_parity_mul(&a, &b);
@@ -381,14 +375,14 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_neg_matches_reference_l256() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(256, 7);
             run_parity_neg(&a);
         }
 
         #[test]
         fn test_bipedal3_avx2_add_matches_reference_l1024() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(1024, 11);
             let b = make_canonical_vec(1024, 12);
             run_parity_add(&a, &b);
@@ -396,7 +390,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_sub_matches_reference_l1024() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(1024, 13);
             let b = make_canonical_vec(1024, 14);
             run_parity_sub(&a, &b);
@@ -404,7 +398,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_mul_matches_reference_l1024() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(1024, 15);
             let b = make_canonical_vec(1024, 16);
             run_parity_mul(&a, &b);
@@ -412,14 +406,14 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_neg_matches_reference_l1024() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(1024, 17);
             run_parity_neg(&a);
         }
 
         #[test]
         fn test_bipedal3_avx2_add_matches_reference_l4096() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(4096, 21);
             let b = make_canonical_vec(4096, 22);
             run_parity_add(&a, &b);
@@ -427,7 +421,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_sub_matches_reference_l4096() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(4096, 23);
             let b = make_canonical_vec(4096, 24);
             run_parity_sub(&a, &b);
@@ -435,7 +429,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_mul_matches_reference_l4096() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(4096, 25);
             let b = make_canonical_vec(4096, 26);
             run_parity_mul(&a, &b);
@@ -443,7 +437,7 @@ mod tests {
 
         #[test]
         fn test_bipedal3_avx2_neg_matches_reference_l4096() {
-            crate::contract::require(&[("avx2", has_avx2())]);
+            crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
             let a = make_canonical_vec(4096, 27);
             run_parity_neg(&a);
         }
@@ -470,7 +464,7 @@ mod tests {
             fn test_bipedal3_avx2_add_matches_reference_proptest(
                 pair in canonical_pair_strategy(),
             ) {
-                crate::contract::require(&[("avx2", has_avx2())]);
+                crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
                 let (a, b) = pair;
                 run_parity_add(&a, &b);
             }
@@ -479,7 +473,7 @@ mod tests {
             fn test_bipedal3_avx2_sub_matches_reference_proptest(
                 pair in canonical_pair_strategy(),
             ) {
-                crate::contract::require(&[("avx2", has_avx2())]);
+                crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
                 let (a, b) = pair;
                 run_parity_sub(&a, &b);
             }
@@ -488,7 +482,7 @@ mod tests {
             fn test_bipedal3_avx2_mul_matches_reference_proptest(
                 pair in canonical_pair_strategy(),
             ) {
-                crate::contract::require(&[("avx2", has_avx2())]);
+                crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
                 let (a, b) = pair;
                 run_parity_mul(&a, &b);
             }
@@ -497,7 +491,7 @@ mod tests {
             fn test_bipedal3_avx2_neg_matches_reference_proptest(
                 pair in canonical_pair_strategy(),
             ) {
-                crate::contract::require(&[("avx2", has_avx2())]);
+                crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
                 let (a, _) = pair;
                 run_parity_neg(&a);
             }
@@ -506,11 +500,11 @@ mod tests {
 
     /// Synthetic config with trivial formulas, used only by
     /// `test_framework_is_generic_over_config`.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     #[derive(Clone, Copy, Debug, Default)]
     struct MockConfig;
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     impl BipedalLikeConfig for MockConfig {
         type MagLane = Avx2Lane;
         type SgnLane = Avx2Lane;
@@ -567,7 +561,7 @@ mod tests {
 
     /// The generic AVX2 entry points monomorphise over a second
     /// `BipedalLikeConfig` impl.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_framework_is_generic_over_config() {
         type _Mock5x4 = super::super::framework::BatchedBipedalLike<MockConfig>;

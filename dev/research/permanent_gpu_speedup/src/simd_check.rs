@@ -14,7 +14,7 @@
 
 use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
 use gf2_algebra::permanent::permanent_bipedal3;
-use gf2_algebra::testutil::random_matrix_with_rng;
+use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
 use std::time::Instant;

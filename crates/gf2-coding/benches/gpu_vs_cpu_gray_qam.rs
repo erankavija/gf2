@@ -9,9 +9,7 @@ use gf2_coding::modem::{
     BatchSoftDemapper, DemapInput, DemapMethod, FastGrayQamDemapper, GpuGrayQamSoftDemapper,
 };
 
-#[path = "../tests/common/gpu_bench_support.rs"]
-mod gpu_bench_support;
-use gpu_bench_support::{gen_batch, spec_for_order};
+use gf2_coding::test_support::{gen_batch, spec_for_order};
 
 fn bench_gpu_vs_cpu(c: &mut Criterion) {
     // Moderate range — the crossover is the point of interest, not a

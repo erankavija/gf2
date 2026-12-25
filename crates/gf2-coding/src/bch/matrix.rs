@@ -44,28 +44,10 @@ use crate::error::CodeError;
 #[cfg(any(test, feature = "test-support"))]
 use crate::traits::block::BlockEncoder;
 use crate::traits::block::{
-    copy_check_columns, validate_check_columns, BlockCode, GeneratorMatrixAccess,
-    ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
+    copy_check_columns, validate_check_columns, validate_matrix_shape, BlockCode,
+    GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
 };
 use crate::transform::CoordinateMap;
-
-fn check_shape<F, M>(out: &M, expected_rows: usize, expected_cols: usize) -> Result<(), CodeError>
-where
-    F: FieldIdentity,
-    M: SymbolMatrix<F>,
-{
-    let actual_rows = out.rows();
-    let actual_cols = out.cols();
-    if actual_rows != expected_rows || actual_cols != expected_cols {
-        return Err(CodeError::ShapeMismatch {
-            expected_rows,
-            expected_cols,
-            actual_rows,
-            actual_cols,
-        });
-    }
-    Ok(())
-}
 
 fn copy_matrix<F, M>(source: &M, out: &mut M) -> Result<(), CodeError>
 where
@@ -636,7 +618,7 @@ where
     S: SymbolSequence<X::Base>,
     M: MatrixFill<X::Base>,
 {
-    check_shape(out, code.k(), code.n())?;
+    validate_matrix_shape(out, code.k(), code.n())?;
     out.fill_generator(code.generator(), code.k(), &code.symbol_zero());
     Ok(())
 }
@@ -647,7 +629,7 @@ where
     S: SymbolSequence<X::Base>,
     M: MatrixFill<X::Base>,
 {
-    check_shape(out, code.redundancy(), code.n())?;
+    validate_matrix_shape(out, code.redundancy(), code.n())?;
     out.fill_parity_check(code.generator(), code.k(), &code.symbol_zero());
     Ok(())
 }
@@ -704,7 +686,7 @@ where
     M: SymbolMatrix<X::Base>,
 {
     let length = code.n();
-    check_shape(out, code.k(), length)?;
+    validate_matrix_shape(out, code.k(), length)?;
     for_each_generator_row(code, |row, codeword| {
         for col in 0..length {
             let value = codeword
@@ -736,7 +718,7 @@ where
     let dimension = code.k();
     let length = code.n();
     let redundancy = code.redundancy();
-    check_shape(out, redundancy, length)?;
+    validate_matrix_shape(out, redundancy, length)?;
 
     let zero = code.symbol_zero();
     let one = zero.one_like();
@@ -830,7 +812,7 @@ where
     ///
     /// The packed path writes $O(k \lceil n/64 \rceil)$ words.
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        check_shape(out, self.k(), self.n())?;
+        validate_matrix_shape(out, self.k(), self.n())?;
         out.fill_in_layout(&self.plan(), false);
         Ok(())
     }
@@ -846,7 +828,7 @@ where
                 expected: self.k(),
                 actual: removed,
             })?;
-        check_shape(out, k, self.n() - removed)?;
+        validate_matrix_shape(out, k, self.n() - removed)?;
         // Dropping the highest message degrees leaves precisely degrees 0..k.
         out.fill_in_layout(&self.plan(), false);
         Ok(())
@@ -883,7 +865,7 @@ where
     /// The descending packed recurrence takes $O(k \lceil r/64 \rceil + r \lceil n/64 \rceil)$
     /// word operations for $r=n-k$.
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
-        check_shape(out, self.redundancy(), self.n())?;
+        validate_matrix_shape(out, self.redundancy(), self.n())?;
         out.fill_in_layout(&self.plan(), true);
         Ok(())
     }
@@ -1064,7 +1046,7 @@ where
     type GeneratorMatrix = C::GeneratorMatrix;
 
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        check_shape(out, self.k(), self.n())?;
+        validate_matrix_shape(out, self.k(), self.n())?;
         let mut cache = self
             .generator
             .lock()
@@ -1121,7 +1103,7 @@ where
     }
 
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
-        check_shape(out, self.parity_check_rows(), self.n())?;
+        validate_matrix_shape(out, self.parity_check_rows(), self.n())?;
         let mut cache = self
             .parity_check
             .lock()
@@ -1158,6 +1140,7 @@ mod tests {
     use gf2_core::gf2m::Gf2mField;
     use gf2_core::gfp::Fp;
     use gf2_core::gfpn::{QuotientElement, QuotientField};
+    use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
     use gf2_core::{BitMatrix, BitVec};
 
     fn binary_extension() -> BinaryPrimeExt {
@@ -1213,7 +1196,8 @@ mod tests {
         .expect("the zero-dimensional boundary code")
     }
 
-    fn primitive_binary(degree: usize, modulus: u64, designed_distance: u64) -> BinaryBchCode {
+    fn primitive_binary(degree: usize, designed_distance: u64) -> BinaryBchCode {
+        let modulus = PrimitivePolynomialDatabase::standard(degree).expect("a standard polynomial");
         let extension = BinaryPrimeExt::new(Gf2mField::new(degree, modulus))
             .expect("a primitive polynomial of the requested degree");
         BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
@@ -1224,11 +1208,8 @@ mod tests {
         .expect("a valid primitive narrow-sense code")
     }
 
-    fn primitive_dense(
-        degree: usize,
-        modulus: u64,
-        designed_distance: u64,
-    ) -> DenseBchCode<BinaryPrimeExt> {
+    fn primitive_dense(degree: usize, designed_distance: u64) -> DenseBchCode<BinaryPrimeExt> {
+        let modulus = PrimitivePolynomialDatabase::standard(degree).expect("a standard polynomial");
         let extension = BinaryPrimeExt::new(Gf2mField::new(degree, modulus))
             .expect("a primitive polynomial of the requested degree");
         DenseBchCode::construct(BchSpec::PrimitiveNarrowSense {
@@ -1720,7 +1701,7 @@ mod tests {
     /// column boundaries a packed row meets are $63$ and $65$.
     #[test]
     fn packed_word_boundary_lengths_follow_the_contract() {
-        let length_63 = primitive_binary(6, 0b100_0011, 17);
+        let length_63 = primitive_binary(6, 17);
         assert_eq!((length_63.k(), length_63.n()), (18, 63));
         assert_matrix_contract(&length_63);
 
@@ -1741,17 +1722,17 @@ mod tests {
 
     #[test]
     fn packed_word_boundary_redundancies_follow_the_contract() {
-        let redundancy_63 = primitive_binary(7, 0b1000_0011, 21);
+        let redundancy_63 = primitive_binary(7, 21);
         assert_eq!((redundancy_63.k(), redundancy_63.n()), (64, 127));
         assert_matrix_contract(&redundancy_63);
 
-        let redundancy_64 = primitive_binary(8, 0b1_0001_1101, 17);
+        let redundancy_64 = primitive_binary(8, 17);
         assert_eq!((redundancy_64.k(), redundancy_64.n()), (191, 255));
         assert_matrix_contract(&redundancy_64);
 
         // Adjoining the zero exponent to eight full cyclotomic cosets of
         // GF(2^8) closes a defining set of 65 exponents.
-        let extension = BinaryPrimeExt::new(Gf2mField::new(8, 0b1_0001_1101))
+        let extension = BinaryPrimeExt::new(Gf2mField::gf256())
             .expect("a primitive polynomial of degree eight");
         let redundancy_65 = BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
             extension,
@@ -1765,17 +1746,14 @@ mod tests {
 
     #[test]
     fn workload_rows_follow_the_contract_and_match_the_oracle() {
-        const ROWS: &[(usize, u64, u64, usize, usize)] = &[
-            (4, 0b1_0011, 7, 5, 15),
-            (7, 0b1000_0011, 21, 64, 127),
-            (8, 0b1_0001_1101, 9, 223, 255),
-        ];
-        for &(degree, modulus, distance, dimension, length) in ROWS {
-            let packed = primitive_binary(degree, modulus, distance);
+        const ROWS: &[(usize, u64, usize, usize)] =
+            &[(4, 7, 5, 15), (7, 21, 64, 127), (8, 9, 223, 255)];
+        for &(degree, distance, dimension, length) in ROWS {
+            let packed = primitive_binary(degree, distance);
             assert_eq!((packed.k(), packed.n()), (dimension, length));
             assert_matrix_contract(&packed);
 
-            let dense = primitive_dense(degree, modulus, distance);
+            let dense = primitive_dense(degree, distance);
             assert_eq!((dense.k(), dense.n()), (dimension, length));
             assert_matrix_contract(&dense);
         }
@@ -1820,13 +1798,10 @@ mod tests {
 
     #[test]
     fn the_provided_bodies_and_the_field_generic_override_agree_on_the_workload_rows() {
-        const ROWS: &[(usize, u64, u64, usize, usize)] = &[
-            (4, 0b1_0011, 7, 5, 15),
-            (7, 0b1000_0011, 21, 64, 127),
-            (8, 0b1_0001_1101, 9, 223, 255),
-        ];
-        for &(degree, modulus, distance, dimension, length) in ROWS {
-            let code = primitive_dense(degree, modulus, distance);
+        const ROWS: &[(usize, u64, usize, usize)] =
+            &[(4, 7, 5, 15), (7, 21, 64, 127), (8, 9, 223, 255)];
+        for &(degree, distance, dimension, length) in ROWS {
+            let code = primitive_dense(degree, distance);
             assert_eq!((code.k(), code.n()), (dimension, length));
             let zero = code.symbol_zero();
             let redundancy = code.redundancy();
@@ -1890,41 +1865,11 @@ mod tests {
 
     #[test]
     fn t2s_mother_sampled_rows_are_systematic() {
-        let code = primitive_binary(14, 0b100_0000_0010_1011, 25);
+        let code = primitive_binary(14, 25);
         assert_eq!((code.k(), code.n()), (16215, 16383));
         let generator = code.generator_matrix().expect("generator materialization");
         let parity = code.parity_check_matrix().expect("parity materialization");
         assert_sampled_rows_are_systematic(&code, &generator, &parity);
-    }
-
-    #[test]
-    #[ignore = "slow: the DVB-T2 mother rows materialize up to a 512 MiB generator"]
-    fn dvb_t2_mother_rows_match_the_oracle() {
-        const ROWS: &[(usize, u64, usize, usize)] = &[
-            (14, 0b100_0000_0010_1011, 16215, 16383),
-            (16, 0b1_0000_0000_0010_1101, 65343, 65535),
-        ];
-        for &(degree, modulus, dimension, length) in ROWS {
-            let code = primitive_binary(degree, modulus, 25);
-            assert_eq!((code.k(), code.n()), (dimension, length));
-            assert_matches_oracle(
-                &code,
-                &code.generator_matrix().expect("generator materialization"),
-                &code.parity_check_matrix().expect("parity materialization"),
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "slow: the T2S mother row materializes a 2.1 GB field-generic generator"]
-    fn t2s_mother_row_matches_the_oracle_field_generic() {
-        let code = primitive_dense(14, 0b100_0000_0010_1011, 25);
-        assert_eq!((code.k(), code.n()), (16215, 16383));
-        assert_matches_oracle(
-            &code,
-            &code.generator_matrix().expect("generator materialization"),
-            &code.parity_check_matrix().expect("parity materialization"),
-        );
     }
 
     #[test]

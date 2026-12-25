@@ -6,29 +6,23 @@
 
 #![cfg(feature = "test-support")]
 
+use gf2_core::rng::splitmix64;
 use std::panic::AssertUnwindSafe;
 
 use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{
-    last_gf256_table_lane, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
-    ScalarDispatch, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    last_gf256_table_lane, DvbT2Degree16, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b,
+    Poly11d, ScalarDispatch, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x + 1`, low eight bits.
-const POLY_11B: u8 = 0x1b;
+const POLY_11B: u8 = Poly11b::MODULUS[0] as u8;
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x^2 + 1`, low eight bits.
-const POLY_11D: u8 = 0x1d;
+const POLY_11D: u8 = Poly11d::MODULUS[0] as u8;
 
 const SWEEP_POLYNOMIALS: [u8; 2] = [POLY_11B, POLY_11D];
-
-/// GF(2^16), a single-word configuration the dispatch declines on degree.
-struct Gf2m16Cfg;
-impl Gf2mWideConfig<1> for Gf2m16Cfg {
-    const M: usize = 16;
-    const MODULUS: [u64; 1] = [0x002d];
-}
 
 /// GF(2^256) over the modulus whose low word is 0x425, a multi-word
 /// configuration the dispatch declines on width before any arithmetic runs.
@@ -40,14 +34,6 @@ impl Gf2mWideConfig<4> for Gf2m256Cfg {
 
 fn element_field(reduction_low: u8) -> Gf2mField {
     Gf2mField::new(8, 0x100 | u64::from(reduction_low))
-}
-
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
 }
 
 fn seeded_bytes(seed: u64, count: usize) -> Vec<u8> {
@@ -273,8 +259,8 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
 
 #[test]
 fn another_degree_declines_and_keeps_its_result() {
-    for (m, poly) in [(4usize, 0b1_0011u64), (16, 0b1_0000_0000_0010_1101)] {
-        let field = Gf2mField::new(m, poly);
+    for field in [Gf2mField::new(4, 0b1_0011), Gf2mField::gf65536()] {
+        let m = field.degree();
         let values: Vec<u64> = (0..65).map(|i| (i * 7 + 1) % (1 << m)).collect();
         let sources: Vec<u64> = (0..65).map(|i| (i * 11 + 3) % (1 << m)).collect();
         let coefficient = field.element(3);
@@ -302,7 +288,7 @@ fn another_degree_declines_and_keeps_its_result() {
 
 #[test]
 fn another_backing_width_declines_and_keeps_its_result() {
-    let field = Gf2mField_::<u128>::new(8, 0x11d);
+    let field = Gf2mField_::<u128>::new(8, 0x100 | u128::from(Poly11d::MODULUS[0]));
     let values: Vec<u128> = (0..65u128).map(|i| (i * 7 + 1) & 0xff).collect();
     let sources: Vec<u128> = (0..65u128).map(|i| (i * 11 + 3) & 0xff).collect();
     let coefficient = field.element(0x53);
@@ -365,26 +351,26 @@ fn a_multi_word_configuration_declines_and_keeps_its_result() {
 fn a_single_word_configuration_of_another_degree_declines_and_keeps_its_result() {
     let values: Vec<u64> = (0..65).map(|i| i * 7 + 1).collect();
     let sources: Vec<u64> = (0..65).map(|i| i * 11 + 3).collect();
-    let coefficient = Gf2mWide::<1, Gf2m16Cfg>::from_u64(0x53);
+    let coefficient = Gf2mWide::<1, DvbT2Degree16>::from_u64(0x53);
 
     let mut y = FieldVec::from(
         values
             .iter()
-            .map(|&v| Gf2mWide::<1, Gf2m16Cfg>::from_u64(v))
+            .map(|&v| Gf2mWide::<1, DvbT2Degree16>::from_u64(v))
             .collect::<Vec<_>>(),
     );
     let x = FieldVec::from(
         sources
             .iter()
-            .map(|&v| Gf2mWide::<1, Gf2m16Cfg>::from_u64(v))
+            .map(|&v| Gf2mWide::<1, DvbT2Degree16>::from_u64(v))
             .collect::<Vec<_>>(),
     );
     let expected: Vec<_> = values
         .iter()
         .zip(sources.iter())
         .map(|(&v, &s)| {
-            Gf2mWide::<1, Gf2m16Cfg>::from_u64(v)
-                + coefficient * Gf2mWide::<1, Gf2m16Cfg>::from_u64(s)
+            Gf2mWide::<1, DvbT2Degree16>::from_u64(v)
+                + coefficient * Gf2mWide::<1, DvbT2Degree16>::from_u64(s)
         })
         .collect();
 
@@ -427,7 +413,8 @@ fn a_different_field_declines_and_panics_exactly_as_the_scalar_path_does() {
     /// `scalar_only`.
     fn mixed_field_axpy(scalar_only: bool) -> (String, &'static str) {
         let home = Gf2mField::gf256().with_scalar_dispatch(scalar_only);
-        let other = Gf2mField::new(8, 0x11b).with_scalar_dispatch(scalar_only);
+        let other =
+            Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]).with_scalar_dispatch(scalar_only);
         let mut y = FieldVec::from((0..8u64).map(|v| home.element(v)).collect::<Vec<_>>());
         let x = FieldVec::from((0..8u64).map(|v| other.element(v)).collect::<Vec<_>>());
         let coefficient = home.element(0x53);

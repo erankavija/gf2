@@ -26,18 +26,18 @@ only detection and dispatch.
 
 ## SIMD dispatch
 
-The kernel families of `gf2-kernels-simd` export `detect` functions that
-return bundles of function pointers, such as `LogicalFns` for bitwise and
-population-count operations or `gf2m_batch::Gf2mBatchFns` for batched
-$\mathrm{GF}(2^m)$ multiplication. Most return `Option`, where `None` means
-the host lacks an instruction set extension the bundle requires, and the
-caller runs its scalar code. The `modem` and `transpose` detectors return a
-bundle on every host, with scalar entries where no vector kernel applies.
-Each detection result is cached in a process-wide static, so a cache probes
-the CPU once per process. In `gf2-core` the caches sit behind `maybe_*`
-accessors (`maybe_simd`, `maybe_gf2m_batch`, `maybe_fp_small` and their
-siblings); `gf2-coding` holds its own for the LLR, modem and BCH-encode
-bundles, and the bipedal detectors cache inside the kernel crate.
+Each kernel family of `gf2-kernels-simd` exports a `detect` function that
+returns `Option` of its accelerated kernels, usually a bundle of function
+pointers such as `LogicalFns` for bitwise and population-count operations or
+`gf2m_batch::Gf2mBatchFns` for batched $\mathrm{GF}(2^m)$ multiplication.
+`None` means the host lacks an instruction set extension the kernels require,
+and the caller runs its scalar code. The consuming crate keeps the result: the
+layered and quasi-cyclic LDPC decoders in the decoder they construct, the
+others in a process-wide static that probes the CPU once per process. In
+`gf2-core` the statics sit behind `maybe_*` accessors (`maybe_simd`,
+`maybe_gf2m_batch`, `maybe_fp_small` and their siblings); `gf2-coding` holds
+its own for the LLR, modem, BCH-encode and LDPC-lane bundles, and
+`gf2-algebra` for the bipedal bundle.
 
 Bundles are detected independently. A host can bind the logical bundle and
 lack the extensions of the $\mathrm{GF}(2^m)$ batch bundle, in which case bit
@@ -50,7 +50,7 @@ detected bundle is used:
 
 - **Bit-backend threshold.** The word operations of `gf2_core::kernels::ops`
   route to the bundle from the narrowest vector width in 64-bit words over
-  the bundles compiled for the target, four on x86 where AVX2 is the only
+  the bundles compiled for the target, four on x86_64 where AVX2 is the only
   bundle, and NOT from two widths; `gf2_core::kernels::select_backend_for_size`
   reports the one-width boundary, a compile-time constant. The `resolve_*`
   functions of `gf2_core::kernels::ops` route from the detected bundle's own
@@ -204,7 +204,7 @@ fatal ones, and the consumers differ in how they act on it:
 ### Hybrid executor
 
 In `gf2-sim`, every stage declares an `ExecutionClass` (`CpuOnly`, `GpuOnly`,
-`Hybrid`) and a `FallbackKind`. The `Scheduler` builds a rayon pool of
+`Hybrid`), and a `GpuOnly` stage a CPU fallback. The `Scheduler` builds a rayon pool of
 `parallelism` threads and, with the `hip` feature, one HIP stream per worker.
 Each worker owns a strided partition of the frame indices and processes it in
 batches: it prepares batch `N+1` on the CPU while batch `N` runs on its own
@@ -278,7 +278,6 @@ Results do not depend on worker count or scheduling
 
 The `gf2-sim` [crate documentation](../../crates/gf2-sim/src/lib.rs) states
 which result columns are byte-identical across worker counts, across
-checkpoint resume and between CPU and GPU runs.
-[`determinism.rs`](../../crates/gf2-sim/tests/determinism.rs),
-[`parallel_determinism.rs`](../../crates/gf2-sim/tests/parallel_determinism.rs)
-and the `gpu_*_byte_identity.rs` tests in the same directory check them.
+checkpoint resume and between CPU and GPU runs, and names the tests that check them.
+The `gpu_*_byte_identity.rs` tests in the same directory compare the CPU and
+GPU stages.

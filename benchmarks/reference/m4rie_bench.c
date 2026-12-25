@@ -418,7 +418,7 @@ static int smoke_dense(const gf2e* ff) {
 
 /* ──────────────── smoke equality contract ───────────────────────────
  *
- * Per the comparable-semantics requirement (issue 1d6043e8): every claimed cell at n=16 must match a canonical
+ * Per the comparable-semantics requirement (@/issue/1d6043e8): every claimed cell at n=16 must match a canonical
  * reference computed bit-identically. We pin n=16, regime=uniform,
  * operation=matmul; for each m we:
  *

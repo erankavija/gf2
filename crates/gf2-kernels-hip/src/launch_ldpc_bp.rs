@@ -13,7 +13,7 @@ use std::ptr;
 
 use crate::host::completion;
 use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
-use crate::{check_hip, ffi, HipError};
+use crate::{check_hip, check_kernel_sizes, ffi, HipError};
 
 /// Algorithm selector matching the `LDPC_ALG_*` constants in
 /// `hip/ldpc_bp.hip`.
@@ -175,7 +175,8 @@ impl GpuLdpcBp {
     ///
     /// Panics if `layout`'s CSR/CSC arrays are internally inconsistent
     /// (`check_row_ptr.len() != m + 1`, `var_col_ptr.len() != n + 1`, or the
-    /// per-edge arrays disagree on `edges`).
+    /// per-edge arrays disagree on `edges`), or if `n`, `m`, `edges` or
+    /// `max_batch` exceeds `i32::MAX`.
     ///
     /// # Complexity
     ///
@@ -212,6 +213,7 @@ impl GpuLdpcBp {
             edges,
             "var_edge_to_check_edge length must equal edges"
         );
+        check_kernel_sizes(&[n, m, edges, max_batch]);
 
         let d_check_row_ptr = DeviceBuffer::<i32>::new(m + 1, device_id)?;
         d_check_row_ptr.copy_from_host(&layout.check_row_ptr)?;

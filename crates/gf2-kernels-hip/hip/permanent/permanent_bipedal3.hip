@@ -7,8 +7,8 @@
 // the per-step work is a few u64 ops + one O(1) fold). GPU parallelism
 // comes from having many matrices in flight simultaneously.
 //
-// Algorithm mirrors `permanent_bipedal3_singleword` at
-// `crates/gf2-algebra/src/permanent/bipedal3.rs:242` (SSOT). The SSOT
+// Algorithm mirrors `permanent_bipedal3` at
+// `crates/gf2-algebra/src/permanent/bipedal3.rs` (SSOT). The SSOT
 // must be kept bit-identical to this device kernel.
 //
 // Bipedal3 encoding (SSOT: `crates/gf2-algebra/src/packed/bipedal3.rs`):
@@ -29,7 +29,7 @@
 //
 // Compile with: hipcc --offload-arch=gfx1030 -fPIC -O3
 
-#include <hip/hip_runtime.h>
+#include "../launch.h"
 #include <stdint.h>
 
 // ---------------------------------------------------------------------------
@@ -37,12 +37,12 @@
 //
 // All of these mirror the Rust impl in
 // `crates/gf2-algebra/src/packed/bipedal3.rs`.
-// SSOT for add: `Bipedal3::add` at bipedal3.rs:491
-// SSOT for sub: `Bipedal3::sub` at bipedal3.rs:530
+// SSOT for add: `Bipedal3::add` at bipedal3.rs
+// SSOT for sub: `Bipedal3::sub` at bipedal3.rs
 // ---------------------------------------------------------------------------
 
 // bipedal3_add_mag — magnitude word of (a + b) over F_3.
-// Mirrors `Bipedal3::add` at `crates/gf2-algebra/src/packed/bipedal3.rs:491` (SSOT).
+// Mirrors `Bipedal3::add` at `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 // 6 ops with CSE: t = am ^ as ^ bs; u = bm & t; mag = u | (am ^ bm)
 __device__ __forceinline__ uint64_t bipedal3_add_mag(uint64_t am, uint64_t asg,
                                                       uint64_t bm, uint64_t bsg) {
@@ -52,7 +52,7 @@ __device__ __forceinline__ uint64_t bipedal3_add_mag(uint64_t am, uint64_t asg,
 }
 
 // bipedal3_add_sgn — sign word of (a + b) over F_3.
-// Mirrors `Bipedal3::add` at `crates/gf2-algebra/src/packed/bipedal3.rs:491` (SSOT).
+// Mirrors `Bipedal3::add` at `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 // 6 ops with CSE (t, u shared with mag): sgn = u ^ as
 __device__ __forceinline__ uint64_t bipedal3_add_sgn(uint64_t am, uint64_t asg,
                                                       uint64_t bm, uint64_t bsg) {
@@ -62,7 +62,7 @@ __device__ __forceinline__ uint64_t bipedal3_add_sgn(uint64_t am, uint64_t asg,
 }
 
 // bipedal3_sub_mag — magnitude word of (a - b) over F_3.
-// Mirrors `Bipedal3::sub` at `crates/gf2-algebra/src/packed/bipedal3.rs:530` (SSOT).
+// Mirrors `Bipedal3::sub` at `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 // 6 ops: t = as ^ bs; u = am & t; mag = u | (am ^ bm)
 __device__ __forceinline__ uint64_t bipedal3_sub_mag(uint64_t am, uint64_t asg,
                                                       uint64_t bm, uint64_t bsg) {
@@ -72,7 +72,7 @@ __device__ __forceinline__ uint64_t bipedal3_sub_mag(uint64_t am, uint64_t asg,
 }
 
 // bipedal3_sub_sgn — sign word of (a - b) over F_3.
-// Mirrors `Bipedal3::sub` at `crates/gf2-algebra/src/packed/bipedal3.rs:530` (SSOT).
+// Mirrors `Bipedal3::sub` at `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 // 6 ops (t, u shared with mag): sgn = u ^ (bm ^ bs)
 __device__ __forceinline__ uint64_t bipedal3_sub_sgn(uint64_t am, uint64_t asg,
                                                       uint64_t bm, uint64_t bsg) {
@@ -84,7 +84,7 @@ __device__ __forceinline__ uint64_t bipedal3_sub_sgn(uint64_t am, uint64_t asg,
 // fold_mul_first_n — horizontal product of the first n active lanes.
 //
 // Mirrors `Bipedal3::fold_mul_first_n` at
-// `crates/gf2-algebra/src/packed/bipedal3.rs:346` (SSOT).
+// `crates/gf2-algebra/src/packed/bipedal3.rs` (SSOT).
 //
 // Steps:
 //   1. Build used_mask = bits 0..n-1 all set (for n==64, all bits set).
@@ -184,8 +184,7 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
     // The supported range is 1 <= n <= 63. The GPU sequential Gray walk at
     // n=64 would take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps), so n=64 is
     // computationally infeasible and is excluded from the supported range.
-    // The CPU reference permanent_bipedal3_singleword has the same bound,
-    // n <= 63.
+    // The CPU reference permanent_bipedal3 has the same bound, n <= 63.
     //
     // Empty-matrix case (n == 0): permanent of the empty matrix is 1
     // (the empty permutation has product 1 — vacuous product). The host
@@ -301,7 +300,7 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
 }
 
 // ---------------------------------------------------------------------------
-// Batched entry point (new, per ad55b777)
+// Batched entry point
 //
 // Launches permanent_bipedal3_kernel with M blocks, one per matrix.
 // Thread-block size is fixed at 1 (only thread 0 does work per block).
@@ -312,70 +311,21 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
 //   n            — matrix dimension (square, n×n); must satisfy 1 <= n <= 63.
 //                  n=64 is excluded: the GPU sequential Gray walk at n=64 would
 //                  take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps).
-//                  The CPU reference permanent_bipedal3_singleword has the
-//                  same bound, n <= 63.
+//                  The CPU reference permanent_bipedal3 has the same bound.
 //   m            — batch size (number of matrices).
 //   out_ptr      — device pointer to M uint64_t outputs.
 //
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal3_hip_batch_on_stream(const unsigned char* matrices_ptr,
-                                                       int n,
-                                                       int m,
-                                                       unsigned long long* out_ptr,
-                                                       void* stream,
-                                                       void* kernel_start_event) {
+extern "C" int permanent_bipedal3_hip_batch(const unsigned char* matrices_ptr,
+                                            int n,
+                                            int m,
+                                            unsigned long long* out_ptr) {
     if (m <= 0) return 0; // hipSuccess — nothing to do
     if (n <= 0 || n > 63) return 1; // hipErrorInvalidValue
 
     // One block per matrix, one thread per block.
     // Thread 0 of each block executes the Gray walk; all other threads return
     // immediately (idle). The GPU win comes from M blocks in flight.
-    dim3 grid((unsigned int)m, 1, 1);
-    dim3 block(1, 1, 1);
-    hipStream_t hip_stream = reinterpret_cast<hipStream_t>(stream);
-
-    // The instrumented Rust path supplies this timing event. Record it in the
-    // launch wrapper, immediately before the kernel submission, so its device
-    // timestamp is a real kernel-start boundary rather than a queued marker.
-    if (kernel_start_event != nullptr) {
-        hipError_t record_status = hipEventRecord(
-            reinterpret_cast<hipEvent_t>(kernel_start_event), hip_stream);
-        if (record_status != hipSuccess) return (int)record_status;
-    }
-
-    hipLaunchKernelGGL(permanent_bipedal3_kernel,
-                       grid,
-                       block,
-                       /*sharedMemBytes=*/0,
-                       hip_stream,
-                       matrices_ptr,
-                       n,
-                       m,
-                       out_ptr);
-
-    return (int)hipGetLastError();
-}
-
-// Default-stream compatibility entry point. Keep this symbol and its
-// behaviour unchanged for existing Rust and C callers; stream-aware callers
-// use permanent_bipedal3_hip_batch_on_stream directly.
-extern "C" int permanent_bipedal3_hip_batch(const unsigned char* matrices_ptr,
-                                             int n,
-                                             int m,
-                                             unsigned long long* out_ptr) {
-    return permanent_bipedal3_hip_batch_on_stream(
-        matrices_ptr, n, m, out_ptr, nullptr, nullptr);
-}
-
-// ---------------------------------------------------------------------------
-// Single-matrix entry point (retained from the scaffold; now delegates to
-// the batched variant with m=1 to avoid code duplication).
-//
-// SSOT: the real computation now lives in permanent_bipedal3_hip_batch.
-// ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal3_hip(const unsigned char* matrix_ptr,
-                                       int n,
-                                       unsigned long long* out_ptr) {
-    return permanent_bipedal3_hip_batch(matrix_ptr, n, 1, out_ptr);
+    return launch_kernel(permanent_bipedal3_kernel, m, 1, nullptr, matrices_ptr, n, m, out_ptr);
 }

@@ -104,71 +104,10 @@ pub enum BuildError {
         /// The disconnected stages.
         stages: Vec<StageId>,
     },
-    /// A GPU stage was used without a registered CPU fallback.
+    /// A GPU-only stage has no CPU fallback.
     NoFallback {
         /// The offending GPU stage.
         gpu_stage: StageId,
-    },
-    /// The same GPU stage was registered with more than one CPU fallback.
-    DuplicateFallback {
-        /// The GPU stage that was registered more than once.
-        gpu_stage: StageId,
-    },
-    /// A registered CPU fallback has a different input or output batch type
-    /// than the GPU stage it substitutes.
-    ///
-    /// The executor substitutes the fallback on GPU OOM, so both stages need
-    /// identical input and output element types.
-    FallbackTypeMismatch {
-        /// The GPU stage whose type does not match its CPU fallback.
-        gpu_stage: StageId,
-        /// The CPU fallback stage.
-        cpu_stage: StageId,
-        /// The [`TypeId`](std::any::TypeId) of the GPU stage's input element type.
-        gpu_input_type: std::any::TypeId,
-        /// The [`TypeId`](std::any::TypeId) of the CPU fallback's input element type.
-        cpu_input_type: std::any::TypeId,
-        /// The [`TypeId`](std::any::TypeId) of the GPU stage's output element type.
-        gpu_output_type: std::any::TypeId,
-        /// The [`TypeId`](std::any::TypeId) of the CPU fallback's output element type.
-        cpu_output_type: std::any::TypeId,
-    },
-    /// A single stage was registered in two conflicting fallback roles.
-    ///
-    /// A stage is either a GPU stage with a registered CPU fallback or a CPU
-    /// fallback target. A fallback target is excluded from the stage graph.
-    FallbackRoleConflict {
-        /// The stage registered in both the GPU and the CPU-fallback role.
-        stage: StageId,
-    },
-    /// A CPU fallback was registered for a stage that cannot run on the GPU.
-    ///
-    /// Only an [`ExecutionClass::GpuOnly`](crate::stage::ExecutionClass::GpuOnly)
-    /// or [`ExecutionClass::Hybrid`](crate::stage::ExecutionClass::Hybrid)
-    /// stage takes a fallback.
-    FallbackForCpuStage {
-        /// The stage that was given a fallback despite not running on the GPU.
-        gpu_stage: StageId,
-    },
-    /// A registered CPU fallback cannot run on the CPU.
-    ///
-    /// A fallback is an
-    /// [`ExecutionClass::CpuOnly`](crate::stage::ExecutionClass::CpuOnly) or
-    /// [`ExecutionClass::Hybrid`](crate::stage::ExecutionClass::Hybrid) stage.
-    FallbackNotCpuCapable {
-        /// The CPU fallback stage that is not CPU-capable.
-        cpu_stage: StageId,
-    },
-    /// A CPU fallback target has an incident graph edge.
-    ///
-    /// A fallback target is excluded from the built pipeline's stage list and
-    /// topological order, so [`Chain::connect`](crate::graph::Chain::connect)
-    /// on either end of it is rejected at build time.
-    FallbackTargetHasEdge {
-        /// The CPU fallback target that was (incorrectly) given an edge.
-        stage: StageId,
-        /// The other endpoint of the offending edge.
-        edge_peer: StageId,
     },
     /// An invalid `(rate, modulation)` combination was requested.
     ///
@@ -242,15 +181,6 @@ impl std::fmt::Display for BuildError {
             ),
             Self::Disconnected { stages } => write!(f, "unreachable stages: {stages:?}"),
             Self::NoFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has no CPU fallback"),
-            Self::DuplicateFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has multiple CPU fallbacks"),
-            Self::FallbackTypeMismatch { gpu_stage, cpu_stage, gpu_input_type, gpu_output_type, cpu_input_type, cpu_output_type } => write!(
-                f,
-                "fallback {cpu_stage:?} ({cpu_input_type:?} → {cpu_output_type:?}) is incompatible with GPU stage {gpu_stage:?} ({gpu_input_type:?} → {gpu_output_type:?})"
-            ),
-            Self::FallbackRoleConflict { stage } => write!(f, "stage {stage:?} has conflicting GPU and fallback roles"),
-            Self::FallbackForCpuStage { gpu_stage: stage } => write!(f, "CPU-only stage {stage:?} cannot take a fallback"),
-            Self::FallbackNotCpuCapable { cpu_stage: stage } => write!(f, "fallback stage {stage:?} cannot run on the CPU"),
-            Self::FallbackTargetHasEdge { stage, edge_peer } => write!(f, "fallback stage {stage:?} is connected to {edge_peer:?}"),
             Self::InvalidModcod { rate, modulation } => write!(f, "unsupported MODCOD: rate {rate}, {modulation}"),
             Self::InvalidNr5gParams { reason } => write!(f, "invalid 5G NR parameters: {reason}"),
             Self::InvalidChannel { reason } => write!(f, "invalid channel: {reason}"),
@@ -282,6 +212,13 @@ impl std::fmt::Display for StageError {
 }
 
 impl std::error::Error for StageError {}
+
+/// A fatal [`BuildError::ExecutionValidation`].
+pub(crate) fn exec_err(reason: impl Into<String>) -> StageError {
+    StageError::Fatal(FatalError::BuildError(BuildError::ExecutionValidation {
+        reason: reason.into(),
+    }))
+}
 
 #[cfg(test)]
 mod tests {

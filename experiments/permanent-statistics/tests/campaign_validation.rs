@@ -132,7 +132,8 @@ fn terminal_anchors_are_never_redrawn_and_failed_anchors_stay_failed() {
 }
 #[test]
 fn applicable_unavailable_backend_fails_preflight_without_output() {
-    if permanent_statistics::campaign::backend_available(Backend::Accelerator) {
+    let test = "applicable_unavailable_backend_fails_preflight_without_output";
+    if !common::in_no_device_child(module_path!(), test) {
         return;
     }
     let mut config = common::config();

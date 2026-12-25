@@ -527,13 +527,11 @@ mod product_tests {
             width: 1,
             count: 1,
         };
+        let simd = crate::contract::require_detected("avx2", crate::detect());
         for update in [
-            Some(xor_product_rows_scalar as XorProductRowsFn),
-            crate::detect().map(|fns| fns.xor_product_rows_fn),
-        ]
-        .into_iter()
-        .flatten()
-        {
+            xor_product_rows_scalar as XorProductRowsFn,
+            simd.xor_product_rows_fn,
+        ] {
             for invalid in [
                 ProductRows {
                     tables: &[0],
@@ -592,13 +590,11 @@ mod product_tests {
                                 }
                             }
                         }
+                        let simd = crate::contract::require_detected("avx2", crate::detect());
                         for update in [
-                            Some(xor_product_rows_scalar as XorProductRowsFn),
-                            crate::detect().map(|fns| fns.xor_product_rows_fn),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
+                            xor_product_rows_scalar as XorProductRowsFn,
+                            simd.xor_product_rows_fn,
+                        ] {
                             let mut rows = vec![42; expected.len()];
                             update(&mut rows, group);
                             assert_eq!(rows, expected);

@@ -772,10 +772,7 @@ fn gf2m_two_descriptor_strategy(left: &Gf2mField, right: &Gf2mField) -> BoxedStr
 
 #[test]
 fn test_gf2_8_two_descriptor_field_axioms() {
-    let (left, right) = (
-        Gf2mField::new(8, 0b1_0001_1101),
-        Gf2mField::new(8, 0b1_0001_1101),
-    );
+    let (left, right) = (Gf2mField::gf256(), Gf2mField::gf256());
     test_field_axioms(gf2m_two_descriptor_strategy(&left, &right), 2);
 }
 
@@ -794,14 +791,7 @@ fn test_gf2_8_field_axioms() {
 /// GF(2^8) over `x^8 + x^4 + x^3 + x + 1` (0x11B).
 #[test]
 fn test_gf2_8_poly_11b_field_axioms() {
-    let field = Gf2mField::new(8, 0b1_0001_1011);
-    test_field_axioms(gf2m_strategy(&field), 2);
-}
-
-/// GF(2^8) over `x^8 + x^4 + x^3 + x^2 + 1` (0x11D).
-#[test]
-fn test_gf2_8_poly_11d_field_axioms() {
-    let field = Gf2mField::new(8, 0b1_0001_1101);
+    let field = Gf2mField::new(8, crate::gf2m::POLY_11B);
     test_field_axioms(gf2m_strategy(&field), 2);
 }
 
@@ -814,7 +804,7 @@ fn test_gf2_16_field_axioms() {
 #[test]
 fn prepared_runtime_field_axioms() {
     for plain in [
-        Gf2mField::new(8, 0x11b),
+        Gf2mField::new(8, crate::gf2m::POLY_11B),
         Gf2mField::gf256(),
         Gf2mField::gf65536(),
     ] {
@@ -900,7 +890,7 @@ fn runtime_binary_word_boundaries() {
 /// A degree that fits in `u64`, carried in `u128` storage.
 #[test]
 fn test_gf2_8_via_u128_field_axioms() {
-    let field = Gf2mField_::<u128>::new(8, 0b100011101);
+    let field = Gf2mField_::<u128>::new(8, crate::gf2m::POLY_11D.into());
     test_field_axioms(gf2m_u128_strategy(&field), 2);
 }
 
@@ -1079,8 +1069,7 @@ impl Gf2mWideConfig<4> for Gf2m256TestConfig {
 }
 
 /// For `M = 256`, `order_log2() > 127`, so the harness checks `order_log2`
-/// in place of `order()`. Runs 100 cases per axiom; the full budget is
-/// [`test_axioms_gf2m_wide_256_stress`].
+/// in place of `order()`. Runs 100 cases per axiom.
 #[test]
 fn test_axioms_gf2m_wide_256() {
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<4, Gf2m256TestConfig>(), 2, 100);
@@ -1091,13 +1080,6 @@ fn test_axioms_gf2m_wide_256() {
 #[should_panic(expected = "Gf2mWide::order exceeds u128 for M = 256")]
 fn test_order_panics_at_m256() {
     let _ = <Gf2mWide<4, Gf2m256TestConfig> as crate::field::ConstField>::order();
-}
-
-/// `test_axioms_gf2m_wide_256` at the full `CASES_PER_AXIOM` budget.
-#[test]
-#[ignore = "slow: runs the GF(2^256) axiom suite at the full CASES_PER_AXIOM budget"]
-fn test_axioms_gf2m_wide_256_stress() {
-    test_const_field_axioms(gf2m_wide_strategy::<4, Gf2m256TestConfig>(), 2);
 }
 
 /// The single-word wide GF(2^8) representation over the 0x11B modulus, the

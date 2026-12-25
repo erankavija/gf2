@@ -57,3 +57,11 @@ pub fn cpu_backends() -> [Backend; 4] {
         Backend::GenericRyser,
     ]
 }
+
+/// `true` in the child that runs the test `test` of `module` with every HIP
+/// device hidden; `false` in the caller once that child has passed.
+pub fn in_no_device_child(module: &str, test: &str) -> bool {
+    let hidden = [("HIP_VISIBLE_DEVICES", "-1".to_owned())];
+    tuning_campaign_support::transport::in_libtest_child(module, test, &hidden)
+        .expect("the no-device child passes")
+}

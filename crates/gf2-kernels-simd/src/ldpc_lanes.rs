@@ -146,14 +146,12 @@ impl LdpcLaneFns {
 
 /// The AVX2 bundle, bit-identical to [`LdpcLaneFns::portable`].
 ///
-/// Returns `None` on a non-x86 target and on a host without AVX2.
+/// Returns `None` on a non-x86_64 target and on a host without AVX2.
 #[must_use]
 pub fn detect() -> Option<LdpcLaneFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return crate::x86::ldpc_lanes::detect();
-    }
-    #[allow(unreachable_code)]
+    #[cfg(target_arch = "x86_64")]
+    return crate::x86::ldpc_lanes::detect();
+    #[cfg(not(target_arch = "x86_64"))]
     None
 }
 
@@ -464,12 +462,9 @@ pub mod contract {
     /// independently per lane.
     const HASHED_DEGREES: [usize; 4] = [9, 19, 20, 33];
 
-    /// SplitMix64 finalizer (`@/citation/Steele2014`) of a case index.
-    fn mix(index: u64) -> u64 {
-        let mut z = index.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+    /// The operand word of a case index.
+    fn mix(mut index: u64) -> u64 {
+        crate::contract::splitmix64(&mut index)
     }
 
     fn pooled(index: u64) -> f32 {
@@ -937,9 +932,9 @@ mod tests {
 
     #[test]
     fn detect_publishes_a_bundle_exactly_on_an_avx2_host() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         let avx2 = std::arch::is_x86_feature_detected!("avx2");
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         let avx2 = false;
         assert_eq!(detect().is_some(), avx2);
     }

@@ -8,11 +8,9 @@
 //! `test_noise_on_stream_matches_default_stream` checks that both paths return
 //! bit-identical samples.
 
-use std::ffi::c_void;
-
 use crate::host::completion::{self, StreamCompletion};
 use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
-use crate::{check_hip, ffi, HipError};
+use crate::{check_hip, check_kernel_sizes, ffi, HipError};
 
 /// Pinned host staging for [`GpuChaChaAwgn::noise_samples_into_on_stream`],
 /// sized for one generator's `capacity` and `Send`-only: one per worker thread.
@@ -58,10 +56,15 @@ impl GpuChaChaAwgn {
     /// Returns [`HipError`] if device allocation or the key upload fails (an
     /// OOM is [`HipError::OutOfMemory`]).
     ///
+    /// # Panics
+    ///
+    /// Panics if `capacity` exceeds `i32::MAX`.
+    ///
     /// # Complexity
     ///
     /// O(`capacity`) device memory.
     pub fn new(key: [u8; 32], device_id: i32, capacity: usize) -> Result<Self, HipError> {
+        check_kernel_sizes(&[capacity]);
         let key: [u32; 8] = std::array::from_fn(|i| {
             u32::from_le_bytes(std::array::from_fn(|byte| key[4 * i + byte]))
         });
@@ -121,7 +124,7 @@ impl GpuChaChaAwgn {
         device.run([self.d_key.owner(), self.d_out.owner()], || {
             // SAFETY: `d_key` holds the uploaded 8-word key; `d_out` is sized for
             // `capacity >= n_words` u32 lanes (asserted). The kernel reads the key
-            // and writes exactly `n_words` words; the FFI returns hipGetLastError.
+            // and writes exactly `n_words` words; the FFI returns the launch's error.
             check_hip(
                 unsafe {
                     ffi::launch_chacha20_words(
@@ -136,7 +139,7 @@ impl GpuChaChaAwgn {
             )
         })?;
         let mut out = vec![0u32; n_words];
-        self.d_out_to_host_u32(&mut out)?;
+        self.d_out.copy_to_host(&mut out)?;
         Ok(out)
     }
 
@@ -191,33 +194,10 @@ impl GpuChaChaAwgn {
         device.run([self.d_key.owner(), self.d_out.owner()], || {
             self.launch_noise_samples(base, out.len(), None)
         })?;
-        self.d_out_to_host_f32(out)?;
+        let mut lanes = vec![0u32; out.len()];
+        self.d_out.copy_to_host(&mut lanes)?;
+        lanes_to_f32(&lanes, out);
         Ok(())
-    }
-
-    /// D2H copy of the leading `dst.len()` u32 output lanes.
-    fn d_out_to_host_u32(&self, dst: &mut [u32]) -> Result<(), HipError> {
-        self.copy_out::<u32>(dst.as_mut_ptr().cast::<c_void>(), dst.len())
-    }
-
-    /// D2H copy of the leading `dst.len()` lanes reinterpreted as f32.
-    fn d_out_to_host_f32(&self, dst: &mut [f32]) -> Result<(), HipError> {
-        self.copy_out::<f32>(dst.as_mut_ptr().cast::<c_void>(), dst.len())
-    }
-
-    /// D2H of `len` 4-byte lanes from `d_out` into `dst_ptr`; `T` is `u32` or
-    /// `f32`.
-    fn copy_out<T>(&self, dst_ptr: *mut c_void, len: usize) -> Result<(), HipError> {
-        completion::ensure_unretained([self.d_out.allocation()])?;
-        debug_assert!(len <= self.d_out.len());
-        let bytes = len * std::mem::size_of::<T>();
-        // SAFETY: `d_out` holds at least `len` 4-byte lanes (debug-asserted);
-        // `dst_ptr` is a valid host buffer of `len` `T`s supplied by the caller.
-        // We copy exactly `bytes` D→H.
-        check_hip(
-            unsafe { ffi::hip_memcpy_d2h(dst_ptr, self.d_out.as_ptr(), bytes) },
-            "hipMemcpy D2H",
-        )
     }
 
     /// Allocates the pinned host staging
@@ -286,11 +266,7 @@ impl GpuChaChaAwgn {
             });
         drop(submission);
         pending.finish(enqueued)?;
-        // The device lanes are IEEE-754 f32 bit patterns stored in raw 4-byte
-        // lanes; `from_bits` is the exact, bit-preserving reinterpretation.
-        for (dst, &bits) in out.iter_mut().zip(scratch.out.as_slice()) {
-            *dst = f32::from_bits(bits);
-        }
+        lanes_to_f32(scratch.out.as_slice(), out);
         Ok(())
     }
 
@@ -368,6 +344,13 @@ impl GpuChaChaAwgn {
             },
             "launch_chacha20_awgn",
         )
+    }
+}
+
+/// Fills `out` from the leading device lanes, which hold `f32` bit patterns.
+fn lanes_to_f32(lanes: &[u32], out: &mut [f32]) {
+    for (dst, &bits) in out.iter_mut().zip(lanes) {
+        *dst = f32::from_bits(bits);
     }
 }
 
@@ -533,30 +516,39 @@ mod tests {
         }
     }
 
+    /// A failed wait replaces a recoverable enqueue error, not a fatal one.
     #[test]
-    fn noise_on_stream_returns_fatal_enqueue_error_then_wait_error_on_reuse() {
+    fn noise_on_stream_ranks_the_enqueue_and_wait_errors() {
         use crate::host::completion::seam;
 
         let _guard = seam::lock_retention_tests();
-        let stream = HipStream::new().unwrap();
-        let gen = GpuChaChaAwgn::new([42; 32], 0, 1).unwrap();
-        let mut scratch = gen.new_stream_scratch().unwrap();
-        let enqueue = HipError::Hip {
+        let fatal = HipError::Hip {
             code: 98,
             context: "injected enqueue failure",
         };
-        seam::fail_after_copy(enqueue.clone());
-        seam::fail_next_wait(seam::injected_failure());
-        assert_eq!(
-            gen.noise_samples_into_on_stream(0, &mut [0.0], &stream, &mut scratch),
-            Err(enqueue)
-        );
-        assert_eq!(
-            gen.noise_samples_into_on_stream(0, &mut [0.0], &stream, &mut scratch),
-            Err(seam::injected_failure())
-        );
-        drop((gen, scratch));
-        seam::assert_operands_retained();
+        let recoverable = HipError::OutOfMemory {
+            device_id: 0,
+            bytes_requested: 1,
+        };
+        for (enqueue, reported) in [
+            (fatal.clone(), fatal),
+            (recoverable, seam::injected_failure()),
+        ] {
+            seam::start_recording();
+            let stream = HipStream::new().unwrap();
+            let gen = GpuChaChaAwgn::new([42; 32], 0, 1).unwrap();
+            let mut scratch = gen.new_stream_scratch().unwrap();
+            seam::fail_after_copy(enqueue);
+            seam::fail_next_wait(seam::injected_failure());
+            for expected in [reported, seam::injected_failure()] {
+                assert_eq!(
+                    gen.noise_samples_into_on_stream(0, &mut [0.0], &stream, &mut scratch),
+                    Err(expected)
+                );
+            }
+            drop((gen, scratch));
+            seam::assert_operands_retained();
+        }
     }
 
     #[test]
@@ -608,9 +600,8 @@ mod tests {
     }
 
     #[test]
-    fn queued_generator_survives_an_unrelated_dispatch_wait() {
+    fn queued_generator_survives_another_generators_wait() {
         use crate::host::completion::seam;
-        use crate::permanent::{dispatch_permanent_batch_instrumented, PermanentField};
 
         let _guard = seam::lock_retention_tests();
         for keep_generator in [false, true] {
@@ -622,6 +613,13 @@ mod tests {
                 let operands = [
                     gen.d_key.allocation().unwrap(),
                     gen.d_out.allocation().unwrap(),
+                ];
+                let other = GpuChaChaAwgn::new([43; 32], stream.device_id(), 1).unwrap();
+                let mut scratch = other.new_stream_scratch().unwrap();
+                let other_operands = [
+                    other.d_key.allocation().unwrap(),
+                    other.d_out.allocation().unwrap(),
+                    scratch.out.allocation().unwrap(),
                 ];
                 seam::start_recording();
                 for base in [0, 4] {
@@ -636,47 +634,58 @@ mod tests {
                     assert_eq!(seam::free_count(id), 0);
                 }
 
-                let dispatch =
-                    dispatch_permanent_batch_instrumented(PermanentField::F3, &[1], 1, 1, &stream)
-                        .unwrap();
-                let dispatch_ids = seam::copy_endpoints();
-                assert_eq!(dispatch_ids.len(), 4);
-                let _idle = stream.is_idle().unwrap();
-                if dispatch.is_complete().unwrap() {
-                    dispatch.phase_timings().unwrap();
-                }
+                stream.is_idle().unwrap();
                 assert_eq!(seam::wait_count(), 0);
-                if fail {
+                let expected = if fail {
                     seam::fail_next_wait(seam::injected_failure());
-                    assert_eq!(dispatch.finish(), Err(seam::injected_failure()));
-                    if let Some(gen) = &generator {
-                        let fresh = HipStream::new().unwrap();
-                        assert_eq!(
-                            gen.enqueue_noise_samples(0, 1, &fresh),
-                            Err(seam::injected_failure())
-                        );
-                        assert_eq!(seam::wait_count(), 1);
-                        assert_eq!(seam::kernel_operands().len(), 6);
-                    }
+                    Err(seam::injected_failure())
                 } else {
-                    dispatch.finish().unwrap();
+                    Ok(())
+                };
+                assert_eq!(
+                    other.noise_samples_into_on_stream(0, &mut [0.0], &stream, &mut scratch),
+                    expected
+                );
+                assert_eq!(seam::wait_count(), 1);
+                assert_eq!(seam::kernel_operands().len(), 6);
+                if let (true, Some(gen)) = (fail, &generator) {
+                    let fresh = HipStream::new().unwrap();
+                    assert_eq!(gen.enqueue_noise_samples(0, 1, &fresh), expected);
+                    assert_eq!(seam::wait_count(), 1);
+                    assert_eq!(seam::kernel_operands().len(), 6);
                 }
                 if keep_generator {
                     assert!(operands.iter().all(|&id| seam::free_count(id) == 0));
                 }
-                drop(generator);
-                for id in operands.into_iter().chain(dispatch_ids) {
-                    assert_eq!(
-                        completion::ensure_unretained([Some(id)]),
-                        if fail {
-                            Err(seam::injected_failure())
-                        } else {
-                            Ok(())
-                        }
-                    );
+                drop((generator, other, scratch));
+                for id in operands.into_iter().chain(other_operands) {
+                    assert_eq!(completion::ensure_unretained([Some(id)]), expected);
                     assert_eq!(seam::free_count(id), usize::from(!fail));
                 }
             }
+        }
+    }
+
+    /// A failed wait of the caller retains the queued operands, and later calls
+    /// report it without another wait.
+    #[test]
+    fn direct_wait_failure_retains_queued_operands() {
+        use crate::host::completion::seam;
+        let _guard = seam::lock_retention_tests();
+        let stream = HipStream::new().unwrap();
+        let gen = GpuChaChaAwgn::new([42; 32], stream.device_id(), 1).unwrap();
+        gen.enqueue_noise_samples(0, 1, &stream).unwrap();
+        seam::fail_next_wait(seam::injected_failure());
+        assert_eq!(stream.synchronize(), Err(seam::injected_failure()));
+        assert_eq!(stream.synchronize(), Err(seam::injected_failure()));
+        assert_eq!(seam::wait_count(), 1);
+        drop(gen);
+        for id in seam::kernel_operands() {
+            assert_eq!(
+                completion::ensure_unretained([Some(id)]),
+                Err(seam::injected_failure())
+            );
+            assert_eq!(seam::free_count(id), 0);
         }
     }
 

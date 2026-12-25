@@ -7,8 +7,8 @@
 // the per-step work is O(n) byte ops + one O(n) fold). GPU parallelism
 // comes from having many matrices in flight simultaneously.
 //
-// Algorithm mirrors `permanent_bipedal5_singleword` at
-// `crates/gf2-algebra/src/permanent/bipedal5.rs:173` (SSOT). The SSOT
+// Algorithm mirrors `permanent_bipedal5` at
+// `crates/gf2-algebra/src/permanent/bipedal5.rs` (SSOT). The SSOT
 // must be kept bit-identical to this device kernel.
 //
 // Encoding choice (F_5 GPU kernel):
@@ -31,7 +31,7 @@
 //
 // Compile with: hipcc --offload-arch=gfx1030 -fPIC -O3
 
-#include <hip/hip_runtime.h>
+#include "../launch.h"
 #include <stdint.h>
 
 // ---------------------------------------------------------------------------
@@ -107,7 +107,7 @@ __global__ void permanent_bipedal5_kernel(const unsigned char* __restrict__ matr
     // out-of-range rejection.
     //
     // Supported range: 1 <= n <= 63. The CPU reference
-    // permanent_bipedal5_singleword has the same bound, n <= 63. GPU
+    // permanent_bipedal5 has the same bound, n <= 63. GPU
     // sequential Gray walk at n=64 would take ~600 years on gfx1030 —
     // infeasible.
     //
@@ -231,70 +231,22 @@ __global__ void permanent_bipedal5_kernel(const unsigned char* __restrict__ matr
 //   n            — matrix dimension (square, n×n); must satisfy 1 <= n <= 63.
 //                  n=64 is excluded: the GPU sequential Gray walk at n=64 would
 //                  take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps).
-//                  The CPU reference permanent_bipedal5_singleword has the
+//                  The CPU reference permanent_bipedal5 has the
 //                  same bound, n <= 63.
 //   m            — batch size (number of matrices).
 //   out_ptr      — device pointer to M uint64_t outputs.
 //
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal5_hip_batch_on_stream(const unsigned char* matrices_ptr,
-                                                       int n,
-                                                       int m,
-                                                       unsigned long long* out_ptr,
-                                                       void* stream,
-                                                       void* kernel_start_event) {
+extern "C" int permanent_bipedal5_hip_batch(const unsigned char* matrices_ptr,
+                                            int n,
+                                            int m,
+                                            unsigned long long* out_ptr) {
     if (m <= 0) return 0; // hipSuccess — nothing to do
     if (n <= 0 || n > 63) return 1; // hipErrorInvalidValue
 
     // One block per matrix, one thread per block.
     // Thread 0 of each block executes the Gray walk; all other threads return
     // immediately (idle). The GPU win comes from M blocks in flight.
-    dim3 grid((unsigned int)m, 1, 1);
-    dim3 block(1, 1, 1);
-    hipStream_t hip_stream = reinterpret_cast<hipStream_t>(stream);
-
-    // The instrumented Rust path supplies this timing event. Record it in the
-    // launch wrapper, immediately before the kernel submission, so its device
-    // timestamp is a real kernel-start boundary rather than a queued marker.
-    if (kernel_start_event != nullptr) {
-        hipError_t record_status = hipEventRecord(
-            reinterpret_cast<hipEvent_t>(kernel_start_event), hip_stream);
-        if (record_status != hipSuccess) return (int)record_status;
-    }
-
-    hipLaunchKernelGGL(permanent_bipedal5_kernel,
-                       grid,
-                       block,
-                       /*sharedMemBytes=*/0,
-                       hip_stream,
-                       matrices_ptr,
-                       n,
-                       m,
-                       out_ptr);
-
-    return (int)hipGetLastError();
-}
-
-// Default-stream compatibility entry point. Keep this symbol and its
-// behaviour unchanged for existing Rust and C callers; stream-aware callers
-// use permanent_bipedal5_hip_batch_on_stream directly.
-extern "C" int permanent_bipedal5_hip_batch(const unsigned char* matrices_ptr,
-                                             int n,
-                                             int m,
-                                             unsigned long long* out_ptr) {
-    return permanent_bipedal5_hip_batch_on_stream(
-        matrices_ptr, n, m, out_ptr, nullptr, nullptr);
-}
-
-// ---------------------------------------------------------------------------
-// Single-matrix entry point (delegates to the batched variant with m=1 to
-// avoid code duplication).
-//
-// SSOT: the real computation now lives in permanent_bipedal5_hip_batch.
-// ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal5_hip(const unsigned char* matrix_ptr,
-                                       int n,
-                                       unsigned long long* out_ptr) {
-    return permanent_bipedal5_hip_batch(matrix_ptr, n, 1, out_ptr);
+    return launch_kernel(permanent_bipedal5_kernel, m, 1, nullptr, matrices_ptr, n, m, out_ptr);
 }

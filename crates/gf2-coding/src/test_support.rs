@@ -3,8 +3,9 @@
 //! workspaces, kernel-selection controls, the LDPC lane backends of a build,
 //! basis-vector matrix oracles, the
 //! predeclared BCH conformance corpus with its seeded messages, the BCH and
-//! derived-code conformance cases, and a reader for the DVB-T2 reference
-//! streams (`@/citation/DvbVerification2010`).
+//! derived-code conformance cases, a reader for the DVB-T2 reference
+//! streams (`@/citation/DvbVerification2010`), and the Gray-QAM inputs of the
+//! GPU demapper test and benchmark.
 
 #![cfg(any(test, feature = "test-support"))]
 
@@ -21,6 +22,7 @@ use crate::error::CodeError;
 use crate::ldpc::QcRouteBounds;
 use crate::ldpc::{BatchRoute, LaneBackend, LdpcCode, LdpcEncoder, QuasiCyclicLdpc};
 use crate::llr::Llr;
+use crate::modem::{test_oracle::Lcg, ModemSpec};
 use crate::product::ExtendedBchComponent;
 use crate::traits::block::BatchEncoder;
 use crate::traits::block::{
@@ -288,6 +290,17 @@ pub fn ldpc_dvb_t2_codes() -> impl Iterator<Item = (FrameSize, CodeRate, LdpcCod
         )
 }
 
+/// The channel LLRs `2y/σ²` of BPSK-modulated `bits` sent through `channel`.
+pub fn bpsk_awgn_llrs(bits: &BitVec, channel: &AwgnChannel, rng: &mut impl Rng) -> Vec<Llr> {
+    let scale = 2.0 / channel.variance();
+    (0..bits.len())
+        .map(|i| {
+            let symbol = if bits.get(i) { -1.0 } else { 1.0 };
+            Llr::new((scale * channel.transmit(symbol, rng)) as f32)
+        })
+        .collect()
+}
+
 /// The frame set of the LDPC batch suite: [`LDPC_BATCH_FRAMES`] seeded
 /// random codewords of [`ldpc_batch_code`], each through AWGN of a deviation
 /// cycling from clean to undecodable, so that a wave holds frames of each
@@ -303,13 +316,7 @@ pub fn ldpc_batch_frames() -> Vec<Vec<Llr>> {
             let codeword = encoder.encode(&BitVec::random(k, &mut rng)).unwrap();
             let sigma = SIGMAS[f % SIGMAS.len()];
             let channel = AwgnChannel::from_variance(sigma * sigma);
-            let scale = 2.0 / channel.variance();
-            (0..codeword.len())
-                .map(|i| {
-                    let symbol = if codeword.get(i) { -1.0 } else { 1.0 };
-                    Llr::new((scale * channel.transmit(symbol, &mut rng)) as f32)
-                })
-                .collect()
+            bpsk_awgn_llrs(&codeword, &channel, &mut rng)
         })
         .collect()
 }
@@ -509,18 +516,6 @@ pub fn parse_tp_complex_block_prefix(path: &Path, max_blocks: usize) -> Vec<Vec<
     })
 }
 
-/// Builds the canonical path to a VV001-CR35 test-point file under
-/// `<config_dir>/TestPoint<NN>/VV001-CR35_TP<NN>_CSP.txt`.
-///
-/// `tp` may include an alphabetic suffix (e.g., `"07a"`); the
-/// directory uses only the numeric prefix.
-pub fn tp_path(config_dir: &Path, tp: &str) -> PathBuf {
-    let tp_base = tp.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    config_dir
-        .join(format!("TestPoint{}", tp_base))
-        .join(format!("VV001-CR35_TP{}_CSP.txt", tp))
-}
-
 /// Builds `<config_dir>/TestPoint<NN>/<stem>_TP<tp>_CSP.txt` for a
 /// `VV<num>-<name>_CSP` directory: `<stem>` is the directory basename without
 /// a trailing `_CSP`, and `<NN>` is `tp` without its alphabetic suffix.
@@ -543,6 +538,32 @@ pub fn tp_path_for(config_dir: &Path, tp: &str) -> PathBuf {
     config_dir
         .join(format!("TestPoint{tp_base}"))
         .join(format!("{file_stem}_TP{tp}_CSP.txt"))
+}
+
+/// Reports whether `$DVB_TEST_VECTORS_PATH` names a directory; prints
+/// `SKIP <test>: <reason>` when it does not.
+#[allow(clippy::print_stderr)] // the notice belongs in the test output
+pub fn dvb_vectors_available(test: &str) -> bool {
+    let available = dvb_vectors_path().is_dir();
+    if !available {
+        eprintln!("SKIP {test}: DVB_TEST_VECTORS_PATH names no directory");
+    }
+    available
+}
+
+/// The paths of the test points `tps` of a DVB-T2 reference stream
+/// (`@/citation/DvbVerification2010`) under `$DVB_TEST_VECTORS_PATH`.
+///
+/// # Panics
+///
+/// Panics if one is absent.
+pub fn dvb_stream_paths<const N: usize>(stream: &str, tps: [&str; N]) -> [PathBuf; N] {
+    let dir = dvb_vectors_path().join(format!("{stream}_CSP"));
+    tps.map(|tp| {
+        let path = tp_path_for(&dir, tp);
+        assert!(path.is_file(), "reference stream {} absent", path.display());
+        path
+    })
 }
 
 /// The message seed the evidence protocol predeclares for the conformance
@@ -2018,4 +2039,54 @@ pub fn pooled_decode(
             queries: outcome.queries,
         })
         .collect()
+}
+
+/// The modem of a constellation `order`: BPSK for 2, else square Gray QAM.
+pub fn spec_for_order(order: usize) -> ModemSpec<f32> {
+    if order == 2 {
+        ModemSpec::<f32>::bpsk()
+    } else {
+        ModemSpec::<f32>::gray_square_qam(order)
+    }
+}
+
+/// Generates `(rx_i, rx_q, noise_var)` of length `batch`. The `[-2, 2]`
+/// sample range per axis covers unit-average-energy Gray-QAM constellations
+/// up to `m = 8`.
+pub fn gen_batch(order: usize, batch: usize, seed: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let mut rng = Lcg::new(seed ^ (order as u64));
+    let mut rx_i = Vec::with_capacity(batch);
+    let mut rx_q = Vec::with_capacity(batch);
+    let mut nv = Vec::with_capacity(batch);
+    for _ in 0..batch {
+        rx_i.push(rng.next_unit_f32() * 2.0);
+        rx_q.push(rng.next_unit_f32() * 2.0);
+        nv.push(rng.next_positive_f32(0.05, 2.0));
+    }
+    (rx_i, rx_q, nv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_point_files_split_into_non_empty_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tp.txt");
+        std::fs::write(
+            &path,
+            "# frame 1\n% block 1 of 2\n0110\n1 0\n\n% empty\n% block 2 of 2\n001\n",
+        )
+        .unwrap();
+        let blocks = parse_tp_blocks(&path);
+        let prefix = parse_tp_block_prefix(&path, 1);
+        let bits = |pattern: &str| {
+            let mut bits = BitVec::new();
+            pattern.chars().for_each(|bit| bits.push_bit(bit == '1'));
+            bits
+        };
+        assert_eq!(blocks, [bits("011010"), bits("001")]);
+        assert_eq!(prefix, blocks[..1]);
+    }
 }

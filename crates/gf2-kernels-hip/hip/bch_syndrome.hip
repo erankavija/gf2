@@ -2,7 +2,7 @@
 //
 // Reproduces, bit-for-bit, the CPU syndrome evaluation of
 // `gf2_coding::bch::BinaryBchDecoder`: for each received polynomial r(x) and each evaluation point β_i
-// (i = 0..2t-1), the syndrome S_i = r(β_i) is computed by Horner's rule
+// (i = 0..points-1), the syndrome S_i = r(β_i) is computed by Horner's rule
 // over GF(2^m). Berlekamp-Massey and Chien search stay on the CPU (issue
 // background); this kernel is ONLY the syndrome-evaluation sub-step.
 //
@@ -32,13 +32,13 @@
 //
 // # Thread mapping — one thread per (frame, point) (design doc §6)
 //
-// A flat grid of `batch * 2t` threads. Thread `gid = f * (2t) + i` evaluates
+// A flat grid of `batch * points` threads. Thread `gid = f * points + i` evaluates
 // `S_i` for frame `f` at point `d_points[i]` (uploaded as u16):
 //
 //   acc = coeff_bit(f, n-1)                 // leading coefficient (0 or 1)
 //   for d = n-2 down to 0:
 //       acc = gf_mul(acc, point) ^ coeff_bit(f, d)
-//   d_syndromes[f * (2t) + i] = acc         // u16 field element
+//   d_syndromes[f * points + i] = acc         // u16 field element
 //
 // The recurrence is strictly sequential per (f, i), in the identical order to
 // the CPU `FieldPoly::eval` Horner fold (leading coeff first, folding down), so
@@ -47,7 +47,7 @@
 // atomics and no cross-thread reductions: each thread writes one disjoint
 // `d_syndromes` element.
 
-#include <hip/hip_runtime.h>
+#include "launch.h"
 #include <stdint.h>
 
 // GF(2^m) multiply via the uploaded exp/log tables. Byte-identical to the CPU
@@ -75,10 +75,10 @@ __device__ __forceinline__ uint16_t coeff_bit(const uint64_t* __restrict__ coeff
 // Batch BCH syndrome evaluation: one thread per (frame, syndrome point).
 //
 //   d_coeffs     [batch * words_per_frame] packed coeff streams (§3.1 order)
-//   d_points     [two_t] u16 evaluation points
+//   d_points     [points] u16 evaluation points
 //   d_log        [2^m]     uploaded discrete-log table
 //   d_exp        [2^m - 1] uploaded antilog table
-//   d_syndromes  [batch * two_t] u16 syndromes (out), row-major per frame
+//   d_syndromes  [batch * points] u16 syndromes (out), row-major per frame
 // ---------------------------------------------------------------------------
 extern "C" __global__ void bch_syndrome_kernel(
     const uint64_t* __restrict__ d_coeffs,
@@ -87,15 +87,15 @@ extern "C" __global__ void bch_syndrome_kernel(
     const uint16_t* __restrict__ d_exp,
     uint16_t* __restrict__ d_syndromes,
     int n,
-    int two_t,
+    int points,
     int words_per_frame,
     uint32_t order,
     int batch_size) {
     long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    long long total = (long long)batch_size * (long long)two_t;
+    long long total = (long long)batch_size * (long long)points;
     if (gid >= total) return;
-    int f = (int)(gid / (long long)two_t);
-    int i = (int)(gid % (long long)two_t);
+    int f = (int)(gid / (long long)points);
+    int i = (int)(gid % (long long)points);
 
     uint16_t point = d_points[i];
     long long fbase = (long long)f * (long long)words_per_frame;
@@ -144,21 +144,17 @@ extern "C" int launch_bch_syndrome(
     const uint16_t* d_exp,
     uint16_t* d_syndromes,
     int n,
-    int two_t,
+    int points,
     int words_per_frame,
     uint32_t order,
     int batch_size,
     void* stream) {
-    long long work = (long long)batch_size * (long long)two_t;
+    long long work = (long long)batch_size * (long long)points;
     if (work <= 0) return 0;
-    long long g = (work + BLOCK_THREADS - 1) / BLOCK_THREADS;
-    hipLaunchKernelGGL(
-        bch_syndrome_kernel,
-        dim3((unsigned int)g), dim3(BLOCK_THREADS), 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        bch_syndrome_kernel, work, BLOCK_THREADS, stream,
         d_coeffs, d_points, d_log, d_exp, d_syndromes,
-        n, two_t, words_per_frame, order, batch_size);
-    return static_cast<int>(hipGetLastError());
+        n, points, words_per_frame, order, batch_size);
 }
 
 extern "C" int launch_gf_mul_test(
@@ -171,11 +167,7 @@ extern "C" int launch_gf_mul_test(
     int count,
     void* stream) {
     if (count <= 0) return 0;
-    long long g = ((long long)count + BLOCK_THREADS - 1) / BLOCK_THREADS;
-    hipLaunchKernelGGL(
-        gf_mul_test_kernel,
-        dim3((unsigned int)g), dim3(BLOCK_THREADS), 0,
-        reinterpret_cast<hipStream_t>(stream),
+    return launch_kernel(
+        gf_mul_test_kernel, count, BLOCK_THREADS, stream,
         d_a, d_b, d_log, d_exp, d_out, order, count);
-    return static_cast<int>(hipGetLastError());
 }

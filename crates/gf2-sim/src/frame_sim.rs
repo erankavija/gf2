@@ -28,11 +28,9 @@ use crate::stages::{DecodeScratch, DvbT2Decode};
 
 /// A DVB-T2 BICM-AWGN single-frame simulator for one MODCOD and Es/N0 point.
 ///
-/// Each clone has independent [`DvbT2Decode`] scratch. Give each worker its
-/// own clone to decode concurrently.
+/// Clones share the codec and have independent [`DvbT2Decode`] scratch. Give
+/// each worker its own clone to decode concurrently.
 pub struct DvbT2BicmFrameSim {
-    // Build parameters retained so [`Clone`] can rebuild the (non-`Clone`)
-    // codec for a fresh per-worker instance.
     rate: CodeRate,
     modulation: DvbT2Modulation,
     decoder: DecoderConfig,
@@ -41,7 +39,7 @@ pub struct DvbT2BicmFrameSim {
     decode: DvbT2Decode,
     decode_scratch: Mutex<DecodeScratch>,
     /// Transmit and demodulate chain; this kernel supplies the noise draws.
-    channel: BicmAwgnChannel,
+    channel: Arc<BicmAwgnChannel>,
     bits_per_symbol: usize,
     k: usize,
     es_n0_db: EsN0Db,
@@ -52,16 +50,14 @@ pub struct DvbT2BicmFrameSim {
 }
 
 impl Clone for DvbT2BicmFrameSim {
-    /// Rebuilds an independent codec through [`DvbT2BicmFrameSim::new`];
-    /// [`DvbT2Concat`] is not `Clone`.
     fn clone(&self) -> Self {
-        Self::new(
-            self.rate,
-            self.modulation,
-            self.es_n0_db,
-            self.decoder,
-            self.demap,
-        )
+        Self {
+            codec: Arc::clone(&self.codec),
+            decode: DvbT2Decode::new(Arc::clone(&self.codec)),
+            decode_scratch: Mutex::default(),
+            channel: Arc::clone(&self.channel),
+            ..*self
+        }
     }
 }
 
@@ -89,7 +85,7 @@ impl DvbT2BicmFrameSim {
         let bits_per_symbol = modulation.bits_per_cell();
 
         let modcod = DvbT2Modcod::new(FrameSize::Normal, rate, modulation);
-        let channel = BicmAwgnChannel::new(modcod, demap);
+        let channel = Arc::new(BicmAwgnChannel::new(modcod, demap));
 
         // Both conversions take the unrounded f64 `es_n0_db`, so sigma and N0
         // correspond to the same SNR.

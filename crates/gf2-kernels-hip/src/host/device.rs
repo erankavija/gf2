@@ -1,11 +1,13 @@
-//! Completion of default-stream launches on the calling thread's device.
+//! Device selection of the calling host thread, and completion of
+//! default-stream launches. Every scoped selection restores the device that was
+//! current: [`on_device`] around a runtime call, [`DefaultStream`] around a launch.
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use super::alloc::{current_device, restore_device, Owner};
+use super::alloc::Owner;
 use super::completion::{CompletionTarget, StreamState};
 use crate::{check_hip, ffi, HipError};
 
@@ -46,6 +48,33 @@ fn state(device_id: i32) -> Arc<StreamState> {
     DEVICES.get(device_id)
 }
 
+/// Returns the calling host thread's current HIP device index.
+pub(crate) fn current_device() -> Result<i32, HipError> {
+    let mut current = 0;
+    // SAFETY: HIP writes the current device index to a valid out-pointer.
+    check_hip(unsafe { ffi::hip_get_device(&mut current) }, "hipGetDevice")?;
+    Ok(current)
+}
+
+fn set_device(device_id: i32, context: &'static str) -> Result<(), HipError> {
+    // SAFETY: the call takes a device index, which HIP validates.
+    check_hip(unsafe { ffi::hip_set_device(device_id) }, context)
+}
+
+/// Runs `call` with `device_id` current and restores the device that was
+/// current, also when `call` fails. An error of `call` precedes a restore
+/// error, which drops the value of `call`.
+pub(crate) fn on_device<T>(
+    device_id: i32,
+    call: impl FnOnce() -> Result<T, HipError>,
+) -> Result<T, HipError> {
+    let previous = current_device()?;
+    set_device(device_id, "hipSetDevice")?;
+    let outcome = call();
+    let restored = set_device(previous, "hipSetDevice(restore)");
+    outcome.and_then(|value| restored.map(|()| value))
+}
+
 pub(super) fn synchronize_current() -> Result<(), HipError> {
     CompletionTarget::Device(&state(current_device()?)).wait(|_| {})
 }
@@ -75,8 +104,7 @@ impl DefaultStream {
         let state = state(device_id);
         let previous = (current != device_id).then_some(current);
         if previous.is_some() {
-            // SAFETY: HIP validates the device index.
-            check_hip(unsafe { ffi::hip_set_device(device_id) }, "hipSetDevice")?;
+            set_device(device_id, "hipSetDevice")?;
         }
         Ok(Self {
             state,
@@ -106,9 +134,8 @@ impl DefaultStream {
 impl Drop for DefaultStream {
     fn drop(&mut self) {
         if let Some(previous) = self.previous {
-            if let Err(cause) = check_hip(restore_device(previous), "hipSetDevice(restore)") {
-                use std::io::Write;
-                let _ = writeln!(std::io::stderr().lock(), "HIP device restore: {cause}");
+            if let Err(cause) = set_device(previous, "hipSetDevice(restore)") {
+                tracing::error!(%cause, "HIP device restore failed");
             }
         }
     }
@@ -134,7 +161,7 @@ mod tests {
                 let b = DeviceBuffer::<u32>::new(1, id).unwrap();
                 let ids = [a.allocation().unwrap(), b.allocation().unwrap()];
                 drop(device.state.submit([a.owner(), b.owner()]).unwrap());
-                drop(explicit.submit([b.owner()]).unwrap());
+                drop(explicit.pending.submit([b.owner()]).unwrap());
                 drop((a, b));
                 assert_eq!(ids.map(seam::free_count), [0, 0]);
 
@@ -168,7 +195,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: requires two HIP devices; skips with fewer"]
     fn cleanup_uses_the_launch_device_and_restores_the_callers_device() {
         let device_count = crate::host::test_device_count();
         if device_count < 2 {

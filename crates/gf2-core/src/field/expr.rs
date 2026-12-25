@@ -1982,10 +1982,9 @@ impl<M> Neg for NegProxy<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
     use crate::gf2m::{Gf2mWide, Poly11b};
     use crate::gfp::Fp;
-    use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
 
     const MERSENNE_31: u64 = 2_147_483_647;
     type M31 = Fp<MERSENNE_31>;
@@ -2099,7 +2098,8 @@ mod tests {
         use crate::gf2m::Gf2mField;
 
         let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let foreign =
+            Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(ResourcePolicy::Prohibit);
         let mut out = FieldMatrix::new(1, 1, field.zero());
         Scale(foreign.one(), FieldMatrix::new(1, 1, field.one())).evaluate_into(&mut out);
     }
@@ -2111,7 +2111,7 @@ mod tests {
 
         let field = Gf2mField::gf256();
         let mut a = FieldMatrix::new(1, 2, field.one());
-        a.set(0, 1, Gf2mField::new(8, 0x11b).one());
+        a.set(0, 1, Gf2mField::new(8, crate::gf2m::POLY_11B).one());
         let mut out = a.clone();
         Sum(&a, &a).evaluate_into(&mut out);
     }
@@ -2122,7 +2122,8 @@ mod tests {
         use crate::gf2m::Gf2mField;
 
         let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let foreign =
+            Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(ResourcePolicy::Prohibit);
         let a = FieldMatrix::new(0, 1, field.zero());
         let b = FieldMatrix::new(0, 2, field.zero());
         let c = FieldMatrix::new(1, 2, field.element(2));
@@ -2136,33 +2137,11 @@ mod tests {
             .all(|v| v.resource_policy() == ResourcePolicy::Prepare));
     }
 
-    fn rand_m31(rows: usize, cols: usize, seed: u64) -> FieldMatrix<M31> {
-        let mut rng = StdRng::seed_from_u64(seed);
-        let mut m = FieldMatrix::<M31>::zeros(rows, cols);
-        for r in 0..rows {
-            for c in 0..cols {
-                m.set(r, c, M31::new(rng.gen::<u64>() % MERSENNE_31));
-            }
-        }
-        m
-    }
-
-    fn rand_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-        let mut rng = StdRng::seed_from_u64(seed);
-        let mut m = FieldMatrix::<Gf2m8>::zeros(rows, cols);
-        for r in 0..rows {
-            for c in 0..cols {
-                m.set(r, c, Gf2m8::new([rng.gen::<u64>() & 0xFF]));
-            }
-        }
-        m
-    }
-
     #[test]
     fn test_fusion_product_plus_one_gemm_with_beta_call() {
-        let a = rand_m31(8, 6, 0x101);
-        let b = rand_m31(6, 7, 0x102);
-        let c = rand_m31(8, 7, 0x103);
+        let a = random_fp::<MERSENNE_31>(8, 6, 0x101);
+        let b = random_fp::<MERSENNE_31>(6, 7, 0x102);
+        let c = random_fp::<MERSENNE_31>(8, 7, 0x103);
         reset_kernel_counts();
         let before = kernel_counts();
         let _r: FieldMatrix<M31> = (&a * &b + &c).into();
@@ -2174,9 +2153,9 @@ mod tests {
 
     #[test]
     fn test_fusion_product_plus_scaled_one_gemm_with_beta_call() {
-        let a = rand_m31(5, 4, 0x201);
-        let b = rand_m31(4, 6, 0x202);
-        let c = rand_m31(5, 6, 0x203);
+        let a = random_fp::<MERSENNE_31>(5, 4, 0x201);
+        let b = random_fp::<MERSENNE_31>(4, 6, 0x202);
+        let c = random_fp::<MERSENNE_31>(5, 6, 0x203);
         let beta = M31::new(42);
         reset_kernel_counts();
         let before = kernel_counts();
@@ -2189,9 +2168,9 @@ mod tests {
 
     #[test]
     fn test_fusion_product_plus_scaled_right_one_gemm_with_beta_call() {
-        let a = rand_m31(5, 4, 0x301);
-        let b = rand_m31(4, 6, 0x302);
-        let c = rand_m31(5, 6, 0x303);
+        let a = random_fp::<MERSENNE_31>(5, 4, 0x301);
+        let b = random_fp::<MERSENNE_31>(4, 6, 0x302);
+        let c = random_fp::<MERSENNE_31>(5, 6, 0x303);
         let beta = M31::new(17);
         reset_kernel_counts();
         let before = kernel_counts();
@@ -2203,8 +2182,8 @@ mod tests {
 
     #[test]
     fn test_fusion_linear_one_axpy_call() {
-        let a = rand_m31(6, 9, 0x401);
-        let b = rand_m31(6, 9, 0x402);
+        let a = random_fp::<MERSENNE_31>(6, 9, 0x401);
+        let b = random_fp::<MERSENNE_31>(6, 9, 0x402);
         let alpha = M31::new(3);
         let beta = M31::new(5);
         reset_kernel_counts();
@@ -2218,8 +2197,8 @@ mod tests {
 
     #[test]
     fn test_fusion_transposed_product_one_gemm_trans_a_call() {
-        let a = rand_m31(6, 5, 0x501); // k=6, m=5 → Aᵀ is 5×6
-        let b = rand_m31(6, 7, 0x502); // Aᵀ·B ⇒ 5×7
+        let a = random_fp::<MERSENNE_31>(6, 5, 0x501); // k=6, m=5 → Aᵀ is 5×6
+        let b = random_fp::<MERSENNE_31>(6, 7, 0x502); // Aᵀ·B ⇒ 5×7
         reset_kernel_counts();
         let before = kernel_counts();
         let _r: FieldMatrix<M31> = (a.t() * &b).into();
@@ -2230,9 +2209,9 @@ mod tests {
 
     #[test]
     fn test_fusion_alpha_transposed_product_plus_beta_c_one_call() {
-        let a = rand_m31(6, 5, 0x601); // a is 6×5 → a.t() is 5×6
-        let b = rand_m31(6, 7, 0x602); // Aᵀ·B is 5×7
-        let c = rand_m31(5, 7, 0x603);
+        let a = random_fp::<MERSENNE_31>(6, 5, 0x601); // a is 6×5 → a.t() is 5×6
+        let b = random_fp::<MERSENNE_31>(6, 7, 0x602); // Aᵀ·B is 5×7
+        let c = random_fp::<MERSENNE_31>(5, 7, 0x603);
         let alpha = M31::new(3);
         let beta = M31::new(5);
         reset_kernel_counts();
@@ -2248,9 +2227,9 @@ mod tests {
 
     #[test]
     fn test_fusion_alpha_transposed_product_plus_beta_c_commuted_one_call() {
-        let a = rand_m31(6, 5, 0x611);
-        let b = rand_m31(6, 7, 0x612);
-        let c = rand_m31(5, 7, 0x613);
+        let a = random_fp::<MERSENNE_31>(6, 5, 0x611);
+        let b = random_fp::<MERSENNE_31>(6, 7, 0x612);
+        let c = random_fp::<MERSENNE_31>(5, 7, 0x613);
         let alpha = M31::new(4);
         let beta = M31::new(9);
         reset_kernel_counts();
@@ -2264,9 +2243,9 @@ mod tests {
 
     #[test]
     fn test_alpha_transposed_product_plus_beta_c_bit_exact() {
-        let a = rand_m31(6, 5, 0x621);
-        let b = rand_m31(6, 7, 0x622);
-        let c = rand_m31(5, 7, 0x623);
+        let a = random_fp::<MERSENNE_31>(6, 5, 0x621);
+        let b = random_fp::<MERSENNE_31>(6, 7, 0x622);
+        let c = random_fp::<MERSENNE_31>(5, 7, 0x623);
         let alpha = M31::new(3);
         let beta = M31::new(5);
 
@@ -2283,9 +2262,9 @@ mod tests {
     }
 
     fn bit_exact_fused_vs_eager_m31(n: usize) {
-        let a = rand_m31(n, n, 0x700 ^ n as u64);
-        let b = rand_m31(n, n, 0x701 ^ n as u64);
-        let c = rand_m31(n, n, 0x702 ^ n as u64);
+        let a = random_fp::<MERSENNE_31>(n, n, 0x700 ^ n as u64);
+        let b = random_fp::<MERSENNE_31>(n, n, 0x701 ^ n as u64);
+        let c = random_fp::<MERSENNE_31>(n, n, 0x702 ^ n as u64);
         let fused: FieldMatrix<M31> = (&a * &b + &c).into();
         let t: FieldMatrix<M31> = (&a * &b).into();
         let eager: FieldMatrix<M31> = (&t + &c).into();
@@ -2293,9 +2272,9 @@ mod tests {
     }
 
     fn bit_exact_fused_vs_eager_gf2m8(n: usize) {
-        let a = rand_gf2m8(n, n, 0x800 ^ n as u64);
-        let b = rand_gf2m8(n, n, 0x801 ^ n as u64);
-        let c = rand_gf2m8(n, n, 0x802 ^ n as u64);
+        let a = random_gf2m_wide_1::<Poly11b>(n, n, 0x800 ^ n as u64);
+        let b = random_gf2m_wide_1::<Poly11b>(n, n, 0x801 ^ n as u64);
+        let c = random_gf2m_wide_1::<Poly11b>(n, n, 0x802 ^ n as u64);
         let fused: FieldMatrix<Gf2m8> = (&a * &b + &c).into();
         let t: FieldMatrix<Gf2m8> = (&a * &b).into();
         let eager: FieldMatrix<Gf2m8> = (&t + &c).into();
@@ -2313,7 +2292,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: fused-vs-eager bit-exact at n=256 (Mersenne-31)"]
     fn test_fused_bit_exact_m31_n256() {
         bit_exact_fused_vs_eager_m31(256);
     }
@@ -2329,7 +2307,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: fused-vs-eager bit-exact at n=256 (GF(2^8))"]
     fn test_fused_bit_exact_gf2m8_n256() {
         bit_exact_fused_vs_eager_gf2m8(256);
     }
@@ -2477,9 +2454,9 @@ mod tests {
 
     #[test]
     fn test_fused_path_allocates_fewer_matrices_than_eager() {
-        let a = rand_m31(16, 16, 0x1101);
-        let b = rand_m31(16, 16, 0x1102);
-        let c = rand_m31(16, 16, 0x1103);
+        let a = random_fp::<MERSENNE_31>(16, 16, 0x1101);
+        let b = random_fp::<MERSENNE_31>(16, 16, 0x1102);
+        let c = random_fp::<MERSENNE_31>(16, 16, 0x1103);
 
         reset_kernel_counts();
         let _fused: FieldMatrix<M31> = (&a * &b + &c).into();
@@ -2525,7 +2502,7 @@ mod tests {
 
     #[test]
     fn test_scale_into_matches_eager_scalar_mul() {
-        let a = rand_m31(5, 7, 0x900);
+        let a = random_fp::<MERSENNE_31>(5, 7, 0x900);
         let alpha = M31::new(11);
         let lazy: FieldMatrix<M31> = (alpha * &a).into();
         let mut eager = FieldMatrix::<M31>::zeros(5, 7);
@@ -2539,7 +2516,7 @@ mod tests {
 
     #[test]
     fn test_neg_proxy_into_matches_eager_neg() {
-        let a = rand_m31(4, 6, 0xA00);
+        let a = random_fp::<MERSENNE_31>(4, 6, 0xA00);
         let lazy: FieldMatrix<M31> = (-&a).into();
         let mut eager = FieldMatrix::<M31>::zeros(4, 6);
         for r in 0..4 {
@@ -2553,7 +2530,7 @@ mod tests {
     #[test]
     fn test_double_negation_normalises() {
         // `-(-&a)` unwraps the `NegProxy` back to `&FieldMatrix<F>`.
-        let a = rand_m31(3, 3, 0xB00);
+        let a = random_fp::<MERSENNE_31>(3, 3, 0xB00);
         let twice: &FieldMatrix<M31> = -(-&a);
         assert_eq!(twice.clone(), a);
     }
@@ -2561,8 +2538,8 @@ mod tests {
     #[test]
     fn test_sum_matrix_like_get_is_operand_sum() {
         use crate::matrix_like::MatrixLike;
-        let a = rand_m31(3, 4, 0xC00);
-        let b = rand_m31(3, 4, 0xC01);
+        let a = random_fp::<MERSENNE_31>(3, 4, 0xC00);
+        let b = random_fp::<MERSENNE_31>(3, 4, 0xC01);
         let s = &a + &b;
         for r in 0..3 {
             for c in 0..4 {
@@ -2578,7 +2555,7 @@ mod tests {
     #[test]
     fn test_scale_matrix_like_get_is_scalar_times_operand() {
         use crate::matrix_like::MatrixLike;
-        let a = rand_m31(3, 4, 0xD00);
+        let a = random_fp::<MERSENNE_31>(3, 4, 0xD00);
         let alpha = M31::new(5);
         let s = alpha * &a;
         for r in 0..3 {
@@ -2591,7 +2568,7 @@ mod tests {
     #[test]
     fn test_neg_proxy_matrix_like_get_is_negated_operand() {
         use crate::matrix_like::MatrixLike;
-        let a = rand_m31(3, 4, 0xE00);
+        let a = random_fp::<MERSENNE_31>(3, 4, 0xE00);
         let n = -&a;
         for r in 0..3 {
             for c in 0..4 {
@@ -2603,8 +2580,8 @@ mod tests {
     #[test]
     fn test_fused_linear_matrix_like_get_matches_alpha_a_plus_beta_b() {
         use crate::matrix_like::MatrixLike;
-        let a = rand_m31(3, 5, 0xF00);
-        let b = rand_m31(3, 5, 0xF01);
+        let a = random_fp::<MERSENNE_31>(3, 5, 0xF00);
+        let b = random_fp::<MERSENNE_31>(3, 5, 0xF01);
         let alpha = M31::new(2);
         let beta = M31::new(3);
         let fl = alpha * &a + beta * &b;
@@ -2620,9 +2597,9 @@ mod tests {
 
     #[test]
     fn test_field_matrix_eval_sugar_equals_into() {
-        let a = rand_m31(5, 5, 0x1234);
-        let b = rand_m31(5, 5, 0x5678);
-        let c = rand_m31(5, 5, 0x9ABC);
+        let a = random_fp::<MERSENNE_31>(5, 5, 0x1234);
+        let b = random_fp::<MERSENNE_31>(5, 5, 0x5678);
+        let c = random_fp::<MERSENNE_31>(5, 5, 0x9ABC);
         let via_eval = FieldMatrix::<M31>::eval(&a * &b + &c);
         let via_into: FieldMatrix<M31> = (&a * &b + &c).into();
         assert_eq!(via_eval, via_into);
@@ -2630,9 +2607,9 @@ mod tests {
 
     #[test]
     fn test_product_minus_matrix_fuses_with_neg_proxy() {
-        let a = rand_m31(4, 3, 0x2001);
-        let b = rand_m31(3, 5, 0x2002);
-        let c = rand_m31(4, 5, 0x2003);
+        let a = random_fp::<MERSENNE_31>(4, 3, 0x2001);
+        let b = random_fp::<MERSENNE_31>(3, 5, 0x2002);
+        let c = random_fp::<MERSENNE_31>(4, 5, 0x2003);
         let fused: FieldMatrix<M31> = (&a * &b - &c).into();
         let t: FieldMatrix<M31> = (&a * &b).into();
         let mut expected = FieldMatrix::<M31>::zeros(4, 5);
@@ -2646,7 +2623,7 @@ mod tests {
 
     #[test]
     fn test_transposed_proxy_evaluates_to_transpose() {
-        let a = rand_m31(3, 5, 0x3001);
+        let a = random_fp::<MERSENNE_31>(3, 5, 0x3001);
         let t = a.t();
         let t_mat: FieldMatrix<M31> = t.into();
         assert_eq!(t_mat, a.transpose());
@@ -2655,8 +2632,8 @@ mod tests {
     #[test]
     fn test_sum_proxy_transpose_via_matrixlike() {
         use crate::matrix_like::MatrixLike;
-        let a = rand_m31(3, 4, 0x4001);
-        let b = rand_m31(3, 4, 0x4002);
+        let a = random_fp::<MERSENNE_31>(3, 4, 0x4001);
+        let b = random_fp::<MERSENNE_31>(3, 4, 0x4002);
         let s = &a + &b;
         let t = MatrixLike::transpose(&s);
         let eager: FieldMatrix<M31> = (&a + &b).into();
@@ -2666,7 +2643,7 @@ mod tests {
     #[test]
     fn test_scale_proxy_transpose_via_matrixlike() {
         use crate::matrix_like::MatrixLike;
-        let a = rand_m31(3, 4, 0x4101);
+        let a = random_fp::<MERSENNE_31>(3, 4, 0x4101);
         let alpha = M31::new(5);
         let s = alpha * &a;
         let t = MatrixLike::transpose(&s);
@@ -2677,7 +2654,7 @@ mod tests {
     #[test]
     fn test_neg_proxy_transpose_via_matrixlike() {
         use crate::matrix_like::MatrixLike;
-        let a = rand_m31(3, 4, 0x4201);
+        let a = random_fp::<MERSENNE_31>(3, 4, 0x4201);
         let n = -&a;
         let t = MatrixLike::transpose(&n);
         let eager: FieldMatrix<M31> = (-&a).into();
@@ -2687,7 +2664,7 @@ mod tests {
     #[test]
     fn test_transposed_ref_proxy_transpose_returns_clone() {
         use crate::matrix_like::MatrixLike;
-        let a = rand_m31(3, 5, 0x4301);
+        let a = random_fp::<MERSENNE_31>(3, 5, 0x4301);
         let t = a.t(); // Transposed<&FM>
         let tt = MatrixLike::transpose(&t);
         assert_eq!(tt, a);
@@ -2698,8 +2675,8 @@ mod tests {
 
     #[test]
     fn test_product_scale_operand_uses_gemm_matrixlike() {
-        let a = rand_m31(4, 3, 0x5001);
-        let b = rand_m31(3, 5, 0x5002);
+        let a = random_fp::<MERSENNE_31>(4, 3, 0x5001);
+        let b = random_fp::<MERSENNE_31>(3, 5, 0x5002);
         let scale_a = M31::new(2) * &a; // Scale<M31, &FM>
         let p = Product(scale_a, &b);
         let result: FieldMatrix<M31> = p.into();
@@ -2717,8 +2694,8 @@ mod tests {
     #[test]
     fn test_transposed_product_scale_a_generic_path() {
         // a is (k=4)×(m=3), b is (k=4)×(n=5), the output is (m=3)×(n=5).
-        let a = rand_m31(4, 3, 0x6001);
-        let b = rand_m31(4, 5, 0x6002);
+        let a = random_fp::<MERSENNE_31>(4, 3, 0x6001);
+        let b = random_fp::<MERSENNE_31>(4, 5, 0x6002);
         let scale_a = M31::new(3) * &a; // Scale<M31, &FM>, shape (4, 3)
         let tp = TransposedProduct(scale_a, &b);
         let result: FieldMatrix<M31> = tp.into();
@@ -2735,9 +2712,9 @@ mod tests {
 
     #[test]
     fn test_fused_product_plus_transposed_generic_path() {
-        let a = rand_m31(4, 3, 0x7001);
-        let b = rand_m31(4, 5, 0x7002);
-        let c = rand_m31(3, 5, 0x7003);
+        let a = random_fp::<MERSENNE_31>(4, 3, 0x7001);
+        let b = random_fp::<MERSENNE_31>(4, 5, 0x7002);
+        let c = random_fp::<MERSENNE_31>(3, 5, 0x7003);
         let scale_a = M31::new(2) * &a;
         let tp = TransposedProduct(scale_a, &b);
         let fused = FusedProductPlus(tp, &c);
@@ -2755,8 +2732,8 @@ mod tests {
 
     #[test]
     fn test_scaled_transposed_product_generic_path() {
-        let a = rand_m31(4, 3, 0x8001);
-        let b = rand_m31(4, 5, 0x8002);
+        let a = random_fp::<MERSENNE_31>(4, 3, 0x8001);
+        let b = random_fp::<MERSENNE_31>(4, 5, 0x8002);
         let inner_scale = M31::new(2) * &a; // Scale<M31, &FM>
         let alpha = M31::new(5);
         let stp = ScaledTransposedProduct(alpha, inner_scale, &b);
@@ -2774,8 +2751,8 @@ mod tests {
 
     #[test]
     fn test_gemm_matrixlike_empty_m_returns_zero_matrix() {
-        let a = rand_m31(0, 3, 0x9001); // 0×3
-        let b = rand_m31(3, 4, 0x9002);
+        let a = random_fp::<MERSENNE_31>(0, 3, 0x9001); // 0×3
+        let b = random_fp::<MERSENNE_31>(3, 4, 0x9002);
         let scale_a = M31::new(2) * &a; // Scale<M31, &FM(0×3)>
         let p = Product(scale_a, &b);
         let result: FieldMatrix<M31> = p.into();
@@ -2784,8 +2761,8 @@ mod tests {
 
     #[test]
     fn test_gemm_concrete_empty_m_returns_zero_matrix() {
-        let a = rand_m31(0, 3, 0x9101); // 0×3
-        let b = rand_m31(3, 5, 0x9102);
+        let a = random_fp::<MERSENNE_31>(0, 3, 0x9101); // 0×3
+        let b = random_fp::<MERSENNE_31>(3, 5, 0x9102);
         let p = Product(&a, &b);
         let result: FieldMatrix<M31> = p.into();
         assert_eq!(result.shape(), (0, 5));
@@ -2793,9 +2770,9 @@ mod tests {
 
     #[test]
     fn test_gemm_with_beta_k_zero_path() {
-        let a = rand_m31(3, 0, 0x9201); // 3×0
-        let b = rand_m31(0, 4, 0x9202); // 0×4
-        let c = rand_m31(3, 4, 0x9203);
+        let a = random_fp::<MERSENNE_31>(3, 0, 0x9201); // 3×0
+        let b = random_fp::<MERSENNE_31>(0, 4, 0x9202); // 0×4
+        let c = random_fp::<MERSENNE_31>(3, 4, 0x9203);
         let beta = M31::new(3);
         // (A·B) + β·C = 0 + β·C = β·C  (A·B is zero because k=0)
         let fused: FieldMatrix<M31> = (&a * &b + beta * &c).into();
@@ -2810,8 +2787,8 @@ mod tests {
 
     #[test]
     fn test_sum_evaluate_into_empty_rows_is_noop() {
-        let a = rand_m31(0, 4, 0x9301);
-        let b = rand_m31(0, 4, 0x9302);
+        let a = random_fp::<MERSENNE_31>(0, 4, 0x9301);
+        let b = random_fp::<MERSENNE_31>(0, 4, 0x9302);
         let s = &a + &b;
         let result: FieldMatrix<M31> = s.into();
         assert_eq!(result.shape(), (0, 4));
@@ -2819,8 +2796,8 @@ mod tests {
 
     #[test]
     fn test_transposed_matrixlike_rows_cols_get() {
-        let a = rand_m31(4, 3, 0x9401); // a.t() is 3×4
-        let _b = rand_m31(3, 5, 0x9402);
+        let a = random_fp::<MERSENNE_31>(4, 3, 0x9401); // a.t() is 3×4
+        let _b = random_fp::<MERSENNE_31>(3, 5, 0x9402);
         let t = a.t();
         let rows = <_ as crate::matrix_like::MatrixLike<M31>>::rows(&t);
         let cols = <_ as crate::matrix_like::MatrixLike<M31>>::cols(&t);
@@ -2833,8 +2810,8 @@ mod tests {
 
     #[test]
     fn test_fused_linear_matrixlike_rows_cols_get_transpose() {
-        let a = rand_m31(3, 4, 0x9501);
-        let b = rand_m31(3, 4, 0x9502);
+        let a = random_fp::<MERSENNE_31>(3, 4, 0x9501);
+        let b = random_fp::<MERSENNE_31>(3, 4, 0x9502);
         let fl = M31::new(2) * &a + M31::new(3) * &b;
         let rows = <_ as crate::matrix_like::MatrixLike<M31>>::rows(&fl);
         let cols = <_ as crate::matrix_like::MatrixLike<M31>>::cols(&fl);
@@ -2848,9 +2825,9 @@ mod tests {
 
     #[test]
     fn test_fused_product_plus_product_scale_generic_path() {
-        let a = rand_m31(4, 3, 0x9601);
-        let b = rand_m31(3, 5, 0x9602);
-        let c = rand_m31(4, 5, 0x9603);
+        let a = random_fp::<MERSENNE_31>(4, 3, 0x9601);
+        let b = random_fp::<MERSENNE_31>(3, 5, 0x9602);
+        let c = random_fp::<MERSENNE_31>(4, 5, 0x9603);
         let scale_a = M31::new(2) * &a; // Scale<M31, &FM>, as_concrete = None
         let p = Product(scale_a, &b); // Product<Scale<M31,&FM>, &FM>
         let fused = FusedProductPlus(p, &c);
@@ -2868,9 +2845,9 @@ mod tests {
 
     #[test]
     fn test_fused_product_plus_scaled_product_scale_generic_path() {
-        let a = rand_m31(4, 3, 0x9701);
-        let b = rand_m31(3, 5, 0x9702);
-        let c = rand_m31(4, 5, 0x9703);
+        let a = random_fp::<MERSENNE_31>(4, 3, 0x9701);
+        let b = random_fp::<MERSENNE_31>(3, 5, 0x9702);
+        let c = random_fp::<MERSENNE_31>(4, 5, 0x9703);
         let scale_a = M31::new(2) * &a; // Scale<M31, &FM>, as_concrete = None
         let beta = M31::new(3);
         let p = Product(scale_a, &b); // Product<Scale<M31,&FM>, &FM>
@@ -2894,8 +2871,8 @@ mod tests {
     #[test]
     fn test_transposed_product_generic_empty_output() {
         // k = 0: Aᵀ·B has shape (3, 5) and is zero.
-        let a = rand_m31(0, 3, 0x9801); // 0×3 → a.t() is 3×0 (k=0)
-        let b = rand_m31(0, 5, 0x9802); // 0×5
+        let a = random_fp::<MERSENNE_31>(0, 3, 0x9801); // 0×3 → a.t() is 3×0 (k=0)
+        let b = random_fp::<MERSENNE_31>(0, 5, 0x9802); // 0×5
         let scale_a = M31::new(2) * &a; // Scale<M31, &FM(0×3)>, as_concrete=None
         let tp = TransposedProduct(scale_a, &b);
         let result: FieldMatrix<M31> = tp.into();
@@ -2937,8 +2914,8 @@ mod tests {
     fn test_products_overwrite_out_for_inner_dim_0_and_1() {
         let (m, n) = (3, 4);
         for k in [0usize, 1] {
-            let a = rand_m31(m, k, 0xA001);
-            let b = rand_m31(k, n, 0xA002);
+            let a = random_fp::<MERSENNE_31>(m, k, 0xA001);
+            let b = random_fp::<MERSENNE_31>(k, n, 0xA002);
             let at = a.transpose();
             let ab = naive_product(&a, &b);
             let alpha = M31::new(5);
@@ -2996,8 +2973,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "output shape mismatch")]
     fn test_sum_evaluate_into_empty_operands_checks_out_shape() {
-        let a = rand_m31(0, 4, 0xA101);
-        let b = rand_m31(0, 4, 0xA102);
+        let a = random_fp::<MERSENNE_31>(0, 4, 0xA101);
+        let b = random_fp::<MERSENNE_31>(0, 4, 0xA102);
         let mut out = FieldMatrix::<M31>::zeros(2, 2);
         (&a + &b).evaluate_into(&mut out);
     }

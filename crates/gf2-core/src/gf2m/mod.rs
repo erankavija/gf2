@@ -37,6 +37,10 @@ pub use gf256::{Gf256, Gf2mByte};
 pub use gf256_karatsuba::product as gf256_karatsuba_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub use newton_john::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
+#[cfg(any(test, feature = "test-support"))]
+pub use presets::DvbT2Degree16;
+#[cfg(test)]
+pub(crate) use presets::POLY_11B;
 pub use presets::{Poly11b, Poly11d};
 pub(crate) use presets::{POLY_11D, POLY_DVB_T2_16};
 pub use uint_ext::UintExt;
@@ -51,8 +55,8 @@ pub(crate) fn word_dot(
     modulus: gf2_kernels_simd::gf2m::WordModulus,
     scalar_only: bool,
 ) -> gf2_kernels_simd::gf2m::WordDot {
-    let dot =
-        gf2_kernels_simd::gf2m::WordDot::new(modulus, scalar_only || cfg!(not(feature = "simd")));
+    let fns = crate::simd::maybe_gf2m().filter(|_| !scalar_only);
+    let dot = gf2_kernels_simd::gf2m::WordDot::new(modulus, fns);
     #[cfg(any(test, feature = "test-support"))]
     LAST_WORD_DOT_LANE.set(Some(if dot.is_clmul() {
         WordDotLane::Clmul

@@ -6,21 +6,21 @@ use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::residual_shift::{last_residual_shift_route, reset_last_residual_shift_route};
 use gf2_core::BitVec;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 use tuning_campaign_support::abtest::SplitMix64;
+use tuning_campaign_support::arm::{
+    ArmRequest, ArmResult, PairPosition, ARM_REQUEST_SCHEMA, ARM_RESULT_SCHEMA,
+};
 use tuning_campaign_support::host::CpuAffinity;
-use tuning_campaign_support::protocol::{CacheState, DecoderCell, FamilyAddendum, RunnerPlan};
-use tuning_campaign_support::receipt::{ConversionCosts, WindowRecord};
+use tuning_campaign_support::protocol::{CacheState, FamilyAddendum, RunnerPlan};
+use tuning_campaign_support::receipt::WindowRecord;
 use tuning_campaign_support::timing::{execution_windows_fixed_or_calibrated, FIXTURE_BANKS};
 use tuning_campaign_support::transport;
 
 const ARM_VAR: &str = "GF2_SHIFT_ARM";
-const REQUEST_SCHEMA: &str = "zen3-benchmark-arm-request-v1";
-const RESULT_SCHEMA: &str = "zen3-benchmark-arm-result-v1";
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Direction {
@@ -102,46 +102,6 @@ impl ShiftCase {
         }
         Ok(())
     }
-}
-
-/// Mirror of the runner's arm request.
-///
-/// `case` stays a `serde_json::Value` because the canonical child-v2 framing
-/// accepts a request only when the child re-encodes the runner's bytes
-/// exactly, and the runner forwards the plan cell's case as a `Value`, whose
-/// object keys re-encode in sorted order rather than in a struct's declaration
-/// order. The typed [`ShiftCase`] is decoded from that value.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ArmRequest {
-    schema: String,
-    cell_id: String,
-    arm: String,
-    role: String,
-    pair: u32,
-    case: Value,
-    cache_state: CacheState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cold_calls: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    decoder: Option<DecoderCell>,
-    windows: u32,
-    window_target_ms: u32,
-    cpus: Vec<u32>,
-    workers_declared: u32,
-}
-
-#[derive(Serialize)]
-struct ArmOutput {
-    schema: &'static str,
-    windows: Vec<WindowRecord>,
-    cache_state_applied: CacheState,
-    workers_observed: u32,
-    cpus_observed: Vec<u32>,
-    selected_path: Option<String>,
-    conversion: Option<ConversionCosts>,
-    quality: Option<Value>,
-    calibrated: bool,
 }
 
 #[derive(Serialize)]
@@ -286,20 +246,16 @@ fn fixture_banks(cache_state: CacheState, case: &ShiftCase) -> Result<Vec<BitVec
         .collect())
 }
 
-/// Request role that asks for one untimed dispatch and no timing window, so a
-/// non-timed smoke can drive the arm end to end.
-const VALIDATION_ROLE: &str = "validation";
-
 fn observed_cpus() -> Result<Vec<u32>, String> {
     CpuAffinity::observe()
         .map(|affinity| affinity.cpus().to_vec())
         .map_err(|error| format!("cannot observe affinity: {error}"))
 }
 
-fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmOutput, String> {
-    if request.schema != REQUEST_SCHEMA {
+fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmResult, String> {
+    if request.schema != ARM_REQUEST_SCHEMA {
         return Err(format!(
-            "request schema {:?} is not {REQUEST_SCHEMA}",
+            "request schema {:?} is not {ARM_REQUEST_SCHEMA}",
             request.schema
         ));
     }
@@ -308,15 +264,6 @@ fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmOutput, String> {
             "request arm {:?} differs from selected {}",
             request.arm,
             mode.name()
-        ));
-    }
-    if !matches!(
-        request.role.as_str(),
-        "baseline" | "candidate" | VALIDATION_ROLE
-    ) {
-        return Err(format!(
-            "request role {:?} names neither arm of a pair nor a validation dispatch",
-            request.role
         ));
     }
     if request.workers_declared != 1 {
@@ -354,10 +301,10 @@ fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmOutput, String> {
         apply_shift(vector, case.direction, offset, scalar_only);
         black_box(vector.words());
     };
-    if request.role == VALIDATION_ROLE {
+    if request.role == PairPosition::Validation {
         body(0);
-        return Ok(ArmOutput {
-            schema: RESULT_SCHEMA,
+        return Ok(ArmResult {
+            schema: ARM_RESULT_SCHEMA.to_owned(),
             windows: Vec::new(),
             cache_state_applied: request.cache_state,
             workers_observed: 1,
@@ -365,7 +312,7 @@ fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmOutput, String> {
             selected_path: Some(mode.selected_path(case.direction)?),
             conversion: None,
             quality: None,
-            calibrated: false,
+            calibrated: Some(false),
         });
     }
     let samples = execution_windows_fixed_or_calibrated(
@@ -378,8 +325,8 @@ fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmOutput, String> {
     )
     .map_err(|error| format!("timing failed: {error}"))?;
     let cpus_observed = observed_cpus()?;
-    Ok(ArmOutput {
-        schema: RESULT_SCHEMA,
+    Ok(ArmResult {
+        schema: ARM_RESULT_SCHEMA.to_owned(),
         windows: samples
             .into_iter()
             .map(|sample| WindowRecord {
@@ -393,7 +340,7 @@ fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmOutput, String> {
         selected_path: Some(mode.selected_path(case.direction)?),
         conversion: None,
         quality: None,
-        calibrated: true,
+        calibrated: Some(true),
     })
 }
 
@@ -401,38 +348,6 @@ fn write_pretty(value: &impl Serialize) -> Result<(), String> {
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, value).map_err(|error| error.to_string())?;
     writeln!(stdout).map_err(|error| error.to_string())
-}
-
-fn check_request_mirror() -> Result<(), String> {
-    for (role, windows, target_ms) in [("validation", 0, 0), ("baseline", 5, 100)] {
-        let value = serde_json::json!({
-            "schema": REQUEST_SCHEMA,
-            "cell_id": "left-lane-crossing-r7",
-            "arm": "residual-scalar",
-            "role": role,
-            "pair": 0,
-            "case": {"direction": "left", "length_bits": 257,
-                     "residual_offset": 7, "control_offset": 7, "seed": 8502},
-            "cache_state": "warm",
-            "windows": windows,
-            "window_target_ms": target_ms,
-            "cpus": [0],
-            "workers_declared": 1
-        });
-        let canonical: tuning_campaign_support::arm::ArmRequest =
-            serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-        let mirror: ArmRequest =
-            serde_json::from_value(value).map_err(|error| error.to_string())?;
-        let canonical_bytes = serde_json::to_vec(&canonical).map_err(|error| error.to_string())?;
-        let mirror_bytes = serde_json::to_vec(&mirror).map_err(|error| error.to_string())?;
-        if mirror_bytes != canonical_bytes {
-            return Err(format!(
-                "{role} request mirror differs from the runner's request"
-            ));
-        }
-    }
-    println!("shift arm request mirror matches the runner");
-    Ok(())
 }
 
 fn verify_plan(path: &str) -> Result<(), String> {
@@ -682,7 +597,6 @@ fn main() -> ExitCode {
             .ok_or_else(|| "--check-plan requires a path".to_owned())
             .and_then(|path| verify_plan(&path))
             .map(|()| true),
-        Some("--check-request-mirror") => check_request_mirror().map(|()| true),
         Some("--build-identity") => {
             println!(
                 "{{\"crate\":\"gf2-core\",\"target\":\"shifts\",\"rust_version\":\"1.95\",\"features\":\"all\"}}"

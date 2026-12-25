@@ -1,14 +1,12 @@
 //! Scalar-vs-AVX2 sanity sweep for the single-word F_3 permanent kernels: times
-//! `permanent_bipedal3_singleword` and `permanent_bipedal3_singleword_simd` on
+//! `permanent_bipedal3` and `permanent_bipedal3_singleword_simd` on
 //! the same seeded matrices at n ∈ {16, 20, 24}, panics unless their `Fp<3>`
 //! results are bit-identical, and prints CSV rows to stdout. When AVX2 is not
 //! detected, the AVX2 row times the scalar path again.
 
 use gf2_algebra::packed::bipedal3::Bipedal3Matrix;
-use gf2_algebra::permanent::bipedal3::{
-    permanent_bipedal3_singleword, permanent_bipedal3_singleword_simd,
-};
-use gf2_algebra::testutil::{host_fingerprint, random_matrix, today_yyyy_mm_dd};
+use gf2_algebra::permanent::bipedal3::{permanent_bipedal3, permanent_bipedal3_singleword_simd};
+use gf2_algebra::test_support::{host_fingerprint, random_matrix, today_yyyy_mm_dd};
 use std::io::Write;
 use std::time::Instant;
 
@@ -22,10 +20,10 @@ fn main() {
     let date = today_yyyy_mm_dd();
     let hw_tag = host_fingerprint();
 
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-    let avx2_fns = gf2_kernels_simd::bipedal::detect_avx2();
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    let avx2_fns = gf2_kernels_simd::bipedal::detect();
 
-    #[cfg(not(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64"))))]
+    #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
     let avx2_fns: Option<()> = None;
 
     println!("S3 (jit:363556e6) — direct scalar-vs-AVX2 single-word sanity sweep");
@@ -35,7 +33,7 @@ fn main() {
     println!("samples per cell: {SAMPLES}");
     println!();
 
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     {
         if avx2_fns.is_none() {
             eprintln!(
@@ -76,7 +74,7 @@ fn main() {
 
         for mat in &matrices {
             let t0 = Instant::now();
-            let result = std::hint::black_box(permanent_bipedal3_singleword(mat));
+            let result = std::hint::black_box(permanent_bipedal3(mat));
             let elapsed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
             scalar_timings_us.push(elapsed_us);
             scalar_results.push(result.value());
@@ -95,7 +93,7 @@ fn main() {
             &matrices,
             &scalar_results,
             n,
-            #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             &avx2_fns,
             &mut progress,
         );
@@ -127,7 +125,7 @@ fn main() {
 
     writeln!(
         progress,
-        "Done. Rows compare direct scalar and single-matrix AVX2 kernels; S1 separately measures the public scalar dispatcher."
+        "Done. Rows compare direct scalar and single-matrix AVX2 kernels; S1 separately measures the public scalar entry."
     )
     .unwrap();
 }
@@ -144,7 +142,7 @@ fn stddev(samples: &[f64], mean: f64) -> f64 {
 /// against `scalar_results`. Returns `(mean_us, std_us)`.
 ///
 /// When AVX2 is not detected, times the scalar path again.
-#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
 fn measure_avx2(
     matrices: &[Bipedal3Matrix],
     scalar_results: &[u64],
@@ -181,7 +179,7 @@ fn measure_avx2(
             let mut timings_us: Vec<f64> = Vec::with_capacity(matrices.len());
             for mat in matrices {
                 let t0 = Instant::now();
-                let _ = std::hint::black_box(permanent_bipedal3_singleword(mat));
+                let _ = std::hint::black_box(permanent_bipedal3(mat));
                 let elapsed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
                 timings_us.push(elapsed_us);
             }
@@ -192,18 +190,18 @@ fn measure_avx2(
     }
 }
 
-#[cfg(not(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64"))))]
+#[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
 fn measure_avx2(
     matrices: &[Bipedal3Matrix],
     _scalar_results: &[u64],
     _n: usize,
     _progress: &mut impl Write,
 ) -> (f64, f64) {
-    // No `simd` feature or non-x86: scalar-vs-scalar, ratio = 1.000.
+    // No `simd` feature or non-x86_64: scalar-vs-scalar, ratio = 1.000.
     let mut timings_us: Vec<f64> = Vec::with_capacity(matrices.len());
     for mat in matrices {
         let t0 = Instant::now();
-        let _ = std::hint::black_box(permanent_bipedal3_singleword(mat));
+        let _ = std::hint::black_box(permanent_bipedal3(mat));
         let elapsed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
         timings_us.push(elapsed_us);
     }

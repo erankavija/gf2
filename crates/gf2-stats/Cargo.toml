@@ -11,3 +11,6 @@ rust-version = "1.95"
 
 [dependencies]
 num-bigint = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }

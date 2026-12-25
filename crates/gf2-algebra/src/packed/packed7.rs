@@ -13,7 +13,7 @@ use core::fmt;
 
 use gf2_core::gfp::Fp;
 
-use super::{PackedField, PackedFieldVec};
+use super::{fmt_lanes, PackedField, PackedFieldVec, PackedMatrix};
 
 use gf2_kernels_simd::bipedal::packed7::{build_add7_lut, build_mul7_lut, build_sub7_lut};
 
@@ -42,94 +42,21 @@ fn binary_op_word(a: u64, b: u64, lut: &[u8; 65536]) -> u64 {
 }
 
 /// 16 `F_7` lanes in one `u64`, encoded as in the [module docs](self).
-#[derive(Copy, Clone, Eq, PartialEq, Debug, Hash, Default)]
+#[derive(Copy, Clone, Eq, PartialEq)]
 pub struct Packed7 {
     w: u64,
+}
+
+impl fmt::Debug for Packed7 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_lanes(f, "Packed7", (0..LANES).map(|i| self.lane(i).value()))
+    }
 }
 
 /// Number of F_7 lanes packed into one [`Packed7`].
 pub const LANES: usize = 16;
 
 impl Packed7 {
-    /// Pack 16 `F_7` elements, lane `i` from `values[i]`.
-    #[inline]
-    pub fn pack(values: &[Fp<7>; 16]) -> Self {
-        let mut w = 0u64;
-        let mut i = 0;
-        while i < 16 {
-            w |= values[i].value() << (4 * i);
-            i += 1;
-        }
-        Self { w }
-    }
-
-    /// Decode lane `i` to a canonical `F_7` value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= LANES`.
-    #[inline]
-    pub fn lane(self, i: usize) -> Fp<7> {
-        assert!(
-            i < LANES,
-            "Packed7::lane: index {i} out of range (LANES = {LANES})"
-        );
-        let nibble = (self.w >> (4 * i)) & 0xf;
-        Fp::<7>::new(nibble)
-    }
-
-    /// Decode all 16 lanes into an array.
-    #[inline]
-    pub fn to_array(self) -> [Fp<7>; 16] {
-        core::array::from_fn(|i| self.lane(i))
-    }
-
-    /// All-lanes-zero constant.
-    #[inline]
-    pub fn zero() -> Self {
-        Self { w: 0 }
-    }
-
-    /// All-lanes-one constant.
-    #[inline]
-    pub fn one() -> Self {
-        Self {
-            w: 0x1111_1111_1111_1111u64,
-        }
-    }
-
-    /// Broadcast scalar `x` to all 16 lanes.
-    #[inline]
-    pub fn splat(x: Fp<7>) -> Self {
-        let v = x.value(); // 0..=6
-        let w = v.wrapping_mul(0x1111_1111_1111_1111u64);
-        Self { w }
-    }
-
-    /// Write the canonical encoding of `x` into lane `i`, returning the updated value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= LANES`.
-    #[inline]
-    pub fn with_lane(self, i: usize, x: Fp<7>) -> Self {
-        assert!(
-            i < LANES,
-            "Packed7::with_lane: index {i} out of range (LANES = {LANES})"
-        );
-        let mask = 0xfu64 << (4 * i);
-        let val = x.value() << (4 * i);
-        Self {
-            w: (self.w & !mask) | (val & mask),
-        }
-    }
-
-    /// Returns `true` iff every lane decodes to `F_7`'s additive identity (0).
-    #[inline]
-    pub fn all_zero(self) -> bool {
-        self.w == 0
-    }
-
     /// Product of the first `n` lanes; lanes `n..LANES` are ignored.
     ///
     /// # Panics
@@ -146,9 +73,7 @@ impl Packed7 {
         );
         let mut acc = Fp::<7>::new(1);
         for i in 0..n {
-            let nibble = (self.w >> (4 * i)) & 0xf;
-            let v = Fp::<7>::new(nibble);
-            acc = acc * v;
+            acc = acc * self.lane(i);
         }
         acc
     }
@@ -190,17 +115,21 @@ impl PackedField<Fp<7>> for Packed7 {
 
     #[inline]
     fn zero() -> Self {
-        Packed7::zero()
+        Self { w: 0 }
     }
 
     #[inline]
     fn one() -> Self {
-        Packed7::one()
+        Self {
+            w: 0x1111_1111_1111_1111u64,
+        }
     }
 
     #[inline]
     fn splat(x: Fp<7>) -> Self {
-        Packed7::splat(x)
+        Self {
+            w: x.value().wrapping_mul(0x1111_1111_1111_1111u64),
+        }
     }
 
     #[inline]
@@ -234,17 +163,28 @@ impl PackedField<Fp<7>> for Packed7 {
 
     #[inline]
     fn lane(self, i: usize) -> Fp<7> {
-        Packed7::lane(self, i)
+        assert!(
+            i < LANES,
+            "Packed7::lane: index {i} out of range (LANES = {LANES})"
+        );
+        Fp::<7>::new((self.w >> (4 * i)) & 0xf)
     }
 
     #[inline]
     fn with_lane(self, i: usize, x: Fp<7>) -> Self {
-        Packed7::with_lane(self, i, x)
+        assert!(
+            i < LANES,
+            "Packed7::with_lane: index {i} out of range (LANES = {LANES})"
+        );
+        let mask = 0xfu64 << (4 * i);
+        Self {
+            w: (self.w & !mask) | (x.value() << (4 * i)),
+        }
     }
 
     #[inline]
     fn all_zero(self) -> bool {
-        Packed7::all_zero(self)
+        self.w == 0
     }
 }
 
@@ -285,35 +225,12 @@ impl Packed7Vec {
         self.words[n - 1] &= mask;
     }
 
-    /// Decode logical position `i` to a canonical `F_7` value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= self.len()`.
-    pub fn get(&self, i: usize) -> Fp<7> {
-        assert!(
-            i < self.len_lanes,
-            "Packed7Vec::get: index {i} out of range (len = {})",
-            self.len_lanes
-        );
-        let w = i / 16;
-        let s = i % 16;
-        let nibble = (self.words[w] >> (4 * s)) & 0xf;
-        Fp::<7>::new(nibble)
-    }
-
     /// Lane-wise in-place additive inverse: `self[i] = -self[i]` for every `i`.
     pub fn neg_assign(&mut self) {
         for w in self.words.iter_mut() {
             *w = binary_op_word(0u64, *w, &SUB_LUT);
         }
         self.mask_tail();
-    }
-
-    /// Raw packed words; slots beyond `self.len()` in the last word are zero.
-    #[inline]
-    pub fn raw_words(&self) -> &[u64] {
-        &self.words
     }
 }
 
@@ -330,16 +247,12 @@ impl PartialEq for Packed7Vec {
 impl Eq for Packed7Vec {}
 
 impl fmt::Debug for Packed7Vec {
-    /// Formats the value as a `Vec` of decoded lane values (each 0..=6).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let lanes: Vec<u64> = (0..self.len_lanes)
-            .map(|i| {
-                let w = i / 16;
-                let s = i % 16;
-                (self.words[w] >> (4 * s)) & 0xf
-            })
-            .collect();
-        f.debug_struct("Packed7Vec").field("lanes", &lanes).finish()
+        fmt_lanes(
+            f,
+            "Packed7Vec",
+            (0..self.len_lanes).map(|i| self.get(i).value()),
+        )
     }
 }
 
@@ -376,9 +289,13 @@ impl PackedFieldVec<Fp<7>> for Packed7Vec {
         self.len_lanes
     }
 
-    #[inline]
     fn get(&self, i: usize) -> Fp<7> {
-        Packed7Vec::get(self, i)
+        assert!(
+            i < self.len_lanes,
+            "Packed7Vec::get: index {i} out of range (len = {})",
+            self.len_lanes
+        );
+        Fp::<7>::new((self.words[i / 16] >> (4 * (i % 16))) & 0xf)
     }
 
     fn add_assign(&mut self, rhs: &Self) {
@@ -422,170 +339,20 @@ impl PackedFieldVec<Fp<7>> for Packed7Vec {
     }
 }
 
-/// Rectangular `rows × cols` matrix of packed `F_7` values, stored
-/// column-major as one [`Packed7Vec`] of length `rows` per column, the
-/// access pattern of `permanent_bipedal7`.
-#[derive(Clone)]
-pub struct Packed7Matrix {
-    /// One `Packed7Vec` per column, each of length `rows`.
-    columns: Vec<Packed7Vec>,
-    rows: usize,
-    cols: usize,
-}
-
-impl PartialEq for Packed7Matrix {
-    /// Shape-equal and per-column canonical-decode equal.
-    fn eq(&self, other: &Self) -> bool {
-        self.rows == other.rows && self.cols == other.cols && self.columns == other.columns
-    }
-}
-
-impl Eq for Packed7Matrix {}
-
-impl core::fmt::Debug for Packed7Matrix {
-    /// Formats as `Packed7Matrix { rows, cols, data: [[row 0], [row 1], ...] }`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let data: Vec<Vec<u64>> = (0..self.rows)
-            .map(|i| {
-                (0..self.cols)
-                    .map(|j| self.columns[j].get(i).value())
-                    .collect()
-            })
-            .collect();
-        f.debug_struct("Packed7Matrix")
-            .field("rows", &self.rows)
-            .field("cols", &self.cols)
-            .field("data", &data)
-            .finish()
-    }
-}
-
-impl Packed7Matrix {
-    /// Construct a matrix from a row-major `Fp<7>` slice.
-    ///
-    /// The entry at row `i`, column `j` is `data[i * cols + j]`. `rows == 0`
-    /// or `cols == 0` is allowed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `data.len() != rows * cols`.
-    pub fn from_row_major(data: &[Fp<7>], rows: usize, cols: usize) -> Self {
-        assert_eq!(
-            data.len(),
-            rows * cols,
-            "Packed7Matrix::from_row_major: data.len() ({}) != rows ({}) * cols ({})",
-            data.len(),
-            rows,
-            cols
-        );
-        let columns: Vec<Packed7Vec> = (0..cols)
-            .map(|j| {
-                let col_data: Vec<Fp<7>> = (0..rows).map(|i| data[i * cols + j]).collect();
-                Packed7Vec::from_field_slice(&col_data)
-            })
-            .collect();
-        Self {
-            columns,
-            rows,
-            cols,
-        }
-    }
-
-    /// Decode the matrix to a row-major vector of length `rows * cols`.
-    ///
-    /// Takes `O(rows * cols)` time.
-    pub fn to_row_major(&self) -> Vec<Fp<7>> {
-        if self.cols == 0 {
-            return Vec::new();
-        }
-        let mut data = Vec::with_capacity(self.rows * self.cols);
-        for i in 0..self.rows {
-            for column in &self.columns {
-                data.push(column.get(i));
-            }
-        }
-        data
-    }
-
-    /// Number of rows.
-    #[inline]
-    pub fn rows(&self) -> usize {
-        self.rows
-    }
-
-    /// Number of columns.
-    #[inline]
-    pub fn cols(&self) -> usize {
-        self.cols
-    }
-
-    /// Decode the element at row `i`, column `j`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= self.rows()` or `j >= self.cols()`.
-    #[inline]
-    pub fn get(&self, i: usize, j: usize) -> Fp<7> {
-        assert!(
-            j < self.cols,
-            "Packed7Matrix::get: column index {j} out of range (cols = {})",
-            self.cols
-        );
-        self.columns[j].get(i)
-    }
-
-    /// Borrow the `j`-th column as a `&Packed7Vec` of length `rows`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `j >= self.cols()`.
-    #[inline]
-    pub fn column(&self, j: usize) -> &Packed7Vec {
-        assert!(
-            j < self.cols,
-            "Packed7Matrix::column: index {j} out of range (cols = {})",
-            self.cols
-        );
-        &self.columns[j]
-    }
-
-    /// Reconstruct row `i` as an owned [`Packed7Vec`] of length `cols`.
-    ///
-    /// Takes `O(cols)` time.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `i >= self.rows()`.
-    pub fn row(&self, i: usize) -> Packed7Vec {
-        assert!(
-            i < self.rows,
-            "Packed7Matrix::row: index {i} out of range (rows = {})",
-            self.rows
-        );
-        let data: Vec<_> = self.columns.iter().map(|column| column.get(i)).collect();
-        Packed7Vec::from_field_slice(&data)
-    }
-
-    /// Return a `cols × rows` matrix with `transposed.get(j, i) == self.get(i, j)`.
-    ///
-    /// Takes `O(rows * (cols + 1))` time, including one output column per input row.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the transposed column storage exceeds the maximum vector capacity.
-    pub fn transpose(&self) -> Self {
-        Self {
-            columns: (0..self.rows).map(|i| self.row(i)).collect(),
-            rows: self.cols,
-            cols: self.rows,
-        }
-    }
-}
+/// `F_7` matrix with [`Packed7Vec`] columns.
+pub type Packed7Matrix = PackedMatrix<7, Packed7Vec>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::packed::tests::check_arithmetic;
+
+    fn pack(lanes: &[Fp<7>]) -> Packed7 {
+        lanes
+            .iter()
+            .enumerate()
+            .fold(Packed7::zero(), |packed, (i, &x)| packed.with_lane(i, x))
+    }
 
     fn scalar_add(a: u64, b: u64) -> u64 {
         (a + b) % 7
@@ -714,11 +481,9 @@ mod tests {
     }
 
     #[test]
-    fn test_pack_unpack_roundtrip() {
-        let arr: [Fp<7>; 16] = core::array::from_fn(|i| Fp::<7>::new((i as u64) % 7));
-        let p = Packed7::pack(&arr);
-        let out = p.to_array();
-        assert_eq!(arr, out);
+    fn test_with_lane_writes_the_nibble_of_its_lane() {
+        let packed = pack(&core::array::from_fn::<_, 16, _>(|i| Fp::new(i as u64)));
+        assert_eq!(packed.w, 0x1065_4321_0654_3210);
     }
 
     #[test]
@@ -818,8 +583,8 @@ mod tests {
         let b_vals: [u64; 16] = [6, 5, 4, 3, 2, 1, 0, 6, 5, 4, 3, 2, 1, 0, 6, 5];
         let a_arr: [Fp<7>; 16] = core::array::from_fn(|i| Fp::<7>::new(a_vals[i]));
         let b_arr: [Fp<7>; 16] = core::array::from_fn(|i| Fp::<7>::new(b_vals[i]));
-        let pa = Packed7::pack(&a_arr);
-        let pb = Packed7::pack(&b_arr);
+        let pa = pack(&a_arr);
+        let pb = pack(&b_arr);
         let r = pa.add(pb);
         for i in 0..16 {
             assert_eq!(
@@ -836,8 +601,8 @@ mod tests {
         let b_vals: [u64; 16] = [2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3];
         let a_arr: [Fp<7>; 16] = core::array::from_fn(|i| Fp::<7>::new(a_vals[i]));
         let b_arr: [Fp<7>; 16] = core::array::from_fn(|i| Fp::<7>::new(b_vals[i]));
-        let pa = Packed7::pack(&a_arr);
-        let pb = Packed7::pack(&b_arr);
+        let pa = pack(&a_arr);
+        let pb = pack(&b_arr);
         let r = pa.mul(pb);
         for i in 0..16 {
             assert_eq!(
@@ -850,7 +615,7 @@ mod tests {
 
     #[test]
     fn packed_arithmetic_properties() {
-        check_arithmetic::<7, _>(|lanes| Packed7::pack(lanes.try_into().unwrap()));
+        check_arithmetic::<7, _>(pack);
     }
 
     fn make_vec(len: usize) -> (Packed7Vec, Packed7Vec) {
@@ -988,40 +753,8 @@ mod tests {
     }
 
     #[test]
-    fn test_fold_mul_first_n_single_lane() {
-        let mut p = Packed7::one();
-        p = p.with_lane(0, Fp::<7>::new(5));
-        assert_eq!(p.fold_mul_first_n(1), Fp::<7>::new(5));
-    }
-
-    #[test]
-    fn test_fold_mul_first_n_matches_scalar() {
-        let vals: [u64; 16] = [3, 2, 6, 4, 1, 5, 2, 3, 4, 1, 6, 2, 3, 5, 1, 4];
-        let arr: [Fp<7>; 16] = core::array::from_fn(|i| Fp::<7>::new(vals[i]));
-        let p = Packed7::pack(&arr);
-        for n in 1..=16 {
-            let expected = vals[..n].iter().fold(1u64, |acc, &v| (acc * v) % 7);
-            assert_eq!(
-                p.fold_mul_first_n(n).value(),
-                expected,
-                "fold_mul_first_n({n}) mismatch"
-            );
-        }
-    }
-
-    #[test]
-    fn test_fold_mul_first_n_all_ones() {
-        let p = Packed7::one();
-        for n in 1..=16 {
-            assert_eq!(p.fold_mul_first_n(n), Fp::<7>::new(1), "n={n}");
-        }
-    }
-
-    #[test]
-    fn test_fold_mul_first_n_zero_lane() {
-        let mut p = Packed7::one();
-        p = p.with_lane(3, Fp::<7>::new(0));
-        assert_eq!(p.fold_mul_first_n(4), Fp::<7>::new(0));
+    fn test_fold_mul_first_n_is_the_product_of_the_leading_lanes() {
+        crate::packed::tests::check_fold(Packed7::fold_mul_first_n);
     }
 
     #[test]
@@ -1154,12 +887,10 @@ mod tests {
     }
 
     #[test]
-    fn test_packed7vec_raw_words_encodes_lanes() {
+    fn test_packed7vec_words_encode_lanes() {
         let xs: Vec<Fp<7>> = vec![Fp::<7>::new(3), Fp::<7>::new(5)];
         let v = Packed7Vec::from_field_slice(&xs);
-        let words = v.raw_words();
-        assert!(!words.is_empty());
-        assert_eq!(words[0] & 0xff, (5u64 << 4) | 3u64);
+        assert_eq!(v.words, [(5u64 << 4) | 3u64]);
     }
 
     #[test]
@@ -1178,125 +909,5 @@ mod tests {
             let expected = scalar_neg(i as u64);
             assert_eq!(v.get(i).value(), expected, "neg_assign lane {i}");
         }
-    }
-
-    #[test]
-    fn test_packed7matrix_shape_and_get() {
-        let rows = 3usize;
-        let cols = 4usize;
-        let data: Vec<Fp<7>> = (0..(rows * cols) as u64)
-            .map(|v| Fp::<7>::new(v % 7))
-            .collect();
-        let m = Packed7Matrix::from_row_major(&data, rows, cols);
-        assert_eq!(m.rows(), rows);
-        assert_eq!(m.cols(), cols);
-        for i in 0..rows {
-            for j in 0..cols {
-                assert_eq!(m.get(i, j), data[i * cols + j], "get({i},{j}) mismatch");
-            }
-        }
-    }
-
-    #[test]
-    fn test_packed7matrix_empty_rows() {
-        let m = Packed7Matrix::from_row_major(&[], 0, 5);
-        assert_eq!(m.rows(), 0);
-        assert_eq!(m.cols(), 5);
-    }
-
-    #[test]
-    fn test_packed7matrix_empty_cols() {
-        let m = Packed7Matrix::from_row_major(&[], 5, 0);
-        assert_eq!(m.rows(), 5);
-        assert_eq!(m.cols(), 0);
-    }
-
-    #[test]
-    fn test_packed7matrix_column_access() {
-        let rows = 4usize;
-        let cols = 3usize;
-        let data: Vec<Fp<7>> = (0..(rows * cols) as u64)
-            .map(|v| Fp::<7>::new(v % 7))
-            .collect();
-        let m = Packed7Matrix::from_row_major(&data, rows, cols);
-        for j in 0..cols {
-            let col = m.column(j);
-            assert_eq!(col.len(), rows);
-            for i in 0..rows {
-                assert_eq!(col.get(i), data[i * cols + j], "column({j}).get({i})");
-            }
-        }
-    }
-
-    #[test]
-    fn test_packed7matrix_partialeq_equal() {
-        let data: Vec<Fp<7>> = (0..9u64).map(|v| Fp::<7>::new(v % 7)).collect();
-        let a = Packed7Matrix::from_row_major(&data, 3, 3);
-        let b = Packed7Matrix::from_row_major(&data, 3, 3);
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn test_packed7matrix_partialeq_different_values() {
-        let data1: Vec<Fp<7>> = (0..4u64).map(|v| Fp::<7>::new(v % 7)).collect();
-        let data2: Vec<Fp<7>> = (1..5u64).map(|v| Fp::<7>::new(v % 7)).collect();
-        let a = Packed7Matrix::from_row_major(&data1, 2, 2);
-        let b = Packed7Matrix::from_row_major(&data2, 2, 2);
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn test_packed7matrix_partialeq_different_shape() {
-        let data: Vec<Fp<7>> = (0..4u64).map(|v| Fp::<7>::new(v % 7)).collect();
-        let a = Packed7Matrix::from_row_major(&data, 2, 2);
-        let b = Packed7Matrix::from_row_major(&data, 4, 1);
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn test_packed7matrix_debug_format() {
-        let data = vec![Fp::<7>::new(1), Fp::<7>::new(2)];
-        let m = Packed7Matrix::from_row_major(&data, 1, 2);
-        let s = format!("{m:?}");
-        assert!(s.contains("rows"), "debug output missing 'rows': {s}");
-        assert!(s.contains("cols"), "debug output missing 'cols': {s}");
-    }
-
-    #[test]
-    #[should_panic(expected = "data.len()")]
-    fn test_packed7matrix_from_row_major_length_mismatch_panic() {
-        let data = vec![Fp::<7>::new(0); 5];
-        let _ = Packed7Matrix::from_row_major(&data, 2, 3);
-    }
-
-    #[test]
-    #[should_panic(expected = "column index")]
-    fn test_packed7matrix_get_col_out_of_range_panic() {
-        let data: Vec<Fp<7>> = vec![Fp::<7>::new(1), Fp::<7>::new(2)];
-        let m = Packed7Matrix::from_row_major(&data, 1, 2);
-        let _ = m.get(0, 2);
-    }
-
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_packed7matrix_column_out_of_range_panic() {
-        let data: Vec<Fp<7>> = vec![Fp::<7>::new(1), Fp::<7>::new(2)];
-        let m = Packed7Matrix::from_row_major(&data, 1, 2);
-        let _ = m.column(2);
-    }
-
-    #[test]
-    fn test_packed7matrix_permanent_cross_check() {
-        use crate::permanent::bipedal7::permanent_bipedal7_singleword;
-        use crate::permanent::ryser::permanent_ryser;
-
-        let data: Vec<Fp<7>> = [1u64, 2, 3, 4, 5, 6, 0, 1, 2]
-            .iter()
-            .map(|&v| Fp::<7>::new(v))
-            .collect();
-        let m = Packed7Matrix::from_row_major(&data, 3, 3);
-        let bipedal = permanent_bipedal7_singleword(&m);
-        let ryser = permanent_ryser::<Fp<7>>(&data, 3);
-        assert_eq!(bipedal, ryser, "permanent mismatch for 3×3 matrix");
     }
 }

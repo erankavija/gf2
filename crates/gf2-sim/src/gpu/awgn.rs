@@ -7,7 +7,7 @@
 //! (`GpuChaChaAwgn`) under the [`point_key`](crate::parallel::point_key) of
 //! the seed and the stage's Es/N0, at word position
 //! [`frame_word_pos(f)`](crate::parallel::frame_word_pos), as the CPU path
-//! does. This module's tests, skipped without a usable GPU, check that the raw
+//! does. This module's tests check that the raw
 //! ChaCha words equal the CPU words
 //! (`test_gpu_chacha_raw_words_full_range_byte_identical`) and that the noise
 //! samples and the corrupted symbols are within 1 ulp `f32` of the CPU path
@@ -25,7 +25,7 @@
 mod imp {
     use crate::EsN0Db;
     use gf2_kernels_hip::host::HipStream;
-    use gf2_kernels_hip::{AwgnStreamScratch, GpuChaChaAwgn};
+    use gf2_kernels_hip::{GpuChaChaAwgn, HipError};
 
     use crate::batch::SymbolBatch;
     use crate::channels::Awgn;
@@ -166,10 +166,25 @@ mod imp {
             frame_idx: usize,
             gen: &GpuChaChaAwgn,
         ) -> Result<(), StageError> {
+            self.add_noise(i_lane, q_lane, frame_idx, &mut Vec::new(), |base, out| {
+                gen.noise_samples_into(base, out)
+            })
+        }
+
+        /// Adds the noise that `draw` writes for frame `frame_idx`, given its
+        /// word position and the sample buffer, a prefix of `buf`.
+        fn add_noise(
+            &self,
+            i_lane: &mut [f32],
+            q_lane: &mut [f32],
+            frame_idx: usize,
+            buf: &mut Vec<f32>,
+            draw: impl FnOnce(u128, &mut [f32]) -> Result<(), HipError>,
+        ) -> Result<(), StageError> {
             assert_eq!(
                 i_lane.len(),
                 q_lane.len(),
-                "GpuAwgn::apply_for_frame: I lane length ({}) != Q lane length ({})",
+                "GpuAwgn: I lane length ({}) != Q lane length ({})",
                 i_lane.len(),
                 q_lane.len()
             );
@@ -178,16 +193,14 @@ mod imp {
                 return Ok(());
             }
             let n_samples = 2 * num_symbols;
-            let base = frame_word_pos(frame_idx);
-
-            let sigma = self.sigma;
-            let noise = gen
-                .noise_samples(base, n_samples)
-                .map_err(|e| map_hip_error(e, "GpuChaChaAwgn::noise_samples"))?;
-
+            if buf.len() < n_samples {
+                buf.resize(n_samples, 0.0);
+            }
+            draw(frame_word_pos(frame_idx), &mut buf[..n_samples])
+                .map_err(|e| map_hip_error(e, "GpuAwgn noise draw"))?;
             for (k, (xi, xq)) in i_lane.iter_mut().zip(q_lane.iter_mut()).enumerate() {
-                *xi += noise[k] * sigma;
-                *xq += noise[num_symbols + k] * sigma;
+                *xi += buf[k] * self.sigma;
+                *xq += buf[num_symbols + k] * self.sigma;
             }
             Ok(())
         }
@@ -205,178 +218,6 @@ mod imp {
             GpuChaChaAwgn::new(key, self.device_id, 2 * max_symbols)
                 .map_err(|e| map_hip_error(e, "GpuChaChaAwgn::new"))
         }
-
-        /// Adds GPU-drawn AWGN noise to every frame in `batch` using the
-        /// caller-owned generator `gen`, frame `f` of the batch at
-        /// [`frame_word_pos`]`(f)`.
-        ///
-        /// # Errors
-        ///
-        /// Returns a [`StageError`] on any per-frame device fault (see
-        /// [`apply_for_frame`](Self::apply_for_frame)).
-        ///
-        /// # Complexity
-        ///
-        /// O(total symbols) host-side plus one device launch per frame.
-        ///
-        /// # Panics
-        ///
-        /// Panics if `gen`'s capacity is less than twice the largest frame's
-        /// symbol count.
-        pub fn apply(
-            &self,
-            batch: &mut SymbolBatch,
-            gen: &GpuChaChaAwgn,
-        ) -> Result<(), StageError> {
-            for (f, (i_frame, q_frame)) in batch.i.iter_mut().zip(batch.q.iter_mut()).enumerate() {
-                self.apply_for_frame(i_frame, q_frame, f, gen)?;
-            }
-            Ok(())
-        }
-
-        /// Allocates the pinned host staging the stream-ordered noise variants
-        /// ([`apply_for_frame_on_stream`](Self::apply_for_frame_on_stream) /
-        /// [`apply_on_stream`](Self::apply_on_stream)) require, sized for
-        /// `gen`.
-        ///
-        /// # Errors
-        ///
-        /// Returns a [`StageError`] (via [`map_hip_error`](crate::gpu::map_hip_error))
-        /// if the pinned allocation fails (an OOM is recoverable).
-        pub fn build_stream_scratch(
-            &self,
-            gen: &GpuChaChaAwgn,
-        ) -> Result<AwgnStreamScratch, StageError> {
-            gen.new_stream_scratch()
-                .map_err(|e| map_hip_error(e, "GpuChaChaAwgn::new_stream_scratch"))
-        }
-
-        /// Like [`apply_for_frame`](Self::apply_for_frame), but with the noise
-        /// launch and read-back ordered on the caller-owned `stream` and
-        /// synchronized per stream. The added noise is byte-identical to
-        /// [`apply_for_frame`](Self::apply_for_frame). `scratch` comes from
-        /// [`build_stream_scratch`](Self::build_stream_scratch).
-        ///
-        /// # Errors
-        ///
-        /// Returns a [`StageError`] on a device fault (recoverable for OOM /
-        /// unsupported arch; fatal otherwise).
-        ///
-        /// # Panics
-        ///
-        /// Panics if `i_lane.len() != q_lane.len()`, if `gen`'s capacity is
-        /// less than `2 * i_lane.len()`, or if `scratch` was sized for a
-        /// different generator.
-        ///
-        /// # Complexity
-        ///
-        /// Identical to [`apply_for_frame`](Self::apply_for_frame).
-        pub fn apply_for_frame_on_stream(
-            &self,
-            i_lane: &mut [f32],
-            q_lane: &mut [f32],
-            frame_idx: usize,
-            gen: &GpuChaChaAwgn,
-            stream: &HipStream,
-            scratch: &mut AwgnStreamScratch,
-        ) -> Result<(), StageError> {
-            assert_eq!(
-                i_lane.len(),
-                q_lane.len(),
-                "GpuAwgn::apply_for_frame_on_stream: I lane length ({}) != Q lane length ({})",
-                i_lane.len(),
-                q_lane.len()
-            );
-            let num_symbols = i_lane.len();
-            if num_symbols == 0 {
-                return Ok(());
-            }
-            let n_samples = 2 * num_symbols;
-            let base = frame_word_pos(frame_idx);
-
-            let mut noise = vec![0.0f32; n_samples];
-            gen.noise_samples_into_on_stream(base, &mut noise, stream, scratch)
-                .map_err(|e| map_hip_error(e, "GpuChaChaAwgn::noise_samples_into_on_stream"))?;
-
-            let sigma = self.sigma;
-            for (k, (xi, xq)) in i_lane.iter_mut().zip(q_lane.iter_mut()).enumerate() {
-                *xi += noise[k] * sigma;
-                *xq += noise[num_symbols + k] * sigma;
-            }
-            Ok(())
-        }
-
-        /// Like [`apply`](Self::apply), but stream-ordered: every frame's noise
-        /// launch and read-back run on the caller-owned `stream` (see
-        /// [`apply_for_frame_on_stream`](Self::apply_for_frame_on_stream)).
-        /// The corrupted batch is byte-identical to [`apply`](Self::apply).
-        ///
-        /// # Errors
-        ///
-        /// Returns a [`StageError`] on any per-frame device fault (see
-        /// [`apply_for_frame_on_stream`](Self::apply_for_frame_on_stream)).
-        ///
-        /// # Complexity
-        ///
-        /// Identical to [`apply`](Self::apply).
-        pub fn apply_on_stream(
-            &self,
-            batch: &mut SymbolBatch,
-            gen: &GpuChaChaAwgn,
-            stream: &HipStream,
-            scratch: &mut AwgnStreamScratch,
-        ) -> Result<(), StageError> {
-            for (f, (i_frame, q_frame)) in batch.i.iter_mut().zip(batch.q.iter_mut()).enumerate() {
-                self.apply_for_frame_on_stream(i_frame, q_frame, f, gen, stream, scratch)?;
-            }
-            Ok(())
-        }
-
-        /// Like [`apply_for_frame`](Self::apply_for_frame) but reads the device
-        /// noise back into the caller-provided `host_buf` (resized as needed),
-        /// avoiding a per-frame allocation.
-        ///
-        /// # Errors
-        ///
-        /// Returns a [`StageError`] on a device fault (see
-        /// [`apply_for_frame`](Self::apply_for_frame)).
-        ///
-        /// # Panics
-        ///
-        /// Panics if `i_lane.len() != q_lane.len()`.
-        fn apply_for_frame_with_buf(
-            &self,
-            i_lane: &mut [f32],
-            q_lane: &mut [f32],
-            frame_idx: usize,
-            gen: &GpuChaChaAwgn,
-            host_buf: &mut Vec<f32>,
-        ) -> Result<(), StageError> {
-            assert_eq!(
-                i_lane.len(),
-                q_lane.len(),
-                "GpuAwgn::apply_for_frame_with_buf: I lane length ({}) != Q lane length ({})",
-                i_lane.len(),
-                q_lane.len()
-            );
-            let num_symbols = i_lane.len();
-            if num_symbols == 0 {
-                return Ok(());
-            }
-            let n_samples = 2 * num_symbols;
-            if host_buf.len() < n_samples {
-                host_buf.resize(n_samples, 0.0);
-            }
-            let base = frame_word_pos(frame_idx);
-            gen.noise_samples_into(base, &mut host_buf[..n_samples])
-                .map_err(|e| map_hip_error(e, "GpuChaChaAwgn::noise_samples_into"))?;
-            let sigma = self.sigma;
-            for (k, (xi, xq)) in i_lane.iter_mut().zip(q_lane.iter_mut()).enumerate() {
-                *xi += host_buf[k] * sigma;
-                *xq += host_buf[num_symbols + k] * sigma;
-            }
-            Ok(())
-        }
     }
 
     impl Stage<SymbolBatch, SymbolBatch> for GpuAwgn {
@@ -385,8 +226,8 @@ mod imp {
 
         /// Adds GPU AWGN noise to a copy of `input`, building a device
         /// generator per call (the device buffers cannot live in the
-        /// `Sync`-bound scratch); [`apply`](Self::apply) reuses a caller-owned
-        /// generator. An empty batch builds no generator.
+        /// `Sync`-bound scratch); [`apply_for_frame`](Self::apply_for_frame)
+        /// reuses a caller-owned generator. An empty batch builds no generator.
         ///
         /// # Errors
         ///
@@ -404,7 +245,32 @@ mod imp {
             let gen = self.build_generator(max_symbols)?;
             let mut out = input.clone();
             for (f, (i_frame, q_frame)) in out.i.iter_mut().zip(out.q.iter_mut()).enumerate() {
-                self.apply_for_frame_with_buf(i_frame, q_frame, f, &gen, &mut scratch.host_buf)?;
+                self.add_noise(i_frame, q_frame, f, &mut scratch.host_buf, |base, out| {
+                    gen.noise_samples_into(base, out)
+                })?;
+            }
+            Ok(out)
+        }
+
+        fn process_on_stream(
+            &self,
+            input: &SymbolBatch,
+            stream: &HipStream,
+        ) -> Result<SymbolBatch, StageError> {
+            let max_symbols = input.i.iter().map(Vec::len).max().unwrap_or(0);
+            if max_symbols == 0 {
+                return Ok(input.clone());
+            }
+            let gen = self.build_generator(max_symbols)?;
+            let mut staging = gen
+                .new_stream_scratch()
+                .map_err(|e| map_hip_error(e, "GpuChaChaAwgn::new_stream_scratch"))?;
+            let mut out = input.clone();
+            let mut buf = Vec::new();
+            for (f, (i_frame, q_frame)) in out.i.iter_mut().zip(out.q.iter_mut()).enumerate() {
+                self.add_noise(i_frame, q_frame, f, &mut buf, |base, out| {
+                    gen.noise_samples_into_on_stream(base, out, stream, &mut staging)
+                })?;
             }
             Ok(out)
         }
@@ -463,18 +329,10 @@ mod imp {
 
         #[test]
         fn test_gpu_chacha_raw_words_full_range_byte_identical() {
-            use gf2_kernels_hip::host::device_mem_info;
             use gf2_kernels_hip::GpuChaChaAwgn;
             use rand::RngCore as _;
             use rand::SeedableRng as _;
             use rand_chacha::ChaCha20Rng;
-
-            if device_mem_info().is_err() {
-                eprintln!(
-                    "skipping test_gpu_chacha_raw_words_full_range_byte_identical: no usable GPU"
-                );
-                return;
-            }
 
             let key = point_key(0xDEAD_BEEF, EsN0Db(6.5).into()).to_bytes();
             // 32 words/frame spans two ChaCha blocks (16 words/block), exercising
@@ -505,18 +363,10 @@ mod imp {
         #[test]
         fn test_gpu_box_muller_within_1_ulp_over_1024_frames() {
             use gf2_coding::dvb_t2_bicm_harness::box_muller_cos;
-            use gf2_kernels_hip::host::device_mem_info;
             use gf2_kernels_hip::GpuChaChaAwgn;
             use rand::Rng as _;
             use rand::SeedableRng as _;
             use rand_chacha::ChaCha20Rng;
-
-            if device_mem_info().is_err() {
-                eprintln!(
-                    "skipping test_gpu_box_muller_within_1_ulp_over_1024_frames: no usable GPU"
-                );
-                return;
-            }
 
             let key = point_key(0x0102_0304_0506_0708, EsN0Db(6.5).into()).to_bytes();
             // 64 samples = 256 words per frame.
@@ -550,12 +400,6 @@ mod imp {
         #[test]
         fn test_gpu_awgn_matches_cpu_within_1_ulp() {
             use crate::parallel::WorkerCtx;
-            use gf2_kernels_hip::host::device_mem_info;
-
-            if device_mem_info().is_err() {
-                eprintln!("skipping test_gpu_awgn_matches_cpu_within_1_ulp: no usable GPU");
-                return;
-            }
 
             let seed = 0xC0FFEE_u64;
             let num_symbols = 512usize;
@@ -602,14 +446,6 @@ mod imp {
         /// holds them.
         #[test]
         fn test_points_of_one_seed_draw_their_own_device_noise() {
-            use gf2_kernels_hip::host::device_mem_info;
-
-            if device_mem_info().is_err() {
-                eprintln!(
-                    "skipping test_points_of_one_seed_draw_their_own_device_noise: no usable GPU"
-                );
-                return;
-            }
             const SEED: u64 = 42;
             let frame_words = |db| {
                 let stage = GpuAwgn::new(EsN0Db(db), 4).with_seed(SEED);
@@ -628,12 +464,6 @@ mod imp {
         #[test]
         fn test_process_matches_apply_for_frame() {
             use crate::stage::Stage;
-            use gf2_kernels_hip::host::device_mem_info;
-
-            if device_mem_info().is_err() {
-                eprintln!("skipping test_process_matches_apply_for_frame: no usable GPU");
-                return;
-            }
 
             let seed = 0xABCD_1234_u64;
             let num_symbols = 300usize;
@@ -666,14 +496,7 @@ mod imp {
         }
 
         #[test]
-        fn test_apply_on_stream_matches_default_stream() {
-            use gf2_kernels_hip::host::{device_mem_info, HipStream};
-
-            if device_mem_info().is_err() {
-                eprintln!("skipping test_apply_on_stream_matches_default_stream: no usable GPU");
-                return;
-            }
-
+        fn test_process_on_stream_matches_process() {
             let seed = 0xDE16_0FC5_u64;
             let num_symbols = 300usize;
             let i0: Vec<f32> = (0..num_symbols).map(|k| (k as f32) * 0.01 - 1.5).collect();
@@ -685,16 +508,13 @@ mod imp {
                 SymbolBatch::new(vec![i0.clone(), i0.clone()], vec![q0.clone(), q0.clone()]);
 
             let gpu = GpuAwgn::new(EsN0Db(6.0), 4).with_seed(seed);
-            let gen = gpu.build_generator(num_symbols).expect("generator");
-
-            let mut default = input.clone();
-            gpu.apply(&mut default, &gen).expect("default-stream apply");
-
+            let default = gpu
+                .process(&input, &mut GpuAwgnScratch::default())
+                .expect("default-stream process");
             let stream = HipStream::new().expect("create stream");
-            let mut scratch = gpu.build_stream_scratch(&gen).expect("pinned staging");
-            let mut streamed = input.clone();
-            gpu.apply_on_stream(&mut streamed, &gen, &stream, &mut scratch)
-                .expect("stream-ordered apply");
+            let streamed = gpu
+                .process_on_stream(&input, &stream)
+                .expect("stream-ordered process");
 
             // Bit-level comparison (f32 `==` would conflate -0.0 with 0.0).
             for f in 0..2 {

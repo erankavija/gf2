@@ -219,7 +219,7 @@ impl Scheduler {
     /// interrupt checkpointing and resume support.
     ///
     /// A recoverable GPU dispatch retries the same prepared batch through the
-    /// registered CPU decoder. Strict GPU mode promotes an OOM to a fatal error.
+    /// stage's CPU fallback. Strict GPU mode promotes an OOM to a fatal error.
     ///
     /// Per SNR point: when this scheduler is GPU-active and the pipeline
     /// carries a `GpuOnly` LDPC stage, the point runs on the **checkpointed
@@ -453,18 +453,15 @@ impl Scheduler {
 #[cfg(feature = "hip")]
 mod hybrid_checkpoint {
     use std::ops::Range;
-    use std::time::Instant;
 
     use super::*;
     use crate::executor::hybrid_core::{
-        run_hybrid_double_buffer, worker_prefix_len, HybridDecode, HybridRunCtx, WorkerDevice,
+        run_hybrid_double_buffer, worker_prefix_len, HybridDecode, HybridRunCtx, LdpcWorkerState,
         BATCH_FRAMES,
     };
     use crate::executor::point_chunk;
     use crate::parallel::WorkerCounters;
     use crate::snr_checkpoint::{loaded_counters, run_checkpointed_chunks};
-    use gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch;
-    use gf2_kernels_hip::GpuLdpcBp as KernelGpuLdpcBp;
     use rayon::prelude::*;
 
     /// Validates resume progress against the worker's batches in this chunk.
@@ -491,17 +488,6 @@ mod hybrid_checkpoint {
             }
         }
         Ok(())
-    }
-
-    /// Per-worker device state persisted across heartbeat rounds within one
-    /// SNR point: the worker's own frame-kernel clone (own BCH decode-tail),
-    /// its device LDPC decoder sized for one [`BATCH_FRAMES`] batch, and its
-    /// pinned staging. All `Send`-only, owned per worker, never shared by `&`
-    /// (the HIP host concurrency model).
-    struct WorkerGpuState {
-        sim: DvbT2BicmFrameSim,
-        device: KernelGpuLdpcBp,
-        scratch: LdpcStreamScratch,
     }
 
     impl Scheduler {
@@ -582,7 +568,10 @@ mod hybrid_checkpoint {
                 )?;
             }
 
-            let mut states: Vec<Option<WorkerGpuState>> = (0..num_workers).map(|_| None).collect();
+            // Persisted across the heartbeat rounds of the point.
+            let mut states: Vec<_> = (0..num_workers)
+                .map(|_| LdpcWorkerState::new(BATCH_FRAMES))
+                .collect();
             let tally = StreamInFlight::new(num_workers);
             let dump_dir = config
                 .diagnostic_dump_dir
@@ -599,8 +588,6 @@ mod hybrid_checkpoint {
                 interrupt: Some(&config.interrupt),
             };
 
-            let run_start = Instant::now();
-
             run_checkpointed_chunks(
                 config,
                 chunk,
@@ -615,17 +602,16 @@ mod hybrid_checkpoint {
                         states
                             .par_iter_mut()
                             .enumerate()
-                            .map(|(worker_idx, slot)| {
+                            .map(|(worker_idx, ldpc)| {
                                 self.worker_round_hybrid(
                                     template,
                                     &decode,
-                                    slot,
+                                    ldpc,
                                     worker_idx,
                                     snr_idx,
                                     done[worker_idx] as usize,
                                     frames.end,
                                     seed,
-                                    run_start,
                                     frame_observer,
                                 )
                                 .map_err(SweepError::Stage)
@@ -652,9 +638,7 @@ mod hybrid_checkpoint {
         ///
         /// A thin wrapper over
         /// [`run_hybrid_double_buffer`](crate::executor::hybrid_core::run_hybrid_double_buffer):
-        /// it computes the worker's remaining round partition, lazily builds
-        /// the persisted per-worker device state, supplies
-        /// [`HybridDecode`], and wires the campaign `frame_observer`
+        /// it computes the worker's remaining round partition and wires the campaign `frame_observer`
         /// through the core's per-frame observation hook.
         ///
         /// Returns the worker's round counters and the number of frames it
@@ -664,13 +648,12 @@ mod hybrid_checkpoint {
             &self,
             template: &DvbT2BicmFrameSim,
             decode: &HybridDecode<'_>,
-            slot: &mut Option<WorkerGpuState>,
+            ldpc: &mut LdpcWorkerState,
             worker_idx: usize,
             snr_idx: usize,
             done_in_worker: usize,
             round_end: usize,
             seed: u64,
-            run_start: Instant,
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<(WorkerCounters, u64), StageError> {
             let num_workers = self.parallelism().get();
@@ -683,47 +666,22 @@ mod hybrid_checkpoint {
                 .worker_stream(worker_idx)
                 .expect("hybrid checkpointed runner requires an active stream pool");
 
-            if slot.is_none() {
-                let sim = template.clone();
-                let device = decode.gpu_stage.build_decoder(BATCH_FRAMES)?;
-                let scratch = decode.gpu_stage.build_stream_scratch(&device)?;
-                *slot = Some(WorkerGpuState {
-                    sim,
-                    device,
-                    scratch,
-                });
-            }
-            let WorkerGpuState {
-                sim,
-                device,
-                scratch,
-            } = slot.as_mut().expect("worker state just initialised");
-
             // Resume on the worker's next batch within the current chunk.
             let my_frames: Vec<usize> = (done_in_worker..part_end)
                 .map(|j| worker_idx + j * num_workers)
                 .collect();
 
-            let mut worker_device = WorkerDevice { device, scratch };
             let run_ctx = HybridRunCtx {
                 worker_idx,
                 stream_id,
                 snr_idx,
                 seed,
-                timeline: None,
-                run_start,
             };
             // The campaign observer is `(snr_idx, global_frame)`; the core's
             // per-frame hook is keyed on the global frame only, so bind snr_idx.
-            run_hybrid_double_buffer(
-                sim,
-                &mut worker_device,
-                stream,
-                &run_ctx,
-                &my_frames,
-                decode,
-                &|g| frame_observer(snr_idx, g),
-            )
+            run_hybrid_double_buffer(template, ldpc, stream, &run_ctx, &my_frames, decode, &|g| {
+                frame_observer(snr_idx, g)
+            })
         }
     }
 }
@@ -879,8 +837,7 @@ mod tests {
             inject_gpu_oom_modulus: None,
             interrupt: Default::default(),
         };
-        let pipeline =
-            Pipeline::from_parts(vec![], vec![], std::collections::HashMap::new(), config);
+        let pipeline = Pipeline::from_parts(vec![], vec![], config);
         let sched = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0);
         let err = sched
             .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
@@ -912,7 +869,7 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
-            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
+            .channel(crate::presets::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(42)
             // No .checkpoint_dir() → stays None
@@ -954,7 +911,7 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
-            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
+            .channel(crate::presets::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(0)
             .checkpoint_dir(Some(tmp.path().to_path_buf()))
@@ -994,7 +951,7 @@ mod tests {
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
             // 9 dB: well above the r1/2 16-QAM waterfall.
-            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
+            .channel(crate::presets::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(0xDEAD_BEEF_u64)
             .checkpoint_dir(Some(tmp.path().to_path_buf()))

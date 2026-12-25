@@ -400,7 +400,7 @@ fn fixture_reproducibility_digests_and_repetition() -> Result<()> {
             (cell.rows * cell.cols * 2 * 8) as u64
         );
     }
-    if matches!(std::env::var("GF2_BENCH"), Ok(ref v) if v != "0") {
+    if gf2_core::bench_seed::bench_enabled() {
         let timing = run_cell(cell, &first, &out, Some(1), Duration::from_millis(2))?;
         assert!(timing.calls >= 1);
         assert!(timing.total_ns >= 2_000_000);

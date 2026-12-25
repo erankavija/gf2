@@ -2,7 +2,7 @@
 # perm-uniformity-repro.sh
 #
 # Reproducible end-to-end runner for the perm-vs-det uniformity sweep
-# (JIT issue 8e4e19a0).
+# (@/issue/8e4e19a0).
 #
 # Regenerates target/benchmarks/perm_uniformity/results-2026-05-15.csv and
 # target/benchmarks/perm_uniformity/tvd_vs_n.png deterministically.
@@ -31,13 +31,14 @@
 #   determinism check below.
 #
 # Criterion 3 (resolved, user-approved 2026-05-16):
-#   Criterion 3 was amended (issue 8e4e19a0 Amendments §2, user sign-off) to
+#   Criterion 3 was amended (@/issue/8e4e19a0 Amendments §2, user sign-off) to
 #   scope the bit-identical guarantee to the statistical columns (1-9) only;
 #   the wall-clock timing columns (10-11) required by criterion 4 are
 #   inherently nondeterministic and explicitly excluded. The sha256 below
 #   hashes only columns 1-9, which is exactly the approved guarantee.
 
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
 MANIFEST="dev/research/perm_uniformity/Cargo.toml"
 OUT_DIR="target/benchmarks/perm_uniformity"

@@ -336,7 +336,14 @@ mod tests {
         assert!(count_strips(2, || drop(&plane * &plane)) > 1);
         let strips = count_strips(2, || {
             assert_eq!(schedule(&shape, blocking), Some(Schedule::Parallel));
-            assert!(try_multiply(&shape, blocking, &a, &a, 0x1d, &mut out));
+            assert!(try_multiply(
+                &shape,
+                blocking,
+                &a,
+                &a,
+                crate::gf2m::POLY_11D as u8,
+                &mut out
+            ));
         });
         assert_eq!(strips, 0);
     }

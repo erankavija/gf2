@@ -59,7 +59,7 @@ data = json.load(open(sys.argv[1]))
 
 # CLI binaries (src/bin/), integration-test files (tests/), benchmark harnesses
 # (benches/), and the dedicated test/bench-support modules under src/
-# (bench_seed.rs, testutil.rs, test_support.rs, test_oracle.rs, axiom_tests.rs,
+# (bench_seed.rs, test_support.rs, test_oracle.rs, axiom_tests.rs,
 # test_random_matrix.rs) are already excluded from the JSON by
 # --ignore-filename-regex in the CI 'Generate coverage data' step (see that step
 # for the full rationale). No duplicate filtering is needed here; the remaining

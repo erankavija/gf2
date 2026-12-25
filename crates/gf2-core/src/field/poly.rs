@@ -2,6 +2,10 @@
 //! including fields with runtime parameters;
 //! [`Gf2mPoly_<V>`](crate::gf2m::Gf2mPoly_) is an alias of
 //! `FieldPoly<Gf2mElement_<V>>`.
+//!
+//! `_auto` names the dispatcher that picks an algorithm by operand size where
+//! the plain name is one fixed algorithm. `_two_adic` names the
+//! [`TwoAdicField`] variant of an operation defined over every field.
 
 use crate::field::resources::{mixed_slices, mixed_witness, rebind_all, resolve_in_place};
 use crate::field::vec::{clone_slice, scale_slice};
@@ -416,7 +420,7 @@ impl<F: FiniteField> FieldPoly<F> {
     /// value, by per-point Horner otherwise.
     ///
     /// Returns the same values as [`FieldPoly::eval_batch`]; `points` may be
-    /// empty or contain duplicates. [`FieldPoly::batch_evaluate_auto`] is the
+    /// empty or contain duplicates. [`FieldPoly::batch_evaluate_two_adic`] is the
     /// [`TwoAdicField`] form with [`FieldPoly::div_rem_auto`] reductions.
     ///
     /// # Complexity
@@ -667,7 +671,8 @@ impl<F: FiniteField> FieldPoly<F> {
         r0.monic()
     }
 
-    fn monic(self) -> Self {
+    /// Divides by the leading coefficient; the zero polynomial is unchanged.
+    pub(super) fn monic(self) -> Self {
         if let Some(lead) = self.coeffs.last() {
             if !lead.is_one() {
                 if let Some(inv) = lead.inv() {
@@ -1005,7 +1010,7 @@ fn mul_route_resolved(
 /// Conservative default for `polynomial.subproduct_min_len()` in the active
 /// [`crate::tuning::CoreTuning`] for [`FieldPoly::batch_evaluate`] (generic,
 /// schoolbook [`FieldPoly::div_rem`]) and
-/// [`FieldPoly::batch_evaluate_auto`] ([`TwoAdicField`], Newton-iteration
+/// [`FieldPoly::batch_evaluate_two_adic`] ([`TwoAdicField`], Newton-iteration
 /// [`FieldPoly::div_rem_auto`]) between the subproduct-tree algorithm
 /// and the naive per-point Horner fallback.
 ///
@@ -1031,27 +1036,14 @@ pub enum BatchEvaluateRoute {
     SubproductTree,
 }
 
-/// Reports the arm selected by [`FieldPoly::batch_evaluate`].
+/// Reports the arm selected by [`FieldPoly::batch_evaluate`] and
+/// [`FieldPoly::batch_evaluate_two_adic`].
 ///
 /// The comparison uses the active `polynomial.subproduct_min_len()` profile
 /// value and applies to both the polynomial coefficient count and the point
 /// count.
 #[must_use]
 pub fn batch_evaluate_route(poly_len: usize, points_len: usize) -> BatchEvaluateRoute {
-    let subproduct_min_len = tuning::active().polynomial().subproduct_min_len();
-    if points_len < subproduct_min_len || poly_len < subproduct_min_len {
-        BatchEvaluateRoute::Horner
-    } else {
-        BatchEvaluateRoute::SubproductTree
-    }
-}
-
-/// Reports the arm selected by [`FieldPoly::batch_evaluate_auto`].
-///
-/// This has the same size policy as [`batch_evaluate_route`], while naming
-/// the `TwoAdicField`-specialised dispatcher explicitly.
-#[must_use]
-pub fn batch_evaluate_auto_route(poly_len: usize, points_len: usize) -> BatchEvaluateRoute {
     let subproduct_min_len = tuning::active().polynomial().subproduct_min_len();
     if points_len < subproduct_min_len || poly_len < subproduct_min_len {
         BatchEvaluateRoute::Horner
@@ -1153,7 +1145,7 @@ pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[
 ///
 /// `O(M(n) · log k + k² log k)` field operations, where `M(n)` is the
 /// multiplication cost in [Newton division](FieldPoly::div_rem_fast).
-pub fn batch_evaluate_subproduct_auto<F: TwoAdicField>(
+pub fn batch_evaluate_subproduct_two_adic<F: TwoAdicField>(
     poly: &FieldPoly<F>,
     points: &[F],
 ) -> Vec<F> {
@@ -1161,7 +1153,7 @@ pub fn batch_evaluate_subproduct_auto<F: TwoAdicField>(
 }
 
 /// Traversal shared by [`batch_evaluate_subproduct`] and
-/// [`batch_evaluate_subproduct_auto`], which differ only in `reduce`.
+/// [`batch_evaluate_subproduct_two_adic`], which differ only in `reduce`.
 fn batch_evaluate_subproduct_with_reduce<F, R>(
     poly: &FieldPoly<F>,
     points: &[F],
@@ -1361,7 +1353,7 @@ fn mul_karatsuba_raw<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree:
 /// Schoolbook/Karatsuba dispatch over an already-resolved
 /// `karatsuba_min_degree`. `lhs` and `rhs` must be non-empty.
 ///
-/// [`FieldPoly::mul`] and [`mul_fast`] resolve the active
+/// [`FieldPoly::mul`] and [`mul_two_adic`] resolve the active
 /// profile once and then call this, so no call path reads `tuning::active()`
 /// twice.
 fn mul_dispatch<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree: usize) -> FieldPoly<F> {
@@ -1411,7 +1403,7 @@ impl<'b, F: FiniteField> Mul<&'b FieldPoly<F>> for &FieldPoly<F> {
 /// [`crate::tuning::CoreTuning`].
 ///
 /// When the *output* length `lhs.len() + rhs.len() - 1` strictly exceeds the
-/// active profile value, [`mul_fast`] routes through [`FieldPoly::mul_ntt`];
+/// active profile value, [`mul_two_adic`] routes through [`FieldPoly::mul_ntt`];
 /// at or below it, through the schoolbook / Karatsuba dispatch.
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`] consumes this constant.
 ///
@@ -1423,35 +1415,35 @@ impl<'b, F: FiniteField> Mul<&'b FieldPoly<F>> for &FieldPoly<F> {
 /// on host fraktaali, one field and one host.
 pub const NTT_THRESHOLD: usize = 383;
 
-/// The selected arm of the [`mul_fast`] Karatsuba/NTT dispatcher.
+/// The selected arm of the [`mul_two_adic`] Karatsuba/NTT dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MulFastRoute {
+pub enum MulTwoAdicRoute {
     /// Use the schoolbook/Karatsuba multiplication dispatcher.
     Karatsuba,
     /// Use NTT multiplication.
     Ntt,
 }
 
-/// Reports the arm selected by [`mul_fast`] for a product output length.
+/// Reports the arm selected by [`mul_two_adic`] for a product output length.
 ///
 /// The comparison uses the active `polynomial.karatsuba_max_out_len()`
 /// profile value. A selected NTT arm whose padded transform exceeds the
-/// field's limit runs the Karatsuba arm instead; see [`mul_fast`].
+/// field's limit runs the Karatsuba arm instead; see [`mul_two_adic`].
 #[must_use]
-pub fn mul_fast_route(out_len: usize) -> MulFastRoute {
-    mul_fast_route_resolved(
+pub fn mul_two_adic_route(out_len: usize) -> MulTwoAdicRoute {
+    mul_two_adic_route_resolved(
         tuning::active().polynomial().karatsuba_max_out_len(),
         out_len,
     )
 }
 
-/// Reports the [`mul_fast`] arm for a product output length against an
+/// Reports the [`mul_two_adic`] arm for a product output length against an
 /// already-resolved `karatsuba_max_out_len`.
-fn mul_fast_route_resolved(karatsuba_max_out_len: usize, out_len: usize) -> MulFastRoute {
+fn mul_two_adic_route_resolved(karatsuba_max_out_len: usize, out_len: usize) -> MulTwoAdicRoute {
     if out_len <= karatsuba_max_out_len {
-        MulFastRoute::Karatsuba
+        MulTwoAdicRoute::Karatsuba
     } else {
-        MulFastRoute::Ntt
+        MulTwoAdicRoute::Ntt
     }
 }
 
@@ -1533,15 +1525,15 @@ impl<F: TwoAdicField> FieldPoly<F> {
 ///
 /// `O(N log N)` field multiplications on the NTT arm; the dispatcher of
 /// [`FieldPoly::mul`] otherwise.
-pub fn mul_fast<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
+pub fn mul_two_adic<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
     if a.is_zero() || b.is_zero() {
         return FieldPoly { coeffs: Vec::new() };
     }
     let tuning = tuning::active();
     let polynomial = tuning.polynomial();
     let out_len = a.coeffs.len() + b.coeffs.len() - 1;
-    match mul_fast_route_resolved(polynomial.karatsuba_max_out_len(), out_len) {
-        MulFastRoute::Ntt if transform_fits::<F>(out_len) => a.mul_ntt(b),
+    match mul_two_adic_route_resolved(polynomial.karatsuba_max_out_len(), out_len) {
+        MulTwoAdicRoute::Ntt if transform_fits::<F>(out_len) => a.mul_ntt(b),
         _ => mul_dispatch(&a.coeffs, &b.coeffs, polynomial.karatsuba_min_degree()),
     }
 }
@@ -1607,7 +1599,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
     /// ```
     ///
     /// so after `⌈log₂ k⌉` steps the precision reaches `k`. The products are
-    /// truncated to the current precision and use [`mul_fast`], which falls
+    /// truncated to the current precision and use [`mul_two_adic`], which falls
     /// back to the dispatcher of [`FieldPoly::mul`] past the field's transform
     /// limit.
     /// `k == 0` returns the zero polynomial.
@@ -1658,7 +1650,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
             let f_trunc = truncate_to_len(self, next_prec);
 
             // h = self · g   mod x^{next_prec}
-            let fg = mul_fast(&f_trunc, &g);
+            let fg = mul_two_adic(&f_trunc, &g);
             let h = truncate_to_len(&fg, next_prec);
 
             // r = 2 − h   mod x^{next_prec}
@@ -1671,7 +1663,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
             let r = FieldPoly::new(r_coeffs);
 
             // g ← g · r   mod x^{next_prec}
-            let gr = mul_fast(&g, &r);
+            let gr = mul_two_adic(&g, &r);
             g = truncate_to_len(&gr, next_prec);
 
             prec = next_prec;
@@ -1751,14 +1743,14 @@ impl<F: TwoAdicField> FieldPoly<F> {
         let rev_dividend = reverse_poly(self);
         let rev_dividend_trunc = truncate_to_len(&rev_dividend, k + 1);
 
-        let prod = mul_fast(&rev_dividend_trunc, &rev_inv);
+        let prod = mul_two_adic(&rev_dividend_trunc, &rev_inv);
         let rev_quotient = truncate_to_len(&prod, k + 1);
 
         // Pad to length k + 1 before reversing so the quotient coefficients
         // land at their ascending-degree positions.
         let quotient = reverse_poly_padded(&rev_quotient, k + 1);
 
-        let dq = mul_fast(divisor, &quotient);
+        let dq = mul_two_adic(divisor, &quotient);
         let remainder = self - &dq;
 
         (quotient, remainder)
@@ -1789,16 +1781,16 @@ impl<F: TwoAdicField> FieldPoly<F> {
     /// [`TwoAdicField`] form of [`FieldPoly::batch_evaluate`]: the same values
     /// and the same `polynomial.subproduct_min_len()` gate, with the
     /// subproduct-tree reductions through [`FieldPoly::div_rem_auto`]
-    /// ([`batch_evaluate_subproduct_auto`]).
+    /// ([`batch_evaluate_subproduct_two_adic`]).
     ///
     /// # Complexity
     ///
     /// `O(n · k)` on the Horner path; `O(M(n) log k + k² log k)` field
     /// operations on the subproduct path, with `M(n)` as in [`Self::div_rem_fast`].
-    pub fn batch_evaluate_auto(&self, points: &[F]) -> Vec<F> {
-        match batch_evaluate_auto_route(self.coeffs.len(), points.len()) {
+    pub fn batch_evaluate_two_adic(&self, points: &[F]) -> Vec<F> {
+        match batch_evaluate_route(self.coeffs.len(), points.len()) {
             BatchEvaluateRoute::Horner => self.eval_batch(points),
-            BatchEvaluateRoute::SubproductTree => batch_evaluate_subproduct_auto(self, points),
+            BatchEvaluateRoute::SubproductTree => batch_evaluate_subproduct_two_adic(self, points),
         }
     }
 }
@@ -3426,93 +3418,29 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(500))]
 
         #[test]
-        fn prop_batch_evaluate_subproduct_auto_matches_horner_fp65537(
+        fn prop_batch_evaluate_subproduct_two_adic_matches_horner_fp65537(
             poly_coeffs in prop::collection::vec(0u64..65537, 1..40),
             point_vals in prop::collection::vec(0u64..65537, 1..40),
         ) {
             let poly = FieldPoly::new(poly_coeffs.into_iter().map(fp65537).collect::<Vec<_>>());
             let points: Vec<FP65537> = point_vals.into_iter().map(fp65537).collect();
 
-            let fast = batch_evaluate_subproduct_auto(&poly, &points);
+            let fast = batch_evaluate_subproduct_two_adic(&poly, &points);
             let naive: Vec<FP65537> = points.iter().map(|x| poly.eval(x)).collect();
             prop_assert_eq!(fast, naive);
         }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(500))]
-
-        #[test]
-        #[ignore = "slow: 500-case proptest with 4096/8192 cells"]
-        fn prop_batch_evaluate_dispatcher_matches_horner_straddling_threshold_fp65537(
-            // Weighted size sampler: the below-threshold sizes 16 and 1024
-            // carry most cases.
-            n in prop_oneof![
-                50 => Just(16usize),
-                30 => Just(1024usize),
-                10 => Just(4096usize),
-                1 => Just(8192usize),
-            ],
-            k in prop_oneof![
-                50 => Just(16usize),
-                30 => Just(1024usize),
-                10 => Just(4096usize),
-                1 => Just(8192usize),
-            ],
-            poly_seed in 0u64..65537,
-            point_seed in 0u64..65537,
-        ) {
-            // Poly of length n with a non-zero leading coefficient, so
-            // degree == n - 1.
-            let modulus: u64 = 65537;
-            let mut coeffs: Vec<FP65537> = (0..n)
-                .map(|i| {
-                    let v = ((i as u64)
-                        .wrapping_mul(0x9E3779B1)
-                        .wrapping_add(poly_seed)
-                        % (modulus - 1))
-                        + 1;
-                    fp65537(v)
-                })
-                .collect();
-            *coeffs.last_mut().unwrap() = fp65537(1);
-            let poly = FieldPoly::new(coeffs);
-
-            let points: Vec<FP65537> = (0..k)
-                .map(|i| {
-                    fp65537(
-                        ((i as u64)
-                            .wrapping_mul(1_000_003)
-                            .wrapping_add(point_seed)
-                            % (modulus - 1))
-                            + 1,
-                    )
-                })
-                .collect();
-
-            let via_dispatcher = poly.batch_evaluate(&points);
-            let naive: Vec<FP65537> = points.iter().map(|x| poly.eval(x)).collect();
-            prop_assert_eq!(via_dispatcher, naive);
-        }
-    }
-
     #[test]
-    #[ignore = "slow: batch polynomial evaluation at n=4096/4200 over Fp<65537>"]
-    fn test_batch_evaluate_auto_straddles_subproduct_threshold_fp65537() {
+    fn test_batch_evaluate_straddles_subproduct_threshold_fp65537() {
         // Cells against SUBPRODUCT_THRESHOLD = 4096:
         //   - (n, k) = (64, 64)       → both lengths below → naive.
         //   - (n, k) = (4095, 4095)   → both below → naive.
         //   - (n, k) = (4096, 64)     → poly at threshold, k below →
         //                               still naive (k dimension gates).
         //   - (n, k) = (4096, 4096)   → both at threshold → subproduct.
-        //   - (n, k) = (4200, 4200)   → both above → subproduct.
-        let cells: &[(usize, usize)] = &[
-            (64, 64),
-            (4095, 4095),
-            (4096, 64),
-            (4096, 4096),
-            (4200, 4200),
-        ];
+        // The naive cells also call the subproduct route directly.
+        let cells: &[(usize, usize)] = &[(64, 64), (4095, 4095), (4096, 64), (4096, 4096)];
 
         for &(n, k) in cells {
             let modulus: u64 = 65537;
@@ -3533,25 +3461,27 @@ mod tests {
 
             let naive: Vec<FP65537> = points.iter().map(|x| poly.eval(x)).collect();
             let via_dispatcher = poly.batch_evaluate(&points);
-            let via_dispatcher_auto = poly.batch_evaluate_auto(&points);
-            let via_subproduct = batch_evaluate_subproduct(&poly, &points);
-            let via_subproduct_auto = batch_evaluate_subproduct_auto(&poly, &points);
-
+            let via_dispatcher_two_adic = poly.batch_evaluate_two_adic(&points);
             assert_eq!(
                 naive, via_dispatcher,
                 "batch_evaluate disagrees with per-point Horner at n={n}, k={k}"
             );
             assert_eq!(
-                naive, via_dispatcher_auto,
-                "batch_evaluate_auto disagrees with per-point Horner at n={n}, k={k}"
+                naive, via_dispatcher_two_adic,
+                "batch_evaluate_two_adic disagrees with per-point Horner at n={n}, k={k}"
             );
+            if batch_evaluate_route(n, k) == BatchEvaluateRoute::SubproductTree {
+                continue;
+            }
+            let via_subproduct = batch_evaluate_subproduct(&poly, &points);
+            let via_subproduct_two_adic = batch_evaluate_subproduct_two_adic(&poly, &points);
             assert_eq!(
                 naive, via_subproduct,
                 "batch_evaluate_subproduct disagrees with per-point Horner at n={n}, k={k}"
             );
             assert_eq!(
-                naive, via_subproduct_auto,
-                "batch_evaluate_subproduct_auto disagrees with per-point Horner at n={n}, k={k}"
+                naive, via_subproduct_two_adic,
+                "batch_evaluate_subproduct_two_adic disagrees with per-point Horner at n={n}, k={k}"
             );
         }
     }

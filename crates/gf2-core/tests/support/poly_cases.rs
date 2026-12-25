@@ -45,11 +45,7 @@ pub struct Rng(pub u64);
 
 impl Rng {
     pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
+        gf2_core::rng::splitmix64(&mut self.0)
     }
 
     pub fn residue(&mut self, p: u64) -> u64 {
@@ -215,9 +211,9 @@ pub fn products(spec: FieldSpec) -> Vec<ProductCase> {
 /// Smallest padding exponent served by [`padding_product`].
 pub const PADDING_MIN_LOG2: u32 = 12;
 
-/// Largest padding exponent the fast test tier runs; larger exponents up to
-/// the field's transform limit run in the slow tier.
-pub const PADDING_FAST_MAX_LOG2: u32 = 19;
+/// Largest padding exponent the tests run; the transform code is the same at
+/// every length.
+pub const PADDING_MAX_LOG2: u32 = 19;
 
 /// A dense polynomial of length `out − 1` times a linear one: the product
 /// has length `out`, and the oracle and every generic route cost time linear

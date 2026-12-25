@@ -15,8 +15,8 @@ members = [
 #
 # `dev/research/f3_bipedal` is a standalone non-workspace prototype with
 # its own `[workspace]` table; it is consumed as a path dev-dependency by
-# `gf2-kernels-simd` for the b17bec62 SSOT-scalar-reference proptests
-# (success criterion 3) and must be excluded here so Cargo does not flag
+# `gf2-kernels-simd` for the SSOT-scalar-reference proptests
+# and must be excluded here so Cargo does not flag
 # it as a nested workspace root when resolving the dev-dep path.
 exclude = [
 	"crates/gf2-kernels-hip",
@@ -46,9 +46,8 @@ codegen-units = 1
 # Gate build profile. `release` is tuned for benchmark receipts, where
 # generated-code speed is the product. This profile trades runtime
 # optimization for compile parallelism and is used by `scripts/cargo-ci.sh` for
-# workspace test builds. Compare build time with `cargo build --workspace
-# --all-features` and suite behavior with `cargo nextest run --workspace
-# --all-features --cargo-profile ci-test --profile ci`.
+# workspace test builds. Compare its build time and suite
+# behavior against the workspace build and fast-tier commands in AGENTS.md.
 #
 # Benchmarks, receipts, and any published performance number stay on `release`.
 # `cargo bench` uses the bench profile and the wrappers under `dev/scripts/`

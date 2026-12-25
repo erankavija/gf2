@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::poly_mod::{frobenius_gcd, is_one, q_frobenius};
 use crate::field::extension::{
-    Basis, CertificateBasis, ExtensionCertificate, FactorWitness, FieldError, FieldId,
+    modulus_id, Basis, CertificateBasis, ExtensionCertificate, FactorWitness, FieldError, FieldId,
     FieldIdentity, ModulusId,
 };
 use crate::field::runtime_prime::RuntimePrime;
@@ -105,8 +105,6 @@ pub enum IrreducibilityMethod {
 ///   different runtime field than `witness`.
 /// - [`FieldError::ReducibleModulus`] with a [`FactorWitness`] when a proper
 ///   factor class is found.
-/// - [`FieldError::UnsupportedSize`] if canonical modulus-coordinate storage
-///   cannot be sized for the input degree.
 ///
 /// # Complexity
 ///
@@ -148,13 +146,8 @@ pub fn prove_irreducible<F: FieldIdentity>(
         return Err(FieldError::NonMonicModulus);
     }
 
-    let coefficient_count = degree
-        .checked_add(1)
-        .ok_or_else(|| unsupported_size(degree, base_id.characteristic()))?;
-    let coordinate_count = coefficient_count
-        .checked_mul(base_id.degree())
-        .ok_or_else(|| unsupported_size(degree, base_id.characteristic()))?;
-    let modulus = modulus_id(f, &base_id, coordinate_count);
+    let modulus = modulus_id(&base_id, f)
+        .expect("validated polynomial coefficients produce a valid modulus identity");
 
     if base_id.characteristic() == 2 && base_id.degree() == 1 {
         let coefficients = modulus.coefficients();
@@ -336,28 +329,6 @@ fn certificate(
         modulus,
         method,
     }))
-}
-
-fn modulus_id<F: FieldIdentity>(
-    polynomial: &FieldPoly<F>,
-    base_id: &FieldId,
-    coordinate_count: usize,
-) -> ModulusId {
-    let mut coordinates = Vec::with_capacity(coordinate_count);
-    let mut coefficient_coordinates = Vec::new();
-    for coefficient in polynomial.iter() {
-        coefficient.write_prime_coords(&mut coefficient_coordinates);
-        coordinates.extend_from_slice(&coefficient_coordinates);
-    }
-    ModulusId::new(base_id, coordinates)
-        .expect("validated polynomial coefficients produce a valid modulus identity")
-}
-
-fn unsupported_size(degree: usize, characteristic: u64) -> FieldError {
-    FieldError::UnsupportedSize {
-        degree,
-        characteristic,
-    }
 }
 
 fn prime_divisors(mut value: usize) -> Vec<usize> {

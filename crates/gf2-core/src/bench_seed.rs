@@ -2,7 +2,8 @@
 //! reference harnesses under `benchmarks/reference/`, so both sides draw the
 //! inputs of a `(tag, op_idx, size_idx, regime_idx)` cell from one seed.
 //! `benchmarks/reference/seed_helpers.h` is the C definition of
-//! [`splitmix64`] and [`derive_seed`].
+//! [`splitmix64`] and [`derive_seed`]. [`bench_enabled`] is the opt-in of
+//! tests and benchmarks that time the library.
 
 #![allow(dead_code)]
 
@@ -25,6 +26,11 @@ pub const MASTER_SEED: u64 = 0x6F73AC91D31E4A7C;
 pub const CELL_BUDGET_NS: u64 = 30 * 1_000_000_000;
 
 pub use crate::rng::splitmix64;
+
+/// Whether `GF2_BENCH` opts in to measurement: set to any value but `0`.
+pub fn bench_enabled() -> bool {
+    matches!(std::env::var("GF2_BENCH"), Ok(value) if value != "0")
+}
 
 /// Draws one canonical prime-field coordinate uniformly from `[0, p)`.
 /// Masking to the bit width and rejecting values at or above `p` avoids

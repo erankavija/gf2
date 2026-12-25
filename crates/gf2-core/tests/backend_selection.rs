@@ -39,14 +39,8 @@ fn test_simd_backend_availability() {
     use gf2_core::kernels::simd::maybe_simd;
     use gf2_core::kernels::Backend;
 
-    let simd = maybe_simd();
-
-    if let Some(backend) = simd {
-        println!("SIMD backend available: {}", backend.name());
-        assert!(!backend.name().is_empty());
-    } else {
-        println!("SIMD backend not available (CPU doesn't support required instructions)");
-    }
+    let backend = gf2_kernels_simd::contract::require_detected("avx2", maybe_simd());
+    assert!(!backend.name().is_empty());
 }
 
 #[test]

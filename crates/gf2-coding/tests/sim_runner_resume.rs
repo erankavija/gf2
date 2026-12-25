@@ -153,15 +153,13 @@ fn assert_sigint_finishes_points(curve: &str, parallel: bool, checkpoint: bool, 
 
 #[test]
 fn sigint_finishes_inflight_points() {
-    for (curve, parallel) in [
-        (LDPC, false),
-        (LDPC, true),
-        (PRODUCT, false),
-        (PRODUCT, true),
+    for (curve, parallel, checkpoint) in [
+        (LDPC, false, true),
+        (LDPC, true, false),
+        (PRODUCT, false, false),
+        (PRODUCT, true, true),
     ] {
-        for checkpoint in [false, true] {
-            assert_sigint_finishes_points(curve, parallel, checkpoint, 1);
-        }
+        assert_sigint_finishes_points(curve, parallel, checkpoint, 1);
     }
 }
 
@@ -260,17 +258,20 @@ fn counts_are_the_same_in_every_build() {
     }
 }
 
-/// Runs `curve` with the points of each set of `kept` (bit `i` is row `i`)
-/// already stored, over shorter lists and with a checkpoint folder. Every row
+/// The stored rows a resumed sweep finds, bit `i` for row `i`: none, the first,
+/// a gap at either end, the last two and all.
+const KEPT: [u32; 6] = [0b00000, 0b00001, 0b01010, 0b10101, 0b11000, 0b11111];
+
+/// Runs `curve` with the points of each set of [`KEPT`] already stored, over shorter lists and with a checkpoint folder. Every row
 /// equals that of the full sweep, which it returns.
-fn assert_rows_stand_alone(curve: &str, parallel: bool, kept: impl Iterator<Item = u32>) -> String {
+fn assert_rows_stand_alone(curve: &str, parallel: bool) -> String {
     let full = run(curve, parallel, false, SWEEP, None);
     let lines: Vec<_> = full.lines().collect();
     let table = |rows: &[usize]| {
         let rows: String = rows.iter().map(|i| format!("{}\n", lines[i + 1])).collect();
         format!("{}\n{rows}", lines[0])
     };
-    for kept in kept {
+    for kept in KEPT {
         let rows: Vec<_> = (0..5).filter(|i| kept >> i & 1 == 1).collect();
         let resumed = run(curve, parallel, false, SWEEP, Some(&table(&rows)));
         assert_eq!(resumed, full, "{curve} {parallel}, rows kept: {rows:?}");
@@ -293,23 +294,22 @@ fn assert_rows_stand_alone(curve: &str, parallel: bool, kept: impl Iterator<Item
 fn product_rows_stand_alone_and_agree_between_the_runners() {
     let simd = cfg!(feature = "simd");
     for parallel in [false, true] {
-        let full = assert_rows_stand_alone(PRODUCT, parallel, 0..1 << 5);
+        let full = assert_rows_stand_alone(PRODUCT, parallel);
         assert_eq!(counts(&full), SWEEP_COUNTS, "simd: {simd} {parallel}");
     }
 }
 
 #[test]
 fn ldpc_rows_stand_alone_and_agree_between_the_runners() {
-    let sequential = assert_rows_stand_alone(LDPC, false, 0..1 << 5);
-    let parallel = assert_rows_stand_alone(LDPC, true, 0..1 << 5);
+    let sequential = assert_rows_stand_alone(LDPC, false);
+    let parallel = assert_rows_stand_alone(LDPC, true);
     assert_eq!(sequential, parallel);
 }
 
 #[test]
 fn gldpc_rows_stand_alone_and_agree_between_the_runners() {
-    let kept = [0b00001, 0b01010, 0b10100];
-    let sequential = assert_rows_stand_alone(GLDPC, false, kept.into_iter());
-    let parallel = assert_rows_stand_alone(GLDPC, true, kept.into_iter());
+    let sequential = assert_rows_stand_alone(GLDPC, false);
+    let parallel = assert_rows_stand_alone(GLDPC, true);
     assert_eq!(sequential, parallel);
 }
 

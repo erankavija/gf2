@@ -4270,9 +4270,10 @@ mod tests {
 
         support::fresh_tuning_test!(quadratic_m31_schedule_uses_effective_row_grain, {
             const M31: u64 = (1 << 31) - 1;
-            if !fp_m31_gemm_classical_available::<M31>() {
-                return;
-            }
+            gf2_kernels_simd::contract::require(&[(
+                "avx2",
+                fp_m31_gemm_classical_available::<M31>(),
+            )]);
             let depth = (crate::tuning::host_caches().l2 / size_of::<u32>()).max(1);
             let selectors = CoreSelectors::CONSERVATIVE.gemm;
             for workers in [2, 4, 5] {
@@ -4739,19 +4740,12 @@ mod tests {
         assert_eq!(retained_thread_scratch_bytes(), bound);
     }
 
-    fn mix(state: u64) -> u64 {
-        let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
     /// `p - 1` for every seed divisible by 7, uniform otherwise.
     fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
         if seed.is_multiple_of(7) {
             Fp::new(P - 1)
         } else {
-            Fp::new(mix(seed) % P)
+            Fp::new(crate::rng::splitmix64(&mut { seed }) % P)
         }
     }
 

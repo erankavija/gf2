@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Diagnostic runs of @/issue/ddb90ffb, the GF(2^8) square product against
 # M4RIE at orders 1024-4096, and the go/no-go part `req01` of @/issue/49c91433
-# under the rule of ddb90ffb's recommendation.
+# under the rule of @/issue/ddb90ffb's recommendation.
 #
 # Usage: gf256-gap.sh --list | build | PART. CPUS (a taskset list; one CPU for
 # every part but `slot`) is required for every timed part. Each part writes

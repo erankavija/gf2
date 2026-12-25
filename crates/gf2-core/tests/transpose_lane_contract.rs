@@ -7,17 +7,8 @@
 //! skipped; the scalar lane is always present.
 
 use gf2_core::matrix::BitMatrix;
+use gf2_core::rng::splitmix64;
 use gf2_kernels_simd::transpose::{lane, Transpose64x64Fn, TransposeLane};
-
-/// SplitMix64 (`@/citation/Steele2014`), so a failing case is reproducible
-/// from its seed.
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
 
 /// A pseudorandom `rows × cols` matrix, one draw per matrix element in
 /// row-major order.
@@ -100,11 +91,18 @@ fn assert_matrix_contract(label: &str, kernel: Transpose64x64Fn) {
     }
 }
 
-/// The lanes this host can run, with the tag a failure reports.
+/// The lanes this host can run, with the tag a failure reports; every lane in
+/// a `simd` build.
 fn available_lanes() -> Vec<(&'static str, Transpose64x64Fn)> {
     TransposeLane::ALL
         .into_iter()
-        .filter_map(|candidate| lane(candidate).map(|kernel| (candidate.name(), kernel)))
+        .filter_map(|candidate| {
+            let mut kernel = lane(candidate);
+            if cfg!(feature = "simd") {
+                kernel = Some(gf2_kernels_simd::contract::require_detected("avx2", kernel));
+            }
+            kernel.map(|kernel| (candidate.name(), kernel))
+        })
         .collect()
 }
 

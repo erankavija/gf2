@@ -15,9 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::bipedal3::{
-    permanent_bipedal3_batch, permanent_bipedal3_singleword, permanent_bipedal3_singleword_simd,
+    permanent_bipedal3, permanent_bipedal3_batch, permanent_bipedal3_singleword_simd,
 };
-use gf2_algebra::testutil::random_matrix;
+use gf2_algebra::test_support::random_matrix;
 use gf2_kernels_simd::bipedal::BipedalAvx2Fns;
 
 const SCHEMA_VERSION: &str = "batched-f3-avx2-v1";
@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return self_check();
     }
 
-    let Some(fns) = gf2_kernels_simd::bipedal::detect_avx2() else {
+    let Some(fns) = gf2_kernels_simd::bipedal::detect() else {
         return Err(
             "AVX2 is required: refusing to publish a scalar fallback as an AVX2 measurement".into(),
         );
@@ -234,7 +234,7 @@ fn fixtures(n: usize) -> Vec<Fixture> {
 
 fn correctness_probe(fixtures: &[Fixture], fns: &BipedalAvx2Fns, n: usize) {
     let matrices = &fixtures[0];
-    let scalar: Vec<_> = matrices.iter().map(permanent_bipedal3_singleword).collect();
+    let scalar: Vec<_> = matrices.iter().map(permanent_bipedal3).collect();
     let direct: Vec<_> = matrices
         .iter()
         .map(|matrix| permanent_bipedal3_singleword_simd(matrix, fns))
@@ -251,7 +251,7 @@ fn run_backend(backend: Backend, fixture: &Fixture, fns: &BipedalAvx2Fns) {
         }
         Backend::ScalarSingleword => {
             for matrix in fixture {
-                black_box(permanent_bipedal3_singleword(black_box(matrix)));
+                black_box(permanent_bipedal3(black_box(matrix)));
             }
         }
         Backend::SingleMatrixAvx2 => {

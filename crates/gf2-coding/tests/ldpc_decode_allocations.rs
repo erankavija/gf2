@@ -14,6 +14,7 @@ use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{ldpc_batch_route_of, ldpc_batch_routes, ldpc_zero_syndrome};
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
 use gf2_coding::tuning::DecodeSelectors;
+use gf2_core::rng::Lcg;
 use gf2_core::BitVec;
 use thread_allocations::{count, CountingAllocator, Counts};
 
@@ -34,12 +35,10 @@ fn report(phase: &str, case: &str, counts: Counts) {
 fn channel_llrs(n: usize, seed: u64) -> Vec<Llr> {
     // A small integer recurrence, so the inputs are fixed by the seed and the
     // generator itself allocates nothing during a counted section.
-    let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+    let mut rng = Lcg::new(seed.wrapping_mul(6364136223846793005).wrapping_add(1));
     (0..n)
         .map(|_| {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            let state = rng.next_u64();
             let magnitude = 0.05 + (state >> 40) as f32 / 1e5;
             let sign = if state & (1 << 33) == 0 { 1.0 } else { -1.0 };
             Llr::new(sign * magnitude)
@@ -188,12 +187,17 @@ fn steady_state_batch_decoding_allocates_nothing() {
 
         for algorithm in ALGORITHMS {
             for word in [DecodedWord::Codeword, DecodedWord::Message] {
-                for (selectors, backend, full_wave) in &routes {
+                // Sum-product takes one route under every setup.
+                let setups = match algorithm {
+                    DecoderAlgorithm::SumProduct => &routes[..1],
+                    _ => &routes[..],
+                };
+                for (selectors, backend, full_wave) in setups {
                     let config = DecoderConfig::new(algorithm, true);
                     let mut decoder = LdpcBatchDecoder::with_selectors(
                         code.clone(),
                         config,
-                        2,
+                        1,
                         word,
                         selectors.clone(),
                     );

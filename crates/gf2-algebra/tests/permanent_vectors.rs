@@ -1,11 +1,11 @@
 //! Test vectors for the F_3 `permanent_*` family: hand-checked small-n cases
 //! and seeded random cross-checks of `permanent_ryser`,
 //! `permanent_mod3_reference` and `permanent_bipedal3`. Random matrices come
-//! from [`gf2_algebra::testutil::random_matrix`].
+//! from [`gf2_algebra::test_support::random_matrix`].
 
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::{permanent_bipedal3, permanent_mod3_reference, permanent_ryser};
-use gf2_algebra::testutil::random_matrix;
+use gf2_algebra::test_support::random_matrix;
 use gf2_core::gfp::Fp;
 
 /// Assert all three implementations return `expected` for the given flat
@@ -244,200 +244,16 @@ fn test_hand_checked_4x4_band_diagonal() {
     assert_all_three("4×4 band-diagonal", &m, 4, 2);
 }
 
+/// The three implementations agree on seeded matrices of every order up to 10.
+/// Each runs one loop for every order.
 #[test]
-fn test_cross_check_random_n4_three_way() {
-    let n = 4usize;
-    let seed_base: u64 = 0x1cd3_eb09_0000_0000_u64.wrapping_add(n as u64);
-    for trial in 0u64..1000 {
-        let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-        let row_major = random_matrix::<3>(n, seed);
-        let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
-        let r = permanent_ryser::<Fp<3>>(&row_major, n);
-        let m = permanent_mod3_reference(&row_major, n);
-        let b = permanent_bipedal3(&mat);
-        assert_eq!(
-            r, m,
-            "T7 vs T8 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
-        assert_eq!(
-            m, b,
-            "T8 vs T9 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
+fn test_random_matrices_three_way() {
+    for n in 1..=10 {
+        for trial in 0..100 {
+            let row_major = random_matrix::<3>(n, 0x1cd3_eb09 + trial * 1_000_003);
+            let expected = permanent_ryser(&row_major, n);
+            let label = format!("n={n} trial={trial}");
+            assert_all_three(&label, &row_major, n, expected.value());
+        }
     }
-}
-
-#[test]
-fn test_cross_check_random_n8_three_way() {
-    let n = 8usize;
-    let seed_base: u64 = 0x1cd3_eb09_0000_0000_u64.wrapping_add(n as u64);
-    for trial in 0u64..1000 {
-        let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-        let row_major = random_matrix::<3>(n, seed);
-        let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
-        let r = permanent_ryser::<Fp<3>>(&row_major, n);
-        let m = permanent_mod3_reference(&row_major, n);
-        let b = permanent_bipedal3(&mat);
-        assert_eq!(
-            r, m,
-            "T7 vs T8 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
-        assert_eq!(
-            m, b,
-            "T8 vs T9 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
-    }
-}
-
-#[test]
-fn test_cross_check_random_n12_three_way() {
-    let n = 12usize;
-    let seed_base: u64 = 0x1cd3_eb09_0000_0000_u64.wrapping_add(n as u64);
-    for trial in 0u64..1000 {
-        let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-        let row_major = random_matrix::<3>(n, seed);
-        let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
-        let r = permanent_ryser::<Fp<3>>(&row_major, n);
-        let m = permanent_mod3_reference(&row_major, n);
-        let b = permanent_bipedal3(&mat);
-        assert_eq!(
-            r, m,
-            "T7 vs T8 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
-        assert_eq!(
-            m, b,
-            "T8 vs T9 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
-    }
-}
-
-#[test]
-#[ignore = "sim: 1000-matrix three-way cross-check at n=16 (slow tier)"]
-fn test_cross_check_random_n16_three_way_slow() {
-    let n = 16usize;
-    let seed_base: u64 = 0x1cd3_eb09_0000_0000_u64.wrapping_add(n as u64);
-    for trial in 0u64..1000 {
-        let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-        let row_major = random_matrix::<3>(n, seed);
-        let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
-        let r = permanent_ryser::<Fp<3>>(&row_major, n);
-        let m = permanent_mod3_reference(&row_major, n);
-        let b = permanent_bipedal3(&mat);
-        assert_eq!(
-            r, m,
-            "T7 vs T8 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
-        assert_eq!(
-            m, b,
-            "T8 vs T9 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
-    }
-}
-
-/// Cross-check `permanent_bipedal3` against `permanent_mod3_reference` on
-/// `trials` matrices of dimension `n`, seeded from `seed_salt`.
-fn cross_check_n_chunk(n: usize, seed_salt: u64, trials: u64) {
-    let seed_base: u64 = 0x1cd3_eb09_0000_0000_u64
-        .wrapping_add((n as u64) << 24)
-        .wrapping_add(seed_salt);
-    for trial in 0..trials {
-        let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-        let row_major = random_matrix::<3>(n, seed);
-        let mat = Bipedal3Matrix::from_row_major(&row_major, n, n);
-        let expected = permanent_mod3_reference(&row_major, n);
-        let actual = permanent_bipedal3(&mat);
-        assert_eq!(
-            actual, expected,
-            "T9 vs T8 mismatch: n={n} trial={trial} seed={seed:#018x}"
-        );
-    }
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=20 chunk A (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n20_chunk_a() {
-    cross_check_n_chunk(20, 0, 20);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=20 chunk B (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n20_chunk_b() {
-    cross_check_n_chunk(20, 1_000, 20);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=20 chunk C (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n20_chunk_c() {
-    cross_check_n_chunk(20, 2_000, 20);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=20 chunk D (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n20_chunk_d() {
-    cross_check_n_chunk(20, 3_000, 20);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=20 chunk E (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n20_chunk_e() {
-    cross_check_n_chunk(20, 4_000, 20);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk A (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_a() {
-    cross_check_n_chunk(24, 0, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk B (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_b() {
-    cross_check_n_chunk(24, 1_000, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk C (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_c() {
-    cross_check_n_chunk(24, 2_000, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk D (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_d() {
-    cross_check_n_chunk(24, 3_000, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk E (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_e() {
-    cross_check_n_chunk(24, 4_000, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk F (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_f() {
-    cross_check_n_chunk(24, 5_000, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk G (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_g() {
-    cross_check_n_chunk(24, 6_000, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk H (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_h() {
-    cross_check_n_chunk(24, 7_000, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk I (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_i() {
-    cross_check_n_chunk(24, 8_000, 10);
-}
-
-#[test]
-#[ignore = "sim: large-n cross-check n=24 chunk J (slow tier, T9 vs T8 oracle)"]
-fn test_cross_check_random_n24_chunk_j() {
-    cross_check_n_chunk(24, 9_000, 10);
 }

@@ -9,7 +9,7 @@ keywords = ["coding-theory", "simulation", "pipeline", "gf2"]
 categories = ["algorithms", "simulation", "mathematics"]
 rust-version = "1.95"
 
-# Dependency block per pipeline design doc (ec530af9) §5 "Crate-boundary diagram".
+# Dependency block per pipeline design doc (@/issue/ec530af9) §5 "Crate-boundary diagram".
 [dependencies]
 gf2-core = { path = "../gf2-core", features = ["parallel"] }
 gf2-coding = { path = "../gf2-coding" }
@@ -25,6 +25,7 @@ ctrlc = "3" # SIGINT handler of the bundled binaries
 blake3 = "1" # for v2 checkpoint config_hash
 
 [dev-dependencies]
+tuning-campaign-support = { workspace = true }
 gf2-core = { path = "../gf2-core", features = ["test-support"] }
 # `test_support::ldpc_batch_routes` enumerates the decode routes the
 # batch-decode determinism suite runs.
@@ -35,9 +36,9 @@ rayon = "1"
 # Per-thread counting allocator of the allocation-witness tests.
 thread-allocations = { workspace = true }
 # Self-dev-dependency exposing the `test-support` feature so integration
-# tests and benches can use `gf2_sim::testutil::AwgnLlrSource` — the SSOT
+# tests and benches can use `gf2_sim::test_support::AwgnLlrSource` — the SSOT
 # for the deterministic SplitMix64 + Box-Muller AWGN channel-LLR source
-# (review F3, jit:23d3525f). Mirrors the `gf2-algebra` pattern (see
+# Mirrors the `gf2-algebra` pattern (see
 # `crates/gf2-algebra/Cargo.toml`).
 gf2-sim = { path = ".", features = ["test-support"] }
 
@@ -45,15 +46,15 @@ gf2-sim = { path = ".", features = ["test-support"] }
 hip = ["dep:gf2-kernels-hip", "gf2-coding/hip"]
 
 # Exposes the canonical test/bench-only deterministic AWGN channel-LLR source
-# (`testutil::AwgnLlrSource`) to integration tests, benches, and experiments.
+# (`test_support::AwgnLlrSource`) to integration tests, benches, and experiments.
 # Off by default; auto-enabled for this crate's own tests and benches
 # via the self-dev-dependency above. Mirrors `gf2-algebra`'s `test-support`.
 test-support = []
 
-# Researcher-onboarding GPU hybrid example (issue 110e45cc): the same DVB-T2
+# Researcher-onboarding GPU hybrid example: the same DVB-T2
 # chain on the CPU+GPU path vs CPU-only, asserting the design-doc §11
-# CPU-vs-GPU three-column byte-identity. Requires a gfx1030 device; skips
-# gracefully when none is present. Compiled only under `--features hip`:
+# CPU-vs-GPU three-column byte-identity. Fails without a usable HIP device.
+# Compiled only under `--features hip`:
 #   cargo run -p gf2-sim --example gpu_hybrid --features hip --release
 [[example]]
 name = "gpu_hybrid"

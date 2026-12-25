@@ -26,7 +26,7 @@ path = ".jit/docs/ae03bcd0-general-bch/oracle-provenance.md"
 reason = "names the package metadata file of the GAP installations the oracle loads"
 
 [[exception]]
-path = "contrib/gates/tests/*"
+path = "contrib/gates/docs-mechanical.test.py"
 reason = "fixtures of the documentation check"
 
 [[exception]]
@@ -47,7 +47,7 @@ path = [
   ".jit/docs/45ecf975-experiment-separation/rewrite_paths.py",
   ".jit/docs/45ecf975-experiment-separation/rewrite_tools_test.py",
 ]
-reason = "history rewrite runbook, its path filter and the filter's self-test name the paths and backups the rewrite handles; remove when 45ecf975 closes"
+reason = "history rewrite runbook, its path filter and the filter's self-test name the paths and backups the rewrite handles; remove when @/issue/45ecf975 closes"
 
 [[exception]]
 path = "crates/gf2-coding/data/ldpc/nr_5g/PROVENANCE.md"
@@ -67,7 +67,7 @@ reason = "Lake writes it; `subDir` names a directory inside the upstream reposit
 
 [[exception]]
 path = "dev/tools/tuning-campaign-support/config/a83583e0/producing-build-inputs.json"
-reason = "input list of finished campaign a83583e0; the campaign validator reads it under the digest the run recorded, so it keeps the files the run built from"
+reason = "input list of finished campaign @/issue/a83583e0; the campaign validator reads it under the digest the run recorded, so it keeps the files the run built from"
 
 # Dated session records state the tree at their date; owner ruling 2026-11-12.
 # The entries name the session-record forms in issue document directories: handoffs, session

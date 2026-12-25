@@ -10,11 +10,3 @@ fn installed_large_chunk_reaches_the_production_callee() {
     assert_eq!(result["chunk"], 4_000_000);
     assert_eq!(result["resolution"], "installed");
 }
-
-#[test]
-fn fresh_tuning_process_child() {
-    let Some(case) = fresh::child_case().expect("fresh-process protocol is valid") else {
-        return;
-    };
-    fresh::emit_result(fresh::execute_child(case));
-}

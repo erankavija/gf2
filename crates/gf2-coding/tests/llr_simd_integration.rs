@@ -4,6 +4,8 @@ use gf2_coding::llr::Llr;
 
 #[test]
 fn test_boxplus_minsum_n_scalar_matches_simd() {
+    #[cfg(feature = "simd")]
+    gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::llr::detect());
     let test_cases = vec![
         vec![Llr::new(1.0f32), Llr::new(2.0f32), Llr::new(3.0f32)],
         vec![Llr::new(-1.0f32), Llr::new(-2.0f32), Llr::new(-3.0f32)],
@@ -96,16 +98,12 @@ fn test_large_batch_performance() {
     assert_eq!(bits.len(), llrs.len());
 }
 
-#[cfg(feature = "simd")]
-#[test]
-fn test_simd_detection() {
-    let llrs = vec![Llr::new(1.0f32), Llr::new(2.0f32)];
-    let _ = Llr::boxplus_minsum_n(&llrs);
-}
-
 #[test]
 fn llr_batches_match_scalar_at_vector_boundaries() {
-    use gf2_kernels_simd::llr::{try_hard_decision_f32_batch, try_saturate_f32_batch};
+    let mut avx2 = gf2_kernels_simd::llr::detect();
+    if cfg!(feature = "simd") {
+        avx2 = Some(gf2_kernels_simd::contract::require_detected("avx2", avx2));
+    }
 
     let values = [
         f32::NEG_INFINITY,
@@ -128,8 +126,8 @@ fn llr_batches_match_scalar_at_vector_boundaries() {
                 .collect();
             let decisions: Vec<_> = llrs.iter().map(|llr| llr.hard_decision()).collect();
             assert_eq!(Llr::hard_decision_batch(&llrs), decisions);
-            if let Some(avx2) = try_hard_decision_f32_batch(&llrs, Llr::value) {
-                assert_eq!(avx2, decisions);
+            if let Some(fns) = &avx2 {
+                assert_eq!(fns.hard_decision(&llrs, Llr::value), decisions);
             }
             for max in [-0.0, 0.0, 3.0, f32::INFINITY] {
                 let expected: Vec<_> = llrs.iter().map(|llr| llr.saturate(max)).collect();
@@ -137,7 +135,8 @@ fn llr_batches_match_scalar_at_vector_boundaries() {
                     ("public", Some(Llr::saturate_batch(&llrs, max))),
                     (
                         "avx2",
-                        try_saturate_f32_batch(&llrs, max, Llr::value, Llr::new),
+                        avx2.as_ref()
+                            .map(|fns| fns.saturate(&llrs, max, Llr::value, Llr::new)),
                     ),
                 ] {
                     let Some(actual) = actual else { continue };
@@ -154,20 +153,17 @@ fn llr_batches_match_scalar_at_vector_boundaries() {
         }
     }
 
-    let has_avx2 = try_hard_decision_f32_batch(&[], Llr::value).is_some();
     for max in [-1.0, f32::NEG_INFINITY, f32::NAN] {
         assert!(Llr::saturate_batch(&[], max).is_empty());
-        if has_avx2 {
-            assert!(try_saturate_f32_batch(&[], max, Llr::value, Llr::new)
-                .unwrap()
-                .is_empty());
+        if let Some(fns) = &avx2 {
+            assert!(fns.saturate(&[], max, Llr::value, Llr::new).is_empty());
         }
         for len in [1, 8, 65] {
             let llrs = vec![Llr::new(0.0); len];
             assert!(std::panic::catch_unwind(|| Llr::saturate_batch(&llrs, max)).is_err());
-            if has_avx2 {
+            if let Some(fns) = &avx2 {
                 assert!(std::panic::catch_unwind(|| {
-                    try_saturate_f32_batch(&llrs, max, Llr::value, Llr::new)
+                    fns.saturate(&llrs, max, Llr::value, Llr::new)
                 })
                 .is_err());
             }

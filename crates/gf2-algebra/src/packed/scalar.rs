@@ -6,7 +6,7 @@ use core::fmt;
 
 use gf2_core::gfp::Fp;
 
-use super::{PackedField, PackedFieldVec};
+use super::{fmt_lanes, PackedField, PackedFieldVec};
 
 /// Scalar reference implementation of [`PackedField<Fp<3>>`]: one `Fp<3>`
 /// per lane, with `LANES = 64` to match `Bipedal3` lane for lane.
@@ -17,14 +17,7 @@ pub struct ScalarPackedFp3 {
 
 impl fmt::Debug for ScalarPackedFp3 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Print canonical `value()`s so the output is independent of
-        // `Fp<3>`'s storage form.
-        f.debug_struct("ScalarPackedFp3")
-            .field(
-                "lanes",
-                &core::array::from_fn::<u64, 64, _>(|i| self.lanes[i].value()),
-            )
-            .finish()
+        fmt_lanes(f, "ScalarPackedFp3", self.lanes.iter().map(|x| x.value()))
     }
 }
 

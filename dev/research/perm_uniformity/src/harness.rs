@@ -444,6 +444,27 @@ mod tests {
     // bit-identical guarantee at the SSOT) and consistent with the
     // documented tvd_from_counts.
 
+    /// The expected limits come from a separate model of the generator. The
+    /// samples at even indices differ in distribution from those at odd ones,
+    /// so draws whose parity alternates would move every limit.
+    #[test]
+    fn seeded_bootstraps_give_the_pinned_limits() {
+        let samples: Vec<u8> = (0..40).map(|i| i % 2 * (i % 3)).collect();
+        let (lo, hi) = bootstrap_tvd_ci(&samples, 3, 200, 7);
+        let (mean, q95) = bootstrap_diff_ci(&samples, &samples, 3, 200, 7);
+        for (value, expected) in [
+            (lo, 0.191666666667),
+            (hi, 0.466666666667),
+            (mean, 0.005583333333),
+            (q95, 0.175),
+        ] {
+            assert!(
+                (value - expected).abs() < 1e-9,
+                "{value} against {expected}"
+            );
+        }
+    }
+
     #[test]
     fn finalize_cell_is_seed_deterministic() {
         let perm = [0u8, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2];

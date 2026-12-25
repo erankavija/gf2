@@ -26,10 +26,10 @@ enum Carrier {
 }
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x + 1`, low eight bits.
-const POLY_11B: u8 = 0x1b;
+const POLY_11B: u8 = Poly11b::MODULUS[0] as u8;
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x^2 + 1`, low eight bits.
-const POLY_11D: u8 = 0x1d;
+const POLY_11D: u8 = Poly11d::MODULUS[0] as u8;
 
 const CLASSICAL_CHECK_ORDER: usize = 96;
 

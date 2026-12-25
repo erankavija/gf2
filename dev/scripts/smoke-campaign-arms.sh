@@ -10,14 +10,12 @@
 #
 # A campaign that reaches its quiet host and dies on its first arm measures
 # nothing, and reading the runner and the arm side by side does not establish
-# the wire between two processes. Three untimed steps
-# establish it. The arm workspace's tests pin the request mirror against
-# `benchmark-ab-runner`'s own `ArmRequest` declaration, so the record can only be
-# regenerated while the two agree; `benchmark-ab-runner check` applies the decode
-# and validation the runner applies before its first measurement;
-# `benchmark-ab-runner smoke`, whose contract `tuning_campaign_support::arm::smoke`
-# states, drives every arm of every declared cell once in the `validation`
-# position and writes the record.
+# the wire between two processes. Three untimed steps establish it, after the
+# arm workspace's own tests: `benchmark-ab-runner check` applies the decode and
+# validation the runner applies before its first measurement;
+# `benchmark-ab-runner smoke`, whose contract
+# `tuning_campaign_support::arm::smoke` states, drives every arm of every
+# declared cell once in the `validation` position and writes the record.
 #
 # The projected plan carries the label of the stage the addendum freezes:
 # `confirmation` when a cell is confirmatory, `pilot` when every cell is

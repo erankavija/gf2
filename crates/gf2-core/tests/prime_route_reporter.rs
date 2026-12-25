@@ -37,7 +37,7 @@ fn byte_primes_report_byte_lanes_at_wide_outputs() {
 }
 
 #[test]
-fn medium_primes_take_the_f64_cascade_from_the_conservative_column_bound() {
+fn the_medium_column_bound_admits_only_a_registered_f64_cascade() {
     let cols = MEDIUM_F64_WIDTH;
     let below = cols
         .checked_sub(1)

@@ -2,77 +2,21 @@
 //! `n ∈ {256, 1024, 4096}` over `Fp<2^31-1>` and GF(2^8).
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::field::matrix::FieldMatrix;
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
-use gf2_core::field::FieldVec;
-use gf2_core::gf2m::{Gf2mWide, Poly11b};
-use gf2_core::gfp::Fp;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use gf2_core::bench_seed::{fp_sparse_from_seed, gf2m_wide_1_sparse_from_seed};
+use gf2_core::field::test_random_matrix::{random_fp_vec, random_gf2m_wide_1_vec};
+use gf2_core::gf2m::Poly11b;
 
 const MERSENNE_31: u64 = 2_147_483_647;
 
-type Gf2m8 = Gf2mWide<1, Poly11b>;
-
 const SIZES: &[usize] = &[256, 1024, 4096];
 const DENSITIES: &[f64] = &[0.01, 0.05];
-
-fn random_sparse_fp<const P: u64>(
-    rows: usize,
-    cols: usize,
-    density: f64,
-    seed: u64,
-) -> SparseFieldMatrix<Fp<P>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<Fp<P>>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen::<f64>() < density {
-                let v = (rng.gen::<u64>() % (P - 1)) + 1;
-                m.set(r, c, Fp::<P>::new(v));
-            }
-        }
-    }
-    SparseFieldMatrix::from_dense(&m)
-}
-
-fn random_sparse_gf2m8(
-    rows: usize,
-    cols: usize,
-    density: f64,
-    seed: u64,
-) -> SparseFieldMatrix<Gf2m8> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<Gf2m8>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen::<f64>() < density {
-                let w = (rng.gen::<u64>() & 0xFF).max(1);
-                m.set(r, c, Gf2m8::new([w]));
-            }
-        }
-    }
-    SparseFieldMatrix::from_dense(&m)
-}
-
-fn random_vec_fp<const P: u64>(n: usize, seed: u64) -> FieldVec<Fp<P>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    (0..n).map(|_| Fp::<P>::new(rng.gen::<u64>() % P)).collect()
-}
-
-fn random_vec_gf2m8(n: usize, seed: u64) -> FieldVec<Gf2m8> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    (0..n)
-        .map(|_| Gf2m8::new([rng.gen::<u64>() & 0xFF]))
-        .collect()
-}
 
 fn bench_spmv_mersenne31(c: &mut Criterion) {
     let mut group = c.benchmark_group("field_sparse_matrix/spmv_mersenne31");
     for &density in DENSITIES {
         for &n in SIZES {
-            let a = random_sparse_fp::<MERSENNE_31>(n, n, density, 0xA1 ^ n as u64);
-            let x = random_vec_fp::<MERSENNE_31>(n, 0xA2 ^ n as u64);
+            let a = fp_sparse_from_seed::<MERSENNE_31>(n, n, density, 0xA1 ^ n as u64);
+            let x = random_fp_vec::<MERSENNE_31>(n, 0xA2 ^ n as u64);
             let id = BenchmarkId::new(format!("density_{density:.2}"), n);
             group.bench_with_input(id, &n, |bench, _| {
                 bench.iter(|| {
@@ -89,8 +33,8 @@ fn bench_spmv_gf2m8(c: &mut Criterion) {
     let mut group = c.benchmark_group("field_sparse_matrix/spmv_gf2m8");
     for &density in DENSITIES {
         for &n in SIZES {
-            let a = random_sparse_gf2m8(n, n, density, 0xB1 ^ n as u64);
-            let x = random_vec_gf2m8(n, 0xB2 ^ n as u64);
+            let a = gf2m_wide_1_sparse_from_seed::<Poly11b>(n, n, density, 0xB1 ^ n as u64);
+            let x = random_gf2m_wide_1_vec::<Poly11b>(n, 0xB2 ^ n as u64);
             let id = BenchmarkId::new(format!("density_{density:.2}"), n);
             group.bench_with_input(id, &n, |bench, _| {
                 bench.iter(|| {

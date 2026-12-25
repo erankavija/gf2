@@ -17,7 +17,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 
-use gf2_core::field::FiniteField;
+use gf2_core::field::ConstField;
 use gf2_core::gfp::Fp;
 use num_bigint::BigUint;
 
@@ -46,7 +46,7 @@ mod sealed {
 /// The trait is sealed: its complete implementation set is `Fp<3>`, `Fp<5>`,
 /// and `Fp<7>`. This keeps the state encoding's one-byte field identity and
 /// the exhaustive validation domain closed.
-pub trait SupportedPrimeField: sealed::Sealed + FiniteField + Copy + Send + Sync {
+pub trait SupportedPrimeField: sealed::Sealed + ConstField {
     /// Prime field order as its canonical one-byte identity.
     const ORDER: u8;
 
@@ -83,35 +83,11 @@ impl_supported_field!(7);
 ///
 /// Coordinates are stored as their unique residues. Construction rejects an
 /// out-of-field byte rather than silently reducing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vector3<F: SupportedPrimeField> {
     residues: [u8; 3],
     field: PhantomData<F>,
 }
-
-impl<F: SupportedPrimeField> Copy for Vector3<F> {}
-
-impl<F: SupportedPrimeField> Clone for Vector3<F> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<F: SupportedPrimeField> fmt::Debug for Vector3<F> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("Vector3")
-            .field(&self.residues)
-            .finish()
-    }
-}
-
-impl<F: SupportedPrimeField> PartialEq for Vector3<F> {
-    fn eq(&self, other: &Self) -> bool {
-        self.residues == other.residues
-    }
-}
-
-impl<F: SupportedPrimeField> Eq for Vector3<F> {}
 
 impl<F: SupportedPrimeField> PartialOrd for Vector3<F> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -139,19 +115,20 @@ impl<F: SupportedPrimeField> Vector3<F> {
         if let Some(&invalid) = residues.iter().find(|&&residue| residue >= F::ORDER) {
             return Err(invalid);
         }
-        Ok(Self {
+        Ok(Self::from_canonical(residues))
+    }
+
+    const fn from_canonical(residues: [u8; 3]) -> Self {
+        Self {
             residues,
             field: PhantomData,
-        })
+        }
     }
 
     /// Constructs a vector from field elements.
     #[must_use]
     pub fn from_elements(elements: [F; 3]) -> Self {
-        Self {
-            residues: elements.map(SupportedPrimeField::residue),
-            field: PhantomData,
-        }
+        Self::from_canonical(elements.map(F::residue))
     }
 
     /// Returns the canonical residue coordinates.
@@ -163,19 +140,8 @@ impl<F: SupportedPrimeField> Vector3<F> {
     /// Returns the coordinates as field elements.
     #[must_use]
     pub fn elements(self) -> [F; 3] {
-        self.residues.map(|residue| {
-            F::from_residue(residue).expect("Vector3 stores only canonical residues")
-        })
-    }
-
-    fn dot(self, other: Self) -> u8 {
-        (0..3).fold(0, |sum, index| {
-            add_mod(
-                sum,
-                multiply_mod(self.residues[index], other.residues[index], F::ORDER),
-                F::ORDER,
-            )
-        })
+        self.residues
+            .map(|residue| F::from_residue(residue).expect("stored residues are canonical"))
     }
 }
 
@@ -244,38 +210,12 @@ impl std::error::Error for CanonicalSubspaceDecodeError {}
 ///
 /// Identity, ordering, hashing, and encoding all use the key consisting of the
 /// dimension followed by the row-major padded `3 x 3` RREF basis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CanonicalSubspace<F: SupportedPrimeField> {
     dimension: u8,
     basis: [[u8; 3]; 3],
     field: PhantomData<F>,
 }
-
-impl<F: SupportedPrimeField> Copy for CanonicalSubspace<F> {}
-
-impl<F: SupportedPrimeField> Clone for CanonicalSubspace<F> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<F: SupportedPrimeField> fmt::Debug for CanonicalSubspace<F> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CanonicalSubspace")
-            .field("field_order", &F::ORDER)
-            .field("dimension", &self.dimension)
-            .field("basis", &self.basis)
-            .finish()
-    }
-}
-
-impl<F: SupportedPrimeField> PartialEq for CanonicalSubspace<F> {
-    fn eq(&self, other: &Self) -> bool {
-        self.key_bytes() == other.key_bytes()
-    }
-}
-
-impl<F: SupportedPrimeField> Eq for CanonicalSubspace<F> {}
 
 impl<F: SupportedPrimeField> PartialOrd for CanonicalSubspace<F> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -285,7 +225,9 @@ impl<F: SupportedPrimeField> PartialOrd for CanonicalSubspace<F> {
 
 impl<F: SupportedPrimeField> Ord for CanonicalSubspace<F> {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.key_bytes().cmp(&other.key_bytes())
+        self.dimension
+            .cmp(&other.dimension)
+            .then_with(|| self.basis.as_flattened().cmp(other.basis.as_flattened()))
     }
 }
 
@@ -316,7 +258,7 @@ impl<F: SupportedPrimeField> CanonicalSubspace<F> {
     /// vectors; the ambient dimension is the constant three.
     #[must_use]
     pub fn from_vectors(vectors: &[Vector3<F>]) -> Self {
-        Self::from_residue_vectors(vectors.iter().map(|vector| vector.residues))
+        Self::zero().extended(vectors.iter().map(|vector| vector.elements()))
     }
 
     /// Returns the subspace dimension.
@@ -334,14 +276,22 @@ impl<F: SupportedPrimeField> CanonicalSubspace<F> {
     /// Returns the unpadded canonical RREF basis as field vectors.
     #[must_use]
     pub fn basis_vectors(&self) -> Vec<Vector3<F>> {
+        self.rows().collect()
+    }
+
+    /// The pivot column of each basis row.
+    fn pivots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.basis[..self.dimension()].iter().map(|row| {
+            row.iter()
+                .position(|&residue| residue != 0)
+                .expect("canonical basis rows are nonzero")
+        })
+    }
+
+    fn rows(&self) -> impl Iterator<Item = Vector3<F>> + '_ {
         self.basis[..self.dimension()]
             .iter()
-            .copied()
-            .map(|residues| {
-                Vector3::from_residues(residues)
-                    .expect("CanonicalSubspace stores only canonical residues")
-            })
-            .collect()
+            .map(|&row| Vector3::from_canonical(row))
     }
 
     /// Returns the stable key: dimension followed by nine padded basis bytes.
@@ -349,9 +299,7 @@ impl<F: SupportedPrimeField> CanonicalSubspace<F> {
     pub fn key_bytes(&self) -> [u8; SUBSPACE_KEY_LEN] {
         let mut key = [0; SUBSPACE_KEY_LEN];
         key[0] = self.dimension;
-        for (offset, residue) in self.basis.iter().flatten().copied().enumerate() {
-            key[offset + 1] = residue;
-        }
+        key[1..].copy_from_slice(self.basis.as_flattened());
         key
     }
 
@@ -394,33 +342,22 @@ impl<F: SupportedPrimeField> CanonicalSubspace<F> {
     /// Returns whether `vector` lies in this subspace.
     #[must_use]
     pub fn contains(&self, vector: Vector3<F>) -> bool {
-        self.sum_vector(vector) == *self
+        self.extended([vector.elements()]) == *self
     }
 
     /// Returns the canonical orthogonal complement under the standard dot
     /// product.
     #[must_use]
     pub fn orthogonal_complement(&self) -> Self {
-        let pivots: Vec<_> = self.basis[..self.dimension()]
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .position(|&residue| residue != 0)
-                    .expect("canonical basis rows are nonzero")
-            })
-            .collect();
-        let vectors: Vec<_> = (0..3)
-            .filter(|column| !pivots.contains(column))
-            .map(|free_column| {
-                let mut vector = [0; 3];
-                vector[free_column] = 1;
-                for (row, &pivot) in pivots.iter().enumerate() {
-                    vector[pivot] = negate_mod(self.basis[row][free_column], F::ORDER);
-                }
-                vector
-            })
-            .collect();
-        Self::from_residue_vectors(vectors)
+        let free_columns = (0..3).filter(|&column| self.pivots().all(|pivot| pivot != column));
+        Self::zero().extended(free_columns.map(|free_column| {
+            let mut vector = [F::zero(); 3];
+            vector[free_column] = F::one();
+            for (row, pivot) in self.rows().zip(self.pivots()) {
+                vector[pivot] = -row.elements()[free_column];
+            }
+            vector
+        }))
     }
 
     fn from_key_bytes(key: [u8; SUBSPACE_KEY_LEN]) -> Result<Self, CanonicalSubspaceDecodeError> {
@@ -432,14 +369,8 @@ impl<F: SupportedPrimeField> CanonicalSubspace<F> {
             return Err(CanonicalSubspaceDecodeError::InvalidResidue(residue));
         }
         let mut basis = [[0; 3]; 3];
-        for (destination, source) in basis.iter_mut().flatten().zip(&key[1..]) {
-            *destination = *source;
-        }
-        if basis[usize::from(dimension)..]
-            .iter()
-            .flatten()
-            .any(|&residue| residue != 0)
-        {
+        basis.as_flattened_mut().copy_from_slice(&key[1..]);
+        if basis[usize::from(dimension)..] != [[0; 3]; 3][usize::from(dimension)..] {
             return Err(CanonicalSubspaceDecodeError::NonzeroPadding);
         }
         let candidate = Self {
@@ -447,71 +378,42 @@ impl<F: SupportedPrimeField> CanonicalSubspace<F> {
             basis,
             field: PhantomData,
         };
-        let normalized =
-            Self::from_residue_vectors(candidate.basis[..candidate.dimension()].iter().copied());
+        let normalized = Self::zero().extended(candidate.rows().map(Vector3::elements));
         if normalized != candidate {
             return Err(CanonicalSubspaceDecodeError::NonCanonicalBasis);
         }
         Ok(candidate)
     }
 
-    fn from_residue_vectors(vectors: impl IntoIterator<Item = [u8; 3]>) -> Self {
-        let mut rows: Vec<_> = vectors.into_iter().filter(|row| *row != [0; 3]).collect();
-        debug_assert!(rows.iter().flatten().all(|&residue| residue < F::ORDER));
-        let mut rank = 0;
-        for column in 0..3 {
-            let Some(pivot) = (rank..rows.len()).find(|&row| rows[row][column] != 0) else {
+    /// The span of this subspace and `rows`, reduced one row at a time.
+    fn extended(&self, rows: impl IntoIterator<Item = [F; 3]>) -> Self {
+        // Row `c` is zero, or has its pivot in column `c`.
+        let mut reduced = [[F::zero(); 3]; 3];
+        for (row, pivot) in self.rows().zip(self.pivots()) {
+            reduced[pivot] = row.elements();
+        }
+        for mut row in rows {
+            for (column, basis_row) in reduced.iter().enumerate() {
+                if !basis_row[column].is_zero() {
+                    clear_column(&mut row, column, basis_row);
+                }
+            }
+            let Some(pivot) = row.iter().position(|entry| !entry.is_zero()) else {
                 continue;
             };
-            rows.swap(rank, pivot);
-            let inverse = inverse_mod(rows[rank][column], F::ORDER);
-            for entry in &mut rows[rank] {
-                *entry = multiply_mod(*entry, inverse, F::ORDER);
+            let inverse = row[pivot].inv().expect("pivots are nonzero");
+            row = row.map(|entry| entry * inverse);
+            for basis_row in &mut reduced {
+                clear_column(basis_row, pivot, &row);
             }
-            let pivot_row = rows[rank];
-            for (row_index, row) in rows.iter_mut().enumerate() {
-                if row_index == rank {
-                    continue;
-                }
-                let factor = row[column];
-                for entry in column..3 {
-                    row[entry] = subtract_mod(
-                        row[entry],
-                        multiply_mod(factor, pivot_row[entry], F::ORDER),
-                        F::ORDER,
-                    );
-                }
-            }
-            rank += 1;
-            if rank == 3 {
-                break;
-            }
+            reduced[pivot] = row;
         }
-        let mut basis = [[0; 3]; 3];
-        basis[..rank].copy_from_slice(&rows[..rank]);
-        Self {
-            dimension: rank as u8,
-            basis,
-            field: PhantomData,
+        let mut subspace = Self::zero();
+        for row in reduced.iter().filter(|row| **row != [F::zero(); 3]) {
+            subspace.basis[subspace.dimension()] = row.map(F::residue);
+            subspace.dimension += 1;
         }
-    }
-
-    fn sum_vector(&self, vector: Vector3<F>) -> Self {
-        Self::from_residue_vectors(
-            self.basis[..self.dimension()]
-                .iter()
-                .copied()
-                .chain([vector.residues]),
-        )
-    }
-
-    fn sum_subspace(&self, other: &Self) -> Self {
-        Self::from_residue_vectors(
-            self.basis[..self.dimension()]
-                .iter()
-                .chain(&other.basis[..other.dimension()])
-                .copied(),
-        )
+        subspace
     }
 }
 
@@ -530,7 +432,7 @@ pub fn canonical_subspaces_for_test<F: SupportedPrimeField>() -> Vec<CanonicalSu
         let prior: Vec<_> = known.iter().copied().collect();
         for subspace in prior {
             for vector in all_vectors::<F>() {
-                known.insert(subspace.sum_vector(vector));
+                known.insert(subspace.extended([vector.elements()]));
             }
         }
         let expected = 2 * (usize::from(F::ORDER).pow(2) + usize::from(F::ORDER) + 1) + 2;
@@ -606,36 +508,11 @@ impl std::error::Error for CompressedStateDecodeError {}
 /// The fields are private. Production construction begins at [`Self::initial`]
 /// and proceeds through [`Self::successor`], or validates persisted identity by
 /// replaying rows with [`Self::from_replayed_bytes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompressedRankState<F: SupportedPrimeField> {
     row_span: CanonicalSubspace<F>,
     contraction_span: CanonicalSubspace<F>,
 }
-
-impl<F: SupportedPrimeField> Copy for CompressedRankState<F> {}
-
-impl<F: SupportedPrimeField> Clone for CompressedRankState<F> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<F: SupportedPrimeField> fmt::Debug for CompressedRankState<F> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CompressedRankState")
-            .field("row_span", &self.row_span)
-            .field("contraction_span", &self.contraction_span)
-            .finish()
-    }
-}
-
-impl<F: SupportedPrimeField> PartialEq for CompressedRankState<F> {
-    fn eq(&self, other: &Self) -> bool {
-        self.row_span == other.row_span && self.contraction_span == other.contraction_span
-    }
-}
-
-impl<F: SupportedPrimeField> Eq for CompressedRankState<F> {}
 
 impl<F: SupportedPrimeField> PartialOrd for CompressedRankState<F> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -681,15 +558,11 @@ impl<F: SupportedPrimeField> CompressedRankState<F> {
     /// Returns exactly whether `row` lies in `V`'s orthogonal complement.
     #[must_use]
     pub fn is_admissible(&self, row: Vector3<F>) -> bool {
-        self.contraction_span.basis[..self.contraction_span.dimension()]
-            .iter()
-            .copied()
-            .all(|basis| {
-                Vector3::<F>::from_residues(basis)
-                    .expect("canonical basis residues are valid")
-                    .dot(row)
-                    == 0
-            })
+        let row = row.elements();
+        self.contraction_span.rows().all(|basis| {
+            let basis = basis.elements();
+            (basis[0] * row[0] + basis[1] * row[1] + basis[2] * row[2]).is_zero()
+        })
     }
 
     /// Returns the canonical image subspace `phi(U, row)`.
@@ -698,11 +571,11 @@ impl<F: SupportedPrimeField> CompressedRankState<F> {
     /// argument is linear in its first argument.
     #[must_use]
     pub fn contraction_image(&self, row: Vector3<F>) -> CanonicalSubspace<F> {
-        CanonicalSubspace::from_residue_vectors(
-            self.row_span.basis[..self.row_span.dimension()]
-                .iter()
-                .copied()
-                .map(|basis| contraction_residues(basis, row.residues, F::ORDER)),
+        let row = row.elements();
+        CanonicalSubspace::zero().extended(
+            self.row_span
+                .rows()
+                .map(|basis| contraction(basis.elements(), row)),
         )
     }
 
@@ -715,8 +588,10 @@ impl<F: SupportedPrimeField> CompressedRankState<F> {
         }
         let image = self.contraction_image(row);
         Some(Self {
-            row_span: self.row_span.sum_vector(row),
-            contraction_span: self.contraction_span.sum_subspace(&image),
+            row_span: self.row_span.extended([row.elements()]),
+            contraction_span: self
+                .contraction_span
+                .extended(image.rows().map(Vector3::elements)),
         })
     }
 
@@ -961,15 +836,16 @@ impl<F: SupportedPrimeField> CompressedTransitionTable<F> {
     ///
     /// # Panics
     ///
-    /// Panics if `3 * rows` overflows `usize`.
+    /// Panics if `3 * rows` overflows `u32`.
     #[must_use]
     pub fn deficiency_probability(&self, rows: usize) -> ExactProbability {
         let counts = self.counts_after_rows(rows);
         let valid_count: BigUint = counts.into_values().sum();
         let exponent = rows
             .checked_mul(3)
-            .expect("three-column matrix exponent overflows usize");
-        let matrix_count = arbitrary_power(u64::from(F::ORDER), exponent);
+            .and_then(|exponent| u32::try_from(exponent).ok())
+            .expect("three-column matrix exponent overflows u32");
+        let matrix_count = BigUint::from(F::ORDER).pow(exponent);
         ExactProbability::from_big_counts(valid_count, matrix_count)
     }
 }
@@ -982,7 +858,7 @@ impl<F: SupportedPrimeField> CompressedTransitionTable<F> {
 ///
 /// # Panics
 ///
-/// Panics if `3 * rows` overflows `usize`, as specified by
+/// Panics if `3 * rows` overflows `u32`, as specified by
 /// [`CompressedTransitionTable::deficiency_probability`].
 #[must_use]
 pub fn exact_permanental_rank_deficiency<F: SupportedPrimeField>(rows: usize) -> ExactProbability {
@@ -992,70 +868,26 @@ pub fn exact_permanental_rank_deficiency<F: SupportedPrimeField>(rows: usize) ->
 fn all_vectors<F: SupportedPrimeField>() -> impl Iterator<Item = Vector3<F>> {
     (0..F::ORDER).flat_map(|first| {
         (0..F::ORDER).flat_map(move |second| {
-            (0..F::ORDER).map(move |third| Vector3 {
-                residues: [first, second, third],
-                field: PhantomData,
-            })
+            (0..F::ORDER).map(move |third| Vector3::from_canonical([first, second, third]))
         })
     })
 }
 
-fn contraction_residues(left: [u8; 3], right: [u8; 3], order: u8) -> [u8; 3] {
+/// Clears `row[column]` with the row whose pivot, one, is in that column.
+fn clear_column<F: SupportedPrimeField>(row: &mut [F; 3], column: usize, pivot_row: &[F; 3]) {
+    let factor = row[column];
+    if factor.is_zero() {
+        return;
+    }
+    for (entry, &value) in row.iter_mut().zip(pivot_row) {
+        *entry = *entry - factor * value;
+    }
+}
+
+fn contraction<F: SupportedPrimeField>(left: [F; 3], right: [F; 3]) -> [F; 3] {
     [
-        add_mod(
-            multiply_mod(left[1], right[2], order),
-            multiply_mod(left[2], right[1], order),
-            order,
-        ),
-        add_mod(
-            multiply_mod(left[0], right[2], order),
-            multiply_mod(left[2], right[0], order),
-            order,
-        ),
-        add_mod(
-            multiply_mod(left[0], right[1], order),
-            multiply_mod(left[1], right[0], order),
-            order,
-        ),
+        left[1] * right[2] + left[2] * right[1],
+        left[0] * right[2] + left[2] * right[0],
+        left[0] * right[1] + left[1] * right[0],
     ]
-}
-
-fn add_mod(left: u8, right: u8, order: u8) -> u8 {
-    (left + right) % order
-}
-
-fn subtract_mod(left: u8, right: u8, order: u8) -> u8 {
-    (left + order - right) % order
-}
-
-fn negate_mod(value: u8, order: u8) -> u8 {
-    (order - value) % order
-}
-
-fn multiply_mod(left: u8, right: u8, order: u8) -> u8 {
-    (left * right) % order
-}
-
-fn inverse_mod(value: u8, order: u8) -> u8 {
-    debug_assert_ne!(value, 0);
-    let mut result = 1;
-    for _ in 0..order - 2 {
-        result = multiply_mod(result, value, order);
-    }
-    result
-}
-
-fn arbitrary_power(base: u64, mut exponent: usize) -> BigUint {
-    let mut result = BigUint::from(1_u8);
-    let mut factor = BigUint::from(base);
-    while exponent != 0 {
-        if exponent & 1 != 0 {
-            result *= &factor;
-        }
-        exponent >>= 1;
-        if exponent != 0 {
-            factor = &factor * &factor;
-        }
-    }
-    result
 }

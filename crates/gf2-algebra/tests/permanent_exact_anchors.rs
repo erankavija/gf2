@@ -5,9 +5,9 @@
 
 use gf2_algebra::permanent::{
     determinant_singular_probability, enumerate_permanent_zero_probability, permanent_ryser,
-    ExactProbability,
+    try_visit_permanent_anchor_matrices, ExactProbability,
 };
-use gf2_algebra::testutil::random_matrix_with_rng;
+use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
 use gf2_stats::intervals::clopper_pearson_interval;
@@ -92,16 +92,20 @@ fn permanent_anchor_fast_q7_up_to_order_two() {
     }
 }
 
+/// The complete enumerations hold `3^16` and `7^9` matrices.
+/// `compressed_matrices_q3_n4_k3` and `compressed_matrices_q7_n3_k3` in
+/// `compressed_rank.rs` establish their counts, and the unit test in `exact.rs`
+/// the permanents they visit.
 #[test]
-#[ignore = "slow: exhaustive q=3, n=4 permanent anchor enumerates 3^16 matrices"]
-fn permanent_anchor_slow_q3_order_four() {
-    assert_permanent_anchor(3, 4);
-}
-
-#[test]
-#[ignore = "slow: exhaustive q=7, n=3 permanent anchor enumerates 7^9 matrices"]
-fn permanent_anchor_slow_q7_order_three() {
-    assert_permanent_anchor(7, 3);
+fn permanent_anchor_domain_holds_the_largest_orders() {
+    assert_eq!(
+        try_visit_permanent_anchor_matrices::<3, _, _>(4, |entries, _| Err(entries.len())),
+        Err(16)
+    );
+    assert_eq!(
+        try_visit_permanent_anchor_matrices::<7, _, _>(3, |entries, _| Err(entries.len())),
+        Err(9)
+    );
 }
 
 fn determinant_is_singular(entries: &[u64], field_order: u64, dimension: usize) -> bool {

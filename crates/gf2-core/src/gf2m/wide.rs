@@ -1405,10 +1405,10 @@ pub(crate) enum ProductWrite {
 /// A width runs its own kernel directly only at 4 words (GF(2^256)) and 9 words
 /// (GF(2^571)), and any kernel of `gf2-kernels-simd` (4, 8 and 9 words) runs
 /// only when *all* of the following hold, exactly as
-/// `gf2_kernels_simd::gf2m_wide::detect_x86_wide` evaluates them:
+/// `gf2_kernels_simd::gf2m_wide::detect` evaluates them:
 ///
 /// 1. The crate's `simd` feature is enabled (it is not a default feature).
-/// 2. The target is `x86` or `x86_64`.
+/// 2. The target is `x86_64`.
 /// 3. The runtime host reports, for the preferred YMM lane, **AVX2 and
 ///    VPCLMULQDQ and SSE4.1**; failing that, for the XMM lane, **PCLMULQDQ
 ///    and SSE4.1**. No other flag (no BMI, no AVX-512) is checked.
@@ -1458,11 +1458,11 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
                         let out_arr: &mut [u64; 8] = out
                             .try_into()
                             .expect("2 * N == 8 guarantees an 8-limb slice");
-                        (fns.clmul)(a_arr, b_arr, out_arr);
+                        (fns.clmul_fn)(a_arr, b_arr, out_arr);
                     }
                     ProductWrite::Accumulate => {
                         let mut scratch = [0u64; 8];
-                        (fns.clmul)(a_arr, b_arr, &mut scratch);
+                        (fns.clmul_fn)(a_arr, b_arr, &mut scratch);
                         xor_into(out, &scratch);
                     }
                 }
@@ -1482,11 +1482,11 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
                         let out_arr: &mut [u64; 18] = out
                             .try_into()
                             .expect("2 * N == 18 guarantees an 18-limb slice");
-                        (fns.clmul)(a_arr, b_arr, out_arr);
+                        (fns.clmul_fn)(a_arr, b_arr, out_arr);
                     }
                     ProductWrite::Accumulate => {
                         let mut scratch = [0u64; 18];
-                        (fns.clmul)(a_arr, b_arr, &mut scratch);
+                        (fns.clmul_fn)(a_arr, b_arr, &mut scratch);
                         xor_into(out, &scratch);
                     }
                 }
@@ -1690,12 +1690,6 @@ mod tests {
         const MODULUS: [u64; 2] = [0x87, 0];
     }
 
-    struct ScalarFallbackGf2m16Cfg;
-    impl Gf2mWideConfig<1> for ScalarFallbackGf2m16Cfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-    }
-
     struct ScalarFallbackGf2m32Cfg;
     impl Gf2mWideConfig<1> for ScalarFallbackGf2m32Cfg {
         const M: usize = 32;
@@ -1779,7 +1773,10 @@ mod tests {
         use proptest::prelude::*;
 
         #[cfg(feature = "simd")]
-        let simd = crate::simd::maybe_gf2m_gemm();
+        let simd = Some(gf2_kernels_simd::contract::require_detected(
+            "avx2+vpclmulqdq+pclmulqdq+sse4.1",
+            crate::simd::maybe_gf2m_gemm(),
+        ));
         #[cfg(not(feature = "simd"))]
         let simd: Option<&gf2_kernels_simd::gf2m_gemm::Gf2mGemmFns> = None;
 
@@ -1789,7 +1786,7 @@ mod tests {
         }
         let check = |shape, left: &[u32], right: &[u32]| {
             check_panelized_product::<Poly11b>(shape, simd, left, right);
-            check_panelized_product::<ScalarFallbackGf2m16Cfg>(shape, simd, left, right);
+            check_panelized_product::<crate::gf2m::DvbT2Degree16>(shape, simd, left, right);
             check_panelized_product::<ScalarFallbackGf2m32Cfg>(shape, simd, left, right);
         };
         let mut rng = crate::rng::Lcg::new(0x1234_5678);
@@ -2206,12 +2203,7 @@ mod tests {
         fn check<C: Gf2mWideConfig<2>>() {
             type F<T> = Gf2mWide<2, T>;
             let mut state = 0x8723_4456_0778_efacu64;
-            let mut next = || {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state
-            };
+            let mut next = || crate::rng::splitmix64(&mut state);
             let mut empty = [F::<C>::one(); 2];
             assert!(F::<C>::try_simd_gemm_classical(
                 crate::reference::Routes::AUTOMATIC,

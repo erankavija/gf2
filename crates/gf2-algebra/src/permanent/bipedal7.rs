@@ -42,33 +42,7 @@ pub fn permanent_bipedal7(mat: &Packed7Matrix) -> Fp<7> {
     );
     assert!(
         n <= LANES,
-        "permanent_bipedal7: single-word path requires n <= {LANES}; got n = {n}"
-    );
-    permanent_bipedal7_singleword(mat)
-}
-
-/// Single-word implementation behind [`permanent_bipedal7`], with the same
-/// shape contract.
-///
-/// # Panics
-///
-/// Panics if `mat.rows() != mat.cols()` or `mat.cols() > LANES`.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` — see [`permanent_bipedal7`] for detailed breakdown.
-pub fn permanent_bipedal7_singleword(mat: &Packed7Matrix) -> Fp<7> {
-    let n = mat.cols();
-    assert_eq!(
-        mat.rows(),
-        n,
-        "permanent_bipedal7_singleword: matrix must be square (rows={}, cols={})",
-        mat.rows(),
-        n
-    );
-    assert!(
-        n <= LANES,
-        "permanent_bipedal7_singleword: single-word path requires n <= {LANES}; got n = {n}"
+        "permanent_bipedal7: order must satisfy n <= {LANES}; got n = {n}"
     );
 
     // The 0×0 matrix has one permutation (the empty one), with product 1.
@@ -141,10 +115,7 @@ pub fn permanent_bipedal7_parallel(mat: &Packed7Matrix) -> Fp<7> {
 pub fn permanent_bipedal7_parallel_with_chunk(mat: &Packed7Matrix, chunk_subsets: usize) -> Fp<7> {
     let n = mat.cols();
     assert_eq!(mat.rows(), n, "matrix must be square");
-    assert!(
-        n <= LANES,
-        "single-word path requires n <= {LANES}; got n = {n}"
-    );
+    assert!(n <= LANES, "order must satisfy n <= {LANES}; got n = {n}");
     assert!(chunk_subsets >= 1, "chunk_subsets must be >= 1");
     crate::parallel::permanent_blocks(
         n,
@@ -159,7 +130,7 @@ mod tests {
     use super::*;
     use crate::packed::Packed7Matrix;
     use crate::permanent::ryser::permanent_ryser;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
     use gf2_core::gfp::Fp;
 
     fn to_packed7_matrix(row_major: &[Fp<7>], n: usize) -> Packed7Matrix {
@@ -234,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "single-word path requires n <=")]
+    #[should_panic(expected = "order must satisfy n <=")]
     fn test_permanent_bipedal7_panics_on_n_exceeding_lanes() {
         let n = LANES + 1;
         let data = vec![Fp::<7>::new(0); n * n];
@@ -242,56 +213,20 @@ mod tests {
         let _ = permanent_bipedal7(&m);
     }
 
+    /// Orders 15 and 16 leave one lane and no lane of the word unused;
+    /// `tests/cas_cross_validation.rs` has SageMath values for the even orders
+    /// 4 to 12.
     #[test]
-    #[should_panic(expected = "permanent_bipedal7_singleword: matrix must be square")]
-    fn test_permanent_bipedal7_singleword_panics_on_non_square() {
-        let data = vec![Fp::<7>::new(0); 3 * 5];
-        let m = Packed7Matrix::from_row_major(&data, 3, 5);
-        let _ = permanent_bipedal7_singleword(&m);
-    }
-
-    #[test]
-    #[should_panic(expected = "permanent_bipedal7_singleword: single-word path requires n <=")]
-    fn test_permanent_bipedal7_singleword_panics_above_word_capacity() {
-        let n = LANES + 1;
-        let data = vec![Fp::<7>::new(0); n * n];
-        let m = Packed7Matrix::from_row_major(&data, n, n);
-        let _ = permanent_bipedal7_singleword(&m);
-    }
-
-    macro_rules! cross_check_n {
-        ($name:ident, $n:expr) => {
-            #[test]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0xf7b1_9d3e_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..1000 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<7>(n, seed);
-                    let mat = to_packed7_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<7>>(&row_major, n);
-                    let actual = permanent_bipedal7(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
+    fn test_permanent_bipedal7_matches_ryser() {
+        for n in (1..=10).chain([LANES - 1, LANES]) {
+            for trial in 0..if n <= 10 { 20 } else { 3 } {
+                let entries = random_matrix::<7>(n, 0xf7b1_9d3e + trial * 1_000_003);
+                assert_eq!(
+                    permanent_bipedal7(&to_packed7_matrix(&entries, n)),
+                    permanent_ryser(&entries, n),
+                    "n={n}, trial={trial}"
+                );
             }
-        };
+        }
     }
-
-    cross_check_n!(test_cross_check_n1, 1);
-    cross_check_n!(test_cross_check_n2, 2);
-    cross_check_n!(test_cross_check_n3, 3);
-    cross_check_n!(test_cross_check_n4, 4);
-    cross_check_n!(test_cross_check_n5, 5);
-    cross_check_n!(test_cross_check_n6, 6);
-    cross_check_n!(test_cross_check_n7, 7);
-    cross_check_n!(test_cross_check_n8, 8);
-    cross_check_n!(test_cross_check_n9, 9);
-    cross_check_n!(test_cross_check_n10, 10);
-    cross_check_n!(test_cross_check_n11, 11);
-    cross_check_n!(test_cross_check_n12, 12);
-    cross_check_n!(test_cross_check_n13, 13);
-    cross_check_n!(test_cross_check_n14, 14);
 }

@@ -31,118 +31,61 @@ pub type ClmulBatchFn = fn(&[u64], &[u64], &mut [u128]);
 /// `modulus` fit in `u64` for `m <= 63`.
 pub type ClmulBarrettFn = fn(u64, u64, u64, u64, u32) -> u64;
 
-/// Preferred raw carry-less batch implementation, subject to CPU support.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClmulBatchLane {
-    /// One 128-bit PCLMULQDQ product at a time.
-    Sequential,
-    /// Two products per YMM VPCLMULQDQ instruction.
-    Ymm,
-}
-
 /// Bundle of GF(2^m) multiplication functions for different field sizes.
+#[non_exhaustive]
 pub struct Gf2mFns {
     /// General multiplication (PCLMULQDQ product, then reduction).
     pub mul_fn: Gf2mMulFn,
     /// Raw carry-less multiply (no reduction). Available when PCLMULQDQ is present.
     pub clmul_fn: Option<ClmulFn>,
-    /// Batch carry-less multiply (no reduction), selected at detection time.
-    /// The default is sequential PCLMULQDQ. `None` if no PCLMULQDQ.
+    /// Batch carry-less multiply (no reduction). `None` if no PCLMULQDQ.
     pub clmul_batch_fn: Option<ClmulBatchFn>,
-    /// Runtime-observed lane tag of [`Gf2mFns::clmul_batch_fn`], one of
-    /// `"avx2+vpclmulqdq-ymm"` or `"pclmulqdq-scalar-xmm"`. `Some` exactly
-    /// when `clmul_batch_fn` is `Some`.
-    pub clmul_batch_path: Option<&'static str>,
     /// All-in-one carry-less multiply + Barrett reduce. `None` if no
     /// PCLMULQDQ.
     pub clmul_barrett_fn: Option<ClmulBarrettFn>,
 }
 
-/// Detect the default GF(2^m) function bundle.
+/// Detect and return the GF(2^m) function bundle.
 ///
-/// The raw batch lane is sequential PCLMULQDQ.
 /// Returns `None` without PCLMULQDQ and SSE4.1; callers use their scalar path.
 pub fn detect() -> Option<Gf2mFns> {
-    detect_with_clmul_batch_preference(ClmulBatchLane::Sequential)
-}
-
-/// Detect a GF(2^m) bundle with a preferred raw-batch lane.
-///
-/// YMM requires AVX2, VPCLMULQDQ, PCLMULQDQ and SSE4.1, without AVX512VL.
-/// An unsupported preference falls back to sequential PCLMULQDQ; without
-/// PCLMULQDQ and SSE4.1 this returns `None`. Selection happens once here,
-/// and the returned safe function pointer needs no per-call feature check.
-/// Other functions in the bundle have the same selection as [`detect`].
-pub fn detect_with_clmul_batch_preference(preference: ClmulBatchLane) -> Option<Gf2mFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return detect_x86(preference);
-    }
-    #[allow(unreachable_code)]
-    {
-        let _ = preference;
-        None
-    }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detect_x86(preference: ClmulBatchLane) -> Option<Gf2mFns> {
-    use std::arch::is_x86_feature_detected;
-
-    if crate::cpu_features::has_pclmulqdq() && is_x86_feature_detected!("sse4.1") {
-        let (batch, path): (ClmulBatchFn, _) =
-            if preference == ClmulBatchLane::Ymm && crate::x86::clmul::ymm_batch_lane_supported() {
-                (
-                    clmul_batch_ymm_safe,
-                    crate::x86::clmul::CLMUL_BATCH_PATH_YMM,
-                )
-            } else {
-                (clmul_batch_safe, crate::x86::clmul::CLMUL_BATCH_PATH_XMM)
-            };
-        Some(Gf2mFns {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {
+        return Some(Gf2mFns {
             mul_fn: gf2m_mul_pclmul_safe,
             clmul_fn: Some(clmul_u64_safe),
-            clmul_batch_fn: Some(batch),
-            clmul_batch_path: Some(path),
+            clmul_batch_fn: Some(clmul_batch_safe),
             clmul_barrett_fn: Some(clmul_barrett_reduce_safe),
-        })
-    } else {
-        None
+        });
     }
+    None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_u64_safe(a: u64, b: u64) -> u128 {
-    // SAFETY: detect_x86 publishes this pointer only with PCLMULQDQ + SSE4.1.
+    // SAFETY: `detect` publishes this pointer only with PCLMULQDQ + SSE4.1.
     unsafe { crate::x86::clmul::clmul_u64(a, b) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_batch_safe(a: &[u64], b: &[u64], out: &mut [u128]) {
-    // SAFETY: detect_x86 publishes this pointer only with PCLMULQDQ + SSE4.1.
+    // SAFETY: `detect` publishes this pointer only with PCLMULQDQ + SSE4.1.
     unsafe { crate::x86::clmul::clmul_batch(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn clmul_batch_ymm_safe(a: &[u64], b: &[u64], out: &mut [u128]) {
-    crate::x86::clmul::assert_batch_lengths(a, b, out);
-    // SAFETY: detect_x86 checks all four features via ymm_batch_lane_supported.
-    unsafe { crate::x86::clmul::clmul_batch_vpclmul(a, b, out) }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_barrett_reduce_safe(a: u64, b: u64, mu: u64, modulus: u64, degree: u32) -> u64 {
-    // SAFETY: detect_x86 publishes this pointer only with PCLMULQDQ + SSE4.1.
+    // SAFETY: `detect` publishes this pointer only with PCLMULQDQ + SSE4.1.
     unsafe { crate::x86::clmul::clmul_barrett_reduce(a, b, mu, modulus, degree) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn gf2m_mul_pclmul_safe(a: u64, b: u64, m: usize, primitive_poly: u64) -> u64 {
     assert!(
         (1..=64).contains(&m),
         "gf2m mul kernel: degree m must be in 1..=64"
     );
-    // SAFETY: detect_x86 publishes this pointer only with PCLMULQDQ + SSE4.1.
+    // SAFETY: `detect` publishes this pointer only with PCLMULQDQ + SSE4.1.
     unsafe { gf2m_mul_pclmul(a, b, m, primitive_poly) }
 }
 
@@ -153,12 +96,9 @@ fn gf2m_mul_pclmul_safe(a: u64, b: u64, m: usize, primitive_poly: u64) -> u64 {
 /// The host supports PCLMULQDQ and SSE4.1; the product halves are read with
 /// `_mm_extract_epi64`. Every argument is a value, so no pointer, length or
 /// aliasing condition applies.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq")]
 unsafe fn gf2m_mul_pclmul(a: u64, b: u64, m: usize, primitive_poly: u64) -> u64 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     if a == 0 || b == 0 {
@@ -305,7 +245,7 @@ impl WordModulus {
 
     /// The constants of [`crate::x86::clmul::clmul_barrett_reduce`]'s
     /// `modulus` and `mu`, which carry their leading terms, for `degree <= 63`.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     pub(crate) const fn from_leading(modulus: u64, mu: u64, degree: u32) -> Self {
         Self {
             low: modulus ^ (1 << degree),
@@ -349,8 +289,7 @@ pub enum Side {
 /// over GF(2), so the result equals the sum of the reduced products.
 ///
 /// Words are field elements below `2^m`; other words give unspecified
-/// results. [`Self::new`] selects the PCLMULQDQ lane on an x86-64 host with
-/// PCLMULQDQ and SSE4.1, and the portable lane otherwise.
+/// results.
 #[derive(Clone, Copy, Debug)]
 pub struct WordDot {
     modulus: WordModulus,
@@ -358,18 +297,13 @@ pub struct WordDot {
 }
 
 impl WordDot {
-    /// Selects the lane for `modulus`; `portable` keeps to the portable lane.
-    pub fn new(modulus: WordModulus, portable: bool) -> Self {
-        #[cfg(target_arch = "x86_64")]
-        let clmul = !portable
-            && crate::cpu_features::has_pclmulqdq()
-            && std::arch::is_x86_feature_detected!("sse4.1");
-        #[cfg(not(target_arch = "x86_64"))]
-        let clmul = {
-            let _ = portable;
-            false
-        };
-        Self { modulus, clmul }
+    /// Runs `modulus` on the PCLMULQDQ lane with a detected bundle, and on the
+    /// portable lane without one.
+    pub fn new(modulus: WordModulus, fns: Option<&Gf2mFns>) -> Self {
+        Self {
+            modulus,
+            clmul: fns.is_some(),
+        }
     }
 
     /// Whether this sum runs on the PCLMULQDQ lane.
@@ -381,7 +315,8 @@ impl WordDot {
     pub fn reduce(self, sum: u128) -> u64 {
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
-            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            // SAFETY: `new` takes this lane only from a bundle, and `detect`
+            // publishes one only with PCLMULQDQ and SSE4.1.
             return unsafe { crate::x86::clmul::reduce_sum(sum, self.modulus) };
         }
         self.modulus.reduce_portable(sum)
@@ -403,7 +338,8 @@ impl WordDot {
         assert_eq!(sums.len(), x.len(), "WordDot::axpy: length mismatch");
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
-            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            // SAFETY: `new` takes this lane only from a bundle, and `detect`
+            // publishes one only with PCLMULQDQ and SSE4.1.
             return unsafe { crate::x86::clmul::axpy_unreduced(sums, factor, x, word) };
         }
         for (sum, x) in sums.iter_mut().zip(x) {
@@ -423,7 +359,8 @@ impl WordDot {
         assert_eq!(a.len(), b.len(), "WordDot::dot: length mismatch");
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
-            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            // SAFETY: `new` takes this lane only from a bundle, and `detect`
+            // publishes one only with PCLMULQDQ and SSE4.1.
             return unsafe { crate::x86::clmul::dot_barrett(a, b, self.modulus, word) };
         }
         let sum = a.iter().zip(b).fold(0u128, |sum, (x, y)| {
@@ -478,7 +415,8 @@ impl WordDot {
         }
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
-            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            // SAFETY: `new` takes this lane only from a bundle, and `detect`
+            // publishes one only with PCLMULQDQ and SSE4.1.
             return unsafe {
                 crate::x86::clmul::csr_barrett(
                     row_ptr,
@@ -529,12 +467,11 @@ mod tests {
     }
 
     fn word_lanes(modulus: WordModulus) -> Vec<WordDot> {
-        let mut lanes = vec![WordDot::new(modulus, true)];
-        let accelerated = WordDot::new(modulus, false);
-        if accelerated.is_clmul() {
-            lanes.push(accelerated);
-        }
-        lanes
+        let fns = crate::contract::require_detected("pclmulqdq+sse4.1", detect());
+        vec![
+            WordDot::new(modulus, None),
+            WordDot::new(modulus, Some(&fns)),
+        ]
     }
 
     /// The low terms of a modulus at each degree; reduction holds for any of
@@ -544,22 +481,17 @@ mod tests {
         [1u32, 2, 7, 8, 16, 31, 32, 33, 62, 63, 64]
             .into_iter()
             .map(move |degree| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                ((state & mask(degree)) | 1, degree)
+                (
+                    (crate::contract::splitmix64(&mut state) & mask(degree)) | 1,
+                    degree,
+                )
             })
     }
 
     fn words(count: usize, degree: u32, seed: u64) -> Vec<u64> {
-        let mut state = seed | 1;
+        let mut state = seed;
         (0..count)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state & mask(degree)
-            })
+            .map(|_| crate::contract::splitmix64(&mut state) & mask(degree))
             .collect()
     }
 
@@ -666,74 +598,17 @@ mod tests {
     }
 
     #[test]
-    fn clmul_batch_default_retains_sequential_lane() {
-        if let Some(fns) = detect() {
-            assert_eq!(fns.clmul_batch_path, Some("pclmulqdq-scalar-xmm"));
-        }
-    }
-
-    #[test]
-    fn clmul_batch_preferences_preserve_length_contract() {
-        for preference in [ClmulBatchLane::Sequential, ClmulBatchLane::Ymm] {
-            let Some(fns) = detect_with_clmul_batch_preference(preference) else {
-                continue;
-            };
-            let batch = fns.clmul_batch_fn.unwrap();
-            assert!(std::panic::catch_unwind(|| batch(&[1], &[], &mut [0])).is_err());
-            assert!(std::panic::catch_unwind(|| batch(&[1], &[1], &mut [])).is_err());
-        }
-    }
-
-    /// An AVX2 + VPCLMULQDQ host can select the 256-bit raw-batch lane.
-    ///
-    /// VPCLMULQDQ at 256 bits is VEX-encodable, so AVX512VL is not part of the
-    /// lane's feature contract: a host with AVX2 and VPCLMULQDQ and without
-    /// AVX512VL reaches the YMM lane.
-    #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    fn clmul_batch_selects_ymm_lane_on_avx2_vpclmulqdq_host() {
-        use std::arch::is_x86_feature_detected;
-
-        crate::contract::require(&[(
-            "avx2+vpclmulqdq+pclmulqdq+sse4.1",
-            is_x86_feature_detected!("avx2")
-                && is_x86_feature_detected!("vpclmulqdq")
-                && is_x86_feature_detected!("pclmulqdq")
-                && is_x86_feature_detected!("sse4.1"),
-        )]);
-
-        let fns = detect_with_clmul_batch_preference(ClmulBatchLane::Ymm)
-            .expect("a PCLMULQDQ host publishes a GF(2^m) bundle");
-        assert_eq!(
-            fns.clmul_batch_path,
-            Some("avx2+vpclmulqdq-ymm"),
-            "AVX2+VPCLMULQDQ host must select the YMM raw-batch lane \
-             (avx512vl on this host: {})",
-            is_x86_feature_detected!("avx512vl")
-        );
-    }
-
-    /// The published lane tag accompanies the published batch kernel.
-    #[test]
-    fn clmul_batch_path_accompanies_clmul_batch_fn() {
-        let fns = crate::contract::require_detected("gf2m::detect()", detect());
-        assert_eq!(
-            fns.clmul_batch_fn.is_some(),
-            fns.clmul_batch_path.is_some(),
-            "clmul_batch_path must be published exactly when clmul_batch_fn is"
-        );
-        if let Some(path) = fns.clmul_batch_path {
-            assert!(
-                path == "avx2+vpclmulqdq-ymm" || path == "pclmulqdq-scalar-xmm",
-                "unexpected raw-batch lane tag: {path}"
-            );
-        }
+    fn clmul_batch_checks_the_slice_lengths() {
+        let fns = crate::contract::require_detected("pclmulqdq+sse4.1", detect());
+        let batch = fns.clmul_batch_fn.unwrap();
+        assert!(std::panic::catch_unwind(|| batch(&[1], &[], &mut [0])).is_err());
+        assert!(std::panic::catch_unwind(|| batch(&[1], &[1], &mut [])).is_err());
     }
 
     #[test]
     fn test_detection() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {

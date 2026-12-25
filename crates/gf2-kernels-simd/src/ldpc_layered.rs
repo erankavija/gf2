@@ -160,11 +160,9 @@ impl LayerKernel {
 /// AVX2 kernel when supported by the host; `None` on other targets or hosts.
 #[must_use]
 pub fn detect() -> Option<LayerKernel> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        return crate::x86::ldpc_layered::detect();
-    }
-    #[allow(unreachable_code)]
+    #[cfg(target_arch = "x86_64")]
+    return crate::x86::ldpc_layered::detect();
+    #[cfg(not(target_arch = "x86_64"))]
     None
 }
 
@@ -231,13 +229,6 @@ pub(crate) fn update_layer_scalar(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn lcg(state: &mut u64) -> u64 {
-        *state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        *state >> 33
-    }
 
     /// The definition: each message is the scaled minimum over the other
     /// edges, signed by the product of their signs; a lane is settled when
@@ -313,11 +304,12 @@ mod tests {
     /// messages, whose lanes usually settle, with one rare negative belief.
     fn draw(state: &mut u64, kind: u64) -> i8 {
         match kind % 5 {
-            0 => (lcg(state) & 0xff) as u8 as i8,
-            1 => [-128, -127, -126, -1, 0, 1, 126, 127][(lcg(state) % 8) as usize],
-            2 => ((lcg(state) % 9) as i8) - 4,
-            3 => ((lcg(state) % 63) as i8) - 31,
-            _ => match lcg(state) % 500 {
+            0 => (crate::contract::splitmix64(state) & 0xff) as u8 as i8,
+            1 => [-128, -127, -126, -1, 0, 1, 126, 127]
+                [(crate::contract::splitmix64(state) % 8) as usize],
+            2 => ((crate::contract::splitmix64(state) % 9) as i8) - 4,
+            3 => ((crate::contract::splitmix64(state) % 63) as i8) - 31,
+            _ => match crate::contract::splitmix64(state) % 500 {
                 0 => -100,
                 r => 90 + (r % 30) as i8,
             },
@@ -325,9 +317,10 @@ mod tests {
     }
 
     fn kernels() -> Vec<LayerKernel> {
-        let mut kernels = vec![LayerKernel::portable()];
-        kernels.extend(detect());
-        kernels
+        vec![
+            LayerKernel::portable(),
+            crate::contract::require_detected("avx2", detect()),
+        ]
     }
 
     #[test]
@@ -372,7 +365,7 @@ mod tests {
 
     #[test]
     fn the_avx2_kernel_is_detected_on_avx2_hosts() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         assert_eq!(
             detect().is_some(),
             std::arch::is_x86_feature_detected!("avx2")

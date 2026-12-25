@@ -13,12 +13,10 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch};
 use gf2_sim::graph::Chain;
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{erase, AnyScratch, BatchSize, ExecutionClass, Stage, TypedBatch};
 use gf2_sim::stages::{dvb_t2_bicm_stages, DvbT2CellDemap};
 use gf2_sim::{Pipeline, Scheduler, StageError, TopologyExecutor};
@@ -38,15 +36,6 @@ fn demap_n0(es_n0_db: EsN0Db) -> f32 {
     let es_n0_lin = 10.0_f64.powf(es_n0_db.0 / 10.0);
     let sigma_sq = 1.0 / (2.0 * es_n0_lin);
     (2.0 * sigma_sq) as f32
-}
-
-fn random_bbframe(k: usize, seed: u64) -> BitVec {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut bb = BitVec::with_capacity(k);
-    for _ in 0..k {
-        bb.push_bit(rng.random::<bool>());
-    }
-    bb
 }
 
 fn scheduler(workers: usize) -> Scheduler {
@@ -144,7 +133,7 @@ fn test_linear_chain_executor_output_matches_sequential_fold() {
     let sched = scheduler(2);
 
     let k = 32208; // k_bch for Normal r1/2
-    let bbframe = random_bbframe(k, SEED);
+    let bbframe = common::random_bbframe(k, SEED);
 
     let fold_out = pipeline.stages().iter().fold(
         Box::new(BitPackedBatch::new(vec![bbframe.clone()])) as Box<dyn TypedBatch>,
@@ -329,7 +318,7 @@ fn test_fan_out_double_demap_both_branches_execute() {
     let pipeline = chain.build().expect("fan-out DAG builds");
 
     let sched = scheduler(4);
-    let bbframe = random_bbframe(k, SEED ^ 1);
+    let bbframe = common::random_bbframe(k, SEED ^ 1);
     let outputs = TopologyExecutor::run(
         &pipeline,
         &sched,
@@ -410,7 +399,7 @@ fn test_fan_in_two_demap_branches_feed_one_decoder() {
     let pipeline = chain.build().expect("fan-in DAG builds");
 
     let sched = scheduler(4);
-    let bbframe = random_bbframe(k, SEED ^ 2);
+    let bbframe = common::random_bbframe(k, SEED ^ 2);
     let outputs = TopologyExecutor::run(
         &pipeline,
         &sched,
@@ -680,6 +669,8 @@ fn test_fan_out_buffer_alive_for_all_consumers_then_dropped() {
     );
 }
 
+mod common;
+
 mod span_capture {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -838,30 +829,29 @@ mod gpu {
     use gf2_sim::batch::SymbolBatch;
     use gf2_sim::gpu::awgn::{GpuAwgn, GpuAwgnScratch};
     use gf2_sim::gpu::demap::GpuGrayQamDemapper;
-    use gf2_sim::{BuildError, FatalError};
-
-    fn gpu_present() -> bool {
-        gf2_kernels_hip::host::device_mem_info().is_ok()
-    }
+    use gf2_sim::{BuildError, FatalError, RecoverableError};
 
     fn gpu_scheduler(workers: usize) -> Scheduler {
         Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, SEED)
     }
 
     /// A GpuOnly stage type the executor has no stream-aware dispatch for.
-    struct UnknownGpuProbe;
+    struct UnknownGpuProbe(CpuIdentityProbe);
     impl Stage<SymbolBatch, SymbolBatch> for UnknownGpuProbe {
         type Scratch = ();
-        type CpuFallback = Self;
+        type CpuFallback = CpuIdentityProbe;
         fn process(&self, i: &SymbolBatch, _: &mut ()) -> Result<SymbolBatch, StageError> {
             Ok(i.clone())
         }
         fn execution_class(&self) -> ExecutionClass {
             ExecutionClass::GpuOnly
         }
+        fn cpu_fallback(&self) -> Option<&CpuIdentityProbe> {
+            Some(&self.0)
+        }
     }
 
-    /// The CPU fallback target `Chain::build` requires for a GpuOnly stage.
+    /// The CPU fallback `Chain::build` requires of a GpuOnly stage.
     struct CpuIdentityProbe;
     impl Stage<SymbolBatch, SymbolBatch> for CpuIdentityProbe {
         type Scratch = ();
@@ -876,18 +866,11 @@ mod gpu {
 
     #[test]
     fn test_unknown_gpu_only_stage_with_active_pool_is_typed_error() {
-        if !gpu_present() {
-            eprintln!(
-                "skipping test_unknown_gpu_only_stage_with_active_pool_is_typed_error: \
-                 no usable GPU"
-            );
-            return;
-        }
         let mut chain = Chain::new();
-        let gpu = chain.add(erase(UnknownGpuProbe));
-        let cpu = chain.add(erase(CpuIdentityProbe));
-        chain.register_fallback(gpu, cpu);
-        let pipeline = chain.build().expect("single-stage chain builds");
+        chain.add(erase(UnknownGpuProbe(CpuIdentityProbe)));
+        let mut pipeline = chain.build().expect("single-stage chain builds");
+        let dumps = crate::common::tempdir("unknown-gpu-stage");
+        pipeline.config_mut().diagnostic_dump_dir = Some(dumps.to_path_buf());
         let sched = gpu_scheduler(1);
         assert!(sched.gpu_active(), "GPU host must build an active pool");
 
@@ -906,14 +889,79 @@ mod gpu {
         }
     }
 
+    /// Reverses the frames of a batch on the CPU.
+    struct Reverse;
+    impl Stage<BitPackedBatch, BitPackedBatch> for Reverse {
+        type Scratch = ();
+        type CpuFallback = Self;
+        fn process(&self, i: &BitPackedBatch, _: &mut ()) -> Result<BitPackedBatch, StageError> {
+            Ok(BitPackedBatch::new(
+                i.frames.iter().rev().cloned().collect(),
+            ))
+        }
+        fn execution_class(&self) -> ExecutionClass {
+            ExecutionClass::CpuOnly
+        }
+    }
+
+    /// Returns its batch unchanged on the worker's stream, or runs out of
+    /// memory there, so the output tells the device from the fallback.
+    struct DeviceProbe {
+        out_of_memory: bool,
+        fallback: Reverse,
+    }
+    impl Stage<BitPackedBatch, BitPackedBatch> for DeviceProbe {
+        type Scratch = ();
+        type CpuFallback = Reverse;
+        fn process(&self, _: &BitPackedBatch, _: &mut ()) -> Result<BitPackedBatch, StageError> {
+            panic!("the executor used the default stream")
+        }
+        fn process_on_stream(
+            &self,
+            i: &BitPackedBatch,
+            _: &gf2_kernels_hip::host::HipStream,
+        ) -> Result<BitPackedBatch, StageError> {
+            if self.out_of_memory {
+                return Err(StageError::Recoverable(RecoverableError::OutOfMemory {
+                    device_id: 0,
+                    bytes_requested: 1,
+                }));
+            }
+            Ok(i.clone())
+        }
+        fn execution_class(&self) -> ExecutionClass {
+            ExecutionClass::GpuOnly
+        }
+        fn cpu_fallback(&self) -> Option<&Reverse> {
+            Some(&self.fallback)
+        }
+    }
+
+    #[test]
+    fn test_callers_gpu_stage_runs_on_the_stream_and_falls_back() {
+        let sent: Vec<_> = (0..2).map(|s| BitVec::random_seeded(65, s)).collect();
+        let reversed: Vec<_> = sent.iter().rev().cloned().collect();
+        let sched = gpu_scheduler(1);
+        assert!(sched.gpu_active());
+        for (out_of_memory, expected) in [(false, &sent), (true, &reversed)] {
+            let mut chain = Chain::new();
+            chain.add(erase(DeviceProbe {
+                out_of_memory,
+                fallback: Reverse,
+            }));
+            let pipeline = chain.build().expect("chain builds");
+            let input = Box::new(BitPackedBatch::new(sent.clone()));
+            let out = TopologyExecutor::run(&pipeline, &sched, input)
+                .expect("the stage or its fallback runs")
+                .into_single()
+                .expect("single sink");
+            let out = out.as_any().downcast_ref::<BitPackedBatch>().unwrap();
+            assert_eq!(&out.frames, expected, "out of memory: {out_of_memory}");
+        }
+    }
+
     #[test]
     fn test_gpu_awgn_routes_on_worker_stream_byte_identical() {
-        if !gpu_present() {
-            eprintln!(
-                "skipping test_gpu_awgn_routes_on_worker_stream_byte_identical: no usable GPU"
-            );
-            return;
-        }
         let stage = GpuAwgn::new(EsN0Db(6.0), 4).with_seed(SEED);
         let input = SymbolBatch::new(
             vec![vec![0.25_f32; 64], vec![-0.75_f32; 64]],
@@ -924,9 +972,7 @@ mod gpu {
         let reference = stage.process(&input, &mut scratch).expect("process");
 
         let mut chain = Chain::new();
-        let gpu = chain.add(erase(stage));
-        let cpu = chain.add(erase(gf2_sim::channels::Awgn::new(EsN0Db(6.0), 4)));
-        chain.register_fallback(gpu, cpu);
+        chain.add(erase(stage));
         let pipeline = chain.build().expect("chain builds");
         let sched = gpu_scheduler(1);
         assert!(sched.gpu_active());
@@ -957,12 +1003,6 @@ mod gpu {
 
     #[test]
     fn test_gpu_demap_routes_on_worker_stream_byte_identical() {
-        if !gpu_present() {
-            eprintln!(
-                "skipping test_gpu_demap_routes_on_worker_stream_byte_identical: no usable GPU"
-            );
-            return;
-        }
         let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
         let i: Vec<f32> = (0..40).map(|k| 0.09 * k as f32 - 1.8).collect();
         let q: Vec<f32> = (0..40).map(|k| 1.6 - 0.08 * k as f32).collect();
@@ -971,13 +1011,7 @@ mod gpu {
         let reference = stage.process(&input, &mut ()).expect("process");
 
         let mut chain = Chain::new();
-        let gpu = chain.add(erase(stage));
-        let cpu = chain.add(erase(gf2_sim::gpu::demap::CpuGrayQamDemapper::new(
-            DvbT2Modulation::Qam16,
-            DemapMethod::MaxLog,
-            0.25,
-        )));
-        chain.register_fallback(gpu, cpu);
+        chain.add(erase(stage));
         let pipeline = chain.build().expect("chain builds");
         let sched = gpu_scheduler(1);
         assert!(sched.gpu_active());

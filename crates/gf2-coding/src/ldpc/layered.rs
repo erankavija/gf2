@@ -128,7 +128,7 @@ impl LayeredConfig {
     ///
     /// The normalization factor is tuned per code family; this one and
     /// [`Self::dvb_t2`]'s were chosen on frame error rate under
-    /// `crates/gf2-coding/tests/ldpc_layered_fer.rs`. NR base graph 1 has
+    /// `experiments/aff3ct-ldpc-gaps/src/bin/layered_fer.rs`. NR base graph 1 has
     /// columns of degree up to 30 whose beliefs saturate, and each check
     /// turning against one removes twice the message limit, so the bound
     /// of 127 must hold several messages: with message limit 40 the decoder

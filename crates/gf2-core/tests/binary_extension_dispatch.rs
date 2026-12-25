@@ -17,9 +17,9 @@ use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
 use gf2_core::field::{FieldVec, FiniteField, PlePanelLane};
 use gf2_core::gf2m::{
-    take_last_gf256_gemm_route, with_gf256_classical_for_test, Gf256, Gf256GemmRoute, Gf2mByte,
-    Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
-    ScalarDispatch,
+    take_last_gf256_gemm_route, with_gf256_classical_for_test, DvbT2Degree16, Gf256,
+    Gf256GemmRoute, Gf2mByte, Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide,
+    Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
 use gf2_core::gf2m::{take_last_word_dot_lane, WordDotLane};
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
@@ -38,7 +38,6 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for BinaryModulus<DE
 type Degree4 = BinaryModulus<4, 0x3>;
 type Poly12b = BinaryModulus<8, 0x2b>;
 type DenseDegree9 = BinaryModulus<9, 0x17f>;
-type Degree16 = BinaryModulus<16, 0x2d>;
 type Degree32 = BinaryModulus<32, 0x8299>;
 type Scalar = Gf2mElement_<u128>;
 
@@ -78,7 +77,7 @@ fn field_laws_and_products_match_scalar() {
     check::<Degree4>();
     check::<Poly11b>();
     check::<Poly11d>();
-    check::<Degree16>();
+    check::<DvbT2Degree16>();
     check::<Degree32>();
 }
 
@@ -290,17 +289,17 @@ mod sliced_karatsuba {
         let check = || {
             for field in [
                 Gf2mField::new(9, (1 << 9) | 0x17f),
-                Gf2mField::new(16, (1 << 16) | 0x2d),
+                Gf2mField::gf65536(),
                 Gf2mField::new(32, (1 << 32) | 0x8299),
             ] {
                 assert!(field.is_irreducible_rabin());
             }
-            check_matrices::<Degree16>();
+            check_matrices::<DvbT2Degree16>();
             check_matrices::<Degree32>();
             check_matrices::<DenseDegree9>();
             check_matrices::<Degree64>();
             [
-                check_sliced_rectangles::<Degree16>(),
+                check_sliced_rectangles::<DvbT2Degree16>(),
                 check_sliced_rectangles::<Degree32>(),
                 check_sliced_rectangles::<DenseDegree9>(),
                 check_sliced_rectangles::<Degree64>(),
@@ -436,7 +435,7 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
             assert_eq!(product, vec![Gf2mWide::one(); n * n]);
         }
     }
-    check::<Degree16>();
+    check::<DvbT2Degree16>();
     check::<Degree32>();
 }
 
@@ -444,6 +443,11 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
 /// scalar dispatch, gives the per-element scalar sum.
 #[test]
 fn word_dot_product_matches_scalar_sum_on_every_lane() {
+    #[cfg(feature = "simd")]
+    gf2_kernels_simd::contract::require_detected(
+        "pclmulqdq+sse4.1",
+        gf2_kernels_simd::gf2m::detect(),
+    );
     fn check<C: Gf2mWideConfig<1>>() {
         let len = 65;
         let word = |i: usize, step: u64| (i as u64 * step + 3) & ((1 << C::M) - 1);
@@ -483,7 +487,7 @@ fn word_dot_product_matches_scalar_sum_on_every_lane() {
         }
     }
     check::<Poly11d>();
-    check::<Degree16>();
+    check::<DvbT2Degree16>();
     check::<Degree32>();
 }
 
@@ -624,7 +628,7 @@ fn scalar_dispatch_keeps_the_runtime_field_off_the_vector_kernels() {
     );
 
     // A field without tables multiplies through its cached kernels.
-    let plain = Gf2mField::new(16, (1 << 16) | Degree16::MODULUS[0]);
+    let plain = Gf2mField::new(16, (1 << 16) | DvbT2Degree16::MODULUS[0]);
     let scalar_plain = plain.clone().with_scalar_dispatch(true);
     let clmul_host = cfg!(feature = "simd")
         && gf2_kernels_simd::gf2m::detect()
@@ -650,7 +654,7 @@ fn scalar_dispatch_keeps_the_runtime_field_off_the_vector_kernels() {
 #[test]
 fn runtime_degree_eight_dispatches_packed_elimination() {
     with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
         assert_eq!(Gf2mElement::simd_ple_panel_lane(None), None);
         assert_eq!(
             Gf2mElement::simd_ple_panel_lane(Some(&field.element(0))),
@@ -699,7 +703,7 @@ fn runtime_degree_eight_dispatches_packed_elimination() {
         for field in [
             Gf2mField::new(8, 0x12b),
             field.clone(),
-            Gf2mField::new(8, 0x11b),
+            Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]),
         ] {
             check_runtime_schur(&field, true);
         }
@@ -710,7 +714,7 @@ fn runtime_degree_eight_dispatches_packed_elimination() {
     });
 
     with_gf256_classical_for_test(false, || {
-        let field = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
         check_runtime_declines(field.element(5));
         check_runtime_schur(&field, false);
         reset_max_effective_panel_dispatch_cols();
@@ -832,7 +836,7 @@ fn check_runtime_leaf<const UPPER: bool>(
 #[test]
 fn runtime_degree_eight_takes_packed_triangular_leaf() {
     with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
         for n in [0usize, 1, 63, 64, 65] {
             let b = field_matrix_from_seed(&Gf256::<Poly11d>::zero(), n, n + 2, 0x31);
             for singular in [false, true] {
@@ -860,7 +864,7 @@ fn set_read<F: FiniteField, const UPPER: bool>(
 }
 
 fn check_runtime_leaf_contexts<const UPPER: bool>() {
-    let field = Gf2mField::new(8, 0x11d);
+    let field = Gf2mField::gf256();
     let n = 65;
     let to_runtime = |m: &FieldMatrix<Gf256<Poly11d>>| {
         map_matrix(m, field.element(0), |x| field.element(x.value().into()))
@@ -898,7 +902,7 @@ fn check_runtime_leaf_contexts<const UPPER: bool>() {
         );
     }
     // A separately constructed equal field stays on the packed path.
-    let separate = Gf2mField::new(8, 0x11d);
+    let separate = Gf2mField::gf256();
     for (row, col) in in_a {
         let (i, j) = if UPPER { (col, row) } else { (row, col) };
         let mut mixed_a = a.clone();
@@ -987,18 +991,15 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
 
 /// An element of another degree-8 field.
 fn foreign(field: &Gf2mField) -> Gf2mElement {
-    let tail = if field.modulus_tail() == 0x1d {
-        0x1b
-    } else {
-        0x1d
-    };
+    let [d, b] = [Poly11d::MODULUS[0], Poly11b::MODULUS[0]];
+    let tail = if field.modulus_tail() == d { b } else { d };
     Gf2mField::new(8, 0x100 | tail).element(7)
 }
 
 #[test]
 fn runtime_schur_declines_interior_foreign_context() {
     with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
         let n = 65;
         let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
         let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
@@ -1027,7 +1028,7 @@ fn runtime_schur_declines_interior_foreign_context() {
 #[test]
 fn runtime_panel_declines_interior_foreign_context() {
     with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
         let (m, cols) = (4, 5);
         let panel: Vec<_> = (0..m * cols).map(|i| field.element(1 + i as u64)).collect();
         for (row, col) in [(1, 2), (3, 1), (0, 3)] {
@@ -1062,7 +1063,7 @@ fn runtime_panel_declines_interior_foreign_context() {
 #[test]
 fn runtime_elimination_with_foreign_element_matches_scalar_path() {
     with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
         let scalar = field.clone().with_scalar_dispatch(true);
         let n = 65;
         let base = field_matrix_with_rank_from_seed(&Gf256::<Poly11d>::zero(), n, n, n, 0x13);
@@ -1092,8 +1093,8 @@ fn runtime_elimination_with_foreign_element_matches_scalar_path() {
 #[test]
 fn runtime_panel_of_equal_separate_fields_matches_const_type() {
     with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::new(8, 0x11d);
-        let separate = Gf2mField::new(8, 0x11d);
+        let field = Gf2mField::gf256();
+        let separate = Gf2mField::gf256();
         let (m, cols) = (4, 5);
         let bytes: Vec<u8> = (0..m * cols).map(|i| (37 * i + 1) as u8).collect();
         let mut runtime: Vec<_> = bytes
@@ -1213,7 +1214,7 @@ mod forced_skinny {
         use gf2_core::field::matrix::{MatView, MatViewMut};
         use gf2_core::field::triangular::{trsm_lower, trsm_upper};
         type Solve = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>);
-        let (field, n) = (Gf2mField::new(8, 0x11d), 64);
+        let (field, n) = (Gf2mField::gf256(), 64);
         let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
         for (upper, solve) in [(false, trsm_lower as Solve), (true, trsm_upper)] {
             let mut a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
@@ -1299,7 +1300,7 @@ fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
         for_each_small_degree!(check_matrices);
         check_matrices::<Poly11b>();
         check_matrices::<Poly11d>();
-        check_matrices::<Degree16>();
+        check_matrices::<DvbT2Degree16>();
         check_matrices::<Degree32>();
     };
     #[cfg(feature = "parallel")]
@@ -1507,8 +1508,12 @@ fn runtime_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
 #[test]
 fn field_laws_and_product_sums_at_word_degrees() {
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, BinaryModulus<2, 0b11>>(), 2, 200);
-    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree16>(), 2, 200);
-    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, ScalarDispatch<Degree16>>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, DvbT2Degree16>(), 2, 200);
+    test_const_field_axioms_with_cases(
+        gf2m_wide_strategy::<1, ScalarDispatch<DvbT2Degree16>>(),
+        2,
+        200,
+    );
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree31>(), 2, 200);
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree63>(), 2, 200);
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree64>(), 2, 200);
@@ -1533,7 +1538,7 @@ fn runtime_field_laws_and_product_sums_at_word_degrees() {
         let field = Gf2mField::new(m, 1 << m | low);
         test_field_axioms_with_cases(runtime_strategy(&field), 2, 200);
     }
-    let field = Gf2mField::new(16, 1 << 16 | 0x2d).with_scalar_dispatch(true);
+    let field = Gf2mField::gf65536().with_scalar_dispatch(true);
     test_field_axioms_with_cases(runtime_strategy(&field), 2, 200);
 }
 

@@ -48,6 +48,5 @@ pub use cubic::{CubicExt, CubicExtWide};
 pub use ext_config::ExtConfig;
 pub use quadratic::{QuadraticExt, QuadraticExtWide};
 pub use quotient::{
-    ConstQuotient, ConstQuotientConfig, ConstQuotientExt, QuotientElement, QuotientExt,
-    QuotientField,
+    ConstQuotient, ConstQuotientConfig, ConstQuotientExt, QuotientElement, QuotientField,
 };

@@ -407,6 +407,24 @@ impl<C: ProductComponent> ProductCode<C> {
         result
     }
 
+    /// Returns the hard decisions of an n x n LLR matrix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `llrs` dimensions are not n x n.
+    pub fn hard_decisions(&self, llrs: &[Vec<f32>]) -> BitMatrix {
+        let n = self.comp_n;
+        assert_eq!(llrs.len(), n);
+        let mut matrix = BitMatrix::zeros(n, n);
+        for (i, row) in llrs.iter().enumerate() {
+            assert_eq!(row.len(), n);
+            for (j, &llr) in row.iter().enumerate() {
+                matrix.set(i, j, Llr::new(llr).hard_decision());
+            }
+        }
+        matrix
+    }
+
     /// Extracts message bits from a valid product codeword matrix.
     ///
     /// For a systematic code, the message bits occupy the top-left k x k submatrix.
@@ -695,6 +713,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 n,
                 component.k(),
                 n,
+                0,
             );
             let siso = gpu_bcjr_engine(device, &h)?;
             return Ok(Self::with_engine(component, config, siso));
@@ -786,6 +805,16 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
         let mut l_a: Vec<Vec<f32>> = vec![vec![0.0; n]; n];
         let mut total_queries: usize = 0;
 
+        let accepted = |l_app: &[Vec<f32>]| {
+            if self.config.no_early_termination {
+                return None;
+            }
+            let hard = self.product_code.hard_decisions(l_app);
+            self.product_code
+                .is_valid_codeword(&hard)
+                .then(|| self.product_code.extract_message(&hard))
+        };
+
         for iteration in 0..self.config.max_iterations {
             let mut l_app_row: Vec<Vec<f32>> = vec![vec![0.0; n]; n];
             if self.siso.is_gpu() {
@@ -826,10 +855,9 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 }
             }
 
-            if !self.config.no_early_termination && self.check_early_termination(&l_app_row) {
-                let decoded = self.extract_decoded_message(&l_app_row);
+            if let Some(decoded_bits) = accepted(&l_app_row) {
                 return Ok(TurboDecoderResult {
-                    decoded_bits: decoded,
+                    decoded_bits,
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
@@ -887,10 +915,9 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 }
             }
 
-            if !self.config.no_early_termination && self.check_early_termination(&l_app_col) {
-                let decoded = self.extract_decoded_message(&l_app_col);
+            if let Some(decoded_bits) = accepted(&l_app_col) {
                 return Ok(TurboDecoderResult {
-                    decoded_bits: decoded,
+                    decoded_bits,
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
@@ -908,43 +935,15 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
         let final_llrs: Vec<Vec<f32>> = (0..n)
             .map(|i| (0..n).map(|j| l_ch[i][j] + l_a[i][j]).collect())
             .collect();
-        let decoded = self.extract_decoded_message(&final_llrs);
+        let hard = self.product_code.hard_decisions(&final_llrs);
 
         Ok(TurboDecoderResult {
-            decoded_bits: decoded,
+            decoded_bits: self.product_code.extract_message(&hard),
             iterations: self.config.max_iterations,
             converged: false,
             total_queries,
             queries_per_bit: total_queries as f64 / (k * k) as f64,
         })
-    }
-
-    /// Checks if the hard decision on the given LLR matrix forms a valid product codeword.
-    fn check_early_termination(&self, llr_matrix: &[Vec<f32>]) -> bool {
-        let n = self.component.n();
-        let mut matrix = BitMatrix::zeros(n, n);
-        for (i, row) in llr_matrix.iter().enumerate().take(n) {
-            for (j, &val) in row.iter().enumerate().take(n) {
-                if val < 0.0 {
-                    matrix.set(i, j, true);
-                }
-            }
-        }
-        self.product_code.is_valid_codeword(&matrix)
-    }
-
-    /// Extracts k^2 decoded message bits from the hard decision on an LLR matrix.
-    ///
-    /// For a systematic code, the message bits are in the top-left k x k submatrix.
-    fn extract_decoded_message(&self, llr_matrix: &[Vec<f32>]) -> BitVec {
-        let k = self.component.k();
-        let mut msg = BitVec::with_capacity(k * k);
-        for row in llr_matrix.iter().take(k) {
-            for &val in row.iter().take(k) {
-                msg.push_bit(val < 0.0);
-            }
-        }
-        msg
     }
 
     /// Returns a reference to the underlying SOGRAND decoder.
@@ -1563,6 +1562,7 @@ mod tests {
 
         let component = DrmCode::drm_32_21();
         let product = ProductCode::new(component.clone());
+        assert_eq!((product.n(), product.k()), (32 * 32, 21 * 21));
         let config = TurboDecoderConfig {
             max_iterations: 10,
             use_bcjr: true,
@@ -1694,6 +1694,25 @@ mod tests {
             "Should terminate early for strong signal, used {} iterations",
             result.iterations
         );
+    }
+
+    #[test]
+    fn no_early_termination_runs_every_iteration_on_a_valid_word() {
+        let component = ExtendedBchComponent::ebch_16_11();
+        let llrs = vec![Llr::new(5.0); ProductCode::new(component.clone()).n()];
+        let decode = |no_early_termination| {
+            let config = TurboDecoderConfig {
+                max_iterations: 3,
+                use_bcjr: true,
+                no_early_termination,
+                ..TurboDecoderConfig::default()
+            };
+            TurboDecoder::new(component.clone(), config).decode(&llrs)
+        };
+        let (stopped, full) = (decode(false), decode(true));
+        assert_eq!((stopped.iterations, stopped.converged), (1, true));
+        assert_eq!((full.iterations, full.converged), (3, false));
+        assert_eq!(full.decoded_bits, stopped.decoded_bits);
     }
 
     #[test]
@@ -2062,7 +2081,6 @@ mod proptests {
 #[cfg(test)]
 mod additional_component_tests {
     use super::*;
-    use crate::drm::DrmCode;
     use crate::product::ExtendedBchComponent;
     use crate::traits::block::BlockEncoder;
 
@@ -2099,24 +2117,6 @@ mod additional_component_tests {
         let msg = BitVec::zeros(57 * 57);
         let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), 64 * 64);
-        assert_eq!(cw.count_ones(), 0);
-    }
-
-    #[test]
-    fn test_product_code_parameters_drm_32_21() {
-        let comp = DrmCode::drm_32_21();
-        let product = ProductCode::new(comp);
-        assert_eq!(product.n(), 32 * 32);
-        assert_eq!(product.k(), 21 * 21);
-    }
-
-    #[test]
-    fn test_encode_drm_32_21_all_zeros() {
-        let comp = DrmCode::drm_32_21();
-        let product = ProductCode::new(comp);
-        let msg = BitVec::zeros(21 * 21);
-        let cw = product.encode(&msg).unwrap();
-        assert_eq!(cw.len(), 32 * 32);
         assert_eq!(cw.count_ones(), 0);
     }
 

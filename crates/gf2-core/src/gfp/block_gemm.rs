@@ -287,7 +287,12 @@ fn select_digits<const P: u64>(
         },
         std::num::NonZeroUsize::get,
     );
-    let kernel = ExactGemm::detect([m, depth, n], width, options.tile, group)?;
+    let kernel = crate::simd::maybe_fp_medium_f64()?.exact_gemm(
+        [m, depth, n],
+        width,
+        options.tile,
+        group,
+    )?;
     if auto_width && bits == i32::BITS && kernel.supports_split_i32() {
         Some(DigitPlan::Split(kernel))
     } else {
@@ -594,14 +599,11 @@ mod tests {
     const SHAPES: [usize; 5] = [0, 1, 63, 64, 65];
 
     fn matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-        let mut state = seed;
+        let mut rng = crate::rng::Lcg::new(seed);
         let mut out = FieldMatrix::new(rows, cols, Fp::<P>::zero());
         for i in 0..rows {
             for j in 0..cols {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                out.set(i, j, Fp::new(state));
+                out.set(i, j, Fp::new(rng.next_u64()));
             }
         }
         out
@@ -622,11 +624,12 @@ mod tests {
                 ..Default::default()
             };
             let (m, k, n) = (a.rows(), a.cols(), b.cols());
-            let plan = select_digits::<P>([m, k, n], options, 0, false);
-            assert_eq!(
-                plan.is_some(),
-                m != 0 && k != 0 && n != 0 && gf2_kernels_simd::fp_medium_f64::detect().is_some()
+            gf2_kernels_simd::contract::require_detected(
+                "avx2+fma",
+                gf2_kernels_simd::fp_medium_f64::detect(),
             );
+            let plan = select_digits::<P>([m, k, n], options, 0, false);
+            assert_eq!(plan.is_some(), m != 0 && k != 0 && n != 0);
             if let Some(plan) = plan {
                 let bt = b.transpose();
                 let mut out = vec![Fp::one(); m * n];
@@ -765,9 +768,10 @@ mod tests {
     fn centered_chunks_respect_the_integer_sum_bound_and_digit_override() {
         use crate::tuning::MontgomeryGemm;
 
-        if gf2_kernels_simd::fp_medium_f64::detect().is_none() {
-            return;
-        }
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+fma",
+            gf2_kernels_simd::fp_medium_f64::detect(),
+        );
         const P: u64 = 16_777_213;
         let limit = (dot_bias::<P>() / (P / 2).pow(2)) as usize;
         let route = |k, options| match select_digits::<P>([4, k, 12], options, 0, false) {

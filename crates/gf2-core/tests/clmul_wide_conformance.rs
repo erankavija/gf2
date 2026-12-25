@@ -10,22 +10,9 @@ use gf2_core::gf2m::wide::{
     last_clmul_wide_lane, PORTABLE_LANE,
 };
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
+use gf2_core::rng::splitmix64;
 
 const RANDOM_PAIRS: usize = 48;
-
-/// SplitMix64 (`@/citation/Steele2014`), the seeded generator the operand
-/// fixtures draw from.
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
 
 /// Independent oracle: the carry-less product of `a` and `b` as `2 * N` words,
 /// by shift-and-XOR over the set bits of `b` (bit `i` lives at
@@ -98,13 +85,13 @@ fn adversarial_pairs<const N: usize>() -> Vec<([u64; N], [u64; N])> {
 }
 
 fn random_pairs<const N: usize>(seed: u64) -> Vec<([u64; N], [u64; N])> {
-    let mut mixer = SplitMix64(seed);
+    let mut state = seed;
     (0..RANDOM_PAIRS)
         .map(|_| {
             let mut a = [0u64; N];
             let mut b = [0u64; N];
             for word in a.iter_mut().chain(b.iter_mut()) {
-                *word = mixer.next_u64();
+                *word = splitmix64(&mut state);
             }
             (a, b)
         })
@@ -180,27 +167,19 @@ fn check_public_product<const N: usize, const M: usize>() {
 /// kernel of the split's last basecase product, the narrowest that holds it.
 #[cfg(feature = "simd")]
 fn expected_lane<const N: usize>() -> &'static str {
-    let (k4, k9) = (
-        gf2_kernels_simd::gf2m_wide::detect(),
-        gf2_kernels_simd::gf2m_wide::detect_571(),
-    );
-    let basecase = if k9.is_some() {
-        9
-    } else if k4.is_some() {
-        4
-    } else {
+    let Some(fns) = gf2_kernels_simd::gf2m_wide::detect() else {
         return PORTABLE_LANE;
     };
     let mut words = N;
     if N != 4 && N != 9 {
-        while words > basecase {
+        while words > 9 {
             words = words.div_ceil(2);
         }
     }
-    match (k4, k9) {
-        (Some(fns), _) if words <= 4 => fns.name,
-        (_, Some(fns)) if words <= 9 => fns.name,
-        _ => PORTABLE_LANE,
+    if words <= 4 {
+        fns.wide256.name
+    } else {
+        fns.wide571.name
     }
 }
 
@@ -391,8 +370,14 @@ fn scalar_dispatch_keeps_one_word_products_portable() {
     // A dispatched four-word product leaves its lane as the witness's start.
     let mut seeded = [0u64; 8];
     clmul_wide_slice::<4>(&[1, 2, 3, 4], &[5, 6, 7, 8], &mut seeded);
-    if last_clmul_wide_lane() == PORTABLE_LANE {
-        return;
+    // A build without `simd` has no other lane to leave.
+    #[cfg(feature = "simd")]
+    {
+        gf2_kernels_simd::contract::require_detected(
+            "pclmulqdq+sse4.1",
+            gf2_kernels_simd::gf2m_wide::detect(),
+        );
+        assert_ne!(last_clmul_wide_lane(), PORTABLE_LANE);
     }
     let a = Gf2mWide::<1, ScalarDispatch<Gf2m63Config>>::new([0xDEAD_BEEF_CAFE_BABE >> 1]);
     let b = Gf2mWide::<1, ScalarDispatch<Gf2m63Config>>::new([0x0123_4567_89AB_CDEF]);

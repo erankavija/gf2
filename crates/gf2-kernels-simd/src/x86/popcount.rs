@@ -214,7 +214,7 @@ unsafe fn word_tail(buf: &[u64], whole_vectors: usize) -> u64 {
 ///
 /// # Safety
 ///
-/// The host supports AVX2; `super::detect_x86` establishes that before taking
+/// The host supports AVX2; `crate::detect` establishes that before taking
 /// this function's address. Every load is unaligned, so `buf` needs no
 /// alignment beyond `u64`.
 #[target_feature(enable = "avx2")]
@@ -285,7 +285,7 @@ pub(crate) unsafe fn avx2_popcnt_csa(buf: &[u64]) -> u64 {
 ///
 /// # Safety
 ///
-/// The host supports AVX2; `super::detect_x86` establishes that before taking
+/// The host supports AVX2; `crate::detect` establishes that before taking
 /// this function's address. Loads are unaligned and bounded by the shorter
 /// operand.
 #[target_feature(enable = "avx2")]
@@ -385,12 +385,7 @@ mod tests {
     fn pattern(len: usize, seed: u64) -> Vec<u64> {
         let mut state = seed;
         (0..len)
-            .map(|_| {
-                state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                state ^ (state >> 31)
-            })
+            .map(|_| crate::contract::splitmix64(&mut state))
             .collect()
     }
 

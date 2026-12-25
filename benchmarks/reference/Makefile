@@ -70,12 +70,12 @@ comparison-primes.generated.h: comparison-primes.inc
 fflas_bench: fflas_bench.cpp comparison_givaro.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
-# fflas-ffpack sparse SpMV / SpMM harness (jit:47698404). Same link line
+# fflas-ffpack sparse SpMV / SpMM harness. Same link line
 # as `fflas_bench` since both pull in fflas-ffpack + givaro + openblas.
 fflas_sparse_bench: fflas_sparse_bench.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
-# LinBox sparse harness (jit:47698404) — sparse-elim canonical, SpMV
+# LinBox sparse harness — sparse-elim canonical, SpMV
 # cross-check. Uses the same link line as `linbox_bench`.
 linbox_sparse_bench: linbox_sparse_bench.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
@@ -83,15 +83,15 @@ linbox_sparse_bench: linbox_sparse_bench.cpp
 linbox_sparse_rref: linbox_sparse_rref.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
-# Cross-equality oracle for sparse cells at n=16 (jit:47698404; the comparable-semantics requirement of issue 1d6043e8).
+# Cross-equality oracle for sparse cells at n=16 (the comparable-semantics requirement of @/issue/1d6043e8).
 # Links LinBox in addition to fflas-ffpack so the smoke chain has two
-# independent witnesses for the cells the design names: jit:0f708b36
-# added `linbox_oracle_spmv` (GF(2) spmv cross-check); jit:0d6ca3b6 added
+# independent witnesses for the cells the design names:
+# `linbox_oracle_spmv` (GF(2) spmv cross-check) and
 # `oracle_sparse_elim` using `GaussDomain::NoReordering` as the second-
 # library witness for sparse-elim cells. `-fopenmp` is required because
 # LinBox's GaussDomain uses OpenMP-parallelised inner loops on this host.
 #
-# Runtime dependency (jit:96fde7c7): the binary loads
+# Runtime dependency: the binary loads
 # `/reference-benchmarks/sparse_smoke_n16.bin` at startup and asserts
 # byte-equality between the candidate output and the gf2-core
 # ground-truth recorded there. The ground-truth file is regenerated
@@ -125,7 +125,7 @@ ntl_flint_smoke: ntl_flint_smoke.cpp
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $(FLINT_CFLAGS) $< \
 	  $(NTL_LIBS) $(FLINT_LIBS) -o $@
 
-# GF(2^32) bitwise-equality oracle (jit:b13799ac, R2 rewrite). Direct
+# GF(2^32) bitwise-equality oracle. Direct
 # gf2-core ↔ NTL byte-equality check at n=16: loads the ground-truth
 # file `/reference-benchmarks/gf2pow32_smoke_n16.bin` emitted by the
 # Cargo example `gf2pow32_smoke_emit_expected` and asserts byte-equality
@@ -141,7 +141,7 @@ m4rie_bench: m4rie_bench.c m4rie_map.h rect_gemm.h comparison-primes.generated.h
 	@$(CC) $(CSTD) $(OPT) $(M4RIE_CFLAGS) $< $(M4RIE_LIBS) -o $@
 
 # Single-cell driver used to capture perf-stat for the m4rie promotion
-# evidence (jit:507b0036). Pinned to matmul × GF(2^16) × n=1024, uniform.
+# evidence. Pinned to matmul × GF(2^16) × n=1024, uniform.
 m4rie_one_cell: m4rie_one_cell.c
 	@$(CC) $(CSTD) $(OPT) $(M4RIE_CFLAGS) $< $(M4RIE_LIBS) -o $@
 

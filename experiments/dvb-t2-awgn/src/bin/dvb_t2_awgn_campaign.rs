@@ -43,7 +43,7 @@ use gf2_coding::CodeRate;
 
 use gf2_sim::executor::{Scheduler, SimulationResults, SnrPointResult};
 use gf2_sim::observability::install_campaign_subscriber;
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::Pipeline;
 
 struct Args {

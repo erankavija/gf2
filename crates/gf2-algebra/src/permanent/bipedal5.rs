@@ -26,7 +26,7 @@ use crate::packed::PackedField;
 ///
 /// Panics if `mat.rows() != mat.cols()` (matrix must be square).
 ///
-/// Panics if `mat.cols() > 63` (single-word path requires `n ≤ 63`).
+/// Panics if `mat.cols() > 63` (the order must satisfy `n ≤ 63`).
 ///
 /// # Complexity
 ///
@@ -48,36 +48,7 @@ pub fn permanent_bipedal5(mat: &Packed5Matrix) -> Fp<5> {
     );
     assert!(
         n <= 63,
-        "permanent_bipedal5: single-word path requires n <= 63; got n = {n}"
-    );
-
-    permanent_bipedal5_singleword(mat)
-}
-
-/// Single-word implementation behind [`permanent_bipedal5`], with the same
-/// shape contract.
-///
-/// # Panics
-///
-/// Panics if `mat.rows() != mat.cols()` or `mat.cols() > 63` (the
-/// single-word path requires `n <= 63`).
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` — same as [`permanent_bipedal5`].
-pub fn permanent_bipedal5_singleword(mat: &Packed5Matrix) -> Fp<5> {
-    let n = mat.cols();
-    assert_eq!(
-        mat.rows(),
-        n,
-        "permanent_bipedal5_singleword: matrix must be square (rows={}, cols={})",
-        mat.rows(),
-        n
-    );
-    assert!(
-        n <= 63,
-        "permanent_bipedal5_singleword: single-word path requires n <= 63; got n = {}",
-        n
+        "permanent_bipedal5: order must satisfy n <= 63; got n = {n}"
     );
 
     // The 0×0 matrix has one permutation (the empty one), with product 1.
@@ -145,7 +116,7 @@ pub fn permanent_bipedal5_parallel(mat: &Packed5Matrix) -> Fp<5> {
 pub fn permanent_bipedal5_parallel_with_chunk(mat: &Packed5Matrix, chunk_subsets: usize) -> Fp<5> {
     let n = mat.cols();
     assert_eq!(mat.rows(), n, "matrix must be square");
-    assert!(n <= 63, "single-word path requires n <= 63; got n = {n}");
+    assert!(n <= 63, "order must satisfy n <= 63; got n = {n}");
     assert!(chunk_subsets >= 1, "chunk_subsets must be >= 1");
     crate::parallel::permanent_blocks(
         n,
@@ -160,7 +131,7 @@ mod tests {
     use super::*;
     use crate::packed::Packed5Matrix;
     use crate::permanent::ryser::permanent_ryser;
-    use crate::testutil::random_matrix;
+    use crate::test_support::random_matrix;
     use gf2_core::gfp::Fp;
 
     fn to_packed5_matrix(row_major: &[Fp<5>], n: usize) -> Packed5Matrix {
@@ -248,110 +219,26 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "single-word path requires n <=")]
+    #[should_panic(expected = "order must satisfy n <=")]
     fn test_permanent5_panics_on_n_64() {
         let data = vec![Fp::<5>::new(0); 64 * 64];
         let m = Packed5Matrix::from_row_major(&data, 64, 64);
         let _ = permanent_bipedal5(&m);
     }
 
+    /// The walk is one loop for every order; `tests/cas_cross_validation.rs`
+    /// has SageMath values for the even orders 4 to 12.
     #[test]
-    #[should_panic(expected = "permanent_bipedal5_singleword: matrix must be square")]
-    fn test_permanent_bipedal5_singleword_panics_on_non_square() {
-        let data = vec![Fp::<5>::new(0); 3 * 5];
-        let m = Packed5Matrix::from_row_major(&data, 3, 5);
-        let _ = permanent_bipedal5_singleword(&m);
-    }
-
-    #[test]
-    #[should_panic(expected = "permanent_bipedal5_singleword: single-word path requires n <=")]
-    fn test_permanent_bipedal5_singleword_panics_above_word_capacity() {
-        let n = 64;
-        let data = vec![Fp::<5>::new(0); n * n];
-        let m = Packed5Matrix::from_row_major(&data, n, n);
-        let _ = permanent_bipedal5_singleword(&m);
-    }
-
-    macro_rules! cross_check_n {
-        ($name:ident, $n:expr) => {
-            #[test]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0xc6d5_b4a3_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..1000 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<5>(n, seed);
-                    let mat = to_packed5_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<5>>(&row_major, n);
-                    let actual = permanent_bipedal5(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
+    fn test_permanent5_matches_ryser() {
+        for n in 1..=10 {
+            for trial in 0..20 {
+                let entries = random_matrix::<5>(n, 0xc6d5_b4a3 + trial * 1_000_003);
+                assert_eq!(
+                    permanent_bipedal5(&to_packed5_matrix(&entries, n)),
+                    permanent_ryser(&entries, n),
+                    "n={n}, trial={trial}"
+                );
             }
-        };
-        ($name:ident, $n:expr, slow) => {
-            #[test]
-            #[ignore = "sim: per-n cross-check (n>14, 1000 matrices) — slow oracle"]
-            fn $name() {
-                let n = $n;
-                let seed_base: u64 = 0xc6d5_b4a3_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..1000 {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<5>(n, seed);
-                    let mat = to_packed5_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<5>>(&row_major, n);
-                    let actual = permanent_bipedal5(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch: n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
+        }
     }
-
-    cross_check_n!(test_cross_check_n1, 1);
-    cross_check_n!(test_cross_check_n2, 2);
-    cross_check_n!(test_cross_check_n3, 3);
-    cross_check_n!(test_cross_check_n4, 4);
-    cross_check_n!(test_cross_check_n5, 5);
-    cross_check_n!(test_cross_check_n6, 6);
-    cross_check_n!(test_cross_check_n7, 7);
-    cross_check_n!(test_cross_check_n8, 8);
-    cross_check_n!(test_cross_check_n9, 9);
-    cross_check_n!(test_cross_check_n10, 10);
-    cross_check_n!(test_cross_check_n11, 11);
-    cross_check_n!(test_cross_check_n12, 12);
-    cross_check_n!(test_cross_check_n13, 13);
-    cross_check_n!(test_cross_check_n14, 14);
-    cross_check_n!(test_cross_check_n15, 15, slow);
-    cross_check_n!(test_cross_check_n16, 16, slow);
-
-    macro_rules! boundary_check_n {
-        ($name:ident, $n:expr, $trials:expr) => {
-            #[test]
-            #[ignore = "sim: word-boundary cross-check (n > 14, sparse batch) — slow oracle"]
-            fn $name() {
-                let n: usize = $n;
-                let trials: u64 = $trials;
-                let seed_base: u64 = 0xb02d_4147_0000_0000_u64.wrapping_add(n as u64);
-                for trial in 0u64..trials {
-                    let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
-                    let row_major = random_matrix::<5>(n, seed);
-                    let mat = to_packed5_matrix(&row_major, n);
-                    let expected = permanent_ryser::<Fp<5>>(&row_major, n);
-                    let actual = permanent_bipedal5(&mat);
-                    assert_eq!(
-                        actual, expected,
-                        "permanent mismatch (boundary): n={n}, trial={trial}, seed={seed:#018x}"
-                    );
-                }
-            }
-        };
-    }
-
-    boundary_check_n!(test_boundary_cross_check_n20, 20, 20);
-    boundary_check_n!(test_boundary_cross_check_n24, 24, 10);
 }

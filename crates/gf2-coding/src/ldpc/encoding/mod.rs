@@ -1,10 +1,8 @@
 //! LDPC systematic encoding implementations.
 
-pub mod cache;
 pub(crate) mod ira;
 mod richardson_urbanke;
 
-pub use cache::{CacheEntryFiles, CacheKey, CacheStats, EncodingCache};
 pub(crate) use ira::IraEncoder;
 pub(crate) use richardson_urbanke::SystematicReduction;
 pub use richardson_urbanke::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
@@ -12,7 +10,6 @@ pub use richardson_urbanke::{PreprocessError, RuEncodeWorkspace, RuEncodingMatri
 use gf2_core::sparse::SpBitMatrixDual;
 
 /// Fingerprints the dimensions and every row's columns in O(m + nnz).
-/// This is the complete identity keying the encoding cache.
 pub(crate) fn parity_check_fingerprint(h: &SpBitMatrixDual) -> crate::CodeFingerprint {
     let mut fingerprint = crate::CodeFingerprint::new();
     fingerprint.mix(h.cols() as u64);

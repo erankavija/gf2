@@ -8,7 +8,6 @@ use bch_workloads::record;
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::bch::encode::EncodeFamily;
 use gf2_coding::bch::spec::{BinaryBchCode, DesignedDistance};
-use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
 use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder;
@@ -18,24 +17,10 @@ use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::BitVec;
 use serde_json::json;
-use std::path::PathBuf;
-
-fn load_cache() -> Option<EncodingCache> {
-    let cache_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ldpc/dvb_t2");
-    if cache_dir.exists() {
-        EncodingCache::from_directory(&cache_dir).ok()
-    } else {
-        None
-    }
-}
 
 fn bench_ldpc_batch_backend(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let cache = load_cache();
-    let encoder = match cache.as_ref() {
-        Some(c) => LdpcEncoder::with_cache(code.clone(), c),
-        None => LdpcEncoder::new(code.clone()),
-    };
+    let encoder = LdpcEncoder::new(code.clone());
 
     let message = BitVec::zeros(code.k());
     let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
@@ -121,11 +106,7 @@ fn bench_bch_batch(c: &mut Criterion) {
 
 fn bench_ldpc_sequential_vs_batch(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let cache = load_cache();
-    let encoder = match cache.as_ref() {
-        Some(c) => LdpcEncoder::with_cache(code.clone(), c),
-        None => LdpcEncoder::new(code.clone()),
-    };
+    let encoder = LdpcEncoder::new(code.clone());
 
     let batch_size = 50;
     let messages: Vec<_> = (0..batch_size).map(|_| BitVec::zeros(code.k())).collect();

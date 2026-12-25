@@ -30,9 +30,9 @@ and binds a kernel bundle for the life of the process;
 [Select the instruction set](../how-to/select-acceleration.md#select-the-instruction-set)
 states which detection the `simd` feature gates:
 
-- On x86 and x86_64, a bundle binds when the host reports the extensions it
-  requires, drawn from AVX2, FMA, BMI2, PCLMULQDQ, VPCLMULQDQ, SSE4.1 and
-  POPCNT, and otherwise falls back to scalar code.
+- On x86_64, a bundle binds when the host reports the extensions it
+  requires, drawn from AVX2, FMA, BMI2, PCLMULQDQ, VPCLMULQDQ, SSSE3,
+  SSE4.1 and POPCNT, and otherwise falls back to scalar code.
 - AVX-512 hosts run the AVX2 kernels; no AVX-512 kernel is dispatched.
 - AArch64 and other architectures run the scalar path.
 
@@ -101,7 +101,7 @@ features in other crates.
 | Crate | Default | Enables in other crates |
 |---|---|---|
 | [`gf2-core`](../../crates/gf2-core/Cargo.toml) | `rand`, `io`, `simd` | none |
-| [`gf2-coding`](../../crates/gf2-coding/Cargo.toml) | `simd`, `sim-observability` | `simd`, `parallel`, `visualization`, `tuning-profile` enable the same `gf2-core` feature; `bench-csv` enables `gf2-core/test-support`; `hip` enables `gf2-kernels-hip/hip` |
+| [`gf2-coding`](../../crates/gf2-coding/Cargo.toml) | `simd`, `sim-observability` | `simd`, `parallel`, `visualization`, `tuning-profile` enable the same `gf2-core` feature; `bench-csv` enables `gf2-core/bench-seed`; `hip` enables `gf2-kernels-hip/hip` |
 | [`gf2-algebra`](../../crates/gf2-algebra/Cargo.toml) | `simd`, `parallel`, `f5`, `f7` | `simd`, `parallel`, `tuning-profile` enable the same `gf2-core` feature; `hip` enables `gf2-kernels-hip/hip` |
 | [`gf2-sim`](../../crates/gf2-sim/Cargo.toml) | none | `hip` enables `gf2-coding/hip` and `gf2-algebra/hip` |
 | [`gf2-kernels-simd`](../../crates/gf2-kernels-simd/Cargo.toml) | none | none; `avx2` and `avx512` gate no code |
@@ -142,7 +142,7 @@ set that the doc and doctest steps of both CI entry points use.
 ## Limitations
 
 - CI exercises Linux on x86_64 only, and Windows cannot build `gf2-sim`.
-- SIMD kernels exist for x86 and x86_64 only.
+- SIMD kernels exist for x86_64 only.
 - GPU support is limited to AMD HIP, and gfx1030 is the only exercised
   device architecture.
 - `gf2_algebra::gpu` exists only with the `hip` feature. Batch permanent

@@ -25,8 +25,9 @@ use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, Quotie
 #[path = "support/core_tuning.rs"]
 mod support;
 
-mod common;
-use common::{Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
+use tower_fields::{Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
 
 #[path = "support/carrier_families.rs"]
 mod carriers;

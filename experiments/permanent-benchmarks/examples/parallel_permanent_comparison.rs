@@ -11,7 +11,7 @@ use gf2_algebra::permanent::{
     permanent_bipedal3, permanent_bipedal5, permanent_bipedal5_parallel_with_chunk,
     permanent_bipedal7, permanent_bipedal7_parallel_with_chunk,
 };
-use gf2_algebra::testutil::{host_fingerprint, random_matrix};
+use gf2_algebra::test_support::{host_fingerprint, random_matrix};
 use gf2_core::gfp::Fp;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 

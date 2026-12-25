@@ -12,15 +12,13 @@ use gf2_coding::ldpc::dvb_t2::{DvbT2CellMapper, DvbT2Modcod, DvbT2Modulation, Fr
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
-use gf2_core::BitVec;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch};
 use gf2_sim::channels::awgn::ChannelScratch;
 use gf2_sim::channels::es_n0_db_to_n0;
-use gf2_sim::presets::dvb_t2::{Channel, Modcod};
+use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{AnyScratch, ExecutionClass, TypedBatch};
 use gf2_sim::stages::{dvb_t2_bicm_stages, DvbT2CellDemap};
 use gf2_sim::Pipeline;
@@ -38,15 +36,6 @@ fn decoder_config() -> DecoderConfig {
 /// channel at `es_n0_db`.
 fn expected_demap_n0(es_n0_db: f32) -> f32 {
     es_n0_db_to_n0(gf2_sim::EsN0Db(f64::from(es_n0_db)))
-}
-
-fn random_bbframe(k: usize, seed: u64) -> BitVec {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut bb = BitVec::with_capacity(k);
-    for _ in 0..k {
-        bb.push_bit(rng.random::<bool>());
-    }
-    bb
 }
 
 fn build_preset(rate: CodeRate, modulation: DvbT2Modulation, seed: u64) -> Pipeline {
@@ -184,7 +173,7 @@ fn assert_preset_matches_graph(rate: CodeRate, modulation: DvbT2Modulation, seed
         );
         f.codec.k_bch()
     };
-    let bbframe = random_bbframe(k_bch, seed);
+    let bbframe = common::random_bbframe(k_bch, seed);
 
     let preset_input: Box<dyn TypedBatch> = Box::new(BitPackedBatch::new(vec![bbframe.clone()]));
     let graph_input: Box<dyn TypedBatch> = Box::new(BitPackedBatch::new(vec![bbframe.clone()]));
