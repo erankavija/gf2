@@ -542,6 +542,7 @@ pub fn tp_path_for(config_dir: &Path, tp: &str) -> PathBuf {
 
 /// Reports whether `$DVB_TEST_VECTORS_PATH` names a directory; prints
 /// `SKIP <test>: <reason>` when it does not.
+#[allow(clippy::print_stderr)] // the notice belongs in the test output
 pub fn dvb_vectors_available(test: &str) -> bool {
     let available = dvb_vectors_path().is_dir();
     if !available {
