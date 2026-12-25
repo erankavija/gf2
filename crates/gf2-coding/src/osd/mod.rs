@@ -11,15 +11,14 @@ mod syndrome;
 
 pub use bp_osd::{BpOsdDecodeError, BpOsdDecoder, BpOsdResult, BpOsdStage, BpOsdTermination};
 pub use engine::{
-    reprocess, reprocess_segmented, reprocess_segmented_with_cancellation,
-    reprocess_with_cancellation, ColumnPreference, MostReliableBasis, OsdCandidate,
-    OsdComplexityMetric, OsdComplexityPolicy, OsdEngineError, OsdOutcome, OsdSegmentWork,
-    OsdSegmentedOutcome, OsdSegmentedWork, OsdSemantics, OsdWork, ReprocessedColumns,
+    reprocess, ColumnPreference, MostReliableBasis, OsdCandidate, OsdComplexityMetric,
+    OsdComplexityPolicy, OsdEngineError, OsdOutcome, OsdSegmentWork, OsdSemantics, OsdWork,
+    ReprocessedColumns,
 };
 pub use generator::{GeneratorMatrixOsdDecoder, GeneratorMatrixOsdResult};
 pub use patterns::{
-    checked_candidate_bound, enumerate_patterns, OsdConfig, OsdTermination, PatternControl,
-    PatternEnumerationError, PatternEnumerationReport, PatternEnumerator, PatternSegment,
-    PatternSegmentEnumerationReport, PatternSegmentReport, PatternSegmentation,
+    checked_candidate_bound, OsdConfig, OsdTermination, PatternControl, PatternEnumerationError,
+    PatternEnumerationReport, PatternEnumerator, PatternSegment, PatternSegmentReport,
+    PatternSegmentation,
 };
 pub use syndrome::{SyndromeOsdCorrector, SyndromeOsdError, SyndromeOsdResult};

@@ -525,7 +525,7 @@ impl gf2_coding::osd::OsdSemantics for RowSpaceSemantics {
 #[test]
 fn debug_of_osd_types_is_bounded() {
     use gf2_coding::osd::{
-        BpOsdDecoder, ColumnPreference, GeneratorMatrixOsdDecoder, MostReliableBasis,
+        reprocess, BpOsdDecoder, ColumnPreference, GeneratorMatrixOsdDecoder, MostReliableBasis,
         OsdComplexityPolicy, OsdConfig, PatternControl, PatternEnumerator, PatternSegmentation,
         SyndromeOsdCorrector,
     };
@@ -547,11 +547,9 @@ fn debug_of_osd_types_is_bounded() {
     for field in ["rows: 11", "cols: 2047"] {
         assert!(text.contains(field), "omits {field}: {text}");
     }
-    let segmented = basis
-        .reprocess_segmented(&RowSpaceSemantics, OsdConfig::new(1))
-        .unwrap();
-    assert_bounded(&segmented, Some(2047));
-    assert_bounded(segmented.work(), Some(11));
+    let outcome = reprocess(&basis, &RowSpaceSemantics, OsdConfig::new(1), None).unwrap();
+    assert_bounded(&outcome, Some(2047));
+    assert_bounded(outcome.work(), Some(11));
 
     let mut generator = BitMatrix::zeros(8, 2048);
     for c in 0..2048 {
@@ -574,7 +572,7 @@ fn debug_of_osd_types_is_bounded() {
     assert_bounded(
         &PatternEnumerator::new(12, OsdConfig::new(12))
             .unwrap()
-            .run_segmented(|_, _| PatternControl::Continue),
+            .run(None, |_, _| PatternControl::Continue),
         Some(13),
     );
     assert_bounded(

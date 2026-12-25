@@ -31,7 +31,8 @@ use super::{
 /// construction, so `y ⊕ e` has zero syndrome; the corrector returns a
 /// corrected word exactly when the search tested a candidate.  The two runs
 /// that test none are a syndrome outside the reachable row space, reported as
-/// [`super::OsdTermination::InconsistentTransform`], and a zero candidate cap.
+/// [`super::OsdTermination::InconsistentTransform`], and a
+/// zero candidate cap or discard threshold.
 /// A rank-deficient `H` with a consistent syndrome stays searchable: rank `r`
 /// leaves `n - r` free coordinates, which carry the whole coset search.
 #[derive(Clone)]
@@ -160,14 +161,15 @@ impl SyndromeOsdCorrector {
             Some(syndrome),
             ColumnPreference::LeastReliableFirst,
         )?;
-        Ok(reprocess(&basis, &SyndromeSemantics, self.config)?)
+        Ok(reprocess(&basis, &SyndromeSemantics, self.config, None)?)
     }
 }
 
 /// A syndrome-domain OSD decision together with the shared engine outcome.
 ///
 /// The decision is absent exactly in the two runs [`SyndromeOsdCorrector`]
-/// describes: an inconsistent transform and a zero candidate cap.
+/// describes: an inconsistent transform and a zero candidate cap or discard
+/// threshold.
 #[derive(Clone, PartialEq)]
 pub struct SyndromeOsdResult {
     corrected_word: Option<BitVec>,
@@ -663,7 +665,7 @@ mod tests {
         assert_eq!(result.work(), result.outcome().work());
         assert_eq!(result.error_pattern(), result.candidate().map(|c| c.word()));
 
-        let work = *result.work();
+        let work = result.work().clone();
         let corrected = result.corrected_word().unwrap().clone();
         assert_eq!(result.clone().into_corrected_word(), Some(corrected));
         assert_eq!(*result.into_outcome().work(), work);

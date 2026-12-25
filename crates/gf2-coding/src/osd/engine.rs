@@ -20,14 +20,14 @@ use super::{
 };
 
 #[cfg(test)]
-mod segmentation_tests {
+mod tests {
     use std::sync::atomic::AtomicBool;
 
     use gf2_core::{BitMatrix, BitVec};
 
     use super::{
-        reprocess, reprocess_segmented, ColumnPreference, MostReliableBasis, OsdConfig,
-        OsdSemantics, OsdTermination, ReprocessedColumns,
+        reprocess, ColumnPreference, MostReliableBasis, OsdConfig, OsdSemantics, OsdTermination,
+        ReprocessedColumns,
     };
 
     struct RowSpace;
@@ -73,27 +73,24 @@ mod segmentation_tests {
     }
 
     #[test]
-    fn segmentation_without_discard_is_baseline_equivalent() {
-        let basis = basis();
-        let config = OsdConfig::new(1);
-        let baseline = reprocess(&basis, &RowSpace, config).unwrap();
-        let segmented = reprocess_segmented(&basis, &RowSpace, config).unwrap();
+    fn a_run_accounts_for_each_weight_segment() {
+        let outcome = reprocess(&basis(), &RowSpace, OsdConfig::new(1), None).unwrap();
 
-        assert_eq!(segmented.outcome(), baseline);
-        assert_eq!(segmented.work().segments(), 2);
-        assert_eq!(segmented.work().eliminations(), 1);
-        assert_eq!(segmented.work().generated_patterns(), 2);
-        assert_eq!(segmented.work().tested_candidates(), 2);
-        assert_eq!(segmented.work().discarded_patterns(), 0);
+        assert_eq!(outcome.work().segments(), 2);
+        assert_eq!(outcome.work().eliminations(), 1);
+        assert_eq!(outcome.work().generated_patterns(), 2);
+        assert_eq!(outcome.work().tested_candidates(), 2);
+        assert_eq!(outcome.work().discarded_patterns(), 0);
     }
 
     #[test]
     fn policy_exposes_the_generated_pattern_metric_at_each_boundary() {
         let basis = basis();
-        let segmented = reprocess_segmented(
+        let segmented = reprocess(
             &basis,
             &RowSpace,
             OsdConfig::new(2).with_candidate_cap(Some(2)),
+            None,
         )
         .unwrap();
 
@@ -112,12 +109,13 @@ mod segmentation_tests {
     }
 
     #[test]
-    fn segmented_engine_reports_exact_cap_and_cancellation() {
+    fn a_capped_run_reports_the_visited_prefix() {
         let basis = basis();
-        let capped = reprocess_segmented(
+        let capped = reprocess(
             &basis,
             &RowSpace,
             OsdConfig::new(2).with_candidate_cap(Some(1)),
+            None,
         )
         .unwrap();
         assert_eq!(capped.work().segments(), 1);
@@ -128,30 +126,21 @@ mod segmentation_tests {
             capped.work().termination(),
             super::OsdTermination::CandidateCap
         );
-
-        let cancelled = AtomicBool::new(true);
-        let cancelled_outcome = super::reprocess_segmented_with_cancellation(
-            &basis,
-            &RowSpace,
-            OsdConfig::new(2),
-            &cancelled,
-        )
-        .unwrap();
-        assert_eq!(
-            cancelled_outcome.work().termination(),
-            super::OsdTermination::Cancelled
-        );
     }
 
     #[test]
     fn discard_threshold_equality_retains_the_segment() {
         let basis = basis();
-        let baseline = reprocess(&basis, &RowSpace, OsdConfig::new(1)).unwrap();
-        let thresholded = basis
-            .reprocess_segmented_with_discard_threshold(&RowSpace, OsdConfig::new(1), Some(1))
-            .unwrap();
+        let baseline = reprocess(&basis, &RowSpace, OsdConfig::new(1), None).unwrap();
+        let thresholded = reprocess(
+            &basis,
+            &RowSpace,
+            OsdConfig::new(1).with_discard_threshold(Some(1)),
+            None,
+        )
+        .unwrap();
 
-        assert_eq!(thresholded.outcome(), baseline);
+        assert_eq!(thresholded.best(), baseline.best());
         assert_eq!(thresholded.work().discarded_patterns(), 0);
         assert_eq!(thresholded.work().tested_candidates(), 2);
         assert_eq!(thresholded.work().eliminations(), 1);
@@ -167,16 +156,16 @@ mod segmentation_tests {
     #[test]
     fn discard_threshold_that_is_not_triggered_is_baseline_equivalent() {
         let basis = basis();
-        let baseline = reprocess(&basis, &RowSpace, OsdConfig::new(2)).unwrap();
-        let thresholded = basis
-            .reprocess_segmented_with_discard_threshold(
-                &RowSpace,
-                OsdConfig::new(2),
-                Some(usize::MAX),
-            )
-            .unwrap();
+        let baseline = reprocess(&basis, &RowSpace, OsdConfig::new(2), None).unwrap();
+        let thresholded = reprocess(
+            &basis,
+            &RowSpace,
+            OsdConfig::new(2).with_discard_threshold(Some(usize::MAX)),
+            None,
+        )
+        .unwrap();
 
-        assert_eq!(thresholded.outcome(), baseline);
+        assert_eq!(thresholded.best(), baseline.best());
         assert_eq!(thresholded.work().discarded_patterns(), 0);
         assert_eq!(thresholded.work().tested_candidates(), 2);
         assert_eq!(thresholded.work().eliminations(), 1);
@@ -191,9 +180,13 @@ mod segmentation_tests {
     #[test]
     fn discard_threshold_can_discard_every_pattern() {
         let basis = basis();
-        let thresholded = basis
-            .reprocess_segmented_with_discard_threshold(&RowSpace, OsdConfig::new(2), Some(0))
-            .unwrap();
+        let thresholded = reprocess(
+            &basis,
+            &RowSpace,
+            OsdConfig::new(2).with_discard_threshold(Some(0)),
+            None,
+        )
+        .unwrap();
 
         assert!(thresholded.best().is_none());
         assert_eq!(thresholded.work().discarded_patterns(), 2);
@@ -211,13 +204,15 @@ mod segmentation_tests {
     #[test]
     fn discard_threshold_respects_the_candidate_cap() {
         let basis = basis();
-        let thresholded = basis
-            .reprocess_segmented_with_discard_threshold(
-                &RowSpace,
-                OsdConfig::new(2).with_candidate_cap(Some(1)),
-                Some(0),
-            )
-            .unwrap();
+        let thresholded = reprocess(
+            &basis,
+            &RowSpace,
+            OsdConfig::new(2)
+                .with_candidate_cap(Some(1))
+                .with_discard_threshold(Some(0)),
+            None,
+        )
+        .unwrap();
 
         assert!(thresholded.best().is_none());
         assert_eq!(thresholded.work().generated_patterns(), 1);
@@ -237,14 +232,13 @@ mod segmentation_tests {
     fn discard_threshold_cancellation_terminates_before_testing() {
         let basis = basis();
         let cancellation = AtomicBool::new(true);
-        let thresholded = basis
-            .reprocess_segmented_with_discard_threshold_and_cancellation(
-                &RowSpace,
-                OsdConfig::new(2),
-                Some(0),
-                &cancellation,
-            )
-            .unwrap();
+        let thresholded = reprocess(
+            &basis,
+            &RowSpace,
+            OsdConfig::new(2).with_discard_threshold(Some(0)),
+            Some(&cancellation),
+        )
+        .unwrap();
 
         assert!(thresholded.best().is_none());
         assert_eq!(thresholded.work().generated_patterns(), 0);
@@ -464,92 +458,6 @@ impl MostReliableBasis {
     pub fn magnitudes(&self) -> &[f32] {
         &self.magnitudes
     }
-
-    /// Reprocesses this basis with weight-segment accounting.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`reprocess`].
-    pub fn reprocess_segmented<S>(
-        &self,
-        semantics: &S,
-        config: OsdConfig,
-    ) -> Result<OsdSegmentedOutcome, OsdEngineError>
-    where
-        S: OsdSemantics + ?Sized,
-    {
-        reprocess_segmented(self, semantics, config)
-    }
-
-    /// Reprocesses this basis with an optional segment discard threshold.
-    ///
-    /// The threshold is compared with the policy's generated-pattern metric
-    /// once, at each weight-segment boundary.  A segment is discarded only
-    /// when `metric > discard_threshold`; equality retains the segment.
-    /// `None` disables discarding.  A thresholded result approximates the
-    /// exhaustive order-`m` search.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`reprocess`].
-    ///
-    /// # Complexity
-    ///
-    /// A discarded pattern costs only its enumeration; a retained one costs
-    /// as in [`reprocess`].
-    pub fn reprocess_segmented_with_discard_threshold<S>(
-        &self,
-        semantics: &S,
-        config: OsdConfig,
-        discard_threshold: Option<usize>,
-    ) -> Result<OsdSegmentedOutcome, OsdEngineError>
-    where
-        S: OsdSemantics + ?Sized,
-    {
-        reprocess_segmented_with_discard_threshold(self, semantics, config, discard_threshold, None)
-    }
-
-    /// Reprocesses this basis with segment accounting and caller cancellation.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`reprocess`].
-    pub fn reprocess_segmented_with_cancellation<S>(
-        &self,
-        semantics: &S,
-        config: OsdConfig,
-        cancellation: &AtomicBool,
-    ) -> Result<OsdSegmentedOutcome, OsdEngineError>
-    where
-        S: OsdSemantics + ?Sized,
-    {
-        reprocess_segmented_with_cancellation(self, semantics, config, cancellation)
-    }
-
-    /// Like [`Self::reprocess_segmented_with_discard_threshold`], observing a
-    /// caller-owned cancellation flag before every generated pattern.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`reprocess`].
-    pub fn reprocess_segmented_with_discard_threshold_and_cancellation<S>(
-        &self,
-        semantics: &S,
-        config: OsdConfig,
-        discard_threshold: Option<usize>,
-        cancellation: &AtomicBool,
-    ) -> Result<OsdSegmentedOutcome, OsdEngineError>
-    where
-        S: OsdSemantics + ?Sized,
-    {
-        reprocess_segmented_with_discard_threshold(
-            self,
-            semantics,
-            config,
-            discard_threshold,
-            Some(cancellation),
-        )
-    }
 }
 
 /// The semantics of one OSD candidate space.
@@ -633,55 +541,6 @@ impl OsdCandidate {
     }
 }
 
-/// Counters and termination metadata for one reprocessing run.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OsdWork {
-    rank: usize,
-    theoretical_candidates: usize,
-    generated_patterns: usize,
-    tested_candidates: usize,
-    eliminations: usize,
-    termination: OsdTermination,
-}
-
-impl OsdWork {
-    /// Returns the rank of the eliminated matrix.
-    pub const fn rank(&self) -> usize {
-        self.rank
-    }
-
-    /// Returns the checked uncapped candidate bound for the reprocessed
-    /// dimension, `sum(binomial(dimension, weight))` through the configured
-    /// order.
-    pub const fn theoretical_candidates(&self) -> usize {
-        self.theoretical_candidates
-    }
-
-    /// Returns the number of test patterns the run generated.
-    pub const fn generated_patterns(&self) -> usize {
-        self.generated_patterns
-    }
-
-    /// Returns the number of reconstructed candidates the semantics evaluated.
-    ///
-    /// Every candidate handed to [`OsdSemantics::accepts`] counts, whichever
-    /// way that rule answered.
-    pub const fn tested_candidates(&self) -> usize {
-        self.tested_candidates
-    }
-
-    /// Returns the number of ordered eliminations behind this outcome, which
-    /// is always one.
-    pub const fn eliminations(&self) -> usize {
-        self.eliminations
-    }
-
-    /// Returns the reason the run stopped.
-    pub const fn termination(&self) -> OsdTermination {
-        self.termination
-    }
-}
-
 /// The best candidate a reprocessing run found, with its work metadata.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OsdOutcome {
@@ -714,12 +573,11 @@ pub enum OsdComplexityMetric {
     GeneratedPatterns,
 }
 
-/// Complexity policy for segmented OSD search.
+/// The weight segments of one search and their discard rule.
 ///
 /// The policy has one weight-ordered descriptor per possible pattern weight.
-/// An optional discard threshold discards a segment when
-/// `segment_metric > discard_threshold`; equality retains the segment.  With
-/// a threshold, results approximate the exhaustive order-`m` search.
+/// [`OsdConfig::discard_threshold`] discards a segment when
+/// `segment_metric > discard_threshold`; equality retains the segment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OsdComplexityPolicy {
     segmentation: PatternSegmentation,
@@ -728,8 +586,7 @@ pub struct OsdComplexityPolicy {
 }
 
 impl OsdComplexityPolicy {
-    /// Builds the policy for one reprocessed dimension, with no discard
-    /// threshold.
+    /// Builds the policy of `config` for one reprocessed dimension.
     ///
     /// # Errors
     ///
@@ -739,15 +596,8 @@ impl OsdComplexityPolicy {
         Ok(Self {
             segmentation: PatternSegmentation::new(dimension, config)?,
             metric: OsdComplexityMetric::GeneratedPatterns,
-            discard_threshold: None,
+            discard_threshold: config.discard_threshold,
         })
-    }
-
-    /// Sets the optional segment discard threshold; `None` disables
-    /// discarding.
-    pub const fn with_discard_threshold(mut self, threshold: Option<usize>) -> Self {
-        self.discard_threshold = threshold;
-        self
     }
 
     /// Returns the configured segment discard threshold, if any.
@@ -799,7 +649,7 @@ impl OsdComplexityPolicy {
     }
 }
 
-/// Per-segment counters emitted by a segmented OSD run.
+/// Counters of one weight segment of a reprocessing run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OsdSegmentWork {
     segment: PatternSegment,
@@ -831,55 +681,48 @@ impl OsdSegmentWork {
     }
 }
 
-/// Work metadata for a segmented OSD run.
+/// Counters and termination metadata for one reprocessing run.
 ///
-/// Aggregate counters have the meanings of their [`OsdWork`] counterparts.  A
-/// discarded pattern contributes to generated and discarded counts, but never
-/// to tested candidates.
+/// Every generated pattern is either tested or discarded by the policy.
 #[derive(Clone, Eq, PartialEq)]
-pub struct OsdSegmentedWork {
+pub struct OsdWork {
     rank: usize,
     policy: OsdComplexityPolicy,
-    segments: usize,
     segment_work: Vec<OsdSegmentWork>,
-    theoretical_candidates: usize,
-    generated_patterns: usize,
-    tested_candidates: usize,
-    discarded_patterns: usize,
-    eliminations: usize,
     termination: OsdTermination,
 }
 
-impl std::fmt::Debug for OsdSegmentedWork {
+impl std::fmt::Debug for OsdWork {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OsdSegmentedWork")
+        f.debug_struct("OsdWork")
             .field("rank", &self.rank)
             .field("policy", &self.policy)
-            .field("segments", &self.segments)
-            .field("theoretical_candidates", &self.theoretical_candidates)
-            .field("generated_patterns", &self.generated_patterns)
-            .field("tested_candidates", &self.tested_candidates)
-            .field("discarded_patterns", &self.discarded_patterns)
-            .field("eliminations", &self.eliminations)
+            .field("segments", &self.segments())
+            .field("generated_patterns", &self.generated_patterns())
+            .field("tested_candidates", &self.tested_candidates())
+            .field("discarded_patterns", &self.discarded_patterns())
             .field("termination", &self.termination)
             .finish_non_exhaustive()
     }
 }
 
-impl OsdSegmentedWork {
+impl OsdWork {
     /// Returns the rank of the eliminated matrix.
     pub const fn rank(&self) -> usize {
         self.rank
     }
 
-    /// Returns the threshold policy of the run.
+    /// Returns the weight segments of the run and its discard threshold.
     pub const fn policy(&self) -> &OsdComplexityPolicy {
         &self.policy
     }
 
     /// Returns the number of nonempty segments visited by the run.
-    pub const fn segments(&self) -> usize {
-        self.segments
+    pub fn segments(&self) -> usize {
+        self.segment_work
+            .iter()
+            .filter(|work| work.generated_patterns != 0)
+            .count()
     }
 
     /// Returns one counter record for every policy segment, including empty
@@ -888,85 +731,45 @@ impl OsdSegmentedWork {
         &self.segment_work
     }
 
-    /// Returns the checked uncapped candidate bound.
+    /// Returns the checked uncapped candidate bound for the reprocessed
+    /// dimension, `sum(binomial(dimension, weight))` through the configured
+    /// order.
     pub const fn theoretical_candidates(&self) -> usize {
-        self.theoretical_candidates
+        self.policy.theoretical_candidates()
     }
 
-    /// Returns the number of generated patterns.
-    pub const fn generated_patterns(&self) -> usize {
-        self.generated_patterns
+    /// Returns the number of test patterns the run generated.
+    pub fn generated_patterns(&self) -> usize {
+        self.total(OsdSegmentWork::generated_patterns)
     }
 
-    /// Returns the number of adapter-evaluated candidates.
-    pub const fn tested_candidates(&self) -> usize {
-        self.tested_candidates
+    /// Returns the number of reconstructed candidates the semantics evaluated.
+    ///
+    /// Every candidate handed to [`OsdSemantics::accepts`] counts, whichever
+    /// way that rule answered.
+    pub fn tested_candidates(&self) -> usize {
+        self.total(OsdSegmentWork::tested_candidates)
     }
 
     /// Returns the number of generated patterns discarded before candidate
     /// reconstruction.
-    pub const fn discarded_patterns(&self) -> usize {
-        self.discarded_patterns
+    pub fn discarded_patterns(&self) -> usize {
+        self.total(OsdSegmentWork::discarded_patterns)
     }
 
-    /// Returns the number of ordered eliminations behind the outcome.
+    /// Returns the number of ordered eliminations behind this outcome, which
+    /// is always one.
     pub const fn eliminations(&self) -> usize {
-        self.eliminations
+        1
     }
 
-    /// Returns the reason the segmented run stopped.
+    /// Returns the reason the run stopped.
     pub const fn termination(&self) -> OsdTermination {
         self.termination
     }
 
-    fn baseline(&self) -> OsdWork {
-        OsdWork {
-            rank: self.rank,
-            theoretical_candidates: self.theoretical_candidates,
-            generated_patterns: self.generated_patterns,
-            tested_candidates: self.tested_candidates,
-            eliminations: self.eliminations,
-            termination: self.termination,
-        }
-    }
-}
-
-/// Best candidate and complexity metadata from segmented OSD search.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OsdSegmentedOutcome {
-    best: Option<OsdCandidate>,
-    work: OsdSegmentedWork,
-}
-
-impl OsdSegmentedOutcome {
-    /// Returns the lowest-metric accepted candidate, if one was tested.
-    pub fn best(&self) -> Option<&OsdCandidate> {
-        self.best.as_ref()
-    }
-
-    /// Returns the segmented work metadata.
-    pub const fn work(&self) -> &OsdSegmentedWork {
-        &self.work
-    }
-
-    /// Projects the segmented result onto an [`OsdOutcome`].
-    ///
-    /// With no discard threshold, the projection equals the result of
-    /// [`reprocess`] (test `segmentation_without_discard_is_baseline_equivalent`).
-    pub fn outcome(&self) -> OsdOutcome {
-        OsdOutcome {
-            best: self.best.clone(),
-            work: self.work.baseline(),
-        }
-    }
-
-    /// Consumes the segmented result and returns its [`OsdOutcome`]
-    /// projection.
-    pub fn into_outcome(self) -> OsdOutcome {
-        OsdOutcome {
-            best: self.best,
-            work: self.work.baseline(),
-        }
+    fn total(&self, counter: fn(&OsdSegmentWork) -> usize) -> usize {
+        self.segment_work.iter().map(counter).sum()
     }
 }
 
@@ -1094,6 +897,12 @@ impl From<PatternEnumerationError> for OsdEngineError {
 /// is strictly smaller, so equal metrics keep the earlier candidate in
 /// generation order.
 ///
+/// [`OsdConfig::discard_threshold`] skips whole weight segments; a discarded
+/// pattern costs only its enumeration.  A set `cancellation` flag stops the
+/// run before the next candidate with [`OsdTermination::Cancelled`], which
+/// takes precedence over a candidate cap reached by the same candidate, and
+/// the best candidate found before the stop is returned.
+///
 /// An inconsistent transformed right-hand side has no solution, so the run
 /// generates nothing and reports [`OsdTermination::InconsistentTransform`].
 ///
@@ -1173,7 +982,7 @@ impl From<PatternEnumerationError> for OsdEngineError {
 /// .unwrap();
 /// assert_eq!(basis.reprocessed_cols(ReprocessedColumns::Basis), &[2, 0]);
 ///
-/// let outcome = reprocess(&basis, &RowSpace, OsdConfig::new(1)).unwrap();
+/// let outcome = reprocess(&basis, &RowSpace, OsdConfig::new(1), None).unwrap();
 /// let best = outcome.best().unwrap();
 ///
 /// // The order-zero candidate already agrees with the received word except on
@@ -1190,187 +999,33 @@ pub fn reprocess<S>(
     basis: &MostReliableBasis,
     semantics: &S,
     config: OsdConfig,
-) -> Result<OsdOutcome, OsdEngineError>
-where
-    S: OsdSemantics + ?Sized,
-{
-    reprocess_inner(basis, semantics, config, None)
-}
-
-/// Reprocesses like [`reprocess`], observing a caller-owned cancellation flag
-/// before each candidate.
-///
-/// A run that observes the flag set stops without reconstructing another
-/// candidate and reports [`OsdTermination::Cancelled`], which takes precedence
-/// over a candidate cap reached by the same candidate.  The best candidate
-/// found before the stop is returned.
-///
-/// # Errors
-///
-/// Identical to [`reprocess`].
-pub fn reprocess_with_cancellation<S>(
-    basis: &MostReliableBasis,
-    semantics: &S,
-    config: OsdConfig,
-    cancellation: &AtomicBool,
-) -> Result<OsdOutcome, OsdEngineError>
-where
-    S: OsdSemantics + ?Sized,
-{
-    reprocess_inner(basis, semantics, config, Some(cancellation))
-}
-
-/// Reprocesses like [`reprocess`], with weight-segment accounting and no
-/// discarded segment.
-///
-/// # Errors
-///
-/// Returns the same errors as [`reprocess`].
-pub fn reprocess_segmented<S>(
-    basis: &MostReliableBasis,
-    semantics: &S,
-    config: OsdConfig,
-) -> Result<OsdSegmentedOutcome, OsdEngineError>
-where
-    S: OsdSemantics + ?Sized,
-{
-    reprocess_segmented_inner(basis, semantics, config, None, None)
-}
-
-/// Reprocesses with segment accounting and observes a caller-owned
-/// cancellation flag before every candidate.
-///
-/// Cancellation stops before reconstructing the next candidate and takes
-/// precedence over a candidate cap reached by the preceding candidate.
-///
-/// # Errors
-///
-/// Returns the same errors as [`reprocess`].
-pub fn reprocess_segmented_with_cancellation<S>(
-    basis: &MostReliableBasis,
-    semantics: &S,
-    config: OsdConfig,
-    cancellation: &AtomicBool,
-) -> Result<OsdSegmentedOutcome, OsdEngineError>
-where
-    S: OsdSemantics + ?Sized,
-{
-    reprocess_segmented_inner(basis, semantics, config, Some(cancellation), None)
-}
-
-struct ReprocessRun {
-    best: Option<OsdCandidate>,
-    work: OsdWork,
-    policy: Option<OsdComplexityPolicy>,
-    segment_work: Vec<OsdSegmentWork>,
-    segments: usize,
-    discarded_patterns: usize,
-}
-
-fn reprocess_inner<S>(
-    basis: &MostReliableBasis,
-    semantics: &S,
-    config: OsdConfig,
     cancellation: Option<&AtomicBool>,
 ) -> Result<OsdOutcome, OsdEngineError>
-where
-    S: OsdSemantics + ?Sized,
-{
-    let run = execute_reprocess(basis, semantics, config, cancellation, false, None)?;
-    Ok(OsdOutcome {
-        best: run.best,
-        work: run.work,
-    })
-}
-
-fn reprocess_segmented_inner<S>(
-    basis: &MostReliableBasis,
-    semantics: &S,
-    config: OsdConfig,
-    cancellation: Option<&AtomicBool>,
-    discard_threshold: Option<usize>,
-) -> Result<OsdSegmentedOutcome, OsdEngineError>
-where
-    S: OsdSemantics + ?Sized,
-{
-    let run = execute_reprocess(
-        basis,
-        semantics,
-        config,
-        cancellation,
-        true,
-        discard_threshold,
-    )?;
-    Ok(OsdSegmentedOutcome {
-        best: run.best,
-        work: OsdSegmentedWork {
-            rank: run.work.rank,
-            policy: run
-                .policy
-                .expect("segmented execution always creates a complexity policy"),
-            segments: run.segments,
-            segment_work: run.segment_work,
-            theoretical_candidates: run.work.theoretical_candidates,
-            generated_patterns: run.work.generated_patterns,
-            tested_candidates: run.work.tested_candidates,
-            discarded_patterns: run.discarded_patterns,
-            eliminations: run.work.eliminations,
-            termination: run.work.termination,
-        },
-    })
-}
-
-fn reprocess_segmented_with_discard_threshold<S>(
-    basis: &MostReliableBasis,
-    semantics: &S,
-    config: OsdConfig,
-    discard_threshold: Option<usize>,
-    cancellation: Option<&AtomicBool>,
-) -> Result<OsdSegmentedOutcome, OsdEngineError>
-where
-    S: OsdSemantics + ?Sized,
-{
-    reprocess_segmented_inner(basis, semantics, config, cancellation, discard_threshold)
-}
-
-fn execute_reprocess<S>(
-    basis: &MostReliableBasis,
-    semantics: &S,
-    config: OsdConfig,
-    cancellation: Option<&AtomicBool>,
-    segmented: bool,
-    discard_threshold: Option<usize>,
-) -> Result<ReprocessRun, OsdEngineError>
 where
     S: OsdSemantics + ?Sized,
 {
     let dimension = basis
         .reprocessed_cols(semantics.reprocessed_columns())
         .len();
-    let mut enumerator = PatternEnumerator::new(dimension, config)?;
-    let rank = basis.elimination.rank;
-    let policy = segmented.then(|| {
-        OsdComplexityPolicy::from_segmentation(enumerator.segmentation().clone())
-            .with_discard_threshold(discard_threshold)
-    });
-
-    if !basis.consistent {
-        let segment_work = policy.as_ref().map_or_else(Vec::new, empty_segment_work);
-        return Ok(ReprocessRun {
-            best: None,
-            work: OsdWork {
-                rank,
-                theoretical_candidates: enumerator.theoretical_candidates(),
-                generated_patterns: 0,
-                tested_candidates: 0,
-                eliminations: 1,
-                termination: OsdTermination::InconsistentTransform,
-            },
-            policy,
-            segment_work,
-            segments: 0,
+    let policy = OsdComplexityPolicy::new(dimension, config)?;
+    let segment_work = policy
+        .segments()
+        .iter()
+        .map(|&segment| OsdSegmentWork {
+            segment,
+            generated_patterns: 0,
+            tested_candidates: 0,
             discarded_patterns: 0,
-        });
+        })
+        .collect();
+    let mut work = OsdWork {
+        rank: basis.elimination.rank,
+        policy,
+        segment_work,
+        termination: OsdTermination::InconsistentTransform,
+    };
+    if !basis.consistent {
+        return Ok(OsdOutcome { best: None, work });
     }
 
     let width = basis.reference.len();
@@ -1399,159 +1054,43 @@ where
     }
 
     let mut best: Option<OsdCandidate> = None;
-    let mut tested_candidates = 0;
     let mut generation = 0;
-    let mut discarded_patterns = 0;
-    let mut segment_tested_candidates = policy
-        .as_ref()
-        .map(|policy| vec![0usize; policy.segments().len()]);
-    let mut segment_discarded_patterns = policy
-        .as_ref()
-        .map(|policy| vec![0usize; policy.segments().len()]);
-    let mut active_segment_weight = None;
-    let mut active_segment_index = None;
-    let mut discard_active_segment = false;
-
-    let mut visit = |segment: Option<&PatternSegment>, pattern: &[usize]| {
-        let current = generation;
-        generation += 1;
-
-        if let Some(segment) = segment {
-            let segment_index = if active_segment_weight == Some(segment.weight()) {
-                active_segment_index.expect("an active segment always has an index")
-            } else {
-                let index = policy
-                    .as_ref()
-                    .and_then(|policy| {
-                        policy
-                            .segments()
-                            .iter()
-                            .position(|candidate| candidate.weight() == segment.weight())
-                    })
-                    .expect("a generated segment belongs to the complexity policy");
-                active_segment_weight = Some(segment.weight());
-                active_segment_index = Some(index);
-                discard_active_segment = policy
-                    .as_ref()
-                    .is_some_and(|policy| policy.discards(segment));
-                index
-            };
-
-            if discard_active_segment {
-                discarded_patterns += 1;
-                segment_discarded_patterns
-                    .as_mut()
-                    .expect("segmented execution has segment counters")[segment_index] += 1;
+    let report =
+        PatternEnumerator::new(dimension, config)?.run(cancellation, |segment, pattern| {
+            let current = generation;
+            generation += 1;
+            let counters = &mut work.segment_work[segment.weight()];
+            counters.generated_patterns += 1;
+            if work.policy.discards(segment) {
+                counters.discarded_patterns += 1;
                 return PatternControl::Continue;
             }
+            counters.tested_candidates += 1;
 
-            segment_tested_candidates
-                .as_mut()
-                .expect("segmented execution has segment counters")[segment_index] += 1;
-        }
-
-        let mut candidate = base.clone();
-        for &position in pattern {
-            candidate.xor_into(&deltas[position]);
-        }
-
-        tested_candidates += 1;
-
-        if semantics.accepts(&candidate) {
-            let metric = soft_metric(&candidate, &basis.reference, &basis.magnitudes);
-            if best
-                .as_ref()
-                .is_none_or(|standing| metric < standing.metric)
-            {
-                best = Some(OsdCandidate {
-                    word: candidate,
-                    pattern: pattern.to_vec(),
-                    metric,
-                    generation: current,
-                });
+            let mut candidate = base.clone();
+            for &position in pattern {
+                candidate.xor_into(&deltas[position]);
             }
-        }
-
-        PatternControl::Continue
-    };
-
-    let (generated_patterns, segment_reports, segments, termination) = if segmented {
-        let report = match cancellation {
-            Some(flag) => enumerator.run_segmented_with_cancellation(flag, |segment, pattern| {
-                visit(Some(segment), pattern)
-            }),
-            None => enumerator.run_segmented(|segment, pattern| visit(Some(segment), pattern)),
-        };
-        let segments = report.segments();
-        let termination = report.termination();
-        (report.generated(), Some(report), segments, termination)
-    } else {
-        let report = match cancellation {
-            Some(flag) => {
-                enumerator.enumerate_with_cancellation(flag, |pattern| visit(None, pattern))
+            if semantics.accepts(&candidate) {
+                let metric = soft_metric(&candidate, &basis.reference, &basis.magnitudes);
+                if best
+                    .as_ref()
+                    .is_none_or(|standing| metric < standing.metric)
+                {
+                    best = Some(OsdCandidate {
+                        word: candidate,
+                        pattern: pattern.to_vec(),
+                        metric,
+                        generation: current,
+                    });
+                }
             }
-            None => enumerator.run(|pattern| visit(None, pattern)),
-        };
-        (report.generated(), None, 0, report.termination())
-    };
 
-    let segment_work = segment_reports.as_ref().map_or_else(Vec::new, |report| {
-        report
-            .segment_reports()
-            .iter()
-            .enumerate()
-            .map(|segment| OsdSegmentWork {
-                segment: segment.1.segment(),
-                generated_patterns: segment.1.generated(),
-                tested_candidates: segment_tested_candidates
-                    .as_ref()
-                    .expect("segmented execution has segment counters")[segment.0],
-                discarded_patterns: segment_discarded_patterns
-                    .as_ref()
-                    .expect("segmented execution has segment counters")[segment.0],
-            })
-            .collect()
-    });
+            PatternControl::Continue
+        });
+    work.termination = report.termination();
 
-    Ok(ReprocessRun {
-        best,
-        work: OsdWork {
-            rank,
-            theoretical_candidates: enumerator.theoretical_candidates(),
-            generated_patterns,
-            tested_candidates,
-            eliminations: 1,
-            termination,
-        },
-        policy,
-        segment_work,
-        segments,
-        discarded_patterns,
-    })
-}
-
-impl OsdComplexityPolicy {
-    fn from_segmentation(segmentation: PatternSegmentation) -> Self {
-        Self {
-            segmentation,
-            metric: OsdComplexityMetric::GeneratedPatterns,
-            discard_threshold: None,
-        }
-    }
-}
-
-fn empty_segment_work(policy: &OsdComplexityPolicy) -> Vec<OsdSegmentWork> {
-    policy
-        .segments()
-        .iter()
-        .copied()
-        .map(|segment| OsdSegmentWork {
-            segment,
-            generated_patterns: 0,
-            tested_candidates: 0,
-            discarded_patterns: 0,
-        })
-        .collect()
+    Ok(OsdOutcome { best, work })
 }
 
 /// Sums the reliability magnitudes of the coordinates where `candidate` and
