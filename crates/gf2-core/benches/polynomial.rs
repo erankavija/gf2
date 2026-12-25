@@ -5,7 +5,7 @@ use gf2_core::gf2m::{Gf2mField, Gf2mPoly};
 
 fn random_poly(field: &Gf2mField, degree: usize, seed: u32) -> Gf2mPoly {
     let mut coeffs = Vec::with_capacity(degree + 1);
-    let modulus = ((1u64 << field.degree()) - 1) as u32;
+    let modulus = ((1u64 << field.extension_degree()) - 1) as u32;
     for i in 0..=degree {
         let value = ((seed.wrapping_mul(31).wrapping_add(i as u32)) % modulus) as u64;
         coeffs.push(field.element(if value == 0 { 1 } else { value }));
@@ -212,7 +212,7 @@ fn bench_minimal_polynomial(c: &mut Criterion) {
         };
 
         for &elem_value in &[2, 3, 5, 7, 11, 13] {
-            if elem_value >= (1 << field.degree()) {
+            if elem_value >= (1 << field.extension_degree()) {
                 continue;
             }
 

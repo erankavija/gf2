@@ -390,13 +390,13 @@ impl<V: UintExt> Gf2mField_<V> {
     }
 
     /// Returns the extension degree m.
-    pub fn degree(&self) -> usize {
+    pub fn extension_degree(&self) -> usize {
         self.params.m
     }
 
     /// Returns the number of nonzero elements, `2^m - 1`.
     pub fn unit_group_order(&self) -> V {
-        V::low_mask(self.degree() as u32)
+        V::low_mask(self.extension_degree() as u32)
     }
 
     /// Returns the tail of the defining polynomial `x^m + tail(x)`.
@@ -562,11 +562,9 @@ impl<V: UintExt> Gf2mField_<V> {
 }
 
 impl Gf2mField_ {
-    /// Returns the number of elements in the field (2^m).
-    ///
-    /// Returns `u64` to avoid overflow on 32-bit targets where `usize` is only 32 bits.
-    pub fn order(&self) -> u64 {
-        1u64 << self.params.m
+    /// Returns the number of elements in the field, `2^m`.
+    pub fn order(&self) -> u128 {
+        1u128 << self.params.m
     }
 
     /// Verifies that the defining polynomial is primitive: irreducible, with
@@ -3025,7 +3023,7 @@ mod tests {
     #[test]
     fn test_field_creation() {
         let field = Gf2mField::new(4, 0b10011);
-        assert_eq!(field.degree(), 4);
+        assert_eq!(field.extension_degree(), 4);
         assert_eq!(field.order(), 16);
         assert_eq!(field.modulus_tail(), 0b0011);
     }
@@ -3033,7 +3031,7 @@ mod tests {
     #[test]
     fn test_gf256_preset() {
         let field = Gf2mField::gf256();
-        assert_eq!(field.degree(), 8);
+        assert_eq!(field.extension_degree(), 8);
         assert_eq!(field.order(), 256);
         assert_eq!(
             Some(field.modulus_tail()),
@@ -3045,7 +3043,7 @@ mod tests {
     #[test]
     fn test_gf65536_preset() {
         let field = Gf2mField::gf65536();
-        assert_eq!(field.degree(), 16);
+        assert_eq!(field.extension_degree(), 16);
         assert_eq!(field.order(), 65536);
         assert_eq!(
             Some(field.modulus_tail()),

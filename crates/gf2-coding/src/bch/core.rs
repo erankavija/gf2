@@ -864,7 +864,7 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
             .log_table()
             .expect("the caller checked device_syndromes_supported")
             .to_vec();
-        let tables = BchFieldTables::new(field.degree(), exp, log);
+        let tables = BchFieldTables::new(field.extension_degree(), exp, log);
 
         let device_points: Vec<u16> = self
             .syndrome_points
@@ -1079,7 +1079,7 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
         };
         // The degree bound decides first: it is what lets a u16 carry every
         // field value, and `1 << degree` is only a table length below it.
-        let degree = field.degree();
+        let degree = field.extension_degree();
         degree <= 16
             && exp.len() == (1usize << degree) - 1
             && log.len() == 1usize << degree
@@ -2235,7 +2235,7 @@ mod canonical_decoder_tests {
                 assert!(
                     decoder.device_syndromes_supported(),
                     "GF(2^{}) is inside the device boundary",
-                    code.extension().field().degree()
+                    code.extension().field().extension_degree()
                 );
             }
         }

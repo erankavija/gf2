@@ -1496,7 +1496,7 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<2> for TwoWordModulus<D
 /// Uniform elements of a run-time field of degree at most 64.
 fn runtime_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
     let field = field.clone();
-    let mask = u64::MAX >> (64 - field.degree());
+    let mask = u64::MAX >> (64 - field.extension_degree());
     any::<u64>()
         .prop_map(move |v| field.element(v & mask))
         .boxed()

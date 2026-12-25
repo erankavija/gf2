@@ -43,7 +43,7 @@ const CASES_PER_EXTENSION_LAW: u32 = 128;
 /// Strategy that generates uniformly random `Gf2mElement` values (including zero).
 fn gf2m_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
     let field = field.clone();
-    let max_val = (1u64 << field.degree()) - 1;
+    let max_val = (1u64 << field.extension_degree()) - 1;
     (0..=max_val).prop_map(move |v| field.element(v)).boxed()
 }
 
@@ -51,7 +51,7 @@ fn gf2m_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
 /// (including zero) for fields with extension degree up to 128.
 fn gf2m_u128_strategy(field: &Gf2mField_<u128>) -> BoxedStrategy<Gf2mElement_<u128>> {
     let field_clone = field.clone();
-    let m = field.degree();
+    let m = field.extension_degree();
     (any::<u64>(), any::<u64>())
         .prop_map(move |(hi, lo)| {
             let v = ((hi as u128) << 64) | (lo as u128);
@@ -758,7 +758,7 @@ fn check_freshman_dream<F: FiniteField + Debug>(
 #[cfg(test)]
 fn gf2m_two_descriptor_strategy(left: &Gf2mField, right: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
     let (left, right) = (left.clone(), right.clone());
-    let max_val = (1u64 << left.degree()) - 1;
+    let max_val = (1u64 << left.extension_degree()) - 1;
     (any::<bool>(), 0..=max_val)
         .prop_map(move |(use_right, v)| {
             if use_right {

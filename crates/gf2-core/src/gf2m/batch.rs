@@ -23,7 +23,7 @@ use crate::gf2m::Gf2mField;
 /// scalar path and a Barrett-reduced carry-less product in the SIMD kernel.
 pub fn batch_mul(field: &Gf2mField, a: &[u64], b: &[u64], out: &mut [u64]) {
     batch_mul_raw(
-        field.degree(),
+        field.extension_degree(),
         field.modulus_repr(),
         a,
         b,
@@ -103,7 +103,7 @@ pub fn batch_square(field: &Gf2mField, a: &[u64], out: &mut [u64]) {
 
     #[cfg(feature = "simd")]
     if !field.scalar_dispatch() {
-        let m = field.degree() as u32;
+        let m = field.extension_degree() as u32;
         if matches!(m, 8 | 16 | 32) {
             if let Some(fns) = crate::simd::maybe_gf2m_batch() {
                 let reducer = BarrettReducer::new(field.modulus_repr() as u128, m);

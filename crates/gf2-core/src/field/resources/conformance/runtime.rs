@@ -17,10 +17,10 @@ impl<V: UintExt> Family for Gf2mField_<V> {
         for policy in [Prohibit, Ordinary, Prepare] {
             let field = self.clone().with_resources(policy);
             let inputs = [2, 3].map(|v| field.element(V::from_u64(v)));
-            let witness = if policy == Prepare && field.degree() <= 16 {
+            let witness = if policy == Prepare && field.extension_degree() <= 16 {
                 Some(BinaryLogs)
             } else {
-                (V::IS_U64 && field.degree() == 8 && !field.scalar_dispatch())
+                (V::IS_U64 && field.extension_degree() == 8 && !field.scalar_dispatch())
                     .then_some(ByteRegistry)
             };
             check.run(policy, inputs, encode, witness);

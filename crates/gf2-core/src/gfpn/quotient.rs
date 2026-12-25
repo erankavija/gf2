@@ -192,6 +192,7 @@ impl<F: FieldIdentity> QuotientField<F> {
     ///     Fp::<5>::zero(),
     ///     FieldPoly::new(vec![Fp::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]),
     /// )?;
+    /// assert_eq!(valid.extension_degree(), 3);
     /// assert_eq!(valid.order()?, 125);
     ///
     /// let reducible = FieldPoly::new(vec![Fp::<5>::new(4), Fp::new(0), Fp::new(1)]);
@@ -381,6 +382,12 @@ impl<F: FieldIdentity> QuotientField<F> {
             self.params.base_zero.one_like(),
         ])
         .expect("the quotient indeterminate uses canonical base coefficients")
+    }
+
+    /// Returns the absolute degree over the prime field, the base degree
+    /// times $r$.
+    pub fn extension_degree(&self) -> usize {
+        self.params.absolute_degree
     }
 
     /// Returns the field order $|B|^r$.
