@@ -65,8 +65,16 @@ fn gpu_nr_5g_smoke_byte_identical_to_cpu() {
 
     let mut src = AwgnLlrSource::new(0x23D3_525F_0050_0E5E);
     let frames: Vec<Vec<Llr>> = (0..frames_per_batch)
-        .map(|_| src.frame_for_codeword(&cw, 0.70))
+        .map(|_| src.frame_for_codeword(&cw, 0.85))
         .collect();
+    let decoded = frames
+        .iter()
+        .filter(|frame| dec.cpu_reference_message(frame) == msg)
+        .count();
+    assert!(
+        0 < decoded && decoded < frames_per_batch,
+        "{decoded} decoded"
+    );
 
     assert_batch_byte_identical(&dec, &decoder, &frames, "BG2 n=256 k=121 NMS");
 }

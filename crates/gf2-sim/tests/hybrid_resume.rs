@@ -10,6 +10,7 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use gf2_sim::error::{BuildError, FatalError};
 use gf2_sim::snr_checkpoint::{
@@ -120,6 +121,31 @@ fn hybrid_point_resumes_between_the_batches_of_a_worker() {
 
     let reference = pipeline.run().expect("uninterrupted hybrid reference run");
     assert_eq!(reference.per_point[0].frames, 17);
+    assert_mixed(&reference);
+    assert_eq!(resumed.results, reference);
+}
+
+/// An error target sets the chunk to the heartbeat, so the two workers resume
+/// at frame 3, within the point, after unequal prefixes.
+#[test]
+fn two_workers_resume_at_a_later_chunk_of_a_point() {
+    let dir = common::tempdir("hybres");
+    let (mut pipeline, scheduler) = sweep(&[WATERFALL], 2, 7, 3, dir.path());
+    pipeline.config_mut().target_errors = 7;
+    let checkpoint = interrupt_at(&pipeline, &scheduler, (0, 0));
+    assert!(!checkpoint.completed);
+    assert_eq!(frames_in_workers(&checkpoint), [2, 1]);
+
+    let frames_seen = Mutex::new(Vec::new());
+    let resumed = scheduler
+        .run_sweep_checkpointed(&pipeline, true, &|_, g| frames_seen.lock().unwrap().push(g))
+        .expect("resumed hybrid sweep");
+    let mut frames_seen = frames_seen.into_inner().unwrap();
+    frames_seen.sort_unstable();
+    assert_eq!(frames_seen, [3, 4, 5, 6]);
+
+    let reference = pipeline.run().expect("uninterrupted hybrid reference run");
+    assert_eq!(reference.per_point[0].frames, 7);
     assert_mixed(&reference);
     assert_eq!(resumed.results, reference);
 }

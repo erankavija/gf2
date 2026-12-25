@@ -829,7 +829,7 @@ mod gpu {
     use gf2_sim::batch::SymbolBatch;
     use gf2_sim::gpu::awgn::{GpuAwgn, GpuAwgnScratch};
     use gf2_sim::gpu::demap::GpuGrayQamDemapper;
-    use gf2_sim::{BuildError, FatalError};
+    use gf2_sim::{BuildError, FatalError, RecoverableError};
 
     fn gpu_scheduler(workers: usize) -> Scheduler {
         Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, SEED)
@@ -886,6 +886,77 @@ mod gpu {
             }
             Err(other) => panic!("expected typed ExecutionValidation, got {other:?}"),
             Ok(_) => panic!("expected typed ExecutionValidation, got a successful run"),
+        }
+    }
+
+    /// Reverses the frames of a batch on the CPU.
+    struct Reverse;
+    impl Stage<BitPackedBatch, BitPackedBatch> for Reverse {
+        type Scratch = ();
+        type CpuFallback = Self;
+        fn process(&self, i: &BitPackedBatch, _: &mut ()) -> Result<BitPackedBatch, StageError> {
+            Ok(BitPackedBatch::new(
+                i.frames.iter().rev().cloned().collect(),
+            ))
+        }
+        fn execution_class(&self) -> ExecutionClass {
+            ExecutionClass::CpuOnly
+        }
+    }
+
+    /// Returns its batch unchanged on the worker's stream, or runs out of
+    /// memory there, so the output tells the device from the fallback.
+    struct DeviceProbe {
+        out_of_memory: bool,
+        fallback: Reverse,
+    }
+    impl Stage<BitPackedBatch, BitPackedBatch> for DeviceProbe {
+        type Scratch = ();
+        type CpuFallback = Reverse;
+        fn process(&self, _: &BitPackedBatch, _: &mut ()) -> Result<BitPackedBatch, StageError> {
+            panic!("the executor used the default stream")
+        }
+        fn process_on_stream(
+            &self,
+            i: &BitPackedBatch,
+            _: &gf2_kernels_hip::host::HipStream,
+        ) -> Result<BitPackedBatch, StageError> {
+            if self.out_of_memory {
+                return Err(StageError::Recoverable(RecoverableError::OutOfMemory {
+                    device_id: 0,
+                    bytes_requested: 1,
+                }));
+            }
+            Ok(i.clone())
+        }
+        fn execution_class(&self) -> ExecutionClass {
+            ExecutionClass::GpuOnly
+        }
+        fn cpu_fallback(&self) -> Option<&Reverse> {
+            Some(&self.fallback)
+        }
+    }
+
+    #[test]
+    fn test_callers_gpu_stage_runs_on_the_stream_and_falls_back() {
+        let sent: Vec<_> = (0..2).map(|s| BitVec::random_seeded(65, s)).collect();
+        let reversed: Vec<_> = sent.iter().rev().cloned().collect();
+        let sched = gpu_scheduler(1);
+        assert!(sched.gpu_active());
+        for (out_of_memory, expected) in [(false, &sent), (true, &reversed)] {
+            let mut chain = Chain::new();
+            chain.add(erase(DeviceProbe {
+                out_of_memory,
+                fallback: Reverse,
+            }));
+            let pipeline = chain.build().expect("chain builds");
+            let input = Box::new(BitPackedBatch::new(sent.clone()));
+            let out = TopologyExecutor::run(&pipeline, &sched, input)
+                .expect("the stage or its fallback runs")
+                .into_single()
+                .expect("single sink");
+            let out = out.as_any().downcast_ref::<BitPackedBatch>().unwrap();
+            assert_eq!(&out.frames, expected, "out of memory: {out_of_memory}");
         }
     }
 

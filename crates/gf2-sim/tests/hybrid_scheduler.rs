@@ -35,6 +35,45 @@ fn hybrid_sweep_matches_the_cpu_sweep() {
     assert_eq!(three_workers, cpu);
 }
 
+/// The CPU fallback decodes every frame of a batch in its place.
+#[test]
+fn fallback_batch_of_several_frames_matches_the_cpu_sweep() {
+    let mut pipeline = dvb_t2_waterfall_sweep(&[WATERFALL], true);
+    let config = pipeline.config_mut();
+    config.max_frames = 6;
+    config.parallelism = NonZeroUsize::MIN;
+    config.inject_gpu_oom_modulus = Some(1);
+    assert!(Scheduler::from_pipeline(&pipeline).gpu_active());
+    let fallback = pipeline.run().expect("fallback sweep").per_point[0];
+    pipeline.config_mut().gpu_enabled = false;
+    let cpu = pipeline.run().expect("CPU sweep").per_point[0];
+
+    assert!(0 < cpu.errors && cpu.errors < cpu.frames, "{cpu:?}");
+    // The fallback reports the iteration cap for each frame.
+    assert!(fallback.total_iterations > cpu.total_iterations);
+    assert_eq!(
+        (fallback.frames, fallback.errors, fallback.total_bit_errors),
+        (cpu.frames, cpu.errors, cpu.total_bit_errors)
+    );
+}
+
+#[test]
+fn error_target_stops_the_hybrid_sweep_where_it_stops_the_cpu_sweep() {
+    let mut pipeline = dvb_t2_waterfall_sweep(&[WATERFALL], true);
+    let config = pipeline.config_mut();
+    config.max_frames = 24;
+    config.target_errors = 3;
+    assert!(Scheduler::from_pipeline(&pipeline).gpu_active());
+    let hybrid = pipeline.run().expect("hybrid sweep");
+    pipeline.config_mut().gpu_enabled = false;
+    let cpu = pipeline.run().expect("CPU sweep");
+
+    // The sweep checks the target every three frames.
+    let point = cpu.per_point[0];
+    assert!(3 < point.frames && point.frames < 24, "{point:?}");
+    assert_eq!(hybrid, cpu);
+}
+
 #[test]
 fn device_stage_graph_point_equals_the_point_of_a_sweep() {
     let [p, q] = [EsN0Db(4.5), EsN0Db(4.0)];
