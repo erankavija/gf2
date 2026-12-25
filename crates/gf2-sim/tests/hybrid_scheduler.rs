@@ -4,7 +4,7 @@
 
 #![cfg(feature = "hip")]
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use gf2_sim::{EsN0Db, Scheduler, TopologyExecutor};
 
@@ -42,7 +42,7 @@ fn fallback_batch_of_several_frames_matches_the_cpu_sweep() {
     let config = pipeline.config_mut();
     config.max_frames = 6;
     config.parallelism = NonZeroUsize::MIN;
-    config.inject_gpu_oom_modulus = Some(1);
+    config.inject_gpu_oom_modulus = NonZeroU64::new(1);
     assert!(Scheduler::from_pipeline(&pipeline).unwrap().gpu_active());
     let fallback = pipeline.run().expect("fallback sweep").per_point[0];
     pipeline.config_mut().gpu_enabled = false;

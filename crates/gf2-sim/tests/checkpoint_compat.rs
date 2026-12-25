@@ -7,7 +7,7 @@ mod common;
 
 use gf2_sim::EsN0Db;
 use std::collections::VecDeque;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -994,4 +994,17 @@ fn test_kill_at_every_write_phase() {
             }
         }
     }
+}
+
+const DISABLED_IDENTITY: &str =
+    "blake3:55d129589bcf5ae087aadc98ebaba6c7b88469706591de3c48de4a8d9115030c";
+const MODULUS_32_IDENTITY: &str =
+    "blake3:de0b25a49260b7c26cd20de82d0ade417dccd000a3f940cdad196f3392b176b2";
+
+#[test]
+fn test_checkpoint_identities_are_stable() {
+    let mut config = cfg(1, 40, 13);
+    assert_eq!(config_hash(&config), DISABLED_IDENTITY);
+    config.inject_gpu_oom_modulus = NonZeroU64::new(32);
+    assert_eq!(config_hash(&config), MODULUS_32_IDENTITY);
 }

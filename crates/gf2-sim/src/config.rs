@@ -1,6 +1,6 @@
 //! Run configuration of a [`Pipeline`](crate::Pipeline).
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -60,8 +60,8 @@ pub struct PipelineConfig {
     /// checkpointed sweep on each batch whose first global frame index does.
     /// All three paths use the CPU fallback, or promote OOM to a
     /// fatal error under `strict_gpu`. The effective modulus is part of the
-    /// checkpoint identity. Zero and `None` both disable injection.
-    pub inject_gpu_oom_modulus: Option<u64>,
+    /// checkpoint identity.
+    pub inject_gpu_oom_modulus: Option<NonZeroU64>,
     /// Caller-owned interrupt request, read at chunk and GPU-batch boundaries.
     ///
     /// Once it is `true`, the checkpointed runners flush a resumable

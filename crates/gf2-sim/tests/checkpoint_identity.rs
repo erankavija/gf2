@@ -1,7 +1,7 @@
 //! Checkpoint identity of a preset-built [`Pipeline`]: it separates link
 //! configurations, and a resume under another identity is rejected.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
@@ -202,15 +202,14 @@ fn fallback_schedule_is_checked_before_resume() {
     let dir = gf2_core::test_scratch::scratch("gf2sim-fallback-identity");
     let mut pipeline = Link::base().pipeline(Some(dir.path().to_path_buf()));
     let off = pipeline_config_hash(&pipeline);
-    pipeline.config_mut().inject_gpu_oom_modulus = Some(0);
-    assert_eq!(off, pipeline_config_hash(&pipeline));
-    pipeline.config_mut().inject_gpu_oom_modulus = Some(32);
+    pipeline.config_mut().inject_gpu_oom_modulus = NonZeroU64::new(32);
     let enabled = pipeline_config_hash(&pipeline);
+    assert_ne!(off, enabled);
     let scheduler = Scheduler::from_pipeline(&pipeline).unwrap();
     scheduler
         .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
         .unwrap();
-    for modulus in [None, Some(16)] {
+    for modulus in [None, NonZeroU64::new(16)] {
         pipeline.config_mut().inject_gpu_oom_modulus = modulus;
         let before = checkpoint_bytes(dir.path());
         let expected_hash = scheduler.checkpoint_hash(&pipeline);

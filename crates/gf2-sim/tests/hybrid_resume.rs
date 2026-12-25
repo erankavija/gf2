@@ -7,7 +7,7 @@
 
 #![cfg(feature = "hip")]
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -156,7 +156,7 @@ fn two_workers_resume_at_a_later_chunk_of_a_point() {
 fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
     let dir = common::tempdir("hybres");
     let (mut pipeline, scheduler) = sweep(&[WATERFALL], 1, 17, 16, dir.path());
-    pipeline.config_mut().inject_gpu_oom_modulus = Some(32);
+    pipeline.config_mut().inject_gpu_oom_modulus = NonZeroU64::new(32);
     let checkpoint = interrupt_at(&pipeline, &scheduler, (0, 4));
     assert!(!checkpoint.completed);
     assert_eq!(checkpoint.frames_completed, 16);

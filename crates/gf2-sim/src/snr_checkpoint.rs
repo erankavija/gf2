@@ -5,7 +5,7 @@
 //! heartbeats, completion and interrupt.
 
 use crate::EsN0Db;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -244,7 +244,11 @@ fn hash_run_config(
     hasher.update(&(parallelism.get() as u64).to_le_bytes());
     hasher.update(&[u8::from(*gpu_enabled)]);
     hasher.update(&[u8::from(*strict_gpu)]);
-    hasher.update(&inject_gpu_oom_modulus.unwrap_or(0).to_le_bytes());
+    hasher.update(
+        &inject_gpu_oom_modulus
+            .map_or(0, NonZeroU64::get)
+            .to_le_bytes(),
+    );
 
     // Older runs without heartbeats checked the error target only at the
     // frame cap. Hybrid runs with heartbeats rounded their checks up to
