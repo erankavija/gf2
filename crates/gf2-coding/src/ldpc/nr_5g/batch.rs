@@ -37,8 +37,7 @@ use std::num::NonZeroUsize;
 /// # Examples
 ///
 /// ```
-/// use gf2_coding::ldpc::nr_5g::NrBaseGraph;
-/// use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedBatchDecoder;
+/// use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, NrBaseGraph};
 /// use gf2_coding::ldpc::QuasiCyclicLdpc;
 /// use gf2_coding::llr::Llr;
 /// use gf2_coding::traits::block::BlockEncoder;
