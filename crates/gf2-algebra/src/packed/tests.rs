@@ -1,9 +1,12 @@
 use gf2_core::gfp::Fp;
+#[cfg(any(feature = "f5", feature = "f7"))]
 use proptest::prelude::*;
+#[cfg(any(feature = "f5", feature = "f7"))]
 use proptest::test_runner::{TestCaseError, TestRunner};
 
 use super::PackedField;
 
+#[cfg(any(feature = "f5", feature = "f7"))]
 pub(super) fn check_arithmetic<const P: u64, T: PackedField<Fp<P>>>(pack: impl Fn(&[Fp<P>]) -> T) {
     // Rotate the residue pattern so every lane sees every residue, including
     // zero and one, even when the random cases change.
@@ -34,6 +37,7 @@ pub(super) fn check_arithmetic<const P: u64, T: PackedField<Fp<P>>>(pack: impl F
         .expect("packed arithmetic on generated residues");
 }
 
+#[cfg(any(feature = "f5", feature = "f7"))]
 fn check_case<const P: u64, T: PackedField<Fp<P>>>(
     a_values: &[u64],
     b_values: &[u64],
@@ -87,6 +91,7 @@ pub(super) fn check_fold<const P: u64, T: PackedField<Fp<P>>>(fold: fn(T, usize)
     }
 }
 
+#[cfg(any(feature = "f5", feature = "f7"))]
 macro_rules! matrix_layout_tests {
     ($module:ident, $matrix:ident, $packed:ident, $prime:literal) => {
         mod $module {

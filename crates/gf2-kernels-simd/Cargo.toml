@@ -28,6 +28,8 @@ avx512 = []
 test-support = []
 
 [dev-dependencies]
+# Self-dev-dependency exposing `test-support` to the integration tests.
+gf2-kernels-simd = { path = ".", features = ["test-support"] }
 proptest = { workspace = true }
 # Standalone F_3 bipedal prototype — used as the SSOT scalar `Bipedal3`
 # reference for proptest cross-checks.

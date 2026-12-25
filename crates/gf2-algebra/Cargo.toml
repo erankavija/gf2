@@ -28,7 +28,7 @@ gf2-kernels-simd = { path = "../gf2-kernels-simd", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
-gf2-kernels-simd = { path = "../gf2-kernels-simd" }
+gf2-kernels-simd = { path = "../gf2-kernels-simd", features = ["test-support"] }
 proptest = { workspace = true }
 criterion = { workspace = true }
 # The fresh-process test protocol of the integration tests.
