@@ -203,7 +203,7 @@ mod tests {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn unreduced_dot_matches_schoolbook() {
-        let Some(fns) = detect() else { return };
+        let fns = crate::contract::require_detected("gf2m_wide::detect()", detect());
         let mut lanes = vec![fns.dot128_fn];
         if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {
             lanes.push(dot2_xmm_safe);

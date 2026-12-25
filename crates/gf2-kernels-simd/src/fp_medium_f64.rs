@@ -459,11 +459,11 @@ mod tests {
 
     #[test]
     fn resident_tile_continues_exact_signed_sums() {
-        let Ok(add) =
+        let add = crate::contract::require_detected(
+            "exact 4x12 tile",
             <fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]])>::try_from(ExactTile::FourByTwelve)
-        else {
-            return;
-        };
+                .ok(),
+        );
         let factor = 65520_i64;
         let product = factor * factor;
         let depth = (((1_i64 << 53) - 1) - factor) / product;
@@ -490,11 +490,11 @@ mod tests {
 
     #[test]
     fn resident_tile_matches_scalar_for_full_and_ragged_rows() {
-        let Ok(add) =
+        let add = crate::contract::require_detected(
+            "exact 4x12 tile",
             <fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]])>::try_from(ExactTile::FourByTwelve)
-        else {
-            return;
-        };
+                .ok(),
+        );
         let value = |seed: usize| (seed * 7919 % 131_071) as f64 - 65_535.;
         for depth in [0, 1, 3, 17] {
             let a: Vec<[f64; 4]> = (0..depth)
@@ -525,10 +525,10 @@ mod tests {
             let (mr, nr) = tile.shape();
             for k in [1, 63, 64, 65, 127, 128, 129, 256, 257] {
                 let [m, n] = [mr + 1, 2 * nr + 1];
-                let Some(plan) = exact_gemm([m, k, n], 1, tile, 2) else {
-                    assert!(detect().is_none());
-                    continue;
-                };
+                let plan = crate::contract::require_detected(
+                    "exact_gemm",
+                    exact_gemm([m, k, n], 1, tile, 2),
+                );
                 let a: Vec<_> = (0..m * k).map(|i| words[i / k % words.len()]).collect();
                 let b: Vec<_> = (0..n * k)
                     .map(|i| words[(i / k + i % k) % words.len()])
@@ -566,9 +566,7 @@ mod tests {
             assert!(exact_gemm(shape, 21, tile, 1).is_none());
         }
         assert!(exact_gemm([1; 3], 32, tile, 1).is_none());
-        let Some(plan) = exact_gemm([1; 3], 2, tile, 1) else {
-            return;
-        };
+        let plan = crate::contract::require_detected("exact_gemm", exact_gemm([1; 3], 2, tile, 1));
         assert!(!exact_gemm([1, 1 << 17, 1], 1, tile, 1)
             .unwrap()
             .supports_split_i32());

@@ -8,6 +8,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gf2_kernels_simd::bipedal::{self, packed5, packed7};
+use gf2_kernels_simd::contract::require_detected;
 use gf2_kernels_simd::{fp_medium, fp_medium_f64, fp_medium_ple, fp_small, fp_small_f32};
 use gf2_kernels_simd::{fp_small_panel, fp_small_ple, gf2m, mersenne, modem};
 
@@ -36,16 +37,10 @@ fn rejects(kernel: &str, condition: &str, call: impl FnOnce()) {
     );
 }
 
-/// The detected bundle, or a skip line on a host without the features.
+/// The detected bundle; a host without the features fails the test.
 macro_rules! detected {
     ($detect:expr) => {
-        match $detect {
-            Some(fns) => fns,
-            None => {
-                eprintln!("skipped: the host lacks the kernel's processor features");
-                return;
-            }
-        }
+        require_detected(stringify!($detect), $detect)
     };
 }
 
@@ -541,12 +536,9 @@ fn medium_prime_f64_gemm_rejects_wrapping_shape() {
 fn pam_distance_kernels_reject_output_shape() {
     let levels = [-3.0, -1.0, 1.0, 3.0];
     for fns in [
-        Some(modem::GrayPamDistanceFnsF64::portable()),
-        modem::detect(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+        modem::GrayPamDistanceFnsF64::portable(),
+        detected!(modem::detect()),
+    ] {
         let kernel = fns.pam_sq_distances_fn;
         kernel(&[0.5], &[1.0], &[2.0], &levels, &mut [0.0; 4]);
         kernel(&[], &[], &[], &levels, &mut []);

@@ -467,9 +467,11 @@ mod tests {
     }
 
     fn word_lanes(modulus: WordModulus) -> Vec<WordDot> {
-        let mut lanes = vec![WordDot::new(modulus, None)];
-        lanes.extend(detect().map(|fns| WordDot::new(modulus, Some(&fns))));
-        lanes
+        let fns = crate::contract::require_detected("gf2m::detect()", detect());
+        vec![
+            WordDot::new(modulus, None),
+            WordDot::new(modulus, Some(&fns)),
+        ]
     }
 
     /// The low terms of a modulus at each degree; reduction holds for any of

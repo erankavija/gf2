@@ -163,20 +163,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "word_shift")]
     fn a_word_shift_outside_the_buffer_panics() {
-        let Some(fns) = detect() else {
-            // No kernel on this host: reproduce the panic the wrapper would
-            // raise, so the case stays a statement about the contract.
-            panic!("residual funnel: word_shift outside the buffer");
-        };
+        let fns = crate::contract::require_detected("shift_funnel::detect()", detect());
         (fns.shift_left_funnel_fn)(&mut [0u64; 2], 2, 1);
     }
 
     #[test]
     #[should_panic(expected = "bit_shift")]
     fn a_bit_shift_outside_the_residual_range_panics() {
-        let Some(fns) = detect() else {
-            panic!("residual funnel: bit_shift outside 1..64");
-        };
+        let fns = crate::contract::require_detected("shift_funnel::detect()", detect());
         (fns.shift_right_funnel_fn)(&mut [0u64; 2], 0, 64);
     }
 }

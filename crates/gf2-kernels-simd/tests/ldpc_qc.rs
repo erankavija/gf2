@@ -1,17 +1,12 @@
+use gf2_kernels_simd::contract::require_detected;
 use gf2_kernels_simd::ldpc_lanes::{lane_check_step_portable, F32x8, LaneMinSumRule};
 use gf2_kernels_simd::ldpc_qc::{detect, QcAccumulation, QcBlock, QcKernels, QcSegment, QcTerm};
 
 fn backends() -> Vec<QcKernels> {
-    let mut kernels = vec![QcKernels::portable()];
-    #[cfg(target_arch = "x86_64")]
-    assert_eq!(
-        detect().is_some(),
-        std::arch::is_x86_feature_detected!("avx2")
-    );
-    if let Some(kernel) = detect() {
-        kernels.push(kernel);
-    }
-    kernels
+    vec![
+        QcKernels::portable(),
+        require_detected("ldpc_qc::detect()", detect()),
+    ]
 }
 
 #[test]
