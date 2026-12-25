@@ -197,7 +197,8 @@ fatal ones, and the consumers differ in how they act on it:
 - The GPU BCJR product decoder uses CPU BCJR when device setup or batch
   decoding fails recoverably. `TurboDecoder::with_config` and
   `TurboDecoder::try_decode` return fatal HIP errors as
-  `TurboDecoderError::Device`, and `TurboDecoder::decode` panics on them.
+  `TurboDecoderError::Device`. `TurboDecoder::decode` and its `SoftDecoder`
+  methods `decode_soft` and `decode_soft_with_result` panic on them.
 - The `gf2_algebra::gpu` batch permanent functions return HIP errors to the
   caller, which chooses whether to retry or use a CPU backend.
 

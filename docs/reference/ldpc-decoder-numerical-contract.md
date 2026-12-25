@@ -197,7 +197,7 @@ and the syndrome passes when every check has parity 0.
   iteration performed (the channel LLRs when none is performed), and the decoded codeword is their hard decision,
   whether or not the syndrome passes.
 
-The fields are those of `gf2_coding::ldpc::DecodeIntoResult` and
+The fields are those of `gf2_coding::DecodeIntoResult` and
 `gf2_coding::DecoderResult`.
 
 ## Punctured, truncated and filler positions

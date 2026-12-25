@@ -682,6 +682,11 @@ impl std::fmt::Debug for TurboDecoderResult {
     }
 }
 
+/// Carries the statistics of the inherent decode over: `converged` and
+/// `syndrome_check_passed` state that early termination accepted a codeword,
+/// and `queries` is `Some` for every component decoder, 0 under BCJR.
+/// [`SoftDecoder::decode_soft_with_result`] instead tests the final word, also
+/// when the iterations ran out, and reports `queries` only for SOGRAND.
 impl From<TurboDecoderResult> for DecoderResult {
     fn from(t: TurboDecoderResult) -> Self {
         DecoderResult {
