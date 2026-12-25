@@ -164,7 +164,10 @@ type Sixteen<M> = Wide<WordConfig<4, 3>, M>;
 pub(super) struct TwoFiftySix<M>(PhantomData<M>);
 impl<M: ResourceMarker> ConstQuotientConfig<2> for TwoFiftySix<M> {
     type BaseField = Sixteen<M>;
-    const MODULUS: [Sixteen<M>; 2] = [Wide::from_words([8]), Wide::from_words([1])];
+    const MODULUS: [Sixteen<M>; 2] = [
+        Wide::from_words_unchecked([8]),
+        Wide::from_words_unchecked([1]),
+    ];
 }
 
 type_fixed!(Cube, 1, CubicExt<Cubic<M>>);

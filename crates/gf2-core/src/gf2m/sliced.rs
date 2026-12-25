@@ -225,7 +225,10 @@ mod tests {
             &mut out,
             None
         ));
-        assert_eq!(out, vec![F::from_words(DvbT2Degree16::MODULUS); m * n]);
+        assert_eq!(
+            out,
+            vec![F::from_words_unchecked(DvbT2Degree16::MODULUS); m * n]
+        );
         assert!(!F::try_simd_gemm_row_major(
             crate::reference::Routes::AUTOMATIC,
             &a[..(m - 1) * k],

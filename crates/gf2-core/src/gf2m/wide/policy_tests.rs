@@ -86,7 +86,7 @@ fn opt_out_winograd_recurses_on_odd_rectangles_without_byte_tables() {
             values
                 .as_data_slice()
                 .iter()
-                .map(|e| F::from_words(*e.words()))
+                .map(|e| F::from_words_unchecked(*e.words()))
                 .collect(),
         )
     };

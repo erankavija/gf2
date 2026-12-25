@@ -75,7 +75,7 @@ fn gf256_skinny_output_params(
 /// # Invariants
 ///
 /// Bits at positions `>= Cfg::M` in the top word must be zero. This
-/// module's constructors (except [`Gf2mWide::from_words`]) and mutating
+/// module's constructors (except [`Gf2mWide::from_words_unchecked`]) and mutating
 /// operators preserve this invariant automatically.
 pub struct Gf2mWide<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker = Ordinary> {
     words: [u64; N],
@@ -91,7 +91,7 @@ impl<Cfg: Gf2mWideConfig<1>, From: ResourceMarker, To: ResourceMarker> Rebound<T
     type Field = Gf2mWide<1, Cfg, To>;
 
     fn rebound(self) -> Self::Field {
-        Gf2mWide::from_words(self.words)
+        Gf2mWide::from_words_unchecked(self.words)
     }
 }
 
@@ -165,23 +165,26 @@ fn fmt_gf2m_wide(f: &mut fmt::Formatter<'_>, m: usize, words: &[u64]) -> fmt::Re
 }
 
 impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg, R> {
-    /// Constructs an element directly from `words`, asserting in debug
-    /// builds that the tail above bit `M` is already zero.
+    /// Constructs an element directly from tail-masked `words`.
     ///
     /// For fast paths that re-pack the output of an operation known to be
     /// tail-masked; [`Gf2mWide::new`] masks arbitrary input.
     ///
+    /// # Precondition
+    ///
+    /// Every bit of `words` at position `>= Cfg::M` is zero. Debug builds
+    /// check this; in release builds a violation gives unspecified
+    /// mathematical results.
+    ///
     /// # Panics
     ///
-    /// In debug builds, panics if any bit at position `>= Cfg::M` in
-    /// `words` is set. In release builds this check is elided; callers
-    /// must uphold the invariant themselves.
+    /// In debug builds, panics if the precondition is violated.
     #[inline]
-    pub const fn from_words(words: [u64; N]) -> Self {
+    pub const fn from_words_unchecked(words: [u64; N]) -> Self {
         // `tail_is_masked` keeps this check const-evaluable.
         debug_assert!(
             Self::tail_is_masked(&words),
-            "Gf2mWide::from_words: input has non-zero bits at positions >= M; \
+            "Gf2mWide::from_words_unchecked: input has non-zero bits at positions >= M; \
              use Gf2mWide::new to mask the tail automatically"
         );
         Gf2mWide {
@@ -309,7 +312,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg,
     /// Const-evaluable check that `words` has no bits at positions
     /// `>= Cfg::M`.
     ///
-    /// Lets the `debug_assert!` in [`Gf2mWide::from_words`] stay `const fn`.
+    /// Lets the `debug_assert!` in [`Gf2mWide::from_words_unchecked`] stay `const fn`.
     #[inline]
     const fn tail_is_masked(words: &[u64; N]) -> bool {
         if N == 0 {
@@ -545,7 +548,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg,
             }
         }
 
-        Gf2mWide::from_words(mul_with_wide_reducer(
+        Gf2mWide::from_words_unchecked(mul_with_wide_reducer(
             &Self::REDUCER,
             &self.words,
             &rhs.words,
@@ -2014,20 +2017,20 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "Gf2mWide::from_words")]
-    fn test_from_words_debug_asserts_unmasked_tail() {
+    #[should_panic(expected = "Gf2mWide::from_words_unchecked")]
+    fn test_from_words_unchecked_debug_asserts_unmasked_tail() {
         // With M = 250, bit 250 must be zero; set bit 250 to trigger the
         // debug_assert. Bit 250 in word 3 is at local offset 250 - 192 = 58.
         let mut words = [0u64; 4];
         words[3] = 1u64 << 58;
-        let _ = Gf2mWide::<4, Gf2m250TestConfig>::from_words(words);
+        let _ = Gf2mWide::<4, Gf2m250TestConfig>::from_words_unchecked(words);
     }
 
     #[test]
-    fn test_from_words_accepts_masked_input() {
+    fn test_from_words_unchecked_accepts_masked_input() {
         let mut words = [0u64; 4];
         words[3] = (1u64 << 58) - 1; // legal for M = 250
-        let a = Gf2mWide::<4, Gf2m250TestConfig>::from_words(words);
+        let a = Gf2mWide::<4, Gf2m250TestConfig>::from_words_unchecked(words);
         assert_eq!(a.words(), &words);
     }
 
@@ -2326,7 +2329,7 @@ mod tests {
             &Gf2m571TestConfig::MODULUS,
             571,
         );
-        let expected = Gf2mWide::<9, Gf2m571TestConfig>::from_words(reduced);
+        let expected = Gf2mWide::<9, Gf2m571TestConfig>::from_words_unchecked(reduced);
         assert_eq!(got, expected);
     }
 

@@ -348,7 +348,7 @@ mod tests {
             let mut product = [0u64; 8];
             clmul_wide_slice_portable::<4>(a.words(), b.words(), &mut product);
             let reduced = reference_reduce_wide::<4, 8>(&product, &Gf2m256TestConfig::MODULUS, 256);
-            Gf2mWide::<4, Gf2m256TestConfig>::from_words(reduced)
+            Gf2mWide::<4, Gf2m256TestConfig>::from_words_unchecked(reduced)
         }
 
         fn scalar_reference_mul_m571(
@@ -359,7 +359,7 @@ mod tests {
             clmul_wide_slice_portable::<9>(a.words(), b.words(), &mut product);
             let reduced =
                 reference_reduce_wide::<9, 18>(&product, &Gf2m571TestConfig::MODULUS, 571);
-            Gf2mWide::<9, Gf2m571TestConfig>::from_words(reduced)
+            Gf2mWide::<9, Gf2m571TestConfig>::from_words_unchecked(reduced)
         }
 
         proptest! {
