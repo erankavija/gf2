@@ -19,9 +19,6 @@
 //! 0x18   | 8    | Payload length in bytes (u64)
 //! ```
 //!
-//! `type` names the header's type and `version` is 1; the loaders reject other
-//! values.
-//!
 //! Metadata keys and payload by type:
 //!
 //! - `BitVec` (`type`, `len_bits`, `version`): `ceil(len_bits / 64)` `u64`
@@ -33,6 +30,9 @@
 //! - `SpBitMatrixDual` (`type`, `rows`, `cols`, `nnz`, `version`): `u32`
 //!   arrays of row offsets (`rows + 1`), column indices (`nnz`), column
 //!   offsets (`cols + 1`) and row indices (`nnz`).
+//!
+//! `type` names the header's type and `version` is 1; the loaders reject other
+//! values.
 
 mod bitvec;
 mod error;
