@@ -829,16 +829,6 @@ impl<F: FiniteField> FieldMatrix<F> {
         };
         FieldVec::axpy_slices(Routes::AUTOMATIC, dst_slice, &factor, src_slice);
     }
-
-    /// Returns the first row `>= start_row` with a non-zero entry in `col`,
-    /// or `None`, also when `col` or `start_row` is out of range.
-    pub fn find_pivot_row(&self, col: usize, start_row: usize) -> Option<usize> {
-        if col >= self.cols || start_row >= self.rows {
-            return None;
-        }
-        let zero = self.data.get(0).zero_like();
-        (start_row..self.rows).find(|&r| self.data.get(r * self.cols + col) != &zero)
-    }
 }
 
 impl<F: FiniteField> FieldMatrix<F> {
@@ -4447,14 +4437,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_find_pivot_row_returns_first_nonzero() {
-        let mut m = FieldMatrix::<F>::zeros(3, 3);
-        m.set(1, 1, f(2));
-        assert_eq!(m.find_pivot_row(1, 0), Some(1));
-        assert_eq!(m.find_pivot_row(2, 0), None);
-    }
-
-    #[test]
     fn test_transpose_and_diag_shapes_match() {
         let mut m = FieldMatrix::<F>::zeros(2, 3);
         m.set(0, 2, f(3));
@@ -6857,13 +6839,6 @@ pub(crate) mod tests {
         m.axpy_row(0, 2, f(1));
         assert_eq!(m.get(0, 0), f(4));
         assert_eq!(m.get(0, 1), f(6));
-    }
-
-    #[test]
-    fn test_find_pivot_row_out_of_bounds_returns_none() {
-        let m = FieldMatrix::<F>::identity(3);
-        assert_eq!(m.find_pivot_row(5, 0), None); // col OOB
-        assert_eq!(m.find_pivot_row(0, 5), None); // start_row OOB
     }
 
     #[test]
