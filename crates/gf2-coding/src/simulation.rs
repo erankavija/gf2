@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
+pub mod campaign;
 mod point_stream;
 pub use point_stream::{PointId, PointStream, StreamKey, StreamScheme};
 

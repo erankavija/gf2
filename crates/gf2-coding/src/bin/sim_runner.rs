@@ -20,70 +20,14 @@ use gf2_coding::product::{
     ChasePyndiahConfig, ChasePyndiahDecoder, ComponentEngine, ExtendedBchComponent, ProductCode,
     TurboDecoder, TurboDecoderConfig, TurboDecoderResult,
 };
+use gf2_coding::simulation::campaign::{
+    ChannelKind, ComponentCode, CurveType, GldpcVariant, LdpcAlgorithm,
+};
 use gf2_coding::simulation::{
     BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationResult, SimulationResults,
     SimulationRunner,
 };
 use gf2_coding::traits::block::BlockCode;
-
-/// A closed vocabulary of the campaign file: one spelling per variant, which
-/// parsing accepts and `name` returns.
-macro_rules! toml_names {
-    ($(#[$meta:meta])* enum $type:ident { $($variant:ident = $name:literal,)+ }) => {
-        $(#[$meta])*
-        #[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
-        enum $type {
-            $(#[serde(rename = $name)] $variant,)+
-        }
-
-        impl $type {
-            fn name(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $name,)+
-                }
-            }
-        }
-    };
-}
-
-toml_names! {
-    /// LDPC decoder algorithm of [`resolve_algorithm`].
-    enum LdpcAlgorithm {
-        NormalizedMinSum = "nms",
-        MinSum = "min_sum",
-        SumProduct = "sum_product",
-        OffsetMinSum = "offset_ms",
-    }
-}
-
-toml_names! {
-    /// Component code of a product curve.
-    enum Component {
-        Ebch16x11 = "ebch_16_11",
-        Ebch16x7 = "ebch_16_7",
-        Ebch32x26 = "ebch_32_26",
-        Ebch64x57 = "ebch_64_57",
-        Crc25x15 = "crc_25_15",
-        Drm32x21 = "drm_32_21",
-        Drm32x21Dynamic = "drm_32_21_dynamic",
-    }
-}
-
-toml_names! {
-    /// GLDPC code of a curve.
-    enum GldpcVariant {
-        Lentmaier1024 = "lentmaier_1024",
-    }
-}
-
-#[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
-enum ChannelKind {
-    /// BPSK over AWGN.
-    Awgn,
-    /// QPSK over block fading.
-    Rician,
-}
 
 /// TOML channel parameters for one curve.
 #[derive(Debug, Deserialize)]
@@ -224,15 +168,6 @@ struct CampaignMeta {
     output_dir: String,
 }
 
-/// The type of error-correcting code for a curve.
-#[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
-enum CurveType {
-    Ldpc,
-    Product,
-    Gldpc,
-}
-
 fn base_graph_number<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<NrBaseGraph>, D::Error> {
@@ -261,7 +196,7 @@ struct CurveConfig {
     /// Scaling factor for NMS / offset for offset-MS.
     scale: Option<f32>,
 
-    component: Option<Component>,
+    component: Option<ComponentCode>,
     turbo: Option<TurboConfig>,
 
     variant: Option<GldpcVariant>,
@@ -622,7 +557,7 @@ fn run_curve(
 
             // One component instance goes to the encoder, one to the decoder.
             match component {
-                Component::Ebch16x11 => run_product(
+                ComponentCode::Ebch16x11 => run_product(
                     ExtendedBchComponent::ebch_16_11(),
                     ExtendedBchComponent::ebch_16_11(),
                     turbo_cfg,
@@ -630,7 +565,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                Component::Ebch16x7 => run_product(
+                ComponentCode::Ebch16x7 => run_product(
                     ExtendedBchComponent::ebch_16_7(),
                     ExtendedBchComponent::ebch_16_7(),
                     turbo_cfg,
@@ -638,7 +573,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                Component::Ebch32x26 => run_product(
+                ComponentCode::Ebch32x26 => run_product(
                     ExtendedBchComponent::ebch_32_26(),
                     ExtendedBchComponent::ebch_32_26(),
                     turbo_cfg,
@@ -646,7 +581,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                Component::Ebch64x57 => run_product(
+                ComponentCode::Ebch64x57 => run_product(
                     ExtendedBchComponent::ebch_64_57(),
                     ExtendedBchComponent::ebch_64_57(),
                     turbo_cfg,
@@ -654,7 +589,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                Component::Crc25x15 => run_product(
+                ComponentCode::Crc25x15 => run_product(
                     CrcCode::crc_25_15(),
                     CrcCode::crc_25_15(),
                     turbo_cfg,
@@ -662,7 +597,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                Component::Drm32x21 => run_product(
+                ComponentCode::Drm32x21 => run_product(
                     DrmCode::drm_32_21(),
                     DrmCode::drm_32_21(),
                     turbo_cfg,
@@ -670,7 +605,7 @@ fn run_curve(
                     &config,
                     parallel,
                 ),
-                Component::Drm32x21Dynamic => run_product(
+                ComponentCode::Drm32x21Dynamic => run_product(
                     DrmCode::drm_32_21_dynamic(),
                     DrmCode::drm_32_21_dynamic(),
                     turbo_cfg,
@@ -1011,7 +946,7 @@ fn print_dry_run(
             CurveType::Product => {
                 println!(
                     "    component:  {}",
-                    curve.component.map_or("-", Component::name)
+                    curve.component.map_or("-", ComponentCode::name)
                 );
                 if let Some(t) = &curve.turbo {
                     println!(
@@ -1134,7 +1069,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let type_str = format!("{:?}", curve.curve_type).to_lowercase();
+        let type_str = curve.curve_type.name();
         let detail = match curve.curve_type {
             CurveType::Product => curve
                 .component
@@ -1280,7 +1215,7 @@ max_frames = 1000
 
         let prod = &config.curve[2];
         assert_eq!(prod.curve_type, CurveType::Product);
-        assert_eq!(prod.component, Some(Component::Ebch16x11));
+        assert_eq!(prod.component, Some(ComponentCode::Ebch16x11));
         let turbo = prod.turbo.as_ref().unwrap();
         assert_eq!(turbo.max_iterations, 20);
         assert!((turbo.alpha - 0.5).abs() < f32::EPSILON);
@@ -1401,42 +1336,6 @@ max_frames = 1000
     fn parse_with(part: &str, replacement: &str) -> Result<CampaignConfig, String> {
         assert!(SAMPLE_TOML.contains(part), "{part}");
         toml::from_str(&SAMPLE_TOML.replacen(part, replacement, 1)).map_err(|e| e.to_string())
-    }
-
-    #[test]
-    fn every_vocabulary_spelling_parses_to_its_own_name() {
-        for name in ["nms", "min_sum", "sum_product", "offset_ms"] {
-            let campaign = parse_with("\"nms\"", &format!("\"{name}\"")).unwrap();
-            assert_eq!(campaign.curve[0].algorithm.unwrap().name(), name);
-        }
-        for name in [
-            "ebch_16_11",
-            "ebch_16_7",
-            "ebch_32_26",
-            "ebch_64_57",
-            "crc_25_15",
-            "drm_32_21",
-            "drm_32_21_dynamic",
-        ] {
-            let campaign = parse_with("\"ebch_16_11\"", &format!("\"{name}\"")).unwrap();
-            assert_eq!(campaign.curve[2].component.unwrap().name(), name);
-        }
-        let campaign = parse_with("\"nms\"", "\"nms\"").unwrap();
-        assert_eq!(campaign.curve[3].variant.unwrap().name(), "lentmaier_1024");
-        for (name, kind) in [("awgn", ChannelKind::Awgn), ("rician", ChannelKind::Rician)] {
-            let channel: ChannelToml = toml::from_str(&format!("kind = \"{name}\"")).unwrap();
-            assert_eq!(channel.kind, kind);
-        }
-        for (name, engine) in [
-            ("sogrand", ComponentEngine::Sogrand),
-            ("bcjr", ComponentEngine::Bcjr),
-            ("gpu_bcjr", ComponentEngine::GpuBcjr),
-        ] {
-            let turbo = format!("turbo = {{ engine = \"{name}\",");
-            let campaign = parse_with("turbo = {", &turbo).unwrap();
-            assert_eq!(campaign.curve[2].turbo.as_ref().unwrap().engine, engine);
-            assert_eq!(engine.name(), name);
-        }
     }
 
     #[test]

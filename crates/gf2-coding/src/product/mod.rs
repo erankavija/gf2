@@ -1606,6 +1606,22 @@ mod tests {
     }
 
     #[test]
+    fn every_engine_spelling_parses_to_the_engine_that_it_names() {
+        use serde::de::{value::Error, IntoDeserializer};
+        use serde::Deserialize;
+
+        for (name, engine) in [
+            ("sogrand", ComponentEngine::Sogrand),
+            ("bcjr", ComponentEngine::Bcjr),
+            ("gpu_bcjr", ComponentEngine::GpuBcjr),
+        ] {
+            let parsed: Result<_, Error> = ComponentEngine::deserialize(name.into_deserializer());
+            assert_eq!(parsed.unwrap(), engine);
+            assert_eq!(engine.name(), name);
+        }
+    }
+
+    #[test]
     fn test_turbo_config_list_bler_threshold() {
         let config = TurboDecoderConfig {
             list_bler_threshold: Some(1e-6),
