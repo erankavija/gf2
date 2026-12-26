@@ -183,6 +183,11 @@ pub fn test_const_field_axioms_with_cases<F: ConstField + Debug>(
         expected_log2,
         "floor(log2({characteristic}^{m}))"
     );
+    assert_eq!(
+        F::cardinality_log2_hint().map(u64::from),
+        Some(expected_log2),
+        "cardinality hint for {characteristic}^{m}"
+    );
     if expected_log2 < 128 {
         assert_eq!(
             F::order(),
