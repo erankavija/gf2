@@ -1263,13 +1263,12 @@ mod small_prime_rows {
                 Some(grain) => grain,
                 None if route == BytePrimeBatch::SplitRows => rows.div_ceil(workers),
                 None => {
-                    // Each task carries at least an L2 of byte products.
+                    // A partial wave and room for at least one extra L2-sized piece.
                     let floor = tuning::host_caches().l2.div_ceil(k * n);
-                    let tasks = (rows / floor).min(workers);
-                    if tasks <= shapes.len() {
+                    if shapes.len().is_multiple_of(workers) || rows < (shapes.len() + 1) * floor {
                         return None;
                     }
-                    rows.div_ceil(tasks)
+                    rows.div_ceil(workers.min(rows / floor))
                 }
             };
             (grain < rows).then(|| rows.div_ceil(grain))
@@ -1408,8 +1407,9 @@ mod small_prime_rows {
             vec![(floor - 1, k, n), (floor, k, n), (floor + 1, k, n)],
             vec![(floor / 2, k, n); 3],
             vec![(2 * floor / 3 + 1, k, n); 3],
-            // Only workers beyond the third can benefit from a row split.
+            // One or more full waves, or a partial last wave, depending on pool width.
             vec![(2 * floor, k, n); 3],
+            vec![(2 * floor, k, n); 6],
             vec![(2 * floor - 1, k, n)],
         ];
         let splits = check_batches::<7>(&shapes, None);

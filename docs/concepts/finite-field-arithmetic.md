@@ -344,10 +344,10 @@ output rows across every point.
 Recursive Karatsuba batches also require at least one vector chunk of work
 per base element that fits in private L2,
 counting $m n \lceil k/L\rceil$ chunks per base product. Small-prime
-byte-lane batches schedule one task per product unless splitting the
-combined output rows would expose more parallel work. The split uses the
-pool width and private L2 capacity to bound the task count. The products
-pack concurrently, then row tasks share their packed operands.
+byte-lane batches schedule one task per product unless the last wave
+leaves workers idle and there are more L2-sized chunks of work than
+products. In that case the products pack concurrently, then row tasks
+share their packed operands.
 [`reference::BytePrimeBatch`](../../crates/gf2-core/src/reference.rs)
 can force either schedule for comparisons.
 [`gfp::block_gemm`](../../crates/gf2-core/src/gfp/block_gemm.rs),

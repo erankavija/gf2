@@ -1630,10 +1630,11 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// independently. A base product needs one vector chunk per base element
 /// in private L2 by default. The recursive grain and batch cap are
 /// configurable through [`crate::tuning::GemmSelectors`].
-/// A batch of small-prime byte-lane products splits its rows when
-/// `min(workers, rows / floor)` exceeds the product count, with `rows` the
-/// combined output height and `floor = ceil(L2 bytes / (k·n))`. It then
-/// packs all pairs concurrently and sweeps their combined rows. Otherwise
+/// A batch of small-prime byte-lane products splits its rows if the
+/// products leave a partial wave on the available workers and the combined
+/// output has more full chunks than products. Each chunk has
+/// `ceil(L2 bytes / (k·n))` rows. The batch packs all pairs concurrently
+/// and sweeps the rows in at most `min(workers, chunks)` tasks. Otherwise
 /// each product runs as one task. See [`crate::reference::BytePrimeBatch`].
 /// One worker streams the products sequentially.
 ///

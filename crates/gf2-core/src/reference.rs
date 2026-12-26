@@ -78,8 +78,8 @@ pub enum BytePrimeKernel {
 /// incompatible product widths or an unavailable kernel prevent row splitting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BytePrimeBatch {
-    /// Split only when the pool can run more row tasks than products,
-    /// with at least one private L2 of byte products per task.
+    /// Split only when whole products leave a partial wave and the
+    /// batch has more L2-sized chunks of work than products.
     #[default]
     Automatic,
     /// Schedule one task per product.

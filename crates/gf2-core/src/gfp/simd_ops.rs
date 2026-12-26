@@ -1772,8 +1772,8 @@ fn staged_batch<const P: u64, M: ResourceMarker>(
     Some((residues, grain))
 }
 
-/// Keep independent products when splitting their combined rows would
-/// expose no more parallelism. A nested batch stays within its pool share.
+/// A nested batch uses its own share of the pool for both scheduling
+/// and the row grain.
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
 fn staged_row_grain(
     products: usize,
@@ -1798,11 +1798,12 @@ fn staged_row_grain(
                 .l2
                 .div_ceil(k.saturating_mul(n))
                 .max(1);
-            let tasks = (rows / floor).min(workers);
-            if tasks <= products {
+            // Balancing a partial last wave needs room to split at least one product.
+            let chunks = rows / floor;
+            if chunks <= products || products.is_multiple_of(workers) {
                 return None;
             }
-            rows.div_ceil(tasks)
+            rows.div_ceil(chunks.min(workers))
         }
     };
     (grain < rows).then_some(grain)
@@ -4742,6 +4743,10 @@ mod tests {
                 assert_eq!(two_products(3 * floor), Some(floor));
                 assert_eq!(grain(3 * floor, k, n, None), None);
                 assert_eq!(grain(12 * floor, k, n, None), None);
+                // Three products fill the pool but leave a partial wave on two workers.
+                let nested = |rows| with_base_batch(false, 2, || grain(rows, k, n, None));
+                assert_eq!(nested(4 * floor - 1), None);
+                assert_eq!(nested(4 * floor), Some(2 * floor));
             });
         }
 
