@@ -2563,7 +2563,7 @@ mod tests {
         overridden: bool,
         value: impl Fn(usize) -> ConstQuotient<R, C>,
     ) {
-        use crate::field::sparse_matrix::SparseFieldMatrix;
+        use crate::field::sparse_matrix::SpFieldMatrix;
         use crate::field::FieldVec;
 
         type F<const R: usize, C> = ConstQuotient<R, C>;
@@ -2572,7 +2572,7 @@ mod tests {
             let value = &value;
             (0..weight).map(move |c| (r, c, value(7 * r + c)))
         });
-        let matrix = SparseFieldMatrix::from_triplets(weights.len(), cols, entries);
+        let matrix = SpFieldMatrix::from_coo(weights.len(), cols, entries);
         let (row_ptr, col_idx, values) = matrix.as_raw_parts();
         assert!(row_ptr
             .windows(2)

@@ -175,7 +175,6 @@ impl PackedPowers {
 
     /// The table [`Self::product_in`] reads. A loop that stores its sums
     /// borrows it once, so that no store forces a reload of the table length.
-    #[cfg(not(verify_lean))]
     #[inline]
     pub(super) fn powers(&self) -> &[u64] {
         &self.powers
