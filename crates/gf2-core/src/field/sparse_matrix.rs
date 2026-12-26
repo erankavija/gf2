@@ -2519,6 +2519,11 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
                 if start == out_data.len() {
                     out_data.extend(reduced);
+                    // An unbounded accumulator takes the whole row. End the loop
+                    // explicitly to keep chunk state out of its cleanup path.
+                    if kmax == usize::MAX && std::mem::needs_drop::<F::Wide>() {
+                        break;
+                    }
                 } else {
                     for (cell, sum) in out_data[start..].iter_mut().zip(reduced) {
                         *cell += sum;
