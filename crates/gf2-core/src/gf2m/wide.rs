@@ -1406,7 +1406,7 @@ pub(crate) enum ProductWrite {
 /// only when *all* of the following hold, exactly as
 /// `gf2_kernels_simd::gf2m_wide::detect` evaluates them:
 ///
-/// 1. The crate's `simd` feature is enabled (it is not a default feature).
+/// 1. The crate's `simd` feature is enabled.
 /// 2. The target is `x86_64`.
 /// 3. The runtime host reports, for the preferred YMM lane, **AVX2 and
 ///    VPCLMULQDQ and SSE4.1**; failing that, for the XMM lane, **PCLMULQDQ

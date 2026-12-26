@@ -514,12 +514,9 @@ impl BitVec {
     ///
     /// # Routes
     ///
-    /// A `k` that is a whole number of words consults the logical kernel bundle,
-    /// which needs this crate's non-default `simd` cargo feature and the `avx2`
-    /// processor feature. Any other `k` goes to
-    /// [`crate::residual_shift`], whose kernel route needs the same cargo
-    /// feature and the `bmi2` processor feature and whose fallback is the
-    /// portable funnel.
+    /// For whole-word shifts, the logical kernel bundle requires the `simd`
+    /// Cargo feature and `avx2` on `x86_64`. Shifts by a partial word use
+    /// the route reported by [`crate::residual_shift::residual_shift_route`].
     pub fn shift_left(&mut self, k: usize) {
         self.shift_left_routed(k, false);
     }
