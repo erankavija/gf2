@@ -1224,6 +1224,7 @@ mod small_prime_rows {
     use gf2_core::compute::field::run_in_dedicated_parallel_pool;
     use gf2_core::field::matrix::force_gemm_task_rows;
     use gf2_core::field::panel_gemm::{parallel_base_products, with_prime_gemm_scratch_borrowed};
+    use gf2_core::reference::BytePrimeBatch;
     use std::num::NonZeroUsize;
 
     type Shape = (usize, usize, usize);
@@ -1233,12 +1234,13 @@ mod small_prime_rows {
     /// The row tasks a batch over `shapes` runs in a pool of `workers`
     /// under the forced `grain`, or `None` when it keeps one task per
     /// product: an empty extent, unequal inner or output widths, a route
-    /// other than the byte lanes, one worker, a single task or fewer default
-    /// tasks than products the pool runs at once.
+    /// other than the byte lanes, one worker, or no additional parallelism
+    /// from a default split.
     fn expected_tasks<const P: u64>(
         shapes: &[Shape],
         workers: usize,
         grain: Option<usize>,
+        route: BytePrimeBatch,
     ) -> Option<usize> {
         #[cfg(feature = "simd")]
         {
@@ -1250,17 +1252,21 @@ mod small_prime_rows {
                     PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::ScalarByte
                 )
             };
-            if workers < 2 || shapes.iter().any(|s| s.1 != k || s.2 != n || !byte(s)) {
+            if route == BytePrimeBatch::Products
+                || workers < 2
+                || shapes.iter().any(|s| s.1 != k || s.2 != n || !byte(s))
+            {
                 return None;
             }
             let rows: usize = shapes.iter().map(|s| s.0).sum();
             let grain = match grain {
                 Some(grain) => grain,
+                None if route == BytePrimeBatch::SplitRows => rows.div_ceil(workers),
                 None => {
                     // Each task carries at least an L2 of byte products.
                     let floor = tuning::host_caches().l2.div_ceil(k * n);
                     let tasks = (rows / floor).min(workers);
-                    if tasks < shapes.len().min(workers).max(2) {
+                    if tasks <= shapes.len() {
                         return None;
                     }
                     rows.div_ceil(tasks)
@@ -1270,7 +1276,7 @@ mod small_prime_rows {
         }
         #[cfg(not(feature = "simd"))]
         {
-            let _ = (shapes, workers, grain);
+            let _ = (shapes, workers, grain, route);
             None
         }
     }
@@ -1290,7 +1296,7 @@ mod small_prime_rows {
 
     /// Runs the batch hook of `Fp<P>` over `shapes` in each pool width and
     /// compares every product with the one-worker batch and, for small
-    /// shapes, the schoolbook. Returns how many runs split rows.
+    /// shapes, the schoolbook. Counts automatic row splits.
     fn check_batches<const P: u64>(shapes_list: &[Vec<Shape>], grain: Option<usize>) -> usize {
         let batch = Fp::<P>::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
         let mut staged = 0;
@@ -1306,27 +1312,45 @@ mod small_prime_rows {
                 }
             }
             for workers in WORKERS {
-                let tasks = expected_tasks::<P>(shapes, workers, grain);
-                staged += usize::from(tasks.is_some());
-                for record in [true, false] {
-                    let (products, _observed) =
-                        run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), || {
-                            observe_gemm(|| batch(Routes::AUTOMATIC, &pairs, record, None))
-                        });
-                    assert_eq!(products, expected, "{shapes:?}, {workers} workers");
-                    #[cfg(feature = "simd")]
-                    assert_eq!(
-                        _observed.base_row_tasks(),
-                        tasks.filter(|_| record),
-                        "{shapes:?}, {workers} workers, recorded {record}"
-                    );
-                    #[cfg(feature = "simd")]
-                    if let Some(tasks) = tasks.filter(|_| record) {
-                        let rows: usize = shapes.iter().map(|s| s.0).sum();
-                        let expected = grain.unwrap_or(rows.div_ceil(tasks));
-                        assert_eq!(_observed.base_task_rows(), Some(expected), "{shapes:?}");
+                staged += run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), || {
+                    let mut automatic = 0;
+                    for route in [
+                        BytePrimeBatch::Automatic,
+                        BytePrimeBatch::Products,
+                        BytePrimeBatch::SplitRows,
+                    ] {
+                        let routes = Routes::AUTOMATIC.with_byte_prime_batch(route);
+                        let tasks = expected_tasks::<P>(shapes, workers, grain, route);
+                        if route == BytePrimeBatch::Automatic {
+                            automatic = usize::from(tasks.is_some());
+                        }
+                        for record in [true, false] {
+                            let (products, _observed) =
+                                observe_gemm(|| batch(routes, &pairs, record, None));
+                            assert_eq!(
+                                products, expected,
+                                "{shapes:?}, {workers} workers, {route:?}"
+                            );
+                            #[cfg(feature = "simd")]
+                            assert_eq!(
+                                _observed.base_row_tasks(),
+                                tasks.filter(|_| record),
+                                "{shapes:?}, {workers} workers, {route:?}, recorded {record}"
+                            );
+                            #[cfg(feature = "simd")]
+                            if let Some(tasks) = tasks.filter(|_| record) {
+                                let rows: usize = shapes.iter().map(|s| s.0).sum();
+                                let expected = grain.unwrap_or(rows.div_ceil(tasks));
+                                assert_eq!(
+                                    _observed.base_task_rows(),
+                                    Some(expected),
+                                    "{shapes:?}"
+                                );
+                            }
+                        }
                     }
-                }
+                    automatic
+                });
             }
         }
         staged
@@ -1383,11 +1407,13 @@ mod small_prime_rows {
             vec![(floor, k, n); 3],
             vec![(floor - 1, k, n), (floor, k, n), (floor + 1, k, n)],
             vec![(floor / 2, k, n); 3],
-            // Two tasks: a split in a pool of two, one per product in wider ones.
             vec![(2 * floor / 3 + 1, k, n); 3],
+            // Only workers beyond the third can benefit from a row split.
+            vec![(2 * floor, k, n); 3],
             vec![(2 * floor - 1, k, n)],
         ];
-        check_batches::<7>(&shapes, None);
+        let splits = check_batches::<7>(&shapes, None);
+        assert_eq!(splits > 0, cfg!(feature = "simd"));
     }
 
     /// Products over GF(7²) and a tower over it agree with the generic route
@@ -1423,13 +1449,32 @@ mod small_prime_rows {
                 let _tasks = match route {
                     PanelRoute::Panels {
                         concurrent: true, ..
-                    } => expected_tasks::<7>(&shapes, workers, Some(grain)),
+                    } => expected_tasks::<7>(
+                        &shapes,
+                        workers,
+                        Some(grain),
+                        BytePrimeBatch::Automatic,
+                    ),
                     _ => None,
                 };
                 let (product, _observed) = observe_gemm(quadratic);
                 assert_eq!(product, expected, "{workers} workers");
                 #[cfg(feature = "simd")]
                 assert_eq!(_observed.base_row_tasks(), _tasks, "{workers} workers");
+                for schedule in [BytePrimeBatch::Products, BytePrimeBatch::SplitRows] {
+                    let routes = Routes::AUTOMATIC.with_byte_prime_batch(schedule);
+                    let (product, _observed) = observe_gemm(|| reference::gemm(routes, &a, &b));
+                    assert_eq!(product, expected, "{schedule:?}, {workers} workers");
+                    #[cfg(feature = "simd")]
+                    if let PanelRoute::Panels {
+                        concurrent: true, ..
+                    } =
+                        reference::panel_route(routes, &zero, m, k, n, PanelThreshold::Structural)
+                    {
+                        let tasks = expected_tasks::<7>(&shapes, workers, Some(grain), schedule);
+                        assert_eq!(_observed.base_row_tasks(), tasks, "{schedule:?}");
+                    }
+                }
                 assert_eq!(
                     with_prime_gemm_scratch_borrowed(quadratic),
                     expected,
@@ -1454,7 +1499,8 @@ mod small_prime_rows {
                 #[cfg(feature = "simd")]
                 {
                     let share = workers / 3;
-                    let nested = expected_tasks::<7>(&shapes, share, Some(grain));
+                    let nested =
+                        expected_tasks::<7>(&shapes, share, Some(grain), BytePrimeBatch::Automatic);
                     assert_eq!(
                         _observed.base_row_tasks(),
                         nested.map(|tasks| tasks.min(share)),

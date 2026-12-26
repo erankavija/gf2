@@ -12,7 +12,7 @@ use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::{ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PlePanelLane};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
-use crate::reference::{self, Routes, TowerPresentation};
+use crate::reference::{self, BytePrimeBatch, Routes, TowerPresentation};
 use crate::simd::maybe_fp_small;
 use proptest::strategy::Strategy;
 use rayon::{ThreadPool, ThreadPoolBuilder};
@@ -312,13 +312,12 @@ fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
 /// Products in one batch of [`observe_batch`].
 const BATCH: usize = 3;
 
-/// Runs the batch hook on `BATCH` products, each with an L2 of byte products,
-/// so the byte lanes split the concatenated rows in a pool of two. Compares
-/// the products with the table-free oracle and the row tasks with the route
-/// of the field, and returns the table observations.
+/// Compares each product with the table-free oracle and the row tasks
+/// with the field's admission under the requested schedule.
 fn observe_batch<const P: u64, M: ResourceMarker>(
     pool: &ThreadPool,
     parts: Option<&mut [ProductParts]>,
+    schedule: BytePrimeBatch,
 ) -> TableObservations {
     fn operands<F: FiniteField>(v: impl Fn(u64) -> F) -> Vec<[FieldMatrix<F>; 2]> {
         let (k, n) = (64, 65);
@@ -338,7 +337,8 @@ fn observe_batch<const P: u64, M: ResourceMarker>(
     let pairs: Vec<_> = elements.iter().map(|[a, b]| (a, b)).collect();
     let batch = Fp::<P, M>::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
     let ((products, _gemm), counts) = operations::observe(pool, || {
-        observe_gemm(|| batch(Routes::AUTOMATIC, &pairs, true, parts))
+        let routes = Routes::AUTOMATIC.with_byte_prime_batch(schedule);
+        observe_gemm(|| batch(routes, &pairs, true, parts))
     });
     assert_eq!(products.len(), BATCH);
     let oracle = operands(|v| RuntimePrime::new(P, v).unwrap());
@@ -354,24 +354,26 @@ fn observe_batch<const P: u64, M: ResourceMarker>(
         let (a, b) = pairs[0];
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
         let route = reference::prime_gemm_route::<Fp<P, M>>(Routes::AUTOMATIC, m, k, n);
-        let staged = matches!(route, ByteLaneBaseline | ScalarByte);
+        let byte = matches!(route, ByteLaneBaseline | ScalarByte);
         let admitted = P <= 251 && M::POLICY != ResourcePolicy::Prohibit;
-        assert_eq!(staged, admitted, "{:?}", M::POLICY);
-        let tasks = staged.then_some(2);
+        assert_eq!(byte, admitted, "{:?}", M::POLICY);
+        let tasks = (byte && schedule == BytePrimeBatch::SplitRows).then_some(2);
         assert_eq!(_gemm.base_row_tasks(), tasks, "{:?}", M::POLICY);
     }
     counts
 }
 
-/// A warm batch reads the conversion tables once per product, on fresh and
-/// on lent buffers.
+/// A warm batch reads the conversion tables once per product on both
+/// schedules, with and without lent buffers.
 fn product_batch<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     let reads = converts::<P>() && M::POLICY != ResourcePolicy::Prohibit;
     let mut parts: Vec<_> = (0..BATCH).map(|_| ProductParts::default()).collect();
     for lent in [false, true] {
-        let counts = observe_batch::<P, M>(pool, lent.then_some(&mut parts[..]));
-        assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, "batch"));
-        assert_eq!(counts[SmallPrime].published, if reads { BATCH } else { 0 });
+        for schedule in [BytePrimeBatch::Automatic, BytePrimeBatch::SplitRows] {
+            let counts = observe_batch::<P, M>(pool, lent.then_some(&mut parts[..]), schedule);
+            assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, schedule));
+            assert_eq!(counts[SmallPrime].published, if reads { BATCH } else { 0 });
+        }
     }
 }
 
@@ -381,7 +383,7 @@ fn first_batch<const P: u64, M: ResourceMarker>() {
     assert!(converts::<P>());
     let pool = || ThreadPoolBuilder::new().num_threads(2).build().unwrap();
     product_batch::<P, Prohibit>(&pool());
-    let counts = observe_batch::<P, M>(&pool(), None);
+    let counts = observe_batch::<P, M>(&pool(), None, BytePrimeBatch::SplitRows);
     let TableCounts { slow, lock, .. } = counts[SmallPrime];
     assert!((1..=BATCH).contains(&slow), "{slow} probes");
     // A task may find the tables published between its probe and its request.

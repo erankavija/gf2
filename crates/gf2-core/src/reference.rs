@@ -73,6 +73,22 @@ pub enum BytePrimeKernel {
     PortableRegisterBlock,
 }
 
+/// Scheduling of concurrent coefficient products over byte primes.
+/// The same byte row-panel kernel runs on either schedule. A single worker,
+/// incompatible product widths or an unavailable kernel prevent row splitting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BytePrimeBatch {
+    /// Split only when the pool can run more row tasks than products,
+    /// with at least one private L2 of byte products per task.
+    #[default]
+    Automatic,
+    /// Schedule one task per product.
+    Products,
+    /// Pack concurrently and divide the combined rows among the workers,
+    /// even if whole products already fill the pool.
+    SplitRows,
+}
+
 /// Sparse multiplication algorithm in the presentation selected by
 /// [`SpFieldMatrix::matmul`], including a flat tower presentation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,6 +209,7 @@ pub struct Routes {
     pub(crate) tower: TowerPresentation,
     pub(crate) karatsuba_fold: KaratsubaFold,
     pub(crate) byte_prime_kernel: BytePrimeKernel,
+    pub(crate) byte_prime_batch: BytePrimeBatch,
     pub(crate) sparse_product: SparseProduct,
     pub(crate) pivot_window: PivotWindow,
     pub(crate) dense_inverse: DenseInverse,
@@ -209,6 +226,7 @@ impl Routes {
         tower: TowerPresentation::Automatic,
         karatsuba_fold: KaratsubaFold::Automatic,
         byte_prime_kernel: BytePrimeKernel::Automatic,
+        byte_prime_batch: BytePrimeBatch::Automatic,
         sparse_product: SparseProduct::Automatic,
         pivot_window: PivotWindow::Automatic,
         dense_inverse: DenseInverse::Automatic,
@@ -237,6 +255,14 @@ impl Routes {
     #[must_use]
     pub const fn with_byte_prime_kernel(mut self, route: BytePrimeKernel) -> Self {
         self.byte_prime_kernel = route;
+        self
+    }
+
+    /// Select how concurrent products over byte primes share the pool,
+    /// including nested products. This leaves batch admission unchanged.
+    #[must_use]
+    pub const fn with_byte_prime_batch(mut self, route: BytePrimeBatch) -> Self {
+        self.byte_prime_batch = route;
         self
     }
 

@@ -862,10 +862,10 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// before it runs. After release, the next use allocates and fills the
 /// buffers again. A product that runs while the thread's set is in use
 /// allocates its own buffers. Inside an elimination, every base product
-/// runs on the parts it lends, on whichever worker runs it. A small-prime
-/// batch that splits its rows across the pool keeps its packed operands
-/// across the pool wait, so outside an elimination it packs into buffers it
-/// allocates and frees.
+/// runs on the parts it lends, on whichever worker runs it. Outside an
+/// elimination a small-prime batch that splits its rows across the pool
+/// uses the submitter's byte buffers for all pairs. These grow to hold the
+/// combined left operands, right operands and outputs, one byte per entry.
 ///
 /// # Complexity
 ///
@@ -1352,17 +1352,19 @@ pub(crate) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) 
 }
 
 /// Runs `f` on the calling thread's base-prime GEMM scratch part, which holds
-/// a `W`, for as long as `f` runs. A reentrant call and a thread being
-/// destroyed run `f` with `None`, so the hooks allocate their own buffers.
+/// a `W`, for as long as `f` runs. If the slot is empty or the thread is
+/// being destroyed, `f` receives `None` and allocates its own buffers.
+/// A batch leaves a fresh part for tasks the caller runs while waiting.
 #[cfg(not(verify_lean))]
 pub(crate) fn with_prime_gemm_part<W: RetainedWorkspace + Default, R>(
+    replacement: Option<WorkspacePart>,
     f: impl FnOnce(Option<&mut WorkspacePart>) -> R,
 ) -> R {
     #[cfg(any(test, feature = "test-support"))]
     UNLENT_PRIME_GEMM_CALLS.set(UNLENT_PRIME_GEMM_CALLS.get() + 1);
     let mut f = Some(f);
     let ran = PRIME_GEMM_SCRATCH.try_with(|slot| {
-        scoped(slot, None, |part| {
+        scoped(slot, replacement, |part| {
             let part = part.as_mut()?;
             part.storage.get_or_insert_with(|| {
                 Box::new(StoredPart {
@@ -1628,10 +1630,11 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// independently. A base product needs one vector chunk per base element
 /// in private L2 by default. The recursive grain and batch cap are
 /// configurable through [`crate::tuning::GemmSelectors`].
-/// A batch of small-prime byte-lane products packs its operands
-/// concurrently, then splits the concatenated output rows of its products
-/// into at most one task per worker, unless that gives fewer tasks than
-/// the pool runs products at once.
+/// A batch of small-prime byte-lane products splits its rows when
+/// `min(workers, rows / floor)` exceeds the product count, with `rows` the
+/// combined output height and `floor = ceil(L2 bytes / (k·n))`. It then
+/// packs all pairs concurrently and sweeps their combined rows. Otherwise
+/// each product runs as one task. See [`crate::reference::BytePrimeBatch`].
 /// One worker streams the products sequentially.
 ///
 /// For `r = 2d - 1` evaluation points the concurrent batch holds at most
