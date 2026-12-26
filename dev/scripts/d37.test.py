@@ -1019,8 +1019,9 @@ class WitnessRun(unittest.TestCase):
         repo = self.root / "repo"
         core, library, gfpn, coding = BASELINE
         kernels = "crates/gf2-kernels-simd/"
-        shared = ("Cargo.lock", "crates/gf2-core/src/bench_seed.rs", core, coding, gfpn, "experiments/gfpn-compare/src/runner.rs",
-                  "experiments/common/src/lib.rs", build.ELIMINATION_SOURCE, *build.DENSE_SOURCES)
+        shared = ("Cargo.lock", core, coding, gfpn, "experiments/gfpn-compare/src/runner.rs",
+                  "experiments/common/src/lib.rs", build.ELIMINATION_SOURCE, *build.DENSE_SOURCES,
+                  build.d37_compat.SPARSE, *build.d37_compat.DENSE)
 
         def git(*args):
             return subprocess.check_output(
@@ -1070,10 +1071,9 @@ class WitnessRun(unittest.TestCase):
 
     def test_both_gfpn_arms_take_one_harness_and_their_own_library(self):
         repo, git, revisions = self.harness_repository()
-        library = BASELINE.keys() & {"crates/gf2-core/src/lib.rs"}
-        # A harness patch may also touch the library of both arms.
+        # A harness patch may touch files in both overlay roots.
         patched = self.root / "harness.patch"
-        for path in ("experiments/gfpn-compare/src/runner.rs", "crates/gf2-core/src/bench_seed.rs"):
+        for path in ("experiments/gfpn-compare/src/runner.rs", build.SEED):
             (repo / path).write_text((repo / path).read_text() + "patched\n")
         patched.write_text(git("diff") + "\n")
         git("checkout", "-q", "--", ".")
@@ -1086,23 +1086,16 @@ class WitnessRun(unittest.TestCase):
                 self.assertEqual(set(trees), {(s, a) for s in d37.SIDES for a in d37.ALIGNMENTS})
                 harness = {}
                 for (side, alignment), files in trees.items():
-                    own = {path: text for path, text in files.items()
-                           if path.startswith(build.LIBRARY_SOURCES) and path != build.SEED}
-                    harness[side, alignment] = {k: v for k, v in files.items() if k not in own}
-                    self.assertEqual(
-                        set(own), set(git("ls-tree", "-r", "--name-only", revisions[side], "--",
-                                          *build.LIBRARY_SOURCES).splitlines()) - {build.SEED})
-                    self.assertEqual(files["crates/gf2-kernels-simd/Cargo.toml"], "harness")
-                    for path in own.keys() - library:
-                        text = git("show", f"{revisions[side]}:{path}")
-                        self.assertEqual(own[path].rstrip("\n"), text, path)
+                    harness[side, alignment] = {k: v for k, v in files.items()
+                                                if k.startswith(build.GFPN_SOURCES)}
+                    self.assertEqual(files["crates/gf2-kernels-simd/Cargo.toml"], side)
                     self.assertEqual(files[build.SEED], "# harness\n" + ("patched\n" if extra else ""))
-                    self.assertIn(f"// {side}\n", own["crates/gf2-core/src/lib.rs"])
+                    self.assertIn(f"// {side}\n", files["crates/gf2-core/src/lib.rs"])
                     self.assertNotIn("test-support\"))]\npub mod bench_seed",
-                                     own["crates/gf2-core/src/lib.rs"])
+                                     files["crates/gf2-core/src/lib.rs"])
                     runner = files["experiments/gfpn-compare/src/runner.rs"]
                     self.assertEqual(runner, "# harness\n" + ("patched\n" if extra else ""))
-                    self.assertIn("# harness\n", files["Cargo.lock"])
+                    self.assertEqual(files["Cargo.lock"], f"# {side}\n")
                     self.assertIn('"parallel", "bench-seed"', files["experiments/gfpn-compare/Cargo.toml"])
                 first = harness["base", 6]
                 self.assertTrue(all(files == first for files in harness.values()))
@@ -1110,13 +1103,13 @@ class WitnessRun(unittest.TestCase):
                 for side, tree in record["trees"].items():
                     checkout = self.arms / "checkout"
                     changed = subprocess.check_output(
-                        ["git", "-C", checkout, "diff", "--name-only", revisions["harness"], tree],
+                        ["git", "-C", checkout, "diff", "--name-only", revisions[side], tree],
                         text=True).splitlines()
                     self.assertTrue(changed)
-                    self.assertTrue(all(path.startswith(build.LIBRARY_SOURCES) for path in changed))
+                    self.assertTrue(all(path.startswith(build.GFPN_SOURCES) for path in changed))
                     self.assertEqual(subprocess.check_output(
-                        ["git", "-C", checkout, "diff", revisions[side], tree, "--",
-                         *build.LIBRARY_SOURCES, f":(exclude){build.SEED}"], text=True), "")
+                        ["git", "-C", checkout, "diff", revisions["harness"], tree, "--",
+                         *build.GFPN_SOURCES], text=True), "")
 
     def test_the_other_drivers_overlay_their_harness_on_each_revision(self):
         repo, git, revisions = self.harness_repository()
@@ -1133,6 +1126,27 @@ class WitnessRun(unittest.TestCase):
                     self.assertEqual(files["Cargo.lock"], f"# {side}\n")
                     self.assertEqual([path for path in files if "/only_" in path],
                                      [f"crates/gf2-core/src/only_{side}.rs"])
+
+    def test_adapters_follow_the_baseline_revision_and_leave_the_harness_unchanged(self):
+        repo, git, revisions = self.harness_repository()
+        # Put the baseline second to check that the revision, not the side, selects it.
+        compat = build.d37_compat
+        for driver in ("dense", d37.DEFAULT_DRIVER):
+            self.arms = self.root / driver
+            with patch.object(compat, "BASELINES", {revisions["tip"]}):
+                trees = self.build_repository(repo, revisions, "--driver", driver)
+            for (side, _), files in trees.items():
+                with self.subTest(driver=driver, side=side):
+                    for path in (compat.SPARSE, *compat.DENSE):
+                        original = git("show", f"{revisions[side]}:{path}") + "\n"
+                        self.assertTrue(files[path].startswith(original))
+                        expected = side == "tip" and (driver == "dense" or path == compat.SPARSE)
+                        self.assertEqual(files[path] != original, expected, path)
+                    for path in (build.DENSE_SOURCES if driver == "dense" else
+                                 (build.SEED, "experiments/gfpn-compare/src/runner.rs")):
+                        self.assertEqual(files[path], "# harness\n")
+            self.assertEqual(subprocess.check_output(
+                ["git", "-C", self.arms / "checkout", "status", "--porcelain"]), b"")
 
     def test_an_unfinished_build_is_not_completed_under_another_harness(self):
         repo, git, revisions = self.harness_repository()

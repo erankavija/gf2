@@ -240,11 +240,13 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   target directory at `align-all-functions` 6 and 7, and runs the external
   assembly comparison on those binaries. Both arms take one harness revision:
   the committed HEAD of the checkout that holds the script, or TIP for
-  `elimination_perfstat`. A `gfpn-compare` arm is the harness revision's tree,
-  manifests and `Cargo.lock` included, with `crates/gf2-core/src` and
-  `crates/gf2-kernels-simd` of the arm's revision. A dense or elimination arm
-  is its own revision's tree with the witness sources of the harness. Every
-  arm links gf2-core, gf2-kernels-simd and gf2-coding without `test-support`: on both revisions the
+  `elimination_perfstat`. Each arm keeps its revision's library sources,
+  library manifests and `Cargo.lock`. The harness supplies the witnesses,
+  including both experiment crates for `gfpn-compare`, the `bench_seed` input
+  generator for dense and `gfpn-compare`, and the DVB-T2 preset for dense.
+  The only library adaptations in the recorded trees are those of
+  `dev/scripts/d37_compat.py` for the two baselines of @/issue/73dbe96e.
+  Every arm builds without `test-support`. On both revisions the
   tool replaces that feature by `bench-seed` in the manifests of `gf2-core`, `gf2-coding` and
   `gfpn-compare` and, where the revision lacks `bench-seed`, adds the feature
   and gates the input generator with it. A build in which Cargo still resolves
