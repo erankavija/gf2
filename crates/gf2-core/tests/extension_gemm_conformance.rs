@@ -52,16 +52,15 @@ use tower_fields::{Fq2Fp7NegOne, Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq
 
 #[path = "support/carrier_families.rs"]
 mod carriers;
-use carriers::{const_quotient, mix, Gf243, Gf343, Gf4, Gf49A, Gf961, ORDERS as SHAPES};
+use carriers::{
+    const_quotient, mix, Gf243, Gf343, Gf4, Gf49A, Gf961, WideCubic, WideTower, ORDERS as SHAPES,
+    P62,
+};
 
 #[path = "support/quotient_fields.rs"]
 #[allow(dead_code)]
 mod test_fields;
 use test_fields::{Gf81QuotientConfig, Gf9};
-
-/// $p_{62} = 2^{62} - 57$: neither Mersenne nor Proth, so `Fp` stores it in
-/// Montgomery form.
-const P62: u64 = 4_611_686_018_427_387_847;
 
 /// A prime-field coordinate: `p - 1` for every seed divisible by 5 and for
 /// [`EXTREME`], uniform otherwise.
@@ -2308,6 +2307,14 @@ impl ConstQuotientConfig<2> for M31Sq {
 }
 
 #[test]
+fn wide_cubic_field_laws() {
+    use gf2_core::field::axiom_tests::{cubic_strategy, fp_strategy, test_const_field_axioms};
+    use gf2_core::field::FiniteFieldExt;
+    assert_ne!(WideCubic::NON_RESIDUE.pow((P62 - 1) / 3), Fp::one());
+    test_const_field_axioms(cubic_strategy::<WideCubic>(fp_strategy()), P62);
+}
+
+#[test]
 fn declared_moduli_are_irreducible() {
     ConstQuotient::<2, Gf49A>::extension().unwrap();
     ConstQuotient::<2, Gf49B>::extension().unwrap();
@@ -2990,16 +2997,6 @@ fn reused_evaluation_workspace_tracks_runtime_modulus_changes() {
 #[path = "support/core_tuning.rs"]
 mod support;
 
-struct WideTower;
-impl ExtConfig for WideTower {
-    type BaseField = Fp<P62>;
-    const NON_RESIDUE: Fp<P62> = Fp::new(P62 - 1);
-}
-struct WideCubic;
-impl ExtConfig for WideCubic {
-    type BaseField = Fp<P62>;
-    const NON_RESIDUE: Fp<P62> = Fp::new(3);
-}
 struct Linear;
 impl ConstQuotientConfig<1> for Linear {
     type BaseField = Fp<P62>;

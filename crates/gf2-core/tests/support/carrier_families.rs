@@ -19,6 +19,17 @@ include!("gf2m_word_configs.rs");
 /// $p_{62} = 2^{62} - 57$, whose `Fp` packed hook declines.
 pub(crate) const P62: u64 = 4_611_686_018_427_387_847;
 
+pub(crate) struct WideTower;
+impl ExtConfig for WideTower {
+    type BaseField = Fp<P62>;
+    const NON_RESIDUE: Fp<P62> = Fp::new(P62 - 1);
+}
+pub(crate) struct WideCubic;
+impl ExtConfig for WideCubic {
+    type BaseField = Fp<P62>;
+    const NON_RESIDUE: Fp<P62> = Fp::new(2);
+}
+
 /// SplitMix64 step: the deterministic coordinate source of the suites.
 pub(crate) fn mix(mut state: u64) -> u64 {
     gf2_core::rng::splitmix64(&mut state)
