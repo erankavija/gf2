@@ -218,6 +218,8 @@ structure gfpn.ext_config.ExtConfig (Self : Type _) (Self_BaseField : Type _)
   Type _) where
   fieldtraitsConstFieldInst : field.traits.ConstField Self_BaseField
     Self_Clause0_Clause0_Characteristic Self_Clause0_Clause0_Wide
+  coreconvertIntoSelf_Clause0_Clause0_CharacteristicU64Inst : core.convert.Into
+    Self_Clause0_Clause0_Characteristic Std.U64
   NON_RESIDUE : Result Self_BaseField
   mul_by_non_residue : Self_BaseField → Result Self_BaseField
 
@@ -228,15 +230,6 @@ def gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExt
   (Clause0_Clause0_Clause0_Characteristic : Type _)
   (Clause0_Clause0_Clause0_Wide : Type _) :=
   Clause0_BaseField × Clause0_BaseField × Clause0_BaseField
-
-/-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{closure}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs' -/
-@[reducible]
-def gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.cardinality_log2_hint.closure
-  (C : Type _) (Clause0_BaseField : Type _)
-  (Clause0_Clause0_Clause0_Characteristic : Type _)
-  (Clause0_Clause0_Clause0_Wide : Type _) :=
-Unit
 
 /-- [gf2_core::gfpn::quadratic::QuadraticExtWide]
     Source: 'crates/gf2-core/src/gfpn/quadratic.rs'
@@ -263,14 +256,5 @@ def gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_Characteristic
   (Clause0_Clause0_Clause0_Wide : Type _) :=
   gfpn.quadratic.QuadraticExt C Clause0_BaseField
   Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide
-
-/-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{closure}]
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs' -/
-@[reducible]
-def gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.cardinality_log2_hint.closure
-  (C : Type _) (Clause0_BaseField : Type _)
-  (Clause0_Clause0_Clause0_Characteristic : Type _)
-  (Clause0_Clause0_Clause0_Wide : Type _) :=
-Unit
 
 end gf2_core

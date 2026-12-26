@@ -38,6 +38,8 @@ fn matrix<F: ConstField>(
 }
 
 fn compare<F: ConstField + FieldIdentity, T: ConstField>(routes: Routes, embed: impl Fn(F) -> T) {
+    assert_eq!(F::order_log2(), T::order_log2());
+    assert_eq!(F::cardinality_log2_hint(), T::cardinality_log2_hint());
     let mapped = |m: &FieldMatrix<F>| matrix(m.rows(), m.cols(), |i, j| embed(m.get(i, j)));
     let polynomial = |f: FieldPoly<F>| FieldPoly::new(f.iter().map(|&x| embed(x)).collect());
     const SIZES: [usize; 5] = [0, 1, 63, 64, 65];

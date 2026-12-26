@@ -1,5 +1,5 @@
 //! Cubic extension field arithmetic: [`CubicExt<C>`] holds elements
-//! `c0 + c1·v + c2·v²` with `v³ = β` over any [`ConstField`] base, β coming
+//! `c0 + c1·v + c2·v²` with `v³ = β` over a [`ConstField`] base, β coming
 //! from an [`ExtConfig`]. Multiplication is the Karatsuba-style formula of
 //! `@/citation/Devegili2006` and inversion the adjugate/norm method of
 //! `@/citation/Beuchat2010`.
@@ -564,13 +564,10 @@ impl<C: ExtConfig> FiniteField for CubicExt<C> {
         Some(<Self as ConstField>::zero())
     }
 
-    /// Static cardinality hint: `3 · log2(|BaseField|)` (since
-    /// `|F³| = |F|³`). Returns `None` only if the base field cannot
-    /// supply its own static hint. See
-    /// [`FiniteField::cardinality_log2_hint`].
+    #[cfg(not(verify_lean))]
     #[inline]
     fn cardinality_log2_hint() -> Option<u32> {
-        C::BaseField::cardinality_log2_hint().and_then(|b| b.checked_mul(3))
+        crate::field::extension::extension_order_log2::<C::BaseField>(3)
     }
 
     /// Component-wise widening: each base coefficient is lifted via
@@ -678,10 +675,22 @@ impl<C: ExtConfig> ConstField for CubicExt<C> {
         )
     }
 
+    /// # Panics
+    ///
+    /// Panics if the field order exceeds `u128::MAX`.
     #[inline]
     fn order() -> u128 {
         let base_order = C::BaseField::order();
-        base_order * base_order * base_order
+        base_order
+            .checked_mul(base_order)
+            .expect("the field order exceeds u128")
+            .checked_mul(base_order)
+            .expect("the field order exceeds u128")
+    }
+
+    #[cfg(not(verify_lean))]
+    fn order_log2() -> u32 {
+        Self::cardinality_log2_hint().expect("the field order width fits in u32")
     }
 }
 

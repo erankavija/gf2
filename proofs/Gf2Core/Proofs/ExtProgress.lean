@@ -15,6 +15,18 @@ open gf2_core
 set_option maxHeartbeats 4000000
 set_option linter.unusedVariables false
 
+private theorem checked_mul_value (a b : Std.U128)
+    (h : a.val * b.val ≤ Std.U128.max) :
+    ∃ r, Std.U128.checked_mul a b = some r ∧ r.val = a.val * b.val := by
+  have spec := Std.U128.checked_mul_bv_spec a b
+  cases hmul : Std.U128.checked_mul a b with
+  | none =>
+    rw [hmul] at spec
+    exact False.elim ((Nat.not_lt_of_ge h) spec)
+  | some r =>
+    rw [hmul] at spec
+    exact ⟨r, rfl, spec.2.1⟩
+
 /-! ## QuadraticExt step lemmas -/
 
 namespace QExtProgress
@@ -163,10 +175,10 @@ theorem qorder_progress (bo : Std.U128)
     (h_ord : inst.fieldtraitsConstFieldInst.order = ok bo)
     (h_max : bo.val * bo.val ≤ Std.U128.max) :
     ExtAbbrev.QOrder inst ⦃ fun r => r.val = bo.val * bo.val ⦄ := by
+  obtain ⟨sq, hsq, hval⟩ := checked_mul_value bo bo h_max
   simp only [ExtAbbrev.QOrder,
     gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.order,
-    h_ord, bind_ok]
-  exact Std.U128.mul_spec h_max
+    h_ord, Std.lift, bind_ok, hsq, core.option.Option.expect, Result.ofOption, spec_ok, hval]
 
 end QExtProgress
 
@@ -318,13 +330,11 @@ theorem corder_progress (bo : Std.U128)
     (h_sq : bo.val * bo.val ≤ Std.U128.max)
     (h_cube : bo.val * bo.val * bo.val ≤ Std.U128.max) :
     ExtAbbrev.COrder inst ⦃ fun r => r.val = bo.val * bo.val * bo.val ⦄ := by
+  obtain ⟨sq, hsq, hval⟩ := checked_mul_value bo bo h_sq
+  obtain ⟨cube, hcube, hprod⟩ := checked_mul_value sq bo (by rw [hval]; exact h_cube)
   simp only [ExtAbbrev.COrder,
     gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.order,
-    h_ord, bind_ok]
-  -- Two multiplications: first bo*bo, then result*bo
-  step as ⟨sq, hsq⟩
-  have h2 : sq.val * bo.val ≤ Std.U128.max := by rw [hsq]; exact h_cube
-  step as ⟨r, hr⟩
-  simp only [hr, hsq]
+    h_ord, Std.lift, bind_ok, hsq, hcube, core.option.Option.expect, Result.ofOption,
+    spec_ok, hprod, hval]
 
 end CExtProgress

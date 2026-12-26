@@ -4,6 +4,13 @@
 //! quotient fields of arbitrary degree in [`quotient`], whose modulus is
 //! certificate-validated at runtime or fixed by the type.
 //!
+//! For a compile-time field of absolute degree $d$,
+//! [`order_log2`](crate::field::ConstField::order_log2) and the
+//! [`cardinality hint`](crate::field::FiniteField::cardinality_log2_hint)
+//! use the exact order. Binary orders and orders fitting `u128` need no
+//! multiword buffer. Larger odd orders take $O(d^2)$ word operations
+//! and $O(d)$ scratch.
+//!
 //! [`gemm`](crate::field::matrix::gemm) uses per-cell dot products below the
 //! [structural volume threshold](crate::field::panel_gemm::structural_min_volume).
 //! [`ConstQuotient`] can delay coefficient reduction and the modulus fold

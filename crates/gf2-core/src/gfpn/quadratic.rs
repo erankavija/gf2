@@ -1,5 +1,5 @@
 //! Quadratic extension field arithmetic: [`QuadraticExt<C>`] holds elements
-//! `c0 + c1·u` with `u² = β` over any [`ConstField`] base, β coming from an
+//! `c0 + c1·u` with `u² = β` over a [`ConstField`] base, β coming from an
 //! [`ExtConfig`]. Multiplication is Karatsuba (`@/citation/Devegili2006`).
 
 use std::fmt;
@@ -498,13 +498,10 @@ impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
         Some(<Self as ConstField>::zero())
     }
 
-    /// Static cardinality hint: `2 · log2(|BaseField|)` (since
-    /// `|F²| = |F|²`). Returns `None` only if the base field cannot
-    /// supply its own static hint. See
-    /// [`FiniteField::cardinality_log2_hint`].
+    #[cfg(not(verify_lean))]
     #[inline]
     fn cardinality_log2_hint() -> Option<u32> {
-        C::BaseField::cardinality_log2_hint().and_then(|b| b.checked_mul(2))
+        crate::field::extension::extension_order_log2::<C::BaseField>(2)
     }
 
     /// Component-wise widening: each base coefficient is lifted via
@@ -612,10 +609,20 @@ impl<C: ExtConfig> ConstField for QuadraticExt<C> {
         Self::new(C::BaseField::one(), C::BaseField::zero())
     }
 
+    /// # Panics
+    ///
+    /// Panics if the field order exceeds `u128::MAX`.
     #[inline]
     fn order() -> u128 {
         let base_order = C::BaseField::order();
-        base_order * base_order
+        base_order
+            .checked_mul(base_order)
+            .expect("the field order exceeds u128")
+    }
+
+    #[cfg(not(verify_lean))]
+    fn order_log2() -> u32 {
+        Self::cardinality_log2_hint().expect("the field order width fits in u32")
     }
 }
 

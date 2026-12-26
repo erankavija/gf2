@@ -133,16 +133,6 @@ axiom U128.Insts.CoreOpsArithAddU128U128.add
 axiom U128.Insts.CoreOpsArithAddAssignU128.add_assign
   : Std.U128 → Std.U128 → Result Std.U128
 
-/-- [core::option::{core::option::Option<T>}::and_then]:
-    Source: '/rustc/library/core/src/option.rs'
-    Name pattern: [core::option::{core::option::Option<@T>}::and_then]
-    Visibility: public -/
-@[rust_fun "core::option::{core::option::Option<@T>}::and_then"]
-axiom core.option.Option.and_then
-  {T : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTOptionInst :
-  core.ops.function.FnOnce F T (Option U)) :
-  Option T → F → Result (Option U)
-
 /-- [gf2_core::field::traits::FiniteField::zero_hint]:
     Source: 'crates/gf2-core/src/field/traits.rs'
     Visibility: public -/

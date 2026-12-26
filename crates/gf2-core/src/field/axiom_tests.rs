@@ -157,8 +157,8 @@ pub fn test_const_field_axioms<F: ConstField + Debug>(
 
 /// [`test_const_field_axioms`] with an explicit case count per axiom.
 ///
-/// Checks the exact floor of the base-two logarithm even when the order
-/// exceeds `u128::MAX`.
+/// Checks both the order width and the cardinality hint against the exact
+/// floor of the base-two logarithm, even when the order exceeds `u128::MAX`.
 ///
 /// # Panics
 ///
