@@ -46,8 +46,10 @@ is 1.3. Each point stops at `min_errors`
 frame errors or `max_frames` frames, whichever comes first. `type` selects the
 code family, and the keys each family accepts, including the optional
 `channel` table, are the fields of `CurveConfig` in
-[`sim_runner.rs`](../../crates/gf2-coding/src/bin/sim_runner.rs). The
-repository's own campaign files are in
+[`sim_runner.rs`](../../crates/gf2-coding/src/bin/sim_runner.rs). The types in
+[`campaign.rs`](../../crates/gf2-coding/src/simulation/campaign.rs) list the
+values that `type` and the keys for channel kind, algorithm, component and
+variant accept. The repository's own campaign files are in
 [`dev/campaigns/`](../../dev/campaigns).
 
 ## Run it
