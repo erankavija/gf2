@@ -1948,7 +1948,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         };
         let csr = (&self.row_ptr[..], &self.col_idx[..], &self.values[..]);
         let handles = (left, &rhs[col * width]);
-        match F::try_one_policy_rows(csr, rhs, width, handles, 0..self.rows, out) {
+        match F::try_one_policy_rows_unchecked(csr, rhs, width, handles, 0..self.rows, out) {
             RowsOutcome::Declined => false,
             RowsOutcome::Matched => true,
             RowsOutcome::Mixed => {

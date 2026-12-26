@@ -1344,7 +1344,7 @@ fn rows_in_parts(
         .map(|(part, out)| {
             let start = part * step;
             let rows = start..start + out.len() / width;
-            Gf2mElement::try_one_policy_rows(csr, rhs, width, handles, rows, out)
+            Gf2mElement::try_one_policy_rows_unchecked(csr, rhs, width, handles, rows, out)
         })
         .collect();
     (cells, outcomes)
@@ -1672,8 +1672,10 @@ fn row_kernel_probe_agrees_with_a_real_call() {
         let csr = (&row_ptr[..], &cols[..], &values[..]);
         let handles = (&values[0], &rhs[0]);
         let mut out = [left.zero()];
-        let probe = Gf2mElement_::try_one_policy_rows(csr, &rhs, 1, handles, 0..0, &mut []);
-        let real = Gf2mElement_::try_one_policy_rows(csr, &rhs, 1, handles, 0..1, &mut out);
+        let probe =
+            Gf2mElement_::try_one_policy_rows_unchecked(csr, &rhs, 1, handles, 0..0, &mut []);
+        let real =
+            Gf2mElement_::try_one_policy_rows_unchecked(csr, &rhs, 1, handles, 0..1, &mut out);
         assert_eq!(out[0].is_one(), real != RowsOutcome::Declined);
         [probe, real]
     }

@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Range, Sub, SubAssign};
 
-/// Outcome of [`FiniteField::try_one_policy_rows`].
+/// Outcome of [`FiniteField::try_one_policy_rows_unchecked`].
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
@@ -809,7 +809,7 @@ pub trait FiniteField:
     /// holds the `rows.len() * width` cells of the wanted rows. An empty range
     /// reads no entry and tells whether a kernel exists for the handles.
     ///
-    /// Every cell of `out` carries the handle of `left`, which marks the
+    /// The caller must give every cell of `out` the handle of `left`, which marks the
     /// result whichever handles were accepted. The kernel writes only the
     /// values of the cells and touches no reference count, so a cell under
     /// another handle would keep it and present the value under that field and
@@ -819,7 +819,7 @@ pub trait FiniteField:
     /// [`Matched`](RowsOutcome::Matched).
     #[doc(hidden)]
     #[inline]
-    fn try_one_policy_rows(
+    fn try_one_policy_rows_unchecked(
         csr: (&[usize], &[usize], &[Self]),
         rhs: &[Self],
         width: usize,

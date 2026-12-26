@@ -2009,7 +2009,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     ///
     /// The word sums of a foreign entry are meaningless but panic nowhere:
     /// its raw word needs no conversion, and the reduction accepts any sum.
-    fn try_one_policy_rows(
+    fn try_one_policy_rows_unchecked(
         (row_ptr, cols, values): (&[usize], &[usize], &[Self]),
         rhs: &[Self],
         width: usize,
