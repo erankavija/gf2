@@ -114,15 +114,14 @@ impl Request {
     }
 }
 
-// One merged-thread Callgrind dump per entry, including calls skipped as warmup.
+// One symbol that a profiler enters once per call.
 #[inline(never)]
 fn d37_invoke(operation: &mut dyn FnMut() -> Option<Duration>) -> Option<Duration> {
     operation()
 }
 
 /// The returned value drops after this timer. The caller clones in-place
-/// operands before it. Counter slopes and entry-to-entry Callgrind pairs
-/// include both costs.
+/// operands before it. Counter slopes include both costs.
 pub(super) fn timed<T>(operation: impl FnOnce() -> Option<T>) -> Option<Duration> {
     let start = Instant::now();
     let result = operation();

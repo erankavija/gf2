@@ -1,17 +1,21 @@
 """Build and compare both D-37 witness pairs in a new external directory.
 
 Supply base and tip Git revisions.
-Each side contains a6 and a7 directories. An optional harness patch applies
-to both revisions. Both elimination builds use the tip's example source
-before patching. Dense builds use the guard checkout's committed benchmark
-sources in both arms. Every arm builds without `test-support`: an overlay
+Each side contains a6 and a7 directories. Both arms take one harness, whose
+revision build.json names: the guard checkout's HEAD, or the tip for
+elimination_perfstat. A gfpn-compare arm is the harness revision's tree,
+manifests and Cargo.lock included, with `LIBRARY_SOURCES` of the arm's
+revision. An arm of the other drivers is its own revision's tree with the
+driver's witness sources of the harness. `trees` in build.json names the Git
+tree of each arm before the edits below. An optional harness patch applies to
+both arms. Every arm builds without `test-support`: an overlay
 replaces it in the manifests, and the build is refused if a gf2-core,
 gf2-kernels-simd or gf2-coding unit still resolves it. The comparator runs on
 the exact binaries used by the passes. Status 1 means differences and 3 means unresolved
 differences only. build.json is written before the comparison and gains
 `comparison_status` after it; the count and timed passes refuse arms whose
 record lacks it. The same command on such an ARMS directory builds nothing: it
-checks the driver, revisions, inputs and witness digests against the record and
+checks the driver, revisions, harness, inputs and witness digests against the record and
 runs only the comparison, with the script then given.
 
 Self-test: python3 dev/scripts/d37.test.py, from the repository root.
@@ -39,6 +43,9 @@ DENSE_SOURCES = (
     "crates/gf2-coding/benches/linear_codes.rs",
     "benchmarks/reference/comparison-primes.inc",
 )
+ELIMINATION_SOURCE = "crates/gf2-core/examples/elimination_perfstat.rs"
+# What a gfpn-compare arm takes from its own revision.
+LIBRARY_SOURCES = ("crates/gf2-core/src", "crates/gf2-kernels-simd")
 
 
 # The sources that `drop_test_support` edits. The library file holds the module
@@ -49,6 +56,15 @@ TIMED_SOURCES = (
     "experiments/gfpn-compare/Cargo.toml",
     "crates/gf2-coding/Cargo.toml",
 )
+
+
+def arm_sources(driver, revision, harness):
+    """The revision to check out for an arm, and the revision and paths laid over it."""
+    if driver == d37.DEFAULT_DRIVER:
+        return harness, revision, LIBRARY_SOURCES
+    if d37.DRIVERS[driver] is d37.Dense:
+        return revision, harness, DENSE_SOURCES
+    return revision, harness, (ELIMINATION_SOURCE,)
 
 
 def drop_test_support(checkout):
@@ -176,12 +192,14 @@ def main():
     revisions = {side: subprocess.check_output(
         ["git", "-C", d37.ROOT, "rev-parse", "--verify", "--end-of-options",
          getattr(args, side) + "^{commit}"], text=True).strip() for side in d37.SIDES}
+    harness = revisions["tip"] if args.driver == "elimination_perfstat" else subprocess.check_output(
+        ["git", "-C", d37.ROOT, "rev-parse", "HEAD"], text=True).strip()
     inputs = {str(p.resolve()): d37.digest(p) for p in (args.patch, args.offgrid) if p}
     record = unfinished_record(arms)
     if record:
-        found = dict(driver=args.driver, revisions=revisions, inputs=inputs,
+        found = dict(driver=args.driver, revisions=revisions, harness=harness, inputs=inputs,
                      sha256=d37.fingerprints(arms, args.driver))
-        differing = [key for key, value in found.items() if record[key] != value]
+        differing = [key for key, value in found.items() if record.get(key) != value]
         if differing:
             cli.error(f"{arms} holds an uncompared build with another {', '.join(differing)}")
         complete(arms, record, script)
@@ -192,31 +210,27 @@ def main():
     env.pop("GFPN_OFFGRID_CONFIG", None)
     if args.offgrid:
         env["GFPN_OFFGRID_CONFIG"] = str(args.offgrid.resolve(strict=True))
-    record = dict(driver=args.driver, host=d37.host(), revisions=revisions, target=str(target), flags={},
+    record = dict(driver=args.driver, host=d37.host(), revisions=revisions, harness=harness, trees={},
+                  target=str(target), flags={},
                   **{field: {} for field in timed_build.FEATURE_FIELDS.values()},
                   inputs=inputs, comparator=str(script), comparator_sha256=d37.digest(script))
     # A private local checkout keeps both crate identities stable without
     # switching the caller's branch or maintaining a second target per use.
     # Copied objects let the output lie on another filesystem.
-    subprocess.run(["git", "clone", "--local", "--no-hardlinks", "--no-checkout", d37.ROOT,
+    subprocess.run(["git", "clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", d37.ROOT,
                     checkout], check=True)
     git = ["git", "-C", checkout]
-    if dense:
-        record["harness"] = subprocess.check_output(
-            ["git", "-C", d37.ROOT, "rev-parse", "HEAD"], text=True).strip()
     for side, revision in revisions.items():
-        subprocess.run([*git, "checkout", "--detach", revision], check=True)
+        tree, source, paths = arm_sources(args.driver, revision, harness)
+        subprocess.run([*git, "checkout", "--quiet", "--detach", tree], check=True)
+        # Staging the overlay lets the restore below remove files that `tree` lacks.
+        subprocess.run([*git, "restore", "--source", source, "--staged", "--worktree", "--", *paths],
+                       check=True)
+        record["trees"][side] = subprocess.check_output([*git, "write-tree"], text=True).strip()
         if dense:
-            # Stage even files absent from this revision so restoring the arm
-            # removes just the overlay, including a newly introduced module.
-            subprocess.run([*git, "restore", "--source", record["harness"], "--staged",
-                            "--worktree", "--", *DENSE_SOURCES], check=True)
             seed = d37.digest(checkout / "crates/gf2-core/src/bench_seed.rs")
             if record.setdefault("bench_seed_sha256", seed) != seed:
                 raise ValueError("dense input constructors differ between arms")
-        if args.driver == "elimination_perfstat":
-            example = "crates/gf2-core/examples/elimination_perfstat.rs"
-            subprocess.run([*git, "restore", "--source", revisions["tip"], "--", example], check=True)
         drop_test_support(checkout)
         if args.patch:
             subprocess.run([*git, "apply", args.patch.resolve()], check=True)
@@ -225,14 +239,12 @@ def main():
                 arms, side, checkout, target, alignment, env, args.driver)
             for field, units in features.items():
                 record[field][d37.arm_name(side, alignment)] = units
-        if dense:
-            subprocess.run([*git, "restore", "--source", "HEAD", "--staged",
-                            "--worktree", "--", *DENSE_SOURCES], check=True)
+        # The patch and the edits may lie on overlaid files, so they go first.
         if args.patch:
             subprocess.run([*git, "apply", "--reverse", args.patch.resolve()], check=True)
         subprocess.run([*git, "restore", "--", *TIMED_SOURCES], check=True)
-        if args.driver == "elimination_perfstat":
-            subprocess.run([*git, "restore", "--", example], check=True)
+        subprocess.run([*git, "restore", "--source", "HEAD", "--staged", "--worktree", "--", *paths],
+                       check=True)
     record["sha256"] = d37.fingerprints(arms, args.driver)
     write_record(arms, record)  # A refused comparison keeps the record of the builds.
     complete(arms, record, script)

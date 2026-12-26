@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -22,8 +23,7 @@ import timed_build
 
 
 # Captured 2026-12-13 at perf_event_paranoid=2: `perf stat --no-big-num -x, -e task-clock -o FILE -- true` and
-# `perf stat --no-big-num -x, -e instructions:u,page-faults:u -o FILE -- true`; Callgrind parts are from
-# Valgrind 3.25.1 with `valgrind --tool=callgrind --dump-before=exit --callgrind-out-file=FILE -- true`.
+# `perf stat --no-big-num -x, -e instructions:u,page-faults:u -o FILE -- true`.
 PERF_TASK_CLOCK = """# started on Sun Dec 13 09:45:35 2026
 
 0.81,msec,task-clock:u,811900,100.00,,
@@ -39,56 +39,6 @@ PERF_COUNT_NO_BIG = """# started on Sun Dec 13 09:45:35 2026
 154174,,instructions:u,473650,100.00,,
 54,,page-faults:u,473650,100.00,,
 """
-CALLGRIND_IR = """# callgrind format
-version: 1
-creator: callgrind-3.25.1
-pid: 3152131
-cmd:  true
-part: 2
-
-
-desc: I1 cache:
-desc: D1 cache:
-desc: LL cache:
-
-desc: Timerange: Basic block 34822 - 35181
-desc: Trigger: Program termination
-
-positions: line
-events: Ir
-summary: 1427
-
-
-totals: 1427
-"""
-CALLGRIND_IR1 = """# callgrind format
-version: 1
-creator: callgrind-3.25.1
-pid: 3152131
-cmd:  true
-part: 1
-
-
-desc: I1 cache:
-desc: D1 cache:
-desc: LL cache:
-
-desc: Timerange: Basic block 0 - 34822
-desc: Trigger: --dump-before=exit
-
-positions: line
-events: Ir
-summary: 168014
-
-
-totals: 168014
-"""
-CALLGRIND_IR = (CALLGRIND_IR.replace("desc: I1 cache:\n", "desc: I1 cache: \n")
-                .replace("desc: D1 cache:\n", "desc: D1 cache: \n")
-                .replace("desc: LL cache:\n", "desc: LL cache: \n"))
-CALLGRIND_IR1 = (CALLGRIND_IR1.replace("desc: I1 cache:\n", "desc: I1 cache: \n")
-                 .replace("desc: D1 cache:\n", "desc: D1 cache: \n")
-                 .replace("desc: LL cache:\n", "desc: LL cache: \n"))
 
 
 def perf_count_text(instructions, faults, fixture=PERF_COUNT):
@@ -114,21 +64,6 @@ def task_clock_text(milliseconds, event="task-clock:u"):
             line = ",".join(fields) + "\n"
         lines.append(line)
     return "".join(lines)
-
-
-def callgrind_part(fixture, part, total):
-    lines = []
-    for line in fixture.splitlines(keepends=True):
-        if line.startswith("part: "):
-            line = f"part: {part}\n"
-        elif line.startswith("summary: ") or line.startswith("totals: "):
-            line = f"{line.split(':', 1)[0]}: {total}\n"
-        lines.append(line)
-    return "".join(lines)
-
-
-def write_dump(out, index):
-    (out / f"ir.{index}").write_text(callgrind_part(CALLGRIND_IR1, index, index * 10))
 
 
 class Verdicts(unittest.TestCase):
@@ -259,49 +194,14 @@ class Verdicts(unittest.TestCase):
             d37.task_clock_ns(PERF_TASK_CLOCK.replace("task-clock:u", "task-cpu-clock"),
                               "task-clock")
 
-    def test_paired_upper_skips_two_warmups(self):
-        base = [99, 99, 100, 800]
-        for last, expected in [(864, "within"), (865, "rise")]:
-            result = count.paired(base, [1, 2, 164, last], 64)
-            self.assertEqual(result["upper"], 64 + (last-864)*1.5)
-            self.assertEqual(result["verdict"], expected)
-        for tip in ([0, 0, 0], [1, 2, 3, 4, 5]):
-            with self.assertRaises(ValueError):
-                count.paired(base, tip, 64)
-
-    def test_dump_index_and_completeness(self):
-        with tempfile.TemporaryDirectory(dir=HERE) as tmp:
-            out = Path(tmp)
-            for i in [3, 1, 2, 5, 4, 6]:
-                write_dump(out, i)
-            self.assertEqual(count.read_calls(out, 2), [20, 30, 40, 50])
-            (out / "ir.2-1").touch()
-            with self.assertRaises(ValueError):
-                count.read_calls(out, 2)
-            (out / "ir.2-1").unlink()
-            (out / "ir.3").write_text(CALLGRIND_IR1.replace("events: Ir", "events: Instructions"))
-            with self.assertRaises(ValueError):
-                count.read_calls(out, 2)
-            (out / "ir.3").write_text(
-                callgrind_part(CALLGRIND_IR1, 3, 30).replace(
-                    "desc: Trigger: --dump-before=exit", "desc: Trigger: invented"))
-            with self.assertRaises(ValueError):
-                count.read_calls(out, 2)
-            # Callgrind writes the termination dump to the unsuffixed file; a
-            # numbered part with this trigger means the run ended early.
-            (out / "ir.3").write_text(callgrind_part(CALLGRIND_IR, 3, 30))
-            with self.assertRaises(ValueError):
-                count.read_calls(out, 2)
-
-    def test_undecided_only_above_and_strictly_over_five_percent(self):
-        steady = [102]*5
+    def test_undecided_from_the_blocking_limit_and_strictly_over_five_percent(self):
         for base, expected in [([95, 100, 100, 100, 105], False),
                                ([94, 100, 100, 100, 100], True),
                                ([100, 100, 100, 100, 106], True),
                                ([98, 98, 100, 100, 100], True),
                                ([98, 99, 100, 101, 102], False)]:
-            self.assertEqual(timed.reading(base, steady)["undecided"], expected)
-        self.assertFalse(timed.reading([100]*5, [101]*4+[200])["undecided"])
+            self.assertEqual(timed.reading(base, [105]*5)["undecided"], expected)
+            self.assertFalse(timed.reading(base, [104.9]*5)["undecided"])
 
     def test_d60_strict_gap_and_minimum_cluster_sizes(self):
         # D-60 permits either split of five rounds, but no singleton.
@@ -311,76 +211,25 @@ class Verdicts(unittest.TestCase):
                                   ([100, 100, 100, 100, 104], False)]:
             self.assertEqual(timed.reading([95]*5, samples)["undecided"], expected)
 
-    def test_placement_and_strict_d59(self):
-        decide = timed.decide
-        self.assertEqual(decide(1, 1.01, "rise", .05, None), "pass")
-        self.assertEqual(decide(1.02, 1.01, "within", 0, None), "placement")
-        self.assertEqual(decide(1.02, 1.05, "within", 0, None), "block")
-        self.assertEqual(decide(1.02, 1.00, "rise", .02, "f"), "block")
-        self.assertEqual(decide(1.02, 1.00, "rise", .019, None), "needs-location")
-        self.assertEqual(decide(1.02, 1.00, "rise", .019, "f"), "D-59")
-        self.assertEqual(decide(1.00, 1.02, "rise", .019, "f"), "D-59")
-        self.assertEqual(decide(1.02, 1.03, "rise", .001, "f"), "block")
+    def test_verdict_limits_on_the_smaller_ratio(self):
+        below, above = math.nextafter(1.05, 0), math.nextafter(1.01, 2)
+        for a6, a7, expected in [
+                (1.05, 1.05, "block"), (1.05, 1.2, "block"), (below, below, "recorded-loss"),
+                (below, 1.2, "recorded-loss"), (above, above, "recorded-loss"),
+                (above, 1.2, "recorded-loss"), (1.01, 1.01, "pass"), (1.01, 1.2, "pass"),
+                (1.0, 1.2, "pass"), (0.9, 0.9, "pass")]:
+            for ratios in ((a6, a7), (a7, a6)):
+                with self.subTest(ratios=ratios):
+                    self.assertEqual(timed.decide(*ratios), expected)
 
-    def test_d63_final_ratios_and_paired_faults_by_budget(self):
-        core = d37.GfpnCompare.parse("field/op/n1 core-set")
-        args = SimpleNamespace(units=[core.twin, core])
-        within = count.faults([10, 10], [11, 11])
-        rise = count.faults([10, 10], [12, 12])
-        fewer = count.faults([10, 10], [8, 8])
-        unstable_within = count.faults([100, 200], [150, 200])
-        unstable_rise = count.faults([100, 200], [202, 300])
-        for a6, a7, short, padded, one, many, expected in [
-                (1, 1.02, -65, -91, unstable_within, unstable_rise, ("D-63", "block")),
-                (1.01, 1.02, -65, -91, within, rise, ("D-63", "block")),
-                (1.02, 1.01, -65, -91, rise, fewer, ("block", "D-63")),
-                (1.01, 1.02, -65, -91, {}, {"verdict": "unknown"}, ("block", "block")),
-                (1.011, 1.02, -65, -91, within, fewer, ("block", "block")),
-                (1.01, 1, -65, -91, rise, rise, ("pass", "pass")),
-                (1.01, 1.02, -64, -91, within, within, ("placement", "placement")),
-                (1.01, 1.02, -65, -90, within, within, ("placement", "placement"))]:
-            with self.subTest(a6=a6, a7=a7, short=short, padded=padded, expected=expected):
-                ir = count.layout_count(
-                    count.instructions([1000]*2, [1000 + short]*2),
-                    count.instructions([900_000_000]*2, [900_000_000 + padded]*2))
-                counts = {u.key: dict(fixture=None, inputs={}, instructions=ir, faults=faults,
-                                      fault_layouts=dict(short=faults, padded=faults))
-                          for u, faults in zip(args.units, (one, many))}
-                counts = json.loads(json.dumps(counts, default=float))
-                rows = [dict(unit=u.key, alignment=alignment, ratio=ratio, undecided=undecided)
-                        for u in args.units for alignment, ratio, undecided in
-                        [(6, 1.03, True), (6, a6, False), (7, a7, False)]]
-                with contextlib.redirect_stdout(io.StringIO()):
-                    results = timed.time_units(args, None, counts, {}, None, rows)
-                for unit, verdict in zip(args.units, expected):
-                    result = results[unit.key]
-                    self.assertEqual((result["a6"], result["a7"], result["verdict"]),
-                                     (a6, a7, verdict))
-
-    def test_d63_requires_both_layouts_and_reports_instability(self):
-        unit = d37.GfpnCompare.parse("field/op/n1 one-core")
-        within = count.faults([10, 10], [10, 10])
-        fall = count.faults([10, 10], [8, 8])
-        rise = count.faults([10, 10], [12, 12])
-        unstable = count.faults([205, 0], [1, 0])
-        ir = dict(verdict="fall", relative=dict(short=-0.1), length="short")
-        for layouts, missing, verdict, is_unstable in [
-                ({}, ["short", "padded"], "block", False),
-                (dict(short=fall), ["padded"], "block", False),
-                (dict(padded=unstable), ["short"], "block", True),
-                (dict(short=fall, padded=rise), [], "block", False),
-                (dict(short=rise, padded=fall), [], "block", False),
-                (dict(short=within, padded=unstable), [], "D-63", True)]:
-            with self.subTest(layouts=layouts):
-                record = dict(instructions=ir, faults=within, fault_layouts=layouts)
-                with (contextlib.redirect_stdout(io.StringIO()),
-                      patch.object(timed, "run_unit", return_value=(1, 1.02))):
-                    result = timed.time_units(SimpleNamespace(units=[unit]), None,
-                                              {unit.key: record}, {}, None, [])[unit.key]
-                self.assertEqual(result["verdict"], verdict)
-                self.assertEqual(result["unstable"], is_unstable)
-                self.assertEqual(result["fault_evidence"], "incomplete" if missing else "complete")
-                self.assertEqual(result["missing_fault_layouts"], missing)
+    def test_measured_medians_meet_both_limits_exactly(self):
+        for base, tip, expected in [(1000, 1050, "block"), (1000, 1049, "recorded-loss"),
+                                    (1000, 1011, "recorded-loss"), (1000, 1010, "pass"),
+                                    (100.2, 105.21, "block"), (129.7, 130.997, "pass")]:
+            with self.subTest(base=base, tip=tip):
+                result = timed.reading([base] * 4 + [2 * base], [tip] * 5)
+                self.assertEqual(timed.decide(result["ratio"], result["ratio"]), expected)
+                self.assertEqual(result["undecided"], expected == "block")
 
     def test_layout_null_edges(self):
         for shift, expected in [(64, False), (-64, False), (65, True), (-65, True)]:
@@ -658,21 +507,20 @@ class TimedSources(unittest.TestCase):
         core, library, gfpn, coding = BASELINE
         for sources in (BASELINE, current):
             edited = self.edited(sources)
-            before, after = tomllib.loads(sources[core]), tomllib.loads(edited[core])
-            self.assertEqual(after["dev-dependencies"]["gf2-core"]["features"],
-                             ["rand", "io", "bench-seed"])
-            self.assertNotIn("features", after["dev-dependencies"]["gf2-kernels-simd"])
-            self.assertEqual(after["features"].pop("bench-seed"), ["rand"])
-            before["features"].pop("bench-seed", None)
-            for table in ("dependencies", "features", "bench"):
-                self.assertEqual(after[table], before[table])
             self.assertEqual(tomllib.loads(edited[gfpn])["dependencies"]["gf2-core"]["features"],
                              ["parallel", "bench-seed"])
-            before, after = tomllib.loads(sources[coding]), tomllib.loads(edited[coding])
-            for table in ("dependencies", "features"):
-                self.assertEqual(after[table], before[table])
-            self.assertFalse([name for name, table in after["dev-dependencies"].items()
-                              if "test-support" in str(table)])
+            for manifest in (core, coding):
+                before, after = tomllib.loads(sources[manifest]), tomllib.loads(edited[manifest])
+                deps = after.pop("dev-dependencies")
+                self.assertEqual(deps.keys(), before.pop("dev-dependencies").keys())
+                self.assertEqual(deps["gf2-core"]["features"], ["rand", "io", "bench-seed"])
+                for name, spec in deps.items():
+                    if isinstance(spec, dict):
+                        self.assertNotIn("test-support", spec.get("features", []), (manifest, name))
+                if manifest == core:
+                    self.assertEqual(after["features"].pop("bench-seed"), ["rand"])
+                    before["features"].pop("bench-seed", None)
+                self.assertEqual(after, before)
             # The one library line that differs is the gate of the generator.
             lines = [pair for pair in zip(sources[library].splitlines(),
                                           edited[library].splitlines(), strict=True)
@@ -832,17 +680,13 @@ class WitnessRun(unittest.TestCase):
 
     def run_count(self, driver="gfpn-compare", *extra):
         argv = ["count", self.arms, self.units, self.counts, "--cpu", "3",
-                "--paired-callgrind", "2", "--driver", driver, *extra]
+                "--check-null-spread", "--driver", driver, *extra]
         with patch.object(sys, "argv", list(map(str, argv))):
             count.main()
 
-    def run_timed(self, driver="gfpn-compare", dry=False, locations=None, resolve=False):
+    def run_timed(self, driver="gfpn-compare", dry=False):
         argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts,
                 "--driver", driver, *(["--cpu", "3", "--dry"] if dry else [])]
-        if resolve:
-            argv.append("--resolve-splits")
-        if locations is not None:
-            argv.extend(["--locations", locations])
         with (patch.object(sys, "argv", list(map(str, argv))),
               contextlib.redirect_stderr(io.StringIO()) as error):
             timed.main()
@@ -898,7 +742,7 @@ class WitnessRun(unittest.TestCase):
                             with self.assertRaises(AssertionError):
                                 check_inverse(source, "cell", status)
 
-    def test_dense_layout_and_dump_cardinality(self):
+    def test_dense_layouts_need_equal_exec_records(self):
         base = d37.exec_record([Path("/arm/witness"), "--d37", "1"], {})
         for pad in (16, 17):
             padded = d37.exec_record([Path("/arm/" + "-" * pad + "witness"), "--d37", "1"], {})
@@ -909,15 +753,6 @@ class WitnessRun(unittest.TestCase):
                 row["layout_null"] = dict(padded, env_sha256="changed")
             with self.assertRaisesRegex(ValueError, "unequal"):
                 count.check_exec_records(row)
-        for i in range(1, 7):
-            write_dump(self.root, i)
-        with self.assertRaisesRegex(ValueError, "dump"):
-            count.read_calls(self.root, 2, exact=True)
-        (self.root / "ir.6").unlink()
-        self.assertEqual(count.read_calls(self.root, 2, exact=True), [20, 30, 40, 50])
-        (self.root / "ir.2").unlink()
-        with self.assertRaisesRegex(ValueError, "dump"):
-            count.read_calls(self.root, 2, exact=True)
 
     def dense_witnesses(self):
         for alignment in d37.ALIGNMENTS:
@@ -1095,22 +930,6 @@ class WitnessRun(unittest.TestCase):
                 self.run_count("dense", "--preflight-only")
         self.assertEqual(log.read_bytes(), recorded)
 
-    def test_splits_of_unchecked_arms_are_not_resolved(self):
-        self.witnesses()
-        with self.gfpn_fault_witness(lambda *args: 10, []):
-            self.run_count()
-        forget_features(self.arms, self.counts / "run.jsonl")
-        build_record(self.arms, "gfpn-compare")
-        reading = dict(ratio=1, undecided=False)
-        with patch.object(timed, "measure", return_value=reading):
-            self.run_timed()
-        forget_features(self.arms, self.results / "run.jsonl")
-        # The timed header names the count log, which keeps its bytes here.
-        with patch.object(timed, "resolve_splits", side_effect=AssertionError("resolved")):
-            self.run_timed()
-            with self.assertRaises(timed_build.RefusedBuild):
-                self.run_timed(resolve=True)
-
     def run_build(self, comparison, revision="0" * 40):
         """d37_build.py with stand-in git, builds of one file per witness and `comparison`."""
         script = self.root / "compare.py"
@@ -1195,6 +1014,158 @@ class WitnessRun(unittest.TestCase):
             self.run_build(replace)
         self.assertEqual((self.arms / "build.json").read_bytes(), recorded)
 
+    def harness_repository(self):
+        """Base, tip and harness revisions, each with its own version of every file."""
+        repo = self.root / "repo"
+        core, library, gfpn, coding = BASELINE
+        kernels = "crates/gf2-kernels-simd/"
+        shared = ("Cargo.lock", core, coding, gfpn, "experiments/gfpn-compare/src/runner.rs",
+                  "experiments/common/src/lib.rs", build.ELIMINATION_SOURCE, *build.DENSE_SOURCES)
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@localhost",
+                 "-c", "commit.gpgsign=false", *args], text=True).strip()
+
+        repo.mkdir()
+        git("init", "-q")
+        revisions = {}
+        for name in ("base", "tip", "harness"):
+            files = {path: f"{BASELINE.get(path, '')}# {name}\n" for path in shared}
+            files.update({library: BASELINE[library] + f"// {name}\n",
+                          "crates/gf2-core/src/bench_seed.rs": "// constructors\n",
+                          f"crates/gf2-core/src/only_{name}.rs": name,
+                          kernels + "Cargo.toml": name, kernels + "src/lib.rs": name})
+            git("rm", "-rqf", "--ignore-unmatch", ".")
+            for path, text in files.items():
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(text)
+            git("add", "-A")
+            git("commit", "-qm", name)
+            revisions[name] = git("rev-parse", "HEAD")
+        return repo, git, revisions
+
+    def build_repository(self, repo, revisions, *extra, compare=lambda *args: 0):
+        """d37_build.py over a real repository. Return each built tree's files and their text."""
+        trees = {}
+
+        def arm(arms, side, checkout, target, alignment, env, driver):
+            files = [path for path in checkout.rglob("*") if path.is_file()
+                     and ".git" not in path.relative_to(checkout).parts]
+            trees[side, alignment] = {str(path.relative_to(checkout)): path.read_text()
+                                      for path in files}
+            dest = d37.arm_path(arms, side, alignment)
+            dest.mkdir(parents=True)
+            for name in d37.DRIVERS[driver].binaries:
+                (dest / name).write_text(f"{side}-{alignment}")
+            return "flags", {field: [] for field in FEATURE_FIELDS}
+
+        script = repo / "compare.py"
+        script.write_text("")
+        argv = ["build", revisions["base"], revisions["tip"], self.arms, "--asm-compare", script, *extra]
+        with (patch.object(sys, "argv", list(map(str, argv))), patch.object(d37, "ROOT", repo),
+              patch.object(build, "build", arm), patch.object(build, "compare", compare),
+              contextlib.redirect_stderr(io.StringIO()) as self.build_errors):
+            build.main()
+        return trees
+
+    def test_both_gfpn_arms_take_one_harness_and_their_own_library(self):
+        repo, git, revisions = self.harness_repository()
+        library = BASELINE.keys() & {"crates/gf2-core/src/lib.rs"}
+        # A harness patch may also touch the library of both arms.
+        patched = self.root / "harness.patch"
+        for path in ("experiments/gfpn-compare/src/runner.rs", "crates/gf2-core/src/bench_seed.rs"):
+            (repo / path).write_text((repo / path).read_text() + "patched\n")
+        patched.write_text(git("diff") + "\n")
+        git("checkout", "-q", "--", ".")
+        for name, extra in (("plain", ()), ("patched", ("--patch", patched))):
+            self.arms = self.root / name
+            with self.subTest(name):
+                trees = self.build_repository(repo, revisions, *extra)
+                record = json.loads((self.arms / "build.json").read_text())
+                self.assertEqual(record["harness"], revisions["harness"])
+                self.assertEqual(set(trees), {(s, a) for s in d37.SIDES for a in d37.ALIGNMENTS})
+                harness = {}
+                for (side, alignment), files in trees.items():
+                    own = {path: text for path, text in files.items()
+                           if path.startswith(build.LIBRARY_SOURCES)}
+                    harness[side, alignment] = {k: v for k, v in files.items() if k not in own}
+                    self.assertEqual(
+                        set(own), set(git("ls-tree", "-r", "--name-only", revisions[side], "--",
+                                          *build.LIBRARY_SOURCES).splitlines()))
+                    for path in own.keys() - library:
+                        text = git("show", f"{revisions[side]}:{path}")
+                        if extra and path.endswith("bench_seed.rs"):
+                            text += "\npatched"
+                        self.assertEqual(own[path].rstrip("\n"), text, path)
+                    self.assertIn(f"// {side}\n", own["crates/gf2-core/src/lib.rs"])
+                    self.assertNotIn("test-support\"))]\npub mod bench_seed",
+                                     own["crates/gf2-core/src/lib.rs"])
+                    runner = files["experiments/gfpn-compare/src/runner.rs"]
+                    self.assertEqual(runner, "# harness\n" + ("patched\n" if extra else ""))
+                    self.assertIn("# harness\n", files["Cargo.lock"])
+                    self.assertIn('"parallel", "bench-seed"', files["experiments/gfpn-compare/Cargo.toml"])
+                first = harness["base", 6]
+                self.assertTrue(all(files == first for files in harness.values()))
+                # The recorded trees show the same before the edits and the patch.
+                for side, tree in record["trees"].items():
+                    checkout = self.arms / "checkout"
+                    changed = subprocess.check_output(
+                        ["git", "-C", checkout, "diff", "--name-only", revisions["harness"], tree],
+                        text=True).splitlines()
+                    self.assertTrue(changed)
+                    self.assertTrue(all(path.startswith(build.LIBRARY_SOURCES) for path in changed))
+                    self.assertEqual(subprocess.check_output(
+                        ["git", "-C", checkout, "diff", revisions[side], tree, "--",
+                         *build.LIBRARY_SOURCES], text=True), "")
+
+    def test_the_other_drivers_overlay_their_harness_on_each_revision(self):
+        repo, git, revisions = self.harness_repository()
+        for driver, sources, harness in (("dense", build.DENSE_SOURCES, "harness"),
+                                         ("elimination_perfstat", (build.ELIMINATION_SOURCE,), "tip")):
+            self.arms = self.root / driver
+            trees = self.build_repository(repo, revisions, "--driver", driver)
+            self.assertEqual(json.loads((self.arms / "build.json").read_text())["harness"],
+                             revisions[harness])
+            for (side, _), files in trees.items():
+                with self.subTest(driver, side=side):
+                    for path in sources:
+                        self.assertEqual(files[path], f"# {harness}\n")
+                    self.assertEqual(files["Cargo.lock"], f"# {side}\n")
+                    self.assertEqual([path for path in files if "/only_" in path],
+                                     [f"crates/gf2-core/src/only_{side}.rs"])
+
+    def test_an_unfinished_build_is_not_completed_under_another_harness(self):
+        repo, git, revisions = self.harness_repository()
+
+        def refuse(*args):
+            raise subprocess.CalledProcessError(1, "compare")
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.build_repository(repo, revisions, compare=refuse)
+        path = self.arms / "build.json"
+        recorded = path.read_text()
+        without = json.loads(recorded)
+        del without["harness"]
+        compared = SimpleNamespace(calls=0)
+
+        def compare(*args):
+            compared.calls += 1
+            return 0
+
+        path.write_text(json.dumps(without))
+        with self.assertRaises(SystemExit):
+            self.build_repository(repo, revisions, compare=compare)
+        path.write_text(recorded)
+        git("commit", "-q", "--allow-empty", "-m", "another harness")
+        with self.assertRaises(SystemExit):
+            self.build_repository(repo, revisions, compare=compare)
+        self.assertIn("another harness", self.build_errors.getvalue())
+        self.assertEqual((compared.calls, path.read_text()), (0, recorded))
+        git("checkout", "-q", "--detach", revisions["harness"])
+        self.build_repository(repo, revisions, compare=compare)
+        self.assertEqual(compared.calls, 2)
+
     def test_each_driver_names_and_selects_the_calling_thread(self):
         arm = Path("arm")
         gfpn = d37.GfpnCompare.parse("field/op/n1 one-core")
@@ -1267,19 +1238,17 @@ class WitnessRun(unittest.TestCase):
             self.assertEqual({cmd[-1] for cmd in seen}, {"12648430"})
             self.assertFalse((self.counts / "run.jsonl").exists())
 
-    def test_dense_pins_nulls_paired_counts_budget_timing_and_resume(self):
+    def test_dense_pins_nulls_budget_timing_and_resume(self):
         self.dense_witnesses()
         core = d37.Dense.parse(DENSE_INVERSE.replace("one-core", "core-set"))
         self.units.write_text(core.key)
         singular = core.seed_a
         inputs = core._replace(pin=singular + 1).inputs
-        profiles, timings, probes = [], [], []
+        timings, probes = [], []
         padded_bases = 0
 
         def witness(cmd, **kwargs):
             nonlocal padded_bases
-            if cmd[0] == "nm":
-                return "0000 t test_d37_invoke\n"
             exe, _, calls, *arguments = cmd[cmd.index("--d37")-1:]
             workers = int(kwargs["env"]["RAYON_NUM_THREADS"])
             tip = d37.SIDE_DIRS["tip"] in exe.parts
@@ -1301,16 +1270,6 @@ class WitnessRun(unittest.TestCase):
                 instructions = setup + calls * (1000 + 100 * noisy)
                 faults = 17 + calls * (4 if workers > 1 and tip else 1)
                 cmd[cmd.index("-o")+1].write_text(perf_count_text(instructions, faults))
-            elif "valgrind" in cmd:
-                self.assertIn("--dump-before=test_d37_invoke", cmd)
-                self.assertIn("--separate-threads=no", cmd)
-                self.assertEqual((workers, calls), (1, 5))
-                profiles.append((tip, padded))
-                dest = next(str(s).split("=")[1] for s in cmd
-                            if str(s).startswith("--callgrind-out-file="))
-                for i in range(1, calls + 1):
-                    total = (1 if tip else 900) if i < 4 else 1000 + 65 * (tip and padded)
-                    Path(f"{dest}.{i}").write_text(callgrind_part(CALLGRIND_IR1, i, total))
             elif cmd[0] == "taskset":
                 probes.append((exe, workers, seed))
                 if seed == singular:
@@ -1337,20 +1296,13 @@ class WitnessRun(unittest.TestCase):
             self.assertFalse((self.counts / "run.jsonl").exists())
             self.run_count("dense")
             self.run_count("dense")
-            self.assertFalse(profiles)
             self.run_timed("dense")
             self.run_timed("dense")
-            unresolved = json.loads((self.results / "timed.json").read_text())
-            self.assertEqual({r["verdict"] for r in unresolved.values()}, {"needs-callgrind"})
-            self.assertFalse(profiles)
-            self.run_timed("dense", resolve=True)
-            self.run_timed("dense", resolve=True)
             rows = list(map(json.loads, (self.results / "run.jsonl").read_text().splitlines()))
             sample = next(r for r in rows if r.get("event") == "sample")
             self.assertEqual((sample["status"], sample["calls"], sample["elapsed_ns"]),
                              ("accepted", 5, 500_000_000))
             self.assertEqual(len(probes), 9)
-            self.assertEqual(profiles, [(False, False), (True, False), (False, True), (True, True)])
             self.assertEqual(len(timings), 40)
             self.assertEqual({(a, w) for a, _, w in timings},
                              {(a, w) for a in ("a6", "a7") for w in (1, 6)})
@@ -1369,8 +1321,6 @@ class WitnessRun(unittest.TestCase):
         self.assertEqual(twin["source"], "perf")
         self.assertEqual((twin["null_spread"], twin["padded_null_spread"]), (0, 100))
         self.assertEqual(twin["perf"]["delta"], 0)
-        exact, = [r for r in rows if r.get("event") == "callgrind"]
-        self.assertEqual(exact["padded"]["upper"], 65)
         self.assertEqual(twin["instructions"]["verdict"], "noisy")
         self.assertEqual(core_row["instructions"], twin["instructions"])
         self.assertEqual(core_row["inputs"], inputs)
@@ -1382,7 +1332,10 @@ class WitnessRun(unittest.TestCase):
                 self.assertEqual(row["base"]["setup"][count.IR], 4_000)
                 self.assertEqual(row["layout_null"]["setup"]["calls"], 0)
         results = json.loads((self.results / "timed.json").read_text())
-        self.assertEqual(results[core.key]["verdict"], "needs-location")
+        self.assertEqual(set(results), {core.key, core.twin.key})
+        for result in results.values():
+            self.assertEqual((result["a6"], result["a7"], result["count"], result["verdict"]),
+                             (2, 1, "noisy", "pass"))
 
     def test_dense_mismatched_triplets_and_zero_call_difference(self):
         unit = d37.Dense.parse(DENSE_M31)
@@ -1413,31 +1366,6 @@ class WitnessRun(unittest.TestCase):
             self.units.write_text(invalid)
             with self.assertRaises(ValueError):
                 d37.units(self.units, "elimination_perfstat")
-
-    def test_elimination_profile_pairs_after_warmup(self):
-        unit = d37.EliminationPerfstat.parse("invert 256 101 4 8192")
-        views = d37.Views(arm=self.arms, out=self.root)
-        self.addCleanup(views.close)
-        args = SimpleNamespace(cpu=3, arms=self.arms, paired_callgrind=3, view=views)
-        out = self.root / "profile"
-        pad = d37.LAYOUT_PAD
-        with patch.object(subprocess, "Popen") as launch:
-            proc = launch.return_value.__enter__.return_value
-            proc.poll.return_value = proc.returncode = 0
-
-            def dumps(cmd, **kwargs):
-                self.assertIn("--separate-threads=no", cmd)
-                self.assertIn("--dump-before=*20elimination_perfstat4mains_*", cmd)
-                self.assertIn(f"--callgrind-out-file={views(out, pad)}/ir", cmd)
-                self.assertEqual(cmd[-6].parent, views(d37.arm_path(self.arms, "base", 6), pad))
-                self.assertEqual(cmd[-5:], ["invert", "256", "5", "4", "8192"])
-                for i in range(1, 7):
-                    write_dump(out, i)
-                return launch.return_value
-
-            launch.side_effect = dumps
-            run = count.callgrind(args, unit, None, "base", out, pad)
-            self.assertEqual(run["calls"][2:], [40, 50, 60])
 
     def test_elimination_refuses_missing_modes_before_counting(self):
         driver = "elimination_perfstat"
@@ -1543,46 +1471,6 @@ class WitnessRun(unittest.TestCase):
             self.assertEqual(set(row["fault_layouts"]), {"short", "padded"})
             result = json.loads((self.results / "timed.json").read_text())[row["unit"]]
             self.assertEqual((result["a6"], result["a7"], result["verdict"]), (2, 2, "block"))
-
-        # --locations re-decides recorded readings without retiming.
-        self.results = self.root / "split"
-
-        def split(args, launcher, unit, fx, inputs, alignment, *rest):
-            return dict(ratio=1.2 if alignment == 6 else 1.0, undecided=False)
-
-        with (patch.object(timed, "measure", side_effect=split),
-              patch.object(subprocess, "check_output", run)):
-            self.run_timed(driver)
-        timed_json = self.results / "timed.json"
-        self.assertEqual(json.loads(timed_json.read_text())[ordered["unit"]]["verdict"],
-                         "needs-location")
-        locations = self.root / "locations.json"
-        locations.write_text(json.dumps({ordered["unit"]: "kernel"}))
-        argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts,
-                "--driver", driver, "--locations", locations]
-
-        def decide_only(*extra, results=self.results):
-            argv[3] = results
-            with (patch.object(timed, "measure", side_effect=AssertionError("retimed")),
-                  patch.object(sys, "argv", list(map(str, [*argv, *extra]))),
-                  contextlib.redirect_stderr(io.StringIO()) as error):
-                try:
-                    timed.main()
-                except SystemExit:
-                    return error.getvalue()
-            return None
-
-        log = self.results / "run.jsonl"
-        recorded = log.read_text().splitlines()
-        self.assertIsNone(decide_only())
-        result = json.loads(timed_json.read_text())[ordered["unit"]]
-        self.assertEqual((result["location"], result["verdict"]), ("kernel", "D-59"))
-        appended = log.read_text().splitlines()[len(recorded):]
-        self.assertEqual([json.loads(row)["event"] for row in appended], ["decision"])
-        self.assertIn("requires completed timings",
-                      decide_only("--resolve-splits", results=self.root / "none"))
-        log.write_text("\n".join(recorded[:-1]) + "\n")
-        self.assertIn("lack a completed reading", decide_only("--resolve-splits"))
 
     @contextlib.contextmanager
     def gfpn_fault_witness(self, fault_rate, invoked, *, faults_only=False, sample_calls=None):
@@ -1827,7 +1715,7 @@ class WitnessRun(unittest.TestCase):
         _, one, many = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
         for field in ("null_spread", "padded_null_spread"):
             with self.subTest(field=field):
-                old = dict(one, source="callgrind", null_spread=0, padded_null_spread=0)
+                old = dict(one, null_spread=0, padded_null_spread=0)
                 old[field] = 100
                 counts = {row["unit"]: row for row in (old, many)}
                 selected = timed.select_units([], counts, d37.DEFAULT_DRIVER)
@@ -1841,8 +1729,7 @@ class WitnessRun(unittest.TestCase):
             self.run_count()
         log = self.counts / "run.jsonl"
         original = log.read_bytes()
-        with (patch.object(count, "slope", side_effect=AssertionError("repeated count")),
-              patch.object(count, "callgrind", side_effect=AssertionError("repeated Callgrind"))):
+        with patch.object(count, "slope", side_effect=AssertionError("repeated count")):
             self.run_count()
             self.run_count(d37.DEFAULT_DRIVER, "--fill-missing-faults")
         self.assertEqual(log.read_bytes(), original)
@@ -1879,12 +1766,10 @@ class WitnessRun(unittest.TestCase):
         incomplete = json.loads(result_path.read_text())[many["unit"]]
         self.assertEqual(incomplete["fault_evidence"], "incomplete")
         self.assertEqual(incomplete["missing_fault_layouts"], ["padded"])
-        self.assertEqual(incomplete["verdict"], "block")
         self.assertEqual(log.read_bytes(), original)
 
         invoked = []
         with (self.gfpn_fault_witness(lambda *args: 10, invoked, faults_only=True),
-              patch.object(count, "callgrind", side_effect=AssertionError("repeated Callgrind")),
               patch.object(count, "count", side_effect=AssertionError("repeated full count")),
               contextlib.redirect_stderr(io.StringIO()) as stderr):
             self.run_count(d37.DEFAULT_DRIVER, "--fill-missing-faults")
@@ -1912,10 +1797,7 @@ class WitnessRun(unittest.TestCase):
         self.assertTrue(results[one["unit"]]["unstable"])
         for result in results.values():
             self.assertEqual(result["fault_evidence"], "complete")
-            self.assertEqual(result["verdict"], "D-63")
-        decisions = [row for row in map(json.loads, (self.results / "run.jsonl").read_text().splitlines())
-                     if row.get("event") == "decision"]
-        self.assertEqual(decisions, [dict(incomplete, event="decision", unit=many["unit"])])
+            self.assertEqual(result["verdict"], "pass")
         with patch.object(timed, "measure", side_effect=AssertionError("repeated timing")):
             self.run_timed(dry=True)
             log.write_bytes(original)
@@ -1960,22 +1842,18 @@ class WitnessRun(unittest.TestCase):
             self.assertEqual(kwargs["env"]["GF2_CCX1_CPUS"], "7" if workers == 1 else "6-11")
             sample["ns_per_call"] = 100
             if alignment == "a6" and side == tip:
-                sample["ns_per_call"] = 102 if len(invoked) <= 10 else 104
+                sample["ns_per_call"] = 106 if len(invoked) <= 10 else 108
                 if len(invoked) in (2, 12):
                     sample["ns_per_call"] = 130
             return json.dumps(sample)
 
-        def profile(args, unit, fx, side, out, pad):
-            return dict(calls=[50, 60, 700, 800], exec=dict(argv_bytes=100 + pad, path_bytes=[30 + pad]))
-
         with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
               patch.object(subprocess, "run", fixture),
-              patch.object(subprocess, "check_output", witness),
-              patch.object(count, "callgrind", side_effect=profile) as cg):
+              patch.object(subprocess, "check_output", witness)):
             self.run_count()
-            cg.assert_not_called()
             header, twin, core = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
             self.assertEqual(header["windows_ms"][0], [200, 1000])
+            self.assertTrue(header["check_null_spread"])
             self.assertEqual(header["sha256"], d37.fingerprints(self.arms))
             self.assertEqual(core["inputs"]["seed"], 111)
             self.assertEqual(core["source"], twin["unit"])
@@ -1984,25 +1862,36 @@ class WitnessRun(unittest.TestCase):
             self.units.write_text("")
             invoked.clear()
             self.run_timed()
+            before = len(invoked)
             self.run_timed()
-            cg.assert_not_called()
+            self.assertEqual(len(invoked), before)
             results = json.loads((self.results / "timed.json").read_text())
             self.assertEqual(set(results), {twin["unit"], core["unit"]})
-            self.assertEqual(results[core["unit"]]["verdict"], "needs-callgrind")
-            before = len(invoked)
-            self.run_timed(resolve=True)
-            self.run_timed(resolve=True)
-            self.assertEqual(len(invoked), before)
-            self.assertEqual([call.args[-1] for call in cg.call_args_list], [0, 0, d37.LAYOUT_PAD, d37.LAYOUT_PAD])
-            result = json.loads((self.results / "timed.json").read_text())[core["unit"]]
-            self.assertEqual(result["verdict"], "placement")
-            self.assertEqual(result["a6"], 1.04)
-            self.assertEqual(result["a7"], 1)
+            # The noisy first reading at 1.06 is rerun once, and the rerun is final.
+            result = results[core["unit"]]
+            self.assertEqual((result["a6"], result["a7"], result["verdict"]), (1.08, 1, "pass"))
 
-    def test_noisy_native_decisions(self):
-        for a6, a7, expected in [(1.01, 1, "pass"), (1.02, 1.02, "block"),
-                                 (1.02, 1, "needs-callgrind"), (1, 1.02, "needs-callgrind")]:
-            self.assertEqual(timed.decide(a6, a7, "noisy", 0, None), expected)
+    def test_the_result_names_every_recorded_loss_with_both_ratios(self):
+        self.witnesses()
+        with self.gfpn_fault_witness(lambda *args: 10, []):
+            self.run_count()
+        self.units.write_text("field/op/n1 one-core-tower\nfield/op/n1 core-set-tower\n")
+        ratios = {"field/op/n1 one-core-tower": {6: 1.2, 7: 1.02},
+                  "field/op/n1 core-set-tower": {6: 1.0, 7: 1.2}}
+
+        def measure(args, launcher, unit, fx, inputs, alignment, *rest):
+            return dict(ratio=ratios[unit.key][alignment], undecided=False)
+
+        with (patch.object(timed, "measure", side_effect=measure),
+              contextlib.redirect_stdout(io.StringIO()) as printed):
+            self.run_timed()
+        results = json.loads((self.results / "timed.json").read_text())
+        self.assertEqual({key: (r["a6"], r["a7"], r["verdict"]) for key, r in results.items()},
+                         {"field/op/n1 one-core-tower": (1.2, 1.02, "recorded-loss"),
+                          "field/op/n1 core-set-tower": (1.0, 1.2, "pass")})
+        self.assertEqual(printed.getvalue().splitlines()[-2:],
+                         ["block: 0, recorded-loss: 1, pass: 1",
+                          "recorded-loss a6=1.2000 a7=1.0200 field/op/n1 one-core-tower"])
 
     def test_equal_exec_strings_and_layout_sensitive_count(self):
         self.witnesses()
@@ -2029,10 +1918,8 @@ class WitnessRun(unittest.TestCase):
         for name, padded_delta in [("c", 5), ("much-longer-count-directory", 5), ("rise", 240)]:
             self.counts = self.root / name
             with (patch.object(subprocess, "run", fixture),
-                  patch.object(subprocess, "check_output", witness),
-                  patch.object(count, "callgrind") as cg):
+                  patch.object(subprocess, "check_output", witness)):
                 self.run_count()
-            self.assertEqual(cg.call_count, 0)
             logs.append([json.loads(line) for line in (self.counts / "run.jsonl").read_text().splitlines()])
         # The arms, the null and the layout null run in one environment and
         # working directory; per window, the arms and the null have argv of one
@@ -2084,31 +1971,28 @@ class WitnessRun(unittest.TestCase):
 
         _, twin, _ = logs[0]
         self.units.write_text(twin["unit"] + "\n")
-        self.results = self.root / "placement"
+        self.results = self.root / "within"
         with patch.object(timed, "run_unit", return_value=(1.02, 1)):
             self.run_timed(dry=True)
         results = json.loads((self.results / "timed-dry.json").read_text())
         result = results[twin["unit"]]
         self.assertEqual((result["count"], result["relative"], result["verdict"]),
-                         ("within", 0.001, "placement"))
+                         ("within", 0.001, "pass"))
 
         self.units.write_text("")
         self.counts = self.root / "rise"
         _, twin, core = logs[-1]
         self.assertTrue(twin["layout"]["sensitive"])
         self.assertEqual(twin["instructions"]["deltas"], dict(short=10, padded=240))
-        locations = self.root / "locations.json"
-        locations.write_text(json.dumps({twin["unit"]: "kernel"}))
-        for spread, expected in [(0.015, "block"), (0.03, "D-59")]:
-            self.results = self.root / expected
-            with patch.object(timed, "run_unit", return_value=(1 + spread, 1)) as run_unit:
-                self.run_timed(dry=True, locations=locations)
-            results = json.loads((self.results / "timed-dry.json").read_text())
-            self.assertEqual(run_unit.call_count, 2)
-            self.assertEqual(set(results), {twin["unit"], core["unit"]})
-            for result in results.values():
-                self.assertEqual((result["count"], result["relative"], result["verdict"]),
-                                 ("rise", 0.02, expected))
+        self.results = self.root / "timed-rise"
+        with patch.object(timed, "run_unit", return_value=(1.06, 1.05)) as run_unit:
+            self.run_timed(dry=True)
+        results = json.loads((self.results / "timed-dry.json").read_text())
+        self.assertEqual(run_unit.call_count, 2)
+        self.assertEqual(set(results), {twin["unit"], core["unit"]})
+        for result in results.values():
+            self.assertEqual((result["count"], result["relative"], result["verdict"]),
+                             ("rise", 0.02, "block"))
 
 
 def check_inverse(source, cell, status):
@@ -2151,8 +2035,6 @@ def dense_release(source):
         test.assertEqual(result.returncode, status, (cmd, result.stderr))
         return result.stdout
 
-    for binary in binaries.values():
-        count.dump_symbol(binary)
     listing = [json.loads(line)["inputs"]
                for line in run(gemm, "--d37", "describe", "--list").splitlines()]
     field_ids = [line.split(":")[0] for line in run(gemm, "--list").splitlines()

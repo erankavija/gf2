@@ -232,31 +232,36 @@ unit list must exist in both arms' witness.
 
 ```sh
 python3 dev/scripts/d37_build.py --driver DRIVER BASE TIP ARMS --asm-compare SCRIPT
-python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU [--paired-callgrind PAIRS] [--fill-missing-faults]
-python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS [--resolve-splits] [--locations JSON]
+python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU [--check-null-spread] [--fill-missing-faults]
+python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS
 ```
 
 - `dev/scripts/d37_build.py` builds both arms from one private checkout and one
   target directory at `align-all-functions` 6 and 7, and runs the external
-  assembly comparison on those binaries. Every arm links gf2-core,
-  gf2-kernels-simd and gf2-coding without `test-support`: on both revisions the
+  assembly comparison on those binaries. Both arms take one harness revision:
+  the committed HEAD of the checkout that holds the script, or TIP for
+  `elimination_perfstat`. A `gfpn-compare` arm is the harness revision's tree,
+  manifests and `Cargo.lock` included, with `crates/gf2-core/src` and
+  `crates/gf2-kernels-simd` of the arm's revision. A dense or elimination arm
+  is its own revision's tree with the witness sources of the harness. Every
+  arm links gf2-core, gf2-kernels-simd and gf2-coding without `test-support`: on both revisions the
   tool replaces that feature by `bench-seed` in the manifests of `gf2-core`, `gf2-coding` and
   `gfpn-compare` and, where the revision lacks `bench-seed`, adds the feature
   and gates the input generator with it. A build in which Cargo still resolves
   `test-support` for a unit of one of these crates is refused. The build
-  record holds the revisions, flags, digests, resolved features of these
+  record holds the revisions, the harness revision, the Git tree of each arm
+  before these edits, flags, digests, resolved features of these
   crates for each arm and the comparison script's path and SHA-256 (D-58). It
   is written before the comparison and gains `comparison_status` after it; the
   count and timed passes refuse arms whose record lacks that member. The same
   build command on such a directory builds nothing: it checks the driver,
-  revisions, inputs and witness digests against the record, runs only the
+  revisions, harness, inputs and witness digests against the record, runs only the
   comparison and records the script then given. SCRIPT lies in a git work tree;
   the tool refuses any other location before it builds.
 - `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
-  With `--paired-callgrind PAIRS`, a baseline null spread above the D-37
+  With `--check-null-spread`, a baseline null spread above the D-37
   bound marks the instruction count `noisy` and requires native timing.
-  The pilot fixes PAIRS before counting. Core-set units inherit their
-  one-core twin’s instruction verdict (D-44, D-65). Each budget
+  Core-set units inherit their one-core twin’s instruction verdict (D-44, D-65). Each budget
   records its own paired page faults on both layouts. The worse layout determines the fault verdict. Either layout
   flags instability when an arm averages at least 100 faults per call and its
   spread exceeds 1%.
@@ -273,25 +278,18 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   rise or instability on either fault layout. A smaller rise keeps its
   recorded verdict and deltas and is not timed. Resuming includes noisy nulls from
   prior count records and reuses their exact counts and completed timings.
-  If a noisy unit passes at one alignment and fails at the other, the
-  verdict is `needs-callgrind`. After the timed run, repeat the command
-  with `--resolve-splits`. It profiles only unresolved splits on the original
-  count CPU. The timed journal records paired counts
-  once per one-core twin and reuses the measured rounds for both budgets.
-  A split remains open until the tool resolves it.
-  It applies the single rerun and placement test of D-43, the bimodality test
-  of D-60, and D-59 for a split reading with a count rise. Supply the location
-  of the rise with `--locations`, which re-decides recorded readings and times
-  only units that lack one. `--dry` rehearses the run under a
+  A reading of 1.05 or more is repeated once when a round deviates by more
+  than 5 % from its arm's median (D-43) or an arm is bimodal (D-60), and the
+  repeat is final. The run ends with a list of every block and recorded loss
+  with both ratios. `--dry` rehearses the run under a
   separate output name and measures nothing citable.
 
 The regression guard builds `gfpn-compare` with
 `--offgrid experiments/gfpn-compare/offgrid-guard.json`.
 
-For `--driver dense`, build from the checkout containing the committed guard
-harness. Both library revisions use those benchmark sources and the parallel
-feature. Leave `GF2_DENSE_COMPARE_GF256` unset. Supply units and the fixed
-sample as TSV with the columns printed by `d37_count.py --help`. The arguments
+For `gfpn-compare` and `--driver dense`, build from the checkout containing
+the committed guard harness. Dense builds use the parallel feature. Leave
+`GF2_DENSE_COMPARE_GF256` unset. Supply dense units and the fixed sample as TSV with the columns printed by `d37_count.py --help`. The arguments
 column holds one `--dense-cell OP FIELD N --seed S` or one literal anchored
 Criterion selector such as `--test ^gemm/Fp_251/Fp_251/256$`. Use `-` for an
 absent second seed.
@@ -300,12 +298,12 @@ The GEMM witness lists its field registrations and seeds with
 
 Run the dense count command with `--preflight-only` to verify the selections
 separately. Reuse its output directory for counting with
-`--paired-callgrind PAIRS`. Preflight checks both alignments and records each
+`--check-null-spread`. Preflight checks both alignments and records each
 singular inversion at the alignment-6 one-core baseline. Only status 3 there
 advances the seed by one. Every other run uses the first accepted seed.
 The zero-call reading includes process startup, fixture generation and
-teardown. The short-to-long counter slope and Callgrind pairs include the
-in-place operand clone and result drop. The timer excludes fixture generation
+teardown. The short-to-long counter slope includes the in-place operand clone
+and result drop. The timer excludes fixture generation
 and operand clones; the `timed_scope` of each sample states what it covers.
 Both timed arms use the same call count for a unit, calibrated from the
 baseline long batch after its first call.
@@ -323,15 +321,14 @@ refines the D-37 and D-42 counts.
   otherwise. The record reports both deltas and identifies the larger relative
   delta. It flags a unit as layout-sensitive when the two base counts differ
   by more than the bound. The flag is informational.
-- The timed pass records both final ratios. A unit above 1.01 at both
-  alignments blocks. When only one ratio exceeds 1.01, D-43 attributes a
-  within result to placement and D-59 compares the larger relative delta
-  of a rise to the spread between alignments.
-- D-63 accepts a split when both instruction counts fall strictly beyond
-  their respective bounds and the timed budget has paired page fault readings
-  of `within` or `fall` on both layouts. Missing fault evidence blocks D-63.
-  Timed decisions report instability and name any missing fault layouts.
-  When relying on D-63, check D-44 step coverage on both arms and layouts.
+- The timed pass records both final ratios and judges the smaller one by
+  [D-75](../.jit/docs/2caf738d-release-1-0/charter.md): `block` from 1.05,
+  `recorded-loss` above 1.01, `pass` otherwise. The result file holds the
+  verdict and both ratios of every unit. The report of the run states for each
+  recorded loss its issue or "accepted".
+- The count verdict and the page faults select units for timing and
+  decide nothing in the timed pass. Timed results state the count verdict and
+  the fault instability.
 
 Resume counts with the same arguments to reuse recorded evidence. The
 original header must match, including the ordered windows where applicable.
@@ -361,7 +358,7 @@ its `calling_thread`, and those of `elimination_perfstat` give the reason in
 
 Every output directory lies outside the tracked tree, and each run log opens
 with the arm digests, resolved features of the checked crates, calling
-thread, configuration and host. The tools make no new count, profile or timed
+thread, configuration and host. The tools make no new count or timed
 reading on arms whose build record lacks a checked crate's features or states
 `test-support`. An existing log on such arms can be decided again from its
 recorded evidence; the timed results state `unrecorded` for the features or
