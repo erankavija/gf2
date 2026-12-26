@@ -181,6 +181,24 @@ fn scratch_boundaries(bound: usize) {
     }
 }
 
+/// Residues above the limit are dropped although the planes of the input,
+/// lent with them, fit it.
+fn residues_alone_exceed_the_limit() {
+    type F = Fp<4_294_967_291>;
+    let bound = 1024;
+    install_bound(bound);
+    let m = bound / size_of::<u32>() + 1;
+    let Some(packed) = F::try_prepack_matvec(&vec![F::new(1); m], m, 1) else {
+        return;
+    };
+    let mut out = vec![F::zero(); m];
+    packed.matvec(&[F::new(3)], &mut out);
+    assert_eq!(out, vec![F::new(3); m]);
+    let [_, _, planes, _, residues, _] = matvec_scratch_bytes();
+    assert!((1..=bound).contains(&planes), "{planes}");
+    assert_eq!(residues, 0);
+}
+
 #[cfg(feature = "parallel")]
 mod workers {
     use super::*;
@@ -234,6 +252,10 @@ support::fresh_tuning_test!(
     bounded_matvec_and_split_retention,
     {
         scratch_boundaries(64);
+    },
+    tall_word_matvec_drops_its_residues_alone,
+    {
+        residues_alone_exceed_the_limit();
     },
     binary_products_keep_no_scratch_in_the_prime_store,
     {

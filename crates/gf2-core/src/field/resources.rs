@@ -457,13 +457,11 @@ pub(crate) fn resolved_get<F: FiniteField>(
     if F::zero_hint().is_some() {
         return matrix.get(row, col);
     }
+    let Some(witness) = witness else {
+        return matrix.get_one_policy_unchecked(row, col);
+    };
     matrix
-        .get_with(row, col, &mut |v| {
-            Some(match witness {
-                Some(w) => v.rebind_like(w),
-                None => v,
-            })
-        })
+        .get_with(row, col, &mut |v| Some(v.rebind_like(witness)))
         .expect("all expression leaves supplied")
 }
 

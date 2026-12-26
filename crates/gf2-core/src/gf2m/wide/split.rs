@@ -332,7 +332,8 @@ pub(super) fn clmul_array_into<const N: usize>(
 }
 
 std::thread_local! {
-    static SCRATCH: RefCell<ThreadBuffers<u64, 1>> = const { RefCell::new(ThreadBuffers::new()) };
+    static SCRATCH: RefCell<ThreadBuffers<[Vec<u64>; 1]>> =
+        const { RefCell::new(ThreadBuffers::new([Vec::new()])) };
 }
 
 #[cfg(not(verify_lean))]

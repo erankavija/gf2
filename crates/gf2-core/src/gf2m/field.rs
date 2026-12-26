@@ -22,6 +22,7 @@ use super::uint_ext::UintExt;
 use super::wide::mul_with_wide_reducer;
 use crate::field::extension::{FieldError, FieldId};
 use crate::field::resources::{one_handle, BinaryLogs, Resolution, ResourcePolicy};
+use crate::field::RowsOutcome;
 
 /// Builds inverse discrete-log and generator-power maps for a dense encoding
 /// of a field of order `2..=65536`, with zero and one encoded as 0 and 1.
@@ -2003,6 +2004,69 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         Some(context.with_word(value))
     }
 
+    /// Runs for `u64` words only, the one storage type with a word modulus.
+    /// Fields over other words decline.
+    ///
+    /// The word sums of a foreign entry are meaningless but panic nowhere:
+    /// its raw word needs no conversion, and the reduction accepts any sum.
+    fn try_one_policy_rows_unchecked(
+        (row_ptr, cols, values): (&[usize], &[usize], &[Self]),
+        rhs: &[Self],
+        width: usize,
+        (left, right): (&Self, &Self),
+        rows: Range<usize>,
+        out: &mut [Self],
+    ) -> RowsOutcome {
+        if !left.interchangeable(right) {
+            return RowsOutcome::Declined;
+        }
+        let Some(dot) = left.word_dot() else {
+            return RowsOutcome::Declined;
+        };
+        debug_assert!(
+            out.iter().all(|cell| left.shares_handle(cell)),
+            "every output cell carries the handle of `left`"
+        );
+        let handles = InterchangeableHandles::of(left, right);
+        let check = handles.checker();
+        let write = |cell: &mut Self, value| cell.value = V::from_u64(value);
+        let row_ptr = &row_ptr[rows.start..=rows.end];
+        let word = |_, x: &Self| x.value.as_u64_truncated();
+        dot.csr(row_ptr, cols, values, rhs, width, out, check, word, write);
+        if handles.matched() {
+            RowsOutcome::Matched
+        } else {
+            RowsOutcome::Mixed
+        }
+    }
+
+    fn try_one_policy_combination<const N: usize>(
+        terms: [(&Self, &[Self]); N],
+        out: &mut [Self],
+    ) -> bool {
+        let Some(&(first, _)) = terms.first() else {
+            return false;
+        };
+        // The products of single cells read the logarithms that Prepare admits.
+        let params = &first.params;
+        if Resolution::of(params.policy)
+            .binary_logs(params.m)
+            .is_some()
+        {
+            return false;
+        }
+        let Some(dot) = first.word_dot() else {
+            return false;
+        };
+        first.bind_cells(out);
+        let handles = InterchangeableHandles::of(first, first);
+        let read = handles.reader();
+        let factors = terms.map(|(factor, _)| read(factor));
+        let write = |cell: &mut Self, value| cell.value = V::from_u64(value);
+        dot.combine(factors, terms.map(|(_, row)| row), out, read, write);
+        handles.matched()
+    }
+
     fn try_simd_spmv(
         a_row_ptr: &[usize],
         a_col_idx: &[usize],
@@ -2073,33 +2137,12 @@ impl<V: UintExt> Gf2mElement_<V> {
         if context.params.word_modulus.is_none() {
             return false;
         }
-        let write = |cell: &mut Self, value| cell.value = V::from_u64(value);
-        // The sums read no table, so they run while the handles of each
-        // operand are compared with its first participant.
-        let mut computed = None;
-        if let (Some(left), Some(&col)) = (values.first(), cols.first()) {
-            let right = &rhs[col * width];
-            if let Some(dot) = left.word_dot().filter(|_| left.interchangeable(right)) {
-                left.bind_cells(out);
-                let handles = OperandHandles::of(left, right);
-                let word = |side, x: &Self| handles.word(side, x);
-                dot.csr(row_ptr, cols, values, rhs, width, out, word, write);
-                if handles.matched() {
-                    return true;
-                }
-                computed = Some(left);
-            }
-        }
         let mut witness = crate::field::resources::PolicyWitness::new();
         let mut scalar_only = false;
         crate::field::sparse_matrix::visit_csr_dense_participants(values, cols, rhs, width, |v| {
             scalar_only |= v.params.scalar_dispatch();
-            computed = computed.filter(|left| left.interchangeable(v));
             witness.push::<Self>(v);
         });
-        if computed.is_some() {
-            return true;
-        }
         let winner = witness.winner().copied().unwrap_or(&context).clone();
         // Without participants the destination makes the request.
         scalar_only |= winner.params.scalar_dispatch();
@@ -2107,9 +2150,19 @@ impl<V: UintExt> Gf2mElement_<V> {
             return false;
         };
         winner.bind_cells(out);
+        let write = |cell: &mut Self, value| cell.value = V::from_u64(value);
         let word = |_, x: &Self| winner.word_operand(x);
-        super::word_dot(modulus, scalar_only)
-            .csr(row_ptr, cols, values, rhs, width, out, word, write);
+        super::word_dot(modulus, scalar_only).csr(
+            row_ptr,
+            cols,
+            values,
+            rhs,
+            width,
+            out,
+            |_| {},
+            word,
+            write,
+        );
         true
     }
 
@@ -2150,11 +2203,83 @@ impl<V: UintExt> Gf2mElement_<V> {
         Arc::as_ptr(&self.params) as usize
     }
 
+    /// Identifies the handle as [`Self::handle`] does, by the address in front
+    /// of the two reference counts, where the stored pointer of an `Arc` leads.
+    /// A loop that compares it for equality needs no addition per entry. The
+    /// offset affects speed only: every handle has it, so that comparisons give
+    /// the same result under any layout of `Arc`.
+    #[inline(always)]
+    fn stored_handle(&self) -> usize {
+        let counts = 2 * std::mem::size_of::<usize>();
+        self.handle().wrapping_sub(counts)
+    }
+
     /// Zero exactly when both elements carry one handle. Differences combine
     /// by OR, which vectorizes with the loop that reads the values.
     #[inline(always)]
     pub(crate) fn handle_difference(&self, other: &Self) -> usize {
         other.handle().wrapping_sub(self.handle())
+    }
+}
+
+/// Accepts the entries of a kernel that agree with `first` in field, policy and
+/// scalar request, whatever handle they carry. Entries under one of two known
+/// handles cost comparisons only; another handle replaces the second.
+struct InterchangeableHandles<'a, V: UintExt> {
+    first: &'a Gf2mElement_<V>,
+    second: std::cell::Cell<usize>,
+    refused: std::cell::Cell<bool>,
+}
+
+impl<'a, V: UintExt> InterchangeableHandles<'a, V> {
+    /// `second` is interchangeable with `first`.
+    fn of(first: &'a Gf2mElement_<V>, second: &Gf2mElement_<V>) -> Self {
+        Self {
+            first,
+            second: std::cell::Cell::new(second.stored_handle()),
+            refused: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Reads the word of an entry and compares its handle. The closure holds
+    /// the first handle by value, which keeps it in a register of the kernel.
+    #[inline(always)]
+    fn reader(&self) -> impl Fn(&Gf2mElement_<V>) -> u64 + '_ {
+        let first = self.first.stored_handle();
+        move |x| {
+            let handle = x.stored_handle();
+            if handle != first && handle != self.second.get() {
+                self.admit(x);
+            }
+            x.value.as_u64_truncated()
+        }
+    }
+
+    /// Compares the handles of a slice whose words the kernel reads itself.
+    #[inline(always)]
+    fn checker(&self) -> impl Fn(&[Gf2mElement_<V>]) + '_ {
+        let read = self.reader();
+        move |entries| {
+            for x in entries {
+                read(x);
+            }
+        }
+    }
+
+    /// Outlined so that a known handle costs untaken branches only.
+    #[cold]
+    #[inline(never)]
+    fn admit(&self, x: &Gf2mElement_<V>) {
+        if self.first.interchangeable(x) {
+            self.second.set(x.stored_handle());
+        } else {
+            self.refused.set(true);
+        }
+    }
+
+    /// Whether every entry read so far was accepted.
+    fn matched(&self) -> bool {
+        !self.refused.get()
     }
 }
 

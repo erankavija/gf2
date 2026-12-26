@@ -6,7 +6,7 @@ use crate::field::matrix::{gemm, FieldMatrix};
 use crate::field::poly::FieldPoly;
 use crate::field::resources::take_table_observations;
 use crate::field::sparse_matrix::SpFieldMatrix;
-use crate::field::{FieldVec, FiniteField};
+use crate::field::{FieldVec, FiniteField, RowsOutcome};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use ResourcePolicy::{Ordinary, Prepare, Prohibit};
 
@@ -1313,6 +1313,625 @@ fn owned_and_borrowed_scalar_forms_resolve_alike() {
                     assert!(catch_unwind(AssertUnwindSafe(form)).is_err(), "form {i}");
                 }
             }
+        }
+    }
+}
+
+/// Four entries in every row but the second, which is empty.
+fn banded(n: usize, entry: impl Fn(usize, usize) -> Gf2mElement) -> SpFieldMatrix<Gf2mElement> {
+    let columns = |i: usize| (0..4).map(move |j| (i + j * n.div_ceil(4)) % n);
+    let rows = (0..n).filter(|&i| i != 1);
+    let mut cells: Vec<_> = rows.flat_map(|i| columns(i).map(move |j| (i, j))).collect();
+    cells.sort_unstable();
+    cells.dedup();
+    let triplets = cells.into_iter().map(|(i, j)| (i, j, entry(i, j)));
+    SpFieldMatrix::from_coo(n, n, triplets)
+}
+
+/// The cells of all rows, computed `step` rows at a time, and the outcomes.
+fn rows_in_parts(
+    a: &SpFieldMatrix<Gf2mElement>,
+    rhs: &[Gf2mElement],
+    width: usize,
+    step: usize,
+) -> (Vec<Gf2mElement>, Vec<RowsOutcome>) {
+    let csr = a.as_raw_parts();
+    let handles = (&csr.2[0], &rhs[csr.1[0] * width]);
+    let mut cells = vec![handles.0.zero_like(); a.rows() * width];
+    let outcomes = cells
+        .chunks_mut(step * width)
+        .enumerate()
+        .map(|(part, out)| {
+            let start = part * step;
+            let rows = start..start + out.len() / width;
+            Gf2mElement::try_one_policy_rows_unchecked(csr, rhs, width, handles, rows, out)
+        })
+        .collect();
+    (cells, outcomes)
+}
+
+#[test]
+fn row_kernel_computes_any_range_of_rows() {
+    let n = 65;
+    for field in [Gf2mField::new(8, 0x11d), Gf2mField::new(16, 0x1002d)] {
+        let element = |k: usize| field.element(1 + (k as u64 * 37) % 255);
+        let a = banded(n, |i, j| element(i * n + j));
+        for width in [1, 8, 9] {
+            let rhs: Vec<_> = (0..n * width).map(element).collect();
+            let expected: Vec<u64> = (0..n * width)
+                .map(|cell| {
+                    let (i, c) = (cell / width, cell % width);
+                    let terms = a.row_iter(i).map(|(j, v)| v * &rhs[j * width + c]);
+                    terms.fold(0, |sum, term| sum ^ term.value())
+                })
+                .collect();
+            for step in [1, 2, 64, 65] {
+                let (cells, outcomes) = rows_in_parts(&a, &rhs, width, step);
+                assert!(cells
+                    .iter()
+                    .map(Gf2mElement::value)
+                    .eq(expected.iter().copied()));
+                assert!(cells.iter().all(|cell| same(cell, &a.as_raw_parts().2[0])));
+                assert!(outcomes.iter().all(|&o| o == RowsOutcome::Matched));
+            }
+        }
+    }
+}
+
+/// The kernel has computed almost every row when it meets the one entry that
+/// decides the policy of all results.
+#[test]
+fn stricter_entry_in_the_last_row_and_column_decides_every_sparse_result() {
+    let n = 65;
+    let prepared = Gf2mField::new(8, 0x11d).with_resources(Prepare);
+    prepared.element(1).prepare_resources();
+    for policy in [Ordinary, Prohibit] {
+        let strict = prepared.clone().with_resources(policy);
+        for in_matrix in [true, false] {
+            let pick = |last: bool, k: usize| {
+                let field = if last { &strict } else { &prepared };
+                field.element(1 + k as u64 % 255)
+            };
+            let entry = |i, j| pick(in_matrix && (i, j) == (n - 1, n - 1), i * n + j);
+            let plain = |i, j| prepared.element(1 + (i * n + j) as u64 % 255);
+            let mut cells: Vec<_> = (0..n).map(|i| (i, i)).collect();
+            cells.push((n - 1, 0));
+            let matrix = |entry: &dyn Fn(usize, usize) -> Gf2mElement| {
+                let triplets = cells.iter().map(|&(i, j)| (i, j, entry(i, j)));
+                SpFieldMatrix::from_coo(n, n, triplets)
+            };
+            let (a, reference) = (matrix(&entry), matrix(&plain));
+            let x: Vector = (0..n).map(|k| pick(!in_matrix && k == n - 1, k)).collect();
+            let y: Vector = (0..n)
+                .map(|k| prepared.element(1 + k as u64 % 255))
+                .collect();
+            let right = |v: &Vector| {
+                let triplets = v.iter().enumerate().map(|(k, e)| (k, 0, e.clone()));
+                SpFieldMatrix::from_coo(n, 1, triplets)
+            };
+            let (b, b_reference) = (right(&x), right(&y));
+            let expected = [
+                reference.matvec(&y).as_slice().to_vec(),
+                reference.matmat(&two_columns(&y)).as_data_slice().to_vec(),
+                reference.matmul(&b_reference).as_raw_parts().2.to_vec(),
+            ];
+
+            take_table_observations();
+            let (_, outcomes) = rows_in_parts(&a, x.as_slice(), 1, n - 1);
+            assert_eq!(outcomes, [RowsOutcome::Matched, RowsOutcome::Mixed]);
+            let results = [
+                a.matvec(&x).as_slice().to_vec(),
+                a.matmat(&two_columns(&x)).as_data_slice().to_vec(),
+                a.matmul(&b).as_raw_parts().2.to_vec(),
+            ];
+            assert_eq!(take_table_observations(), Default::default());
+            for (result, expected) in results.iter().zip(&expected) {
+                assert_eq!(result, expected);
+                assert!(result.iter().all(|v| same(v, &strict.zero())));
+            }
+        }
+    }
+}
+
+/// A diagonal matrix and a vector of ones, whose last or first entry in
+/// either operand can come from another field.
+fn diagonal_pair(
+    field: &Gf2mField,
+    n: usize,
+    in_matrix: bool,
+    others: &[(usize, &Gf2mField)],
+) -> (SpFieldMatrix<Gf2mElement>, Vector) {
+    let pick = |here: bool, i: usize| {
+        let other = others.iter().find(|&&(at, _)| here && at == i);
+        other.map_or(field, |&(_, other)| other).one()
+    };
+    let diagonal = (0..n).map(|i| (i, i, pick(in_matrix, i)));
+    let a = SpFieldMatrix::from_coo(n, n, diagonal);
+    (a, (0..n).map(|i| pick(!in_matrix, i)).collect())
+}
+
+/// Entries under several handles of one policy are computed once, a stricter
+/// entry has the product computed again.
+#[test]
+fn interchangeable_handles_keep_the_computed_rows() {
+    use crate::gf2m::WORD_DOT_RUNS;
+    let n = 65;
+    for policy in [Ordinary, Prepare, Prohibit] {
+        let make = |policy| Gf2mField::new(8, 0x11d).with_resources(policy);
+        let (field, twin, strict) = (make(policy), make(policy), make(Prohibit));
+        for in_matrix in [true, false] {
+            for other in [&twin, &strict] {
+                let (a, x) = diagonal_pair(&field, n, in_matrix, &[(n - 1, other)]);
+                let kept = policy.meet(other.one().resource_policy()) == policy;
+                let (runs, carrier) = if kept { (1, &field) } else { (2, other) };
+                let columns = two_columns(&x);
+                let products: [&dyn Fn() -> Vec<Gf2mElement>; 2] =
+                    [&|| a.matvec(&x).as_slice().to_vec(), &|| {
+                        a.matmat(&columns).as_data_slice().to_vec()
+                    }];
+                for product in products {
+                    WORD_DOT_RUNS.set(0);
+                    let cells = product();
+                    assert_eq!(WORD_DOT_RUNS.get(), runs);
+                    assert!(cells.iter().all(|v| v.is_one() || v.is_zero()));
+                    assert!(cells.iter().all(|v| same(v, &carrier.zero())));
+                }
+            }
+        }
+    }
+}
+
+/// More handles than the kernel remembers, in turn within each operand.
+#[test]
+fn row_kernel_accepts_any_number_of_interchangeable_handles() {
+    use crate::gf2m::WORD_DOT_RUNS;
+    let n = 65;
+    let fields: [_; 5] = std::array::from_fn(|_| Gf2mField::new(8, 0x11d));
+    let element = |handle: usize, k: usize| fields[handle].element(1 + k as u64 % 255);
+    let a = banded(n, |i, j| element((i + 2 * j) % 5, i * n + j));
+    let x: Vector = (0..n).map(|k| element(k % 5, 7 * k)).collect();
+    let reference = banded(n, |i, j| element(0, i * n + j));
+    let y: Vector = (0..n).map(|k| element(0, 7 * k)).collect();
+    WORD_DOT_RUNS.set(0);
+    let product = a.matvec(&x);
+    assert_eq!(WORD_DOT_RUNS.get(), 1);
+    assert_eq!(product, reference.matvec(&y));
+}
+
+/// An entry that ends the kernel's result does so whichever acceptable handles
+/// follow it, a new one included.
+#[test]
+fn acceptable_handles_after_a_refused_entry_change_nothing() {
+    let twins: [_; 3] = std::array::from_fn(|_| Gf2mField::new(8, 0x11d));
+    let x: Vector = (0..6).map(|_| twins[0].one()).collect();
+    let diagonal = |refused: &Gf2mField| {
+        let [first, second, third] = &twins;
+        let handles = [first, second, refused, first, second, third];
+        let entries = handles.iter().enumerate().map(|(i, f)| (i, i, f.one()));
+        SpFieldMatrix::from_coo(6, 6, entries)
+    };
+    let strict = Gf2mField::new(8, 0x11d).with_resources(Prohibit);
+    let product = diagonal(&strict).matvec(&x);
+    assert!(product.iter().all(|v| v.is_one() && same(v, &strict.one())));
+    let foreign = Gf2mField::new(8, 0x11b);
+    assert!(rejects(&|| drop(diagonal(&foreign).matvec(&x))));
+}
+
+#[test]
+fn row_combination_agrees_with_element_arithmetic() {
+    let [field, twin] = [(); 2].map(|()| Gf2mField::new(16, 0x1002d));
+    let old = Gf2mField::new(4, 0x13);
+    let row = |field: &Gf2mField, n: usize, salt: u64| -> Vec<_> {
+        let words = (0..n as u64).map(|k| (k * 40503 + salt) % 65536);
+        words.map(|word| field.element(word)).collect()
+    };
+    let (alpha, beta) = (field.element(0x1234), twin.element(0xfedc));
+    for n in [0, 1, 63, 64, 65] {
+        let (a, b) = (row(&field, n, 3), row(&twin, n, 11));
+        // The old contents of the output do not participate.
+        let mut out = vec![old.one(); n];
+        let terms = [(&alpha, &a[..]), (&beta, &b[..])];
+        assert!(Gf2mElement::try_one_policy_combination(terms, &mut out));
+        for ((v, a), b) in out.iter().zip(&a).zip(&b) {
+            assert_eq!(*v, &alpha * a + &beta * b);
+            assert!(same(v, &alpha));
+        }
+    }
+    let a = row(&field, 65, 3);
+    let mut out = a.clone();
+    for other in [
+        old,
+        field.clone().with_scalar_dispatch(true),
+        field.clone().with_resources(Prohibit),
+    ] {
+        let mut b = row(&field, 65, 11);
+        let one = other.one();
+        b[64] = one.clone();
+        let terms = [(&alpha, &a[..]), (&beta, &b[..])];
+        assert!(!Gf2mElement::try_one_policy_combination(terms, &mut out));
+        let terms = [(&alpha, &a[..]), (&one, &a[..])];
+        assert!(!Gf2mElement::try_one_policy_combination(terms, &mut out));
+    }
+    let narrow = Gf2mField_::<u32>::new(8, 0x11d).one();
+    let terms = [(&narrow, std::slice::from_ref(&narrow))];
+    assert!(!Gf2mElement_::try_one_policy_combination(
+        terms,
+        &mut [narrow.clone()]
+    ));
+}
+
+/// The policy alone selects the route of a scaled sum: neither tables built
+/// for the same polynomial nor earlier calls change it.
+#[test]
+fn scaled_sums_take_one_route_whatever_ran_before() {
+    use crate::field::expr::Evaluate;
+    use crate::gf2m::WORD_DOT_RUNS;
+    let n = 5;
+    // The element products under Prepare read logarithms through degree 16.
+    for (degree, modulus, prepared_runs) in [(8, 0x11d, 0), (16, 0x1002d, 0), (17, 0x20009, n)] {
+        for policy in [Ordinary, Prepare, Prohibit] {
+            let field = Gf2mField::new(degree, modulus).with_resources(policy);
+            let a = FieldMatrix::new(n, n, field.element(7));
+            let runs = || {
+                let mut out = a.clone();
+                WORD_DOT_RUNS.set(0);
+                (&a * field.element(3) + &a * field.element(5)).evaluate_into(&mut out);
+                WORD_DOT_RUNS.get()
+            };
+            let fresh = runs();
+            assert_eq!(fresh, if policy == Prepare { prepared_runs } else { n });
+            let prepared = Gf2mField::new(degree, modulus).with_resources(Prepare);
+            prepared.element(3).prepare_resources();
+            field.element(3).prepare_resources();
+            assert!((prepared.element(3) * prepared.element(5)).inv().is_some());
+            assert!((field.element(3) * field.element(5)).inv().is_some());
+            assert_eq!(runs(), fresh);
+        }
+    }
+}
+
+/// Whole rows of stored operands give the results of single elements, under
+/// one handle, two interchangeable ones and a stricter one.
+#[test]
+fn stored_rows_agree_with_element_arithmetic() {
+    use crate::field::expr::Evaluate;
+    let field = Gf2mField::new(8, 0x11d);
+    for other in [
+        field.clone(),
+        Gf2mField::new(8, 0x11d),
+        field.clone().with_resources(Prohibit),
+        field.clone().with_scalar_dispatch(true),
+    ] {
+        let matrix = |salt: u64, last: &Gf2mField| {
+            let entry = |k: u64| if k == 24 { last } else { &field }.element((k * 53 + salt) % 256);
+            FieldMatrix::from_row_major(5, 5, (0..25).map(entry).collect())
+        };
+        let (a, b, c) = (matrix(3, &field), matrix(90, &field), matrix(7, &other));
+        let beta = field.element(0x53);
+        let old = Gf2mField::new(4, 0x13).one();
+        let evaluate = |write: &dyn Fn(&mut FieldMatrix<Gf2mElement>)| {
+            let mut out = FieldMatrix::new(5, 5, old.clone());
+            write(&mut out);
+            out
+        };
+        let product = gemm(&a, &b);
+        let results = [
+            evaluate(&|out| (&a * &b + &c * beta.clone()).evaluate_into(out)),
+            evaluate(&|out| (&c * beta.clone() + &a * &b).evaluate_into(out)),
+            evaluate(&|out| (-&c).evaluate_into(out)),
+            evaluate(&|out| (&c * beta.clone()).evaluate_into(out)),
+            evaluate(&|out| (&a * beta.clone() + &c * beta.clone()).evaluate_into(out)),
+        ];
+        let strict = c.get(4, 4).resource_policy();
+        for (i, j) in (0..5).flat_map(|i| (0..5).map(move |j| (i, j))) {
+            let scaled = c.get(i, j) * &beta;
+            let fused = product.get(i, j) + &scaled;
+            let combined = a.get(i, j) * &beta + &scaled;
+            let expected = [fused.clone(), fused, c.get(i, j), scaled, combined];
+            for (result, expected) in results.iter().zip(expected) {
+                assert_eq!(result.get(i, j), expected);
+                assert_eq!(result.get(i, j).resource_policy(), strict);
+            }
+        }
+    }
+}
+
+/// A foreign entry or factor fails the stored operands of a combination as it
+/// fails the arithmetic on single elements.
+#[test]
+fn foreign_entry_fails_scaled_sums() {
+    use crate::field::expr::Evaluate;
+    let field = Gf2mField::new(8, 0x11d);
+    let foreign = Gf2mField::new(4, 0x13);
+    let good = FieldMatrix::new(3, 5, field.element(7));
+    let mut bad = good.clone();
+    bad.set(2, 4, foreign.one());
+    let evaluate = |alpha: &Gf2mField, a: &FieldMatrix<_>, b: &FieldMatrix<_>| {
+        let mut out = good.clone();
+        let sum = || (a * alpha.one() + b * field.element(3)).evaluate_into(&mut out);
+        catch_unwind(AssertUnwindSafe(sum)).is_ok()
+    };
+    assert!(evaluate(&field, &good, &good));
+    assert!(!evaluate(&foreign, &good, &good));
+    assert!(!evaluate(&field, &bad, &good));
+    assert!(!evaluate(&field, &good, &bad));
+    let mut out = good.clone();
+    let scale = || (&bad * field.one()).evaluate_into(&mut out);
+    assert!(catch_unwind(AssertUnwindSafe(scale)).is_err());
+    let square = FieldMatrix::new(3, 3, field.element(9));
+    let fused = || (&square * &good + &bad * field.one()).evaluate_into(&mut out);
+    assert!(catch_unwind(AssertUnwindSafe(fused)).is_err());
+}
+
+/// An empty range tells whether the kernel runs, without reading an entry.
+#[test]
+fn row_kernel_probe_agrees_with_a_real_call() {
+    fn outcomes<V: UintExt>(left: &Gf2mField_<V>, right: &Gf2mField_<V>) -> [RowsOutcome; 2] {
+        let (row_ptr, cols) = ([0, 1], [0]);
+        let (values, rhs) = ([left.one()], [right.one()]);
+        let csr = (&row_ptr[..], &cols[..], &values[..]);
+        let handles = (&values[0], &rhs[0]);
+        let mut out = [left.zero()];
+        let probe =
+            Gf2mElement_::try_one_policy_rows_unchecked(csr, &rhs, 1, handles, 0..0, &mut []);
+        let real =
+            Gf2mElement_::try_one_policy_rows_unchecked(csr, &rhs, 1, handles, 0..1, &mut out);
+        assert_eq!(out[0].is_one(), real != RowsOutcome::Declined);
+        [probe, real]
+    }
+    use RowsOutcome::{Declined, Matched};
+    let field = Gf2mField::new(8, 0x11d);
+    let without_kernel = Gf2mField_::<u32>::new(8, 0x11d);
+    assert_eq!(outcomes(&field, &field), [Matched; 2]);
+    assert_eq!(outcomes(&field, &Gf2mField::new(8, 0x11d)), [Matched; 2]);
+    assert_eq!(outcomes(&without_kernel, &without_kernel), [Declined; 2]);
+    for other in [
+        Gf2mField::new(4, 0x13),
+        field.clone().with_resources(Prohibit),
+        field.clone().with_scalar_dispatch(true),
+    ] {
+        assert_eq!(outcomes(&field, &other), [Declined; 2]);
+        assert_eq!(outcomes(&other, &field), [Declined; 2]);
+    }
+}
+
+#[test]
+fn foreign_entry_in_the_last_row_fails_sparse_products() {
+    let (field, n) = (Gf2mField::new(8, 0x11d), 65);
+    let strict = field.clone().with_resources(Prohibit);
+    // All bits of a word, beyond the degree of `field`.
+    let wide = Gf2mField::new(63, (1 << 63) | 3).with_resources(Prohibit);
+    for foreign in [Gf2mField::new(4, 0x13), wide] {
+        let last = (n - 1, &foreign);
+        for others in [
+            vec![last],
+            vec![(0, &strict), last],
+            vec![(n - 2, &strict), last],
+        ] {
+            for in_matrix in [true, false] {
+                let (a, x) = diagonal_pair(&field, n, in_matrix, &others);
+                let columns = two_columns(&x);
+                let products: [&dyn Fn(); 2] =
+                    [&|| drop(a.matvec(&x)), &|| drop(a.matmat(&columns))];
+                for product in products {
+                    let panic = catch_unwind(AssertUnwindSafe(product)).unwrap_err();
+                    assert_eq!(
+                        panic.downcast_ref::<&str>(),
+                        Some(&"Cannot multiply elements from different fields")
+                    );
+                }
+                let (_, outcomes) = rows_in_parts(&a, x.as_slice(), 1, n);
+                let expected = if others[0].0 == 0 {
+                    RowsOutcome::Declined
+                } else {
+                    RowsOutcome::Mixed
+                };
+                assert_eq!(outcomes, [expected]);
+            }
+        }
+    }
+}
+
+/// One entry under another policy or of another field decides a sparse product
+/// from every column of a block of eight, from the columns after the last
+/// block, and from every stored position of a row.
+#[test]
+fn an_entry_in_any_column_of_a_block_decides_a_sparse_product() {
+    let (n, common) = (9, Gf2mField::new(8, 0x11d));
+    let strict = common.clone().with_resources(Prohibit);
+    let foreign = Gf2mField::new(4, 0x13).with_resources(Prohibit);
+    let row = 5;
+    for width in [1, 8, 19] {
+        let element = |k: usize| common.element(1 + (k as u64 * 37) % 255);
+        let a = banded(n, |i, j| element(i * n + j));
+        let rhs: Vec<_> = (0..n * width).map(element).collect();
+        let matrix = |rhs: &[Gf2mElement]| {
+            FieldMatrix::from_row_major(n, width, FieldVec::from(rhs.to_vec()))
+        };
+        let expected = a.matmat(&matrix(&rhs));
+        let stored: Vec<usize> = a.row_iter(row).map(|(j, _)| j).collect();
+        let in_rhs = (0..width).map(|column| (None, column));
+        let positions: Vec<_> = in_rhs.chain(stored.iter().map(|&j| (Some(j), 0))).collect();
+        for (in_matrix, column) in positions {
+            for other in [&strict, &foreign] {
+                // One is an element of either field.
+                let replaced = |entry: &Gf2mElement| match entry.value() {
+                    value if std::ptr::eq(other, &strict) => other.element(value),
+                    _ => other.element(1),
+                };
+                let a = banded(n, |i, j| {
+                    let entry = element(i * n + j);
+                    if i == row && in_matrix == Some(j) {
+                        replaced(&entry)
+                    } else {
+                        entry
+                    }
+                });
+                let mut rhs = rhs.clone();
+                if in_matrix.is_none() {
+                    let cell = &mut rhs[row * width + column];
+                    *cell = replaced(cell);
+                }
+                let (_, outcomes) = rows_in_parts(&a, &rhs, width, n);
+                assert_eq!(
+                    outcomes,
+                    [RowsOutcome::Mixed],
+                    "{width} {in_matrix:?} {column}"
+                );
+                let rhs = matrix(&rhs);
+                take_table_observations();
+                let product = catch_unwind(AssertUnwindSafe(|| a.matmat(&rhs)));
+                assert_eq!(take_table_observations(), Default::default());
+                match product {
+                    Ok(product) => {
+                        assert!(std::ptr::eq(other, &strict));
+                        assert_eq!(product, expected);
+                        let cells = product.as_data_slice();
+                        assert!(cells.iter().all(|v| same(v, &strict.zero())));
+                    }
+                    Err(panic) => {
+                        assert!(std::ptr::eq(other, &foreign));
+                        assert_eq!(
+                            panic.downcast_ref::<&str>(),
+                            Some(&"Cannot multiply elements from different fields")
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One entry under another policy or of another field decides a transposed
+/// product from every position of either operand. No such product reads a table.
+#[test]
+fn an_entry_at_any_position_decides_a_transposed_product() {
+    for (degree, modulus, second) in PRODUCT_FIELDS {
+        for policy in [Ordinary, Prepare, Prohibit] {
+            let field = Gf2mField::new(degree, modulus).with_resources(policy);
+            let equal = Gf2mField::new(degree, modulus).with_resources(policy);
+            let foreign = Gf2mField::new(degree, second);
+            for n in [1, 2, 5] {
+                let [a, b] = [1, 2].map(|salt| square(n, salt, &field, None));
+                let mut expected = FieldMatrix::new(n, n, field.zero());
+                for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+                    let terms = (0..n).map(|k| a.get(k, i) * b.get(k, j));
+                    expected.set(i, j, terms.fold(field.zero(), |sum, x| sum + x));
+                }
+                for (operand, place) in (0..2 * n * n).map(|i| (i / (n * n), i % (n * n))) {
+                    let at = format!("{modulus:#x} {policy:?} {n} {operand} {place}");
+                    let operands = |other: &Gf2mField| {
+                        let plant = |i| (i == operand).then_some((place, other));
+                        (
+                            square(n, 1, &field, plant(0)),
+                            square(n, 2, &field, plant(1)),
+                        )
+                    };
+                    // The destination starts under the handle of a foreign field.
+                    let run = |other: &Gf2mField| {
+                        let (a, b) = operands(other);
+                        let mut out = FieldMatrix::new(n, n, foreign.one());
+                        let ((), used) = observed(|| (a.t() * &b).evaluate_into(&mut out));
+                        (out, used.0)
+                    };
+                    let (got, _) = run(&equal);
+                    assert_eq!(got, expected, "{at}: equal field");
+                    let kept = |v: &Gf2mElement| same(v, &field.zero()) || same(v, &equal.zero());
+                    assert!(got.as_data_slice().iter().all(kept), "{at}: equal field");
+                    for other in [Ordinary, Prepare, Prohibit] {
+                        let at = format!("{at}: {other:?}");
+                        let (got, tables) = run(&equal.clone().with_resources(other));
+                        assert_eq!(got, expected, "{at}");
+                        assert_eq!(tables, Default::default(), "{at}");
+                        let policy = policy.meet(other);
+                        let resolved = |v: &Gf2mElement| v.resource_policy() == policy;
+                        assert!(got.as_data_slice().iter().all(resolved), "{at}");
+                        let foreign = foreign.clone().with_resources(other);
+                        let error = catch_unwind(AssertUnwindSafe(|| run(&foreign))).unwrap_err();
+                        let text = error.downcast_ref::<&str>().copied();
+                        let product = "Cannot multiply elements from different fields";
+                        assert_eq!(text, Some(product), "{at}: foreign");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A `rows × cols` matrix over `field` whose values depend on `salt`.
+fn filled(rows: usize, cols: usize, salt: usize, field: &Gf2mField) -> FieldMatrix<Gf2mElement> {
+    let entry = |i: usize| field.element((i * 31 % 250 + salt) as u64);
+    FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect())
+}
+
+/// An entry read only by the first tiles decides the cells of all of them.
+#[test]
+fn an_entry_in_the_first_tile_decides_a_transposed_product() {
+    let n = 9;
+    // Tiles of at most four rows and columns.
+    let inner = crate::tuning::host_caches().l2 / (16 * size_of::<Gf2mElement>());
+    let tiles = crate::field::matrix::gemm_tiles::<Gf2mElement>(n, inner, n);
+    assert!(tiles.0 <= 4 && tiles.1 <= 4);
+    for (degree, modulus, second) in PRODUCT_FIELDS {
+        let field = Gf2mField::new(degree, modulus);
+        let strict = field.clone().with_resources(Prohibit);
+        let foreign = Gf2mField::new(degree, second);
+        let operands = [1, 2].map(|salt| filled(inner, n, salt, &field));
+        let product = |[a, b]: &[FieldMatrix<Gf2mElement>; 2]| {
+            let mut out = FieldMatrix::new(n, n, field.zero());
+            (a.t() * b).evaluate_into(&mut out);
+            out
+        };
+        let expected = product(&operands);
+        for operand in 0..2 {
+            let planted = |other: &Gf2mField| {
+                let mut operands = operands.clone();
+                let value = operands[operand].get(1, 0).value();
+                operands[operand].set(1, 0, other.element(value));
+                operands
+            };
+            let got = product(&planted(&strict));
+            assert_eq!(got, expected, "{modulus:#x} {operand}");
+            let carried = |v: &Gf2mElement| same(v, &strict.zero());
+            assert!(
+                got.as_data_slice().iter().all(carried),
+                "{modulus:#x} {operand}"
+            );
+            let foreign = planted(&foreign);
+            assert!(rejects(&|| drop(product(&foreign))));
+        }
+    }
+}
+
+/// The destination's own handles take no part, also when its first cell shares
+/// the handle of the operands.
+#[test]
+fn a_transposed_product_replaces_every_destination_handle() {
+    for (degree, modulus, second) in PRODUCT_FIELDS {
+        let field = Gf2mField::new(degree, modulus);
+        let (a, b) = (filled(4, 3, 1, &field), filled(4, 5, 2, &field));
+        let mut expected = FieldMatrix::new(3, 5, field.zero());
+        (a.t() * &b).evaluate_into(&mut expected);
+        let mut out = FieldMatrix::new(3, 5, field.zero());
+        out.set(1, 2, Gf2mField::new(degree, second).one());
+        out.set(2, 4, field.clone().with_resources(Prohibit).one());
+        (a.t() * &b).evaluate_into(&mut out);
+        assert!(identical(&out, &expected), "{modulus:#x}");
+    }
+}
+
+#[test]
+fn a_transposed_product_keeps_its_addend() {
+    for (degree, modulus, _) in PRODUCT_FIELDS {
+        let field = Gf2mField::new(degree, modulus);
+        let (a, b) = (filled(4, 3, 1, &field), filled(4, 5, 2, &field));
+        let c = filled(3, 5, 3, &field);
+        let mut out = FieldMatrix::new(3, 5, field.zero());
+        (a.t() * &b + &c).evaluate_into(&mut out);
+        for (i, j) in (0..3).flat_map(|i| (0..5).map(move |j| (i, j))) {
+            let terms = (0..4).map(|k| a.get(k, i) * b.get(k, j));
+            let expected = terms.fold(c.get(i, j), |sum, x| sum + x);
+            assert_eq!(out.get(i, j), expected, "{modulus:#x} ({i}, {j})");
         }
     }
 }

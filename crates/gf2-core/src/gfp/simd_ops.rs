@@ -2648,14 +2648,8 @@ pub(crate) fn fp_medium_try_dot_product<const P: u64, M: ResourceMarker>(
 
     scratch_a.clear();
     scratch_b.clear();
-    scratch_a.reserve(a.len());
-    scratch_b.reserve(b.len());
-    for x in a {
-        scratch_a.push(x.raw_storage() as u16);
-    }
-    for y in b {
-        scratch_b.push(y.raw_storage() as u16);
-    }
+    scratch_a.extend(a.iter().map(|x| x.raw_storage() as u16));
+    scratch_b.extend(b.iter().map(|y| y.raw_storage() as u16));
 
     let r2_sum_mod_p = (fns.batch_dot_fn)(scratch_a, scratch_b, P as u16) as u64;
     let r_sum_mod_p = super::montgomery::redc::<P>(r2_sum_mod_p as u128);
@@ -2686,10 +2680,7 @@ pub(crate) fn fp_medium_try_pack_u16<const P: u64, M: ResourceMarker>(
     }
     crate::simd::maybe_fp_medium()?;
     out.clear();
-    out.reserve(xs.len());
-    for x in xs {
-        out.push(x.raw_storage() as u16);
-    }
+    out.extend(xs.iter().map(|x| x.raw_storage() as u16));
     Some(())
 }
 
@@ -3179,28 +3170,30 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64, M: ResourceMarker>(
 // `PackedFpMatrix` packs `A` once and reuses the pack across the matvec
 // calls of `cyclic_decomposition` and `wiedemann_minpoly_attempt`.
 
+#[cfg(feature = "simd")]
+type WordBuffers = ([Vec<f64>; 2], [Vec<u32>; 2]);
+
 // The medium-prime matvec shares the GEMM buffers of `PrimeGemmScratch`.
 #[cfg(feature = "simd")]
 thread_local! {
-    static SMALL_X_SCRATCH: std::cell::RefCell<ThreadBuffers<u8, 1>> =
-        const { std::cell::RefCell::new(ThreadBuffers::new()) };
-    static SMALL_OUT_SCRATCH: std::cell::RefCell<ThreadBuffers<u8, 1>> =
-        const { std::cell::RefCell::new(ThreadBuffers::new()) };
-    /// The word-prime matvec's `x` and `w` planes.
-    static WORD_SCRATCH: std::cell::RefCell<ThreadBuffers<f64, 2>> =
-        const { std::cell::RefCell::new(ThreadBuffers::new()) };
-    /// Its `A · x` and `Aᵀ · w` residues.
-    static WORD_SUMS_SCRATCH: std::cell::RefCell<ThreadBuffers<u32, 2>> =
-        const { std::cell::RefCell::new(ThreadBuffers::new()) };
+    /// The byte-prime matvec's packed input and output.
+    static SMALL_SCRATCH: std::cell::RefCell<ThreadBuffers<[Vec<u8>; 2]>> =
+        const { std::cell::RefCell::new(ThreadBuffers::new([Vec::new(), Vec::new()])) };
+    /// The word-prime matvec's `x` and `w` planes, then its `A · x` and
+    /// `Aᵀ · w` residues.
+    static WORD_SCRATCH: std::cell::RefCell<ThreadBuffers<WordBuffers>> = const {
+        std::cell::RefCell::new(ThreadBuffers::new((
+            [Vec::new(), Vec::new()],
+            [Vec::new(), Vec::new()],
+        )))
+    };
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(crate) fn release_matvec_scratch() {
     use crate::field::panel_gemm::release_idle;
-    release_idle(&SMALL_X_SCRATCH);
-    release_idle(&SMALL_OUT_SCRATCH);
+    release_idle(&SMALL_SCRATCH);
     release_idle(&WORD_SCRATCH);
-    release_idle(&WORD_SUMS_SCRATCH);
 }
 
 /// Allocated bytes in this thread's small-prime input and output buffers,
@@ -3213,10 +3206,14 @@ pub fn matvec_scratch_bytes() -> [usize; 6] {
     return [0; 6];
     #[cfg(feature = "simd")]
     {
-        let [input] = SMALL_X_SCRATCH.with_borrow(ThreadBuffers::bytes);
-        let [output] = SMALL_OUT_SCRATCH.with_borrow(ThreadBuffers::bytes);
-        let [x, w] = WORD_SCRATCH.with_borrow(ThreadBuffers::bytes);
-        let [y, z] = WORD_SUMS_SCRATCH.with_borrow(ThreadBuffers::bytes);
+        let [input, output] = SMALL_SCRATCH.with_borrow(ThreadBuffers::bytes);
+        let ([x, w], [y, z]) = WORD_SCRATCH.with_borrow(|slot| {
+            let (planes, sums) = slot.buffers();
+            (
+                planes.each_ref().map(|v| v.capacity() * size_of::<f64>()),
+                sums.each_ref().map(|v| v.capacity() * size_of::<u32>()),
+            )
+        });
         [input, output, x, w, y, z]
     }
 }
@@ -3455,20 +3452,18 @@ impl<const P: u64> PackedFpMatrix<P> {
                 debug_assert_eq!(out.len(), *m);
                 let p_u8 = P as u8;
 
-                with_thread_buffers(&SMALL_X_SCRATCH, |[x_u8]| {
+                with_thread_buffers(&SMALL_SCRATCH, |[x_u8, out_u8]| {
                     x_u8.resize(*k, 0u8);
                     if let Some(tables) = tables {
                         pack_small_prime_canonical(x_u8, x, &tables.from_mont);
                     } else {
                         pack_small_prime_storage(x_u8, x);
                     }
-                    with_thread_buffers(&SMALL_OUT_SCRATCH, |[out_u8]| {
-                        out_u8.resize(*m, 0u8);
-                        // Canonical x is the kernel's left row. Packed A supplies
-                        // the Montgomery factor, so the output is in storage form.
-                        (fns.gemm_row_panel_fn)(x_u8, data, *k, *m, p_u8, out_u8);
-                        unpack_small_prime_storage(out, out_u8);
-                    });
+                    out_u8.resize(*m, 0u8);
+                    // Canonical x is the kernel's left row. Packed A supplies
+                    // the Montgomery factor, so the output is in storage form.
+                    (fns.gemm_row_panel_fn)(x_u8, data, *k, *m, p_u8, out_u8);
+                    unpack_small_prime_storage(out, out_u8);
                 });
             }
             PackedFpMatrix::Medium { data, m, k, fns } => {
@@ -3606,13 +3601,11 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::PackedMatvec<Fp<P, M
         if self.m == 0 {
             return;
         }
-        with_thread_buffers(&WORD_SCRATCH, |[planes, _]| {
-            with_thread_buffers(&WORD_SUMS_SCRATCH, |[sums, _]| {
-                fp_word_planes(x, planes);
-                sums.resize(self.m, 0);
-                (self.fns.matvec_fn)(&self.data, planes, P as u32, sums);
-                fp_word_unpack(out, sums);
-            });
+        with_thread_buffers(&WORD_SCRATCH, |([planes, _], [sums, _])| {
+            fp_word_planes(x, planes);
+            sums.resize(self.m, 0);
+            (self.fns.matvec_fn)(&self.data, planes, P as u32, sums);
+            fp_word_unpack(out, sums);
         });
     }
 
@@ -3624,22 +3617,20 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::PackedMatvec<Fp<P, M
     ) -> Option<Vec<Fp<P, M>>> {
         let (m, k) = (self.m, self.k);
         debug_assert_eq!((x.len(), w.len(), out.len()), (k, m, m));
-        with_thread_buffers(&WORD_SCRATCH, |[x_planes, w_planes]| {
-            with_thread_buffers(&WORD_SUMS_SCRATCH, |[sums, sums_t]| {
-                fp_word_planes(x, x_planes);
-                fp_word_planes(w, w_planes);
-                sums.resize(m, 0);
-                sums_t.resize(k, 0);
-                let p = P as u32;
-                (self.fns.matvec_transposed_fn)(&self.data, x_planes, w_planes, p, sums, sums_t);
-                fp_word_unpack(out, sums);
-                Some(
-                    sums_t
-                        .iter()
-                        .map(|&s| Fp::from_raw_storage(u64::from(s)))
-                        .collect(),
-                )
-            })
+        with_thread_buffers(&WORD_SCRATCH, |([x_planes, w_planes], [sums, sums_t])| {
+            fp_word_planes(x, x_planes);
+            fp_word_planes(w, w_planes);
+            sums.resize(m, 0);
+            sums_t.resize(k, 0);
+            let p = P as u32;
+            (self.fns.matvec_transposed_fn)(&self.data, x_planes, w_planes, p, sums, sums_t);
+            fp_word_unpack(out, sums);
+            Some(
+                sums_t
+                    .iter()
+                    .map(|&s| Fp::from_raw_storage(u64::from(s)))
+                    .collect(),
+            )
         })
     }
 }
@@ -5686,7 +5677,13 @@ mod tests {
     fn check_medium_prime<const P: u64>() {
         let published = published("avx2", crate::simd::maybe_fp_medium());
         assert_against_reference::<P>("medium-prime vector operations", published, &|| {
-            for &len in WORD_BOUNDARY_LENS {
+            let mut lens = [WORD_BOUNDARY_LENS, &[15, 16, 17]].concat();
+            lens.sort_unstable();
+            // The buffers outlive a length, and a longer input precedes a shorter one.
+            let descending: Vec<usize> = lens.iter().rev().copied().collect();
+            let (mut scratch_a, mut scratch_b) = (Vec::<u16>::new(), Vec::<u16>::new());
+            let (mut packed_a, mut packed_b) = (Vec::<u16>::new(), Vec::<u16>::new());
+            for len in lens.into_iter().chain(descending) {
                 let a: Vec<Fp<P>> = (0..len as u64)
                     .map(|i| Fp::<P>::new(i.wrapping_mul(1_000_003).wrapping_add(17)))
                     .collect();
@@ -5707,17 +5704,18 @@ mod tests {
                     assert_eq!(got_mul[i], a[i] * b[i], "mul P={P}, len={len}, i={i}");
                 }
 
-                let mut scratch_a = Vec::<u16>::new();
-                let mut scratch_b = Vec::<u16>::new();
+                let mut expected = Fp::<P>::new(0);
+                for i in 0..len {
+                    expected += a[i] * b[i];
+                }
                 let got_dot =
                     fp_medium_try_dot_product::<P, _>(&a, &b, &mut scratch_a, &mut scratch_b);
-                if let Some(got_dot) = got_dot {
-                    let mut expected = Fp::<P>::new(0);
-                    for i in 0..len {
-                        expected += a[i] * b[i];
-                    }
-                    assert_eq!(got_dot, expected, "dot P={P}, len={len}");
-                }
+                assert_eq!(got_dot, Some(expected), "dot P={P}, len={len}");
+
+                fp_medium_try_pack_u16(&a, &mut packed_a).expect("medium SIMD pack");
+                fp_medium_try_pack_u16(&b, &mut packed_b).expect("medium SIMD pack");
+                let got_packed = fp_medium_try_dot_packed::<P, _>(&packed_a, &packed_b);
+                assert_eq!(got_packed, Some(expected), "packed dot P={P}, len={len}");
             }
         });
     }

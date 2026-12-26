@@ -490,7 +490,11 @@ impl<F: FiniteField> FieldPoly<F> {
              use batch_mul_with_field for empty-slice support"
         );
 
-        Self::product_tree(Self::resolved_batch(polys).collect())
+        let mut resolved = Self::resolved_batch(polys);
+        if polys.len() == 1 {
+            return resolved.next().unwrap();
+        }
+        Self::product_tree(resolved.collect())
     }
 
     fn resolved_batch(polys: &[Self]) -> impl Iterator<Item = Self> + '_ {
