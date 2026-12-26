@@ -5,7 +5,9 @@
 //! most restrictive input handle, first on ties. Skipped zeros participate
 //! in this choice. Initial scratch and output contents do not.
 
-use crate::field::resources::resolve_in_place;
+use crate::field::resources::{
+    assert_one_field, mixed_witness, one_handle, rebind_all, resolve_in_place,
+};
 use crate::field::vec::clone_slice;
 use crate::field::FiniteField;
 
@@ -101,7 +103,7 @@ pub fn batch_inverse_with_scratch<F: FiniteField>(
 ///
 /// # Panics
 ///
-/// Panics if nonzero elements belong to different runtime fields.
+/// Panics if elements belong to different runtime fields.
 ///
 /// # Complexity
 ///
@@ -117,7 +119,7 @@ pub fn batch_inverse_skip_zeros<F: FiniteField>(elements: &[F]) -> Vec<F> {
 ///
 /// # Panics
 ///
-/// Panics if nonzero elements belong to different runtime fields, leaving the
+/// Panics if elements belong to different runtime fields, leaving the
 /// slice's contents unspecified.
 ///
 /// # Complexity
@@ -128,7 +130,12 @@ pub fn batch_inverse_skip_zeros_in_place<F: FiniteField>(elements: &mut [F]) {
         return;
     }
 
-    resolve_in_place(elements);
+    if F::zero_hint().is_none() && !one_handle(&elements[0], elements) {
+        if let Some(witness) = mixed_witness(elements.iter()).cloned() {
+            rebind_all(elements, &witness);
+        }
+        assert_one_field(&elements[0], elements);
+    }
 
     // Gather and scatter, to keep conditional reductions out of the scan.
     let nonzero_idx: Vec<usize> = elements

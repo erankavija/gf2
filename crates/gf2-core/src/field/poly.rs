@@ -7,7 +7,9 @@
 //! the plain name is one fixed algorithm. `_two_adic` names the
 //! [`TwoAdicField`] variant of an operation defined over every field.
 
-use crate::field::resources::{mixed_slices, mixed_witness, rebind_all, resolve_in_place};
+use crate::field::resources::{
+    assert_one_field, mixed_slices, mixed_witness, one_handle, rebind_all, resolve_in_place,
+};
 use crate::field::vec::{clone_slice, scale_slice};
 use crate::field::{FiniteField, TwoAdicField};
 use crate::tuning;
@@ -23,6 +25,8 @@ use std::slice::from_ref;
 /// trailing element.
 ///
 /// Construction preserves the handles of the retained coefficients.
+/// Addition and subtraction check fields only where both operands have
+/// coefficients. Schoolbook multiplication can skip zero coefficients.
 /// Arithmetic resolves mixed runtime policies over all participating
 /// coefficients and arguments before the first product or inversion.
 /// This takes a linear scan for runtime fields and can require a linear
@@ -44,6 +48,8 @@ impl<F: FiniteField> Clone for FieldPoly<F> {
 impl<F: FiniteField> FieldPoly<F> {
     /// Creates a polynomial from a coefficient vector, trimming trailing
     /// zero coefficients.
+    ///
+    /// Elements the algorithm does not read are not validated.
     pub fn new(coeffs: Vec<F>) -> Self {
         let mut poly = FieldPoly { coeffs };
         poly.normalise();
@@ -70,6 +76,8 @@ impl<F: FiniteField> FieldPoly<F> {
     /// If `c` is the zero element the result is the zero polynomial
     /// (empty `coeffs` vector), satisfying the
     /// [normalisation invariant](FieldPoly).
+    ///
+    /// Elements the algorithm does not read are not validated.
     pub fn constant(c: F) -> Self {
         if c.is_zero() {
             FieldPoly { coeffs: Vec::new() }
@@ -82,6 +90,8 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// If `coeff` is the zero element the result is the zero polynomial
     /// regardless of `degree`.
+    ///
+    /// Elements the algorithm does not read are not validated.
     pub fn monomial(coeff: F, degree: usize) -> Self {
         if coeff.is_zero() {
             return FieldPoly { coeffs: Vec::new() };
@@ -208,7 +218,31 @@ impl<F: FiniteField> FieldPoly<F> {
     }
 
     pub(super) fn with_scalar<T>(&self, x: &F, op: impl FnOnce(&Self, &F) -> T) -> T {
-        if let Some(w) = mixed_slices([&self.coeffs, from_ref(x)]) {
+        self.apply_scalar(x, mixed_slices([&self.coeffs, from_ref(x)]), op)
+    }
+
+    // A common handle settles both policy and field membership, even when
+    // a zero factor or constant polynomial leaves no arithmetic to do.
+    #[inline]
+    fn scalar_witness<'a>(&'a self, x: &'a F) -> Option<&'a F> {
+        #[cold]
+        fn distinct<'a, F: FiniteField>(coeffs: &'a [F], x: &'a F) -> Option<&'a F> {
+            let witness = mixed_witness(coeffs.iter().chain(from_ref(x)));
+            if let Some(first) = coeffs.first() {
+                assert_one_field(x, from_ref(first));
+            }
+            witness
+        }
+
+        if F::zero_hint().is_some() || one_handle(x, &self.coeffs) {
+            None
+        } else {
+            distinct(&self.coeffs, x)
+        }
+    }
+
+    fn apply_scalar<T>(&self, x: &F, witness: Option<&F>, op: impl FnOnce(&Self, &F) -> T) -> T {
+        if let Some(w) = witness {
             op(&self.rebind_like(w), &x.rebind_like(w))
         } else {
             op(self, x)
@@ -216,11 +250,17 @@ impl<F: FiniteField> FieldPoly<F> {
     }
 
     fn with_points<T>(&self, points: &[F], op: impl FnOnce(&Self, &[F]) -> T) -> T {
+        let evaluate = |p: &Self, xs: &[F]| {
+            if let [constant] = p.coeffs.as_slice() {
+                assert_one_field(constant, xs);
+            }
+            op(p, xs)
+        };
         if let Some(w) = mixed_slices([&self.coeffs, points]) {
             let points: Vec<_> = points.iter().map(|x| x.rebind_like(w)).collect();
-            op(&self.rebind_like(w), &points)
+            evaluate(&self.rebind_like(w), &points)
         } else {
-            op(self, points)
+            evaluate(self, points)
         }
     }
 
@@ -228,11 +268,17 @@ impl<F: FiniteField> FieldPoly<F> {
     /// below the active `polynomial.karatsuba_min_degree()` value, recursive
     /// Karatsuba otherwise. The [`core::ops::Mul`] impls delegate here.
     ///
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Complexity
     ///
     /// `O(n·m)` base-field multiplications in the schoolbook regime and
     /// `O(n^{log₂ 3})` in the Karatsuba regime, where `n = self.len()`
     /// and `m = other.len()`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if multiplication encounters a field mismatch.
     pub fn mul(&self, other: &Self) -> Self {
         self.with_pair(other, Self::mul_resolved)
     }
@@ -248,9 +294,14 @@ impl<F: FiniteField> FieldPoly<F> {
         )
     }
 
-    /// Returns `self` multiplied by a scalar.
+    /// Returns `self` multiplied by a scalar. A zero factor is checked
+    /// against the first coefficient, if present.
+    ///
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields.
     pub fn mul_scalar(&self, c: &F) -> Self {
-        self.with_scalar(c, Self::mul_scalar_resolved)
+        self.apply_scalar(c, self.scalar_witness(c), Self::mul_scalar_resolved)
     }
 
     pub(super) fn mul_scalar_resolved(&self, c: &F) -> Self {
@@ -260,14 +311,15 @@ impl<F: FiniteField> FieldPoly<F> {
         Self::new(self.iter().map(|a| a.clone() * c.clone()).collect())
     }
 
-    /// Multiplies this polynomial in place by a scalar.
+    /// Multiplies this polynomial in place by a scalar, checking the same
+    /// operands as [`Self::mul_scalar`].
     ///
     /// # Panics
     ///
     /// Panics if operands it reads belong to different runtime fields, leaving
     /// the destination's contents unspecified.
     pub fn scale(&mut self, c: &F) {
-        if let Some(w) = mixed_slices([&self.coeffs, from_ref(c)]).cloned() {
+        if let Some(w) = self.scalar_witness(c).cloned() {
             rebind_all(&mut self.coeffs, &w);
             self.scale_resolved(&c.rebind_like(&w));
         } else {
@@ -287,8 +339,12 @@ impl<F: FiniteField> FieldPoly<F> {
     /// Evaluates the polynomial at a point using Horner's method.
     ///
     /// The zero polynomial evaluates to `x.zero_like()`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the coefficients and `x` belong to different runtime fields.
     pub fn eval(&self, x: &F) -> F {
-        self.with_scalar(x, Self::horner)
+        self.apply_scalar(x, self.scalar_witness(x), Self::horner)
     }
 
     fn horner(&self, x: &F) -> F {
@@ -305,6 +361,10 @@ impl<F: FiniteField> FieldPoly<F> {
 
     /// Evaluates the polynomial at every point in `points`, returning
     /// the values in the same order.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any [`Self::eval`] would encounter a field mismatch.
     pub fn eval_batch(&self, points: &[F]) -> Vec<F> {
         self.with_points(points, |p, xs| xs.iter().map(|x| p.horner(x)).collect())
     }
@@ -313,10 +373,13 @@ impl<F: FiniteField> FieldPoly<F> {
     /// `p(A) = c_d · A^d + c_{d-1} · A^{d-1} + … + c_1 · A + c_0 · I`.
     ///
     /// The zero polynomial evaluates to the `n × n` zero matrix.
+    /// A constant polynomial needs no arithmetic on the entries of `a`.
+    ///
+    /// Elements the algorithm does not read are not validated.
     ///
     /// # Panics
     ///
-    /// Panics if `a` is not square.
+    /// Panics if `a` is not square or evaluation encounters a field mismatch.
     ///
     /// # Complexity
     ///
@@ -407,7 +470,9 @@ impl<F: FiniteField> FieldPoly<F> {
                     Some(&mut work),
                 );
                 let ck = self.coeffs[k].clone();
-                if !ck.is_zero() {
+                if ck.is_zero() {
+                    assert_one_field(zero, from_ref(&ck));
+                } else {
                     for i in 0..n {
                         let cur = scratch.get(i, i);
                         scratch.set(i, i, cur + ck.clone());
@@ -429,6 +494,10 @@ impl<F: FiniteField> FieldPoly<F> {
     /// Returns the same values as [`FieldPoly::eval_batch`]; `points` may be
     /// empty or contain duplicates. [`FieldPoly::batch_evaluate_two_adic`] is the
     /// [`TwoAdicField`] form with [`FieldPoly::div_rem_auto`] reductions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if evaluation encounters a field mismatch.
     ///
     /// # Complexity
     ///
@@ -581,11 +650,14 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// The result satisfies `self = quotient · divisor + remainder`
     /// with `deg(remainder) < deg(divisor)` (or remainder is the zero
-    /// polynomial).
+    /// polynomial). A shorter dividend is returned as the remainder
+    /// without division.
+    ///
+    /// Elements the algorithm does not read are not validated.
     ///
     /// # Panics
     ///
-    /// Panics if `divisor` is the zero polynomial.
+    /// Panics if `divisor` is zero or division encounters a field mismatch.
     ///
     /// # Complexity
     ///
@@ -613,7 +685,9 @@ impl<F: FiniteField> FieldPoly<F> {
             return (FieldPoly { coeffs: Vec::new() }, self.clone());
         }
 
-        let zero = self.coeffs[0].zero_like();
+        // The leading coefficient participates in division. A constant zero
+        // may be discarded without ever meeting the divisor's field.
+        let zero = self.coeffs[dividend_deg].zero_like();
         let mut remainder_coeffs = clone_slice(&self.coeffs, 0);
         let mut quotient_coeffs = vec![zero.clone(); dividend_deg - divisor_deg + 1];
 
@@ -660,6 +734,12 @@ impl<F: FiniteField> FieldPoly<F> {
     /// both inputs are zero, in which case the zero polynomial is
     /// returned.
     ///
+    /// Elements the algorithm does not read are not validated.
+    ///
+    /// # Panics
+    ///
+    /// Panics if division or monic normalization encounters a field mismatch.
+    ///
     /// # Complexity
     ///
     /// `O(n²)` field operations in the worst case, where `n` is the
@@ -685,15 +765,15 @@ impl<F: FiniteField> FieldPoly<F> {
     /// Divides by the leading coefficient; the zero polynomial is unchanged.
     pub(super) fn monic(self) -> Self {
         if let Some(lead) = self.coeffs.last() {
-            if !lead.is_one() {
-                if let Some(inv) = lead.inv() {
-                    let monic: Vec<F> = self
-                        .coeffs
-                        .iter()
-                        .map(|c| c.clone() * inv.clone())
-                        .collect();
-                    return FieldPoly::new(monic);
-                }
+            if lead.is_one() {
+                assert_one_field(lead, &self.coeffs);
+            } else if let Some(inv) = lead.inv() {
+                let monic: Vec<F> = self
+                    .coeffs
+                    .iter()
+                    .map(|c| c.clone() * inv.clone())
+                    .collect();
+                return FieldPoly::new(monic);
             }
         }
         self
@@ -848,6 +928,7 @@ impl<F: FiniteField> FieldPoly<F> {
 impl<F: FiniteField> Add<FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn add(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
         self.add_impl(&rhs, false)
     }
@@ -856,6 +937,7 @@ impl<F: FiniteField> Add<FieldPoly<F>> for FieldPoly<F> {
 impl<'a, F: FiniteField> Add<&'a FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn add(self, rhs: &'a FieldPoly<F>) -> FieldPoly<F> {
         self.add_impl(rhs, false)
     }
@@ -864,6 +946,7 @@ impl<'a, F: FiniteField> Add<&'a FieldPoly<F>> for FieldPoly<F> {
 impl<F: FiniteField> Add<FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn add(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
         self.add_impl(&rhs, false)
     }
@@ -872,6 +955,7 @@ impl<F: FiniteField> Add<FieldPoly<F>> for &FieldPoly<F> {
 impl<'b, F: FiniteField> Add<&'b FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn add(self, rhs: &'b FieldPoly<F>) -> FieldPoly<F> {
         self.add_impl(rhs, false)
     }
@@ -880,6 +964,7 @@ impl<'b, F: FiniteField> Add<&'b FieldPoly<F>> for &FieldPoly<F> {
 impl<F: FiniteField> Sub<FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn sub(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
         self.add_impl(&rhs, true)
     }
@@ -888,6 +973,7 @@ impl<F: FiniteField> Sub<FieldPoly<F>> for FieldPoly<F> {
 impl<'a, F: FiniteField> Sub<&'a FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn sub(self, rhs: &'a FieldPoly<F>) -> FieldPoly<F> {
         self.add_impl(rhs, true)
     }
@@ -896,6 +982,7 @@ impl<'a, F: FiniteField> Sub<&'a FieldPoly<F>> for FieldPoly<F> {
 impl<F: FiniteField> Sub<FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn sub(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
         self.add_impl(&rhs, true)
     }
@@ -904,6 +991,7 @@ impl<F: FiniteField> Sub<FieldPoly<F>> for &FieldPoly<F> {
 impl<'b, F: FiniteField> Sub<&'b FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn sub(self, rhs: &'b FieldPoly<F>) -> FieldPoly<F> {
         self.add_impl(rhs, true)
     }
@@ -929,6 +1017,8 @@ impl<F: FiniteField> Neg for &FieldPoly<F> {
 }
 
 impl<F: FiniteField> AddAssign<FieldPoly<F>> for FieldPoly<F> {
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if operands it reads belong to different runtime fields, leaving
@@ -939,6 +1029,8 @@ impl<F: FiniteField> AddAssign<FieldPoly<F>> for FieldPoly<F> {
 }
 
 impl<'a, F: FiniteField> AddAssign<&'a FieldPoly<F>> for FieldPoly<F> {
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if operands it reads belong to different runtime fields, leaving
@@ -949,6 +1041,8 @@ impl<'a, F: FiniteField> AddAssign<&'a FieldPoly<F>> for FieldPoly<F> {
 }
 
 impl<F: FiniteField> SubAssign<FieldPoly<F>> for FieldPoly<F> {
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if operands it reads belong to different runtime fields, leaving
@@ -959,6 +1053,8 @@ impl<F: FiniteField> SubAssign<FieldPoly<F>> for FieldPoly<F> {
 }
 
 impl<'a, F: FiniteField> SubAssign<&'a FieldPoly<F>> for FieldPoly<F> {
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if operands it reads belong to different runtime fields, leaving
@@ -1137,7 +1233,7 @@ pub(super) fn subproduct_tree<F: FiniteField>(
 ///
 /// # Panics
 ///
-/// Panics if `points` is empty.
+/// Panics if `points` is empty or evaluation encounters a field mismatch.
 ///
 /// # Complexity
 ///
@@ -1154,7 +1250,7 @@ pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[
 ///
 /// # Panics
 ///
-/// Panics if `points` is empty.
+/// Panics if `points` is empty or evaluation encounters a field mismatch.
 ///
 /// # Complexity
 ///
@@ -1164,7 +1260,9 @@ pub fn batch_evaluate_subproduct_two_adic<F: TwoAdicField>(
     poly: &FieldPoly<F>,
     points: &[F],
 ) -> Vec<F> {
-    batch_evaluate_subproduct_with_reduce(poly, points, |a, b| a.div_rem_auto(b).1)
+    poly.with_points(points, |poly, points| {
+        batch_evaluate_subproduct_with_reduce(poly, points, |a, b| a.div_rem_auto(b).1)
+    })
 }
 
 /// Traversal shared by [`batch_evaluate_subproduct`] and
@@ -1385,6 +1483,7 @@ fn mul_dispatch<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree: usiz
 impl<F: FiniteField> Mul<FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn mul(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
         FieldPoly::mul(&self, &rhs)
     }
@@ -1393,6 +1492,7 @@ impl<F: FiniteField> Mul<FieldPoly<F>> for FieldPoly<F> {
 impl<'a, F: FiniteField> Mul<&'a FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn mul(self, rhs: &'a FieldPoly<F>) -> FieldPoly<F> {
         FieldPoly::mul(&self, rhs)
     }
@@ -1401,6 +1501,7 @@ impl<'a, F: FiniteField> Mul<&'a FieldPoly<F>> for FieldPoly<F> {
 impl<F: FiniteField> Mul<FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn mul(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
         FieldPoly::mul(self, &rhs)
     }
@@ -1409,6 +1510,7 @@ impl<F: FiniteField> Mul<FieldPoly<F>> for &FieldPoly<F> {
 impl<'b, F: FiniteField> Mul<&'b FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
+    /// Elements the algorithm does not read are not validated.
     fn mul(self, rhs: &'b FieldPoly<F>) -> FieldPoly<F> {
         FieldPoly::mul(self, rhs)
     }
@@ -1693,6 +1795,8 @@ impl<F: TwoAdicField> FieldPoly<F> {
     /// Returns the same `(quotient, remainder)` pair as
     /// [`FieldPoly::div_rem`].
     ///
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Algorithm
     ///
     /// Let `n = deg(self)`, `m = deg(divisor)`, and `k = n − m`. Define
@@ -1778,6 +1882,8 @@ impl<F: TwoAdicField> FieldPoly<F> {
     /// The schoolbook path is selected when either operand has fewer
     /// coefficients than that value. Both arms return the same pair.
     ///
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if `divisor` is the zero polynomial.
@@ -1797,6 +1903,10 @@ impl<F: TwoAdicField> FieldPoly<F> {
     /// and the same `polynomial.subproduct_min_len()` gate, with the
     /// subproduct-tree reductions through [`FieldPoly::div_rem_auto`]
     /// ([`batch_evaluate_subproduct_two_adic`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if evaluation encounters a field mismatch.
     ///
     /// # Complexity
     ///

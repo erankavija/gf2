@@ -1747,6 +1747,8 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// (field arithmetic), entries that are or sum to zero are dropped, and
     /// column indices are sorted ascending within each row.
     ///
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics on out-of-bounds indices.
@@ -1826,6 +1828,8 @@ impl<F: FiniteField> SpFieldMatrix<F> {
 
     /// Builds a sparse matrix by scanning a dense [`FieldMatrix<F>`] and
     /// recording non-zero cells in row-major order.
+    ///
+    /// Elements the algorithm does not read are not validated.
     ///
     /// # Complexity
     ///
@@ -2137,6 +2141,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
 
     /// Computes `y = A · x` using CSR row iteration.
     ///
+    /// Entries without a stored partner may be skipped.
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if `x.len() != self.cols()`. Also panics on a `rows > 0`,
@@ -2260,6 +2267,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// Computes `y = Aᵀ · x`, with `x.len() == self.rows()` and
     /// `y.len() == self.cols()`.
     ///
+    /// Entries without a stored partner may be skipped.
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if `x.len() != self.rows()`. Also panics on
@@ -2332,6 +2342,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// Computes `C = A · B` where `A` is this sparse matrix and `B` is a
     /// dense [`FieldMatrix`]. The result `C` is dense and has shape
     /// `self.rows × B.cols`.
+    ///
+    /// Entries without a stored partner may be skipped.
+    /// Elements the algorithm does not read are not validated.
     ///
     /// # Panics
     ///
@@ -2606,6 +2619,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// canonical CSR output (column indices sorted ascending within each
     /// row, no stored zeros, no duplicate `(row, col)` keys).
     ///
+    /// Entries without a stored partner may be skipped.
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if `self.cols() != other.rows()`.
@@ -2815,6 +2831,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// of `self`'s columns, every pivot entry is `F::one()`, every
     /// non-pivot entry in a pivot column is `F::zero()`, and rows are
     /// ordered by pivot column.
+    ///
+    /// Elimination may leave entire rows untouched.
+    /// Elements the algorithm does not read are not validated.
     ///
     /// # Algorithm
     ///
