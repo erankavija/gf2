@@ -25,6 +25,7 @@ use gf2_core::field::poly_interpolate::{
 };
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{QuotientElement, QuotientField};
+use gf2_core::kernels::{select_backend_for_size, SelectedBackend};
 use gf2_core::rng::Lcg;
 use gf2_core::test_scratch::scratch;
 
@@ -683,7 +684,7 @@ fn family(cell: Cell) -> &'static str {
 
 fn expected_arm(cell: Cell) -> &'static str {
     match cell {
-        Cell::BitLogical { words, .. } => gf2_core::kernels::select_backend_for_size(words).name(),
+        Cell::BitLogical { words, .. } => select_backend_for_size(words).name(),
         Cell::PolyMul { len } => {
             if len - 1 < KARATSUBA_THRESHOLD {
                 "schoolbook"
@@ -725,7 +726,7 @@ fn expected_arm(cell: Cell) -> &'static str {
 /// Smallest word count at which the library observes the SIMD arm.
 fn observed_simd_min_words() -> usize {
     (0..=4096)
-        .find(|&words| gf2_core::kernels::select_backend_for_size(words).name() == "simd")
+        .find(|&words| select_backend_for_size(words) == SelectedBackend::Simd)
         .unwrap_or(usize::MAX)
 }
 
@@ -879,7 +880,7 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
             assert!((0..BIT_FIXTURES).all(|bank| dst.get(bank).len() == words));
             assert!((0..BIT_FIXTURES).all(|bank| src.get(bank).len() == words));
             assert_eq!(
-                gf2_core::kernels::select_backend_for_size(words).name(),
+                select_backend_for_size(words).name(),
                 expected_arm(cell),
                 "bit selector arm mismatch for {}",
                 cell_id(cell)
@@ -2645,7 +2646,7 @@ mod tests {
             };
             assert_eq!(
                 expected_arm(cell),
-                gf2_core::kernels::select_backend_for_size(words).name(),
+                select_backend_for_size(words).name(),
                 "{}",
                 cell_id(cell)
             );

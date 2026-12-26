@@ -384,6 +384,26 @@ pub fn fold_accumulator_finish(
     (fns.fold_blocks_fn)(register, low, redundancy, barrett, &blocks[start..]);
 }
 
+/// One lane of the BCH batch-encoding kernels.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub enum BchEncodeLane {
+    /// Portable word arithmetic, on every target.
+    Scalar,
+    /// AVX2 bit-slicing and PCLMULQDQ folding.
+    Avx2Pclmul,
+}
+
+impl BchEncodeLane {
+    /// The tag that benchmark IDs and dispatch records carry.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Scalar => "scalar",
+            Self::Avx2Pclmul => "avx2-pclmul",
+        }
+    }
+}
+
 /// Bundle of dispatched BCH batch-encoding kernels.
 #[derive(Copy, Clone, Debug)]
 pub struct BchEncodeFns {
@@ -409,9 +429,8 @@ pub struct BchEncodeFns {
     /// Independent carry-less multiplies `fold_chunks` needs in flight to
     /// keep its multiplier busy, which [`fold_accumulators`] reads.
     pub fold_in_flight: usize,
-    /// Human-readable tag of the chosen bundle, `"avx2-pclmul"` or
-    /// `"scalar"`.
-    pub name: &'static str,
+    /// The lane of the bundle's kernels.
+    pub lane: BchEncodeLane,
 }
 
 impl BchEncodeFns {
@@ -431,7 +450,7 @@ impl BchEncodeFns {
             fold_reflected_fn: fold_reflected_scalar,
             fold_reflected_word_fn: fold_reflected_word_scalar,
             fold_in_flight: FOLD_SCALAR_IN_FLIGHT,
-            name: "scalar",
+            lane: BchEncodeLane::Scalar,
         }
     }
 
@@ -626,7 +645,7 @@ pub fn detect() -> Option<BchEncodeFns> {
             fold_reflected_fn: fold_reflected_pclmul_safe,
             fold_reflected_word_fn: fold_reflected_word_pclmul_safe,
             fold_in_flight: FOLD_PCLMUL_IN_FLIGHT,
-            name: "avx2-pclmul",
+            lane: BchEncodeLane::Avx2Pclmul,
         });
     }
     None
@@ -1598,10 +1617,12 @@ mod tests {
     const BATCHES: &[usize] = &[0, 1, 63, 64, 65, 255, 256, 257];
 
     fn check_bundle(fns: &BchEncodeFns) {
-        check_bundle_over(fns, DIMENSIONS, REDUNDANCIES, BATCHES);
+        check_bundle_over(fns.lane.name(), fns, DIMENSIONS, REDUNDANCIES, BATCHES);
     }
 
+    /// `label` names the bundle in a failure.
     fn check_bundle_over(
+        label: &str,
         fns: &BchEncodeFns,
         dimensions: &[usize],
         redundancies: &[usize],
@@ -1619,8 +1640,7 @@ mod tests {
                         assert_eq!(
                             produced[frame],
                             naive_parity(message, dimension, &low, redundancy),
-                            "{} diverged at k={dimension} r={redundancy} B={batch} frame {frame}",
-                            fns.name
+                            "{label} diverged at k={dimension} r={redundancy} B={batch} frame {frame}"
                         );
                     }
                 }
@@ -1645,24 +1665,29 @@ mod tests {
         let complete = false;
 
         assert_eq!(
-            detect().map(|fns| fns.name),
-            complete.then_some("avx2-pclmul"),
+            detect().map(|fns| fns.lane),
+            complete.then_some(BchEncodeLane::Avx2Pclmul),
             "the bundle is published exactly under its full feature predicate"
         );
         assert_eq!(
-            BchEncodeFns::portable().name,
-            "scalar",
+            BchEncodeFns::portable().lane,
+            BchEncodeLane::Scalar,
             "the portable bundle needs no processor feature"
         );
     }
 
-    /// The bundle with one named lane of [`crate::transpose`]'s family
+    #[test]
+    fn lane_names_are_the_recorded_tags() {
+        assert_eq!(BchEncodeLane::Scalar.name(), "scalar");
+        assert_eq!(BchEncodeLane::Avx2Pclmul.name(), "avx2-pclmul");
+    }
+
+    /// The portable bundle with one named lane of [`crate::transpose`]'s family
     /// substituted for the transpose primitive, so the bit-slicing contract
     /// runs over every lane instead of only the dispatched one.
     fn bundle_with_lane(lane: crate::transpose::TransposeLane) -> Option<BchEncodeFns> {
         crate::transpose::lane(lane).map(|transpose_lane_block_fn| BchEncodeFns {
             transpose_lane_block_fn,
-            name: lane.name(),
             ..BchEncodeFns::portable()
         })
     }
@@ -1681,7 +1706,13 @@ mod tests {
         const LANE_BATCHES: &[usize] = &[0, 1, 63, 64, 65];
         for lane in crate::transpose::TransposeLane::ALL {
             let fns = crate::contract::require_detected("avx2", bundle_with_lane(lane));
-            check_bundle_over(&fns, LANE_DIMENSIONS, LANE_REDUNDANCIES, LANE_BATCHES);
+            check_bundle_over(
+                lane.name(),
+                &fns,
+                LANE_DIMENSIONS,
+                LANE_REDUNDANCIES,
+                LANE_BATCHES,
+            );
         }
     }
 
@@ -1711,9 +1742,10 @@ mod tests {
                 bitslice_reduce_scalar(&mut expected, &masks, &slices);
                 (fns.bitslice_reduce_fn)(&mut produced, &masks, &slices);
                 assert_eq!(
-                    produced, expected,
+                    produced,
+                    expected,
                     "{} diverged at r={redundancy} over {degrees} degrees",
-                    fns.name
+                    fns.lane.name()
                 );
             }
         }
@@ -1810,7 +1842,7 @@ mod tests {
                             fold_parity(fns, &message, dimension, &low, redundancy, run),
                             naive_parity(&message, dimension, &low, redundancy),
                             "{} diverged at k={dimension} r={redundancy} B={batch} run={run}",
-                            fns.name
+                            fns.lane.name()
                         );
                     }
                 }
@@ -1847,9 +1879,10 @@ mod tests {
             }
             (fns.fold_blocks_fn)(&mut produced, &low, redundancy, barrett, &blocks);
             assert_eq!(
-                produced, expected,
+                produced,
+                expected,
                 "{} diverged at r={redundancy}",
-                fns.name
+                fns.lane.name()
             );
         }
     }
@@ -1900,13 +1933,13 @@ mod tests {
                     assert!(
                         (redundancy..64 * words).all(|index| !bit(&register, index)),
                         "{} left bits at or above r={redundancy}",
-                        fns.name
+                        fns.lane.name()
                     );
                     assert_eq!(
                         naive_remainder(&shifted, &generator, redundancy),
                         naive_remainder(&coefficients, &generator, redundancy),
                         "{} diverged at r={redundancy}, {blocks} blocks, run {run}",
-                        fns.name
+                        fns.lane.name()
                     );
                 }
             }
@@ -1947,9 +1980,10 @@ mod tests {
                     let mut produced = vec![0u64; words * frames];
                     (fns.fold_reflected_fn)(&mut produced, &generator, inverse, &blocks, frames);
                     assert_eq!(
-                        produced, expected,
+                        produced,
+                        expected,
                         "{} diverged at r={redundancy}, {frames} frames of {length} blocks",
-                        fns.name
+                        fns.lane.name()
                     );
                 }
             }
@@ -1973,7 +2007,7 @@ mod tests {
                         (fns.fold_reflected_word_fn)(generator[0], generator[1], inverse, block),
                         expected[0],
                         "{} diverged at r={redundancy}",
-                        fns.name
+                        fns.lane.name()
                     );
                 }
             }
@@ -2023,9 +2057,10 @@ mod tests {
                     }
                     (fns.fold_frames_fn)(&mut actual, &low, redundancy, barrett, &blocks, frames);
                     assert_eq!(
-                        actual, expected,
+                        actual,
+                        expected,
                         "{} r={redundancy} frames={frames} blocks={blocks_per_frame}",
-                        fns.name
+                        fns.lane.name()
                     );
                 }
             }
@@ -2116,7 +2151,7 @@ mod tests {
                         ),
                         naive_parity(&message, dimension, &low, redundancy),
                         "{} diverged at k={dimension} r={redundancy} L={accumulators}",
-                        fns.name
+                        fns.lane.name()
                     );
                 }
             }
@@ -2151,9 +2186,10 @@ mod tests {
                 fold_chunks_scalar(&mut expected, &constants, &blocks);
                 (fns.fold_chunks_fn)(&mut produced, &constants, &blocks);
                 assert_eq!(
-                    produced, expected,
+                    produced,
+                    expected,
                     "{} diverged at r={redundancy} L={accumulators}",
-                    fns.name
+                    fns.lane.name()
                 );
             }
         }

@@ -21,29 +21,47 @@ pub type ClmulWide512Fn = fn(&[u64; 8], &[u64; 8], &mut [u64; 16]);
 /// GF(2)-polynomial operands.
 pub type ClmulWide571Fn = fn(&[u64; 9], &[u64; 9], &mut [u64; 18]);
 
+/// One lane of the fixed-size wide carry-less kernels.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub enum ClmulWideLane {
+    /// Two products per VPCLMULQDQ on YMM registers.
+    YmmVpclmul,
+    /// One product per PCLMULQDQ on XMM registers.
+    XmmPclmul,
+}
+
+impl ClmulWideLane {
+    /// The tag that benchmark IDs and witness records carry.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::YmmVpclmul => "avx2+vpclmulqdq-ymm",
+            Self::XmmPclmul => "pclmulqdq-scalar-xmm",
+        }
+    }
+}
+
 /// Bundle of dispatched carry-less multiply kernels for 4-limb operands.
 #[derive(Copy, Clone)]
 pub struct ClmulWide256Fns {
     /// 4×4 schoolbook carry-less multiply, writing the full 8-limb product.
     pub clmul_fn: ClmulWide256Fn,
-    /// Human-readable tag of the chosen lane: one of
-    /// `"avx2+vpclmulqdq-ymm"`, `"pclmulqdq-scalar-xmm"`.
-    pub name: &'static str,
+    /// The lane [`Self::clmul_fn`] implements.
+    pub lane: ClmulWideLane,
 }
 
-table_debug!(ClmulWide256Fns { name });
+table_debug!(ClmulWide256Fns { lane });
 
 /// Bundle of dispatched carry-less multiply kernels for 8-limb operands.
 #[derive(Copy, Clone)]
 pub struct ClmulWide512Fns {
     /// 8×8 schoolbook carry-less multiply, writing the full 16-limb product.
     pub clmul_fn: ClmulWide512Fn,
-    /// Human-readable tag of the chosen lane: one of
-    /// `"avx2+vpclmulqdq-ymm"`, `"pclmulqdq-scalar-xmm"`.
-    pub name: &'static str,
+    /// The lane [`Self::clmul_fn`] implements.
+    pub lane: ClmulWideLane,
 }
 
-table_debug!(ClmulWide512Fns { name });
+table_debug!(ClmulWide512Fns { lane });
 
 /// Bundle of dispatched carry-less multiply kernels for 9-limb GF(2^571)
 /// operands.
@@ -51,12 +69,11 @@ table_debug!(ClmulWide512Fns { name });
 pub struct ClmulWide571Fns {
     /// 9×9 schoolbook carry-less multiply, writing the full 18-limb product.
     pub clmul_fn: ClmulWide571Fn,
-    /// Human-readable tag of the chosen lane: one of
-    /// `"avx2+vpclmulqdq-ymm"`, `"pclmulqdq-scalar-xmm"`.
-    pub name: &'static str,
+    /// The lane [`Self::clmul_fn`] implements.
+    pub lane: ClmulWideLane,
 }
 
-table_debug!(ClmulWide571Fns { name });
+table_debug!(ClmulWide571Fns { lane });
 
 /// XOR of unreduced 128-bit carry-less products in little-endian limb order.
 ///
@@ -74,11 +91,11 @@ pub struct Gf2mWideFns {
     pub wide512: ClmulWide512Fns,
     /// GF(2^571) / 9-limb clmul kernel.
     pub wide571: ClmulWide571Fns,
-    /// Human-readable tag of the chosen lane.
-    pub name: &'static str,
+    /// The lane of every kernel in the bundle.
+    pub lane: ClmulWideLane,
 }
 
-table_debug!(Gf2mWideFns { name });
+table_debug!(Gf2mWideFns { lane });
 
 /// Detect and return all available fixed-size wide carry-less multiply kernels.
 ///
@@ -94,17 +111,17 @@ pub fn detect() -> Option<Gf2mWideFns> {
             dot128_fn: dot2_ymm_safe,
             wide256: ClmulWide256Fns {
                 clmul_fn: clmul_wide4_ymm_safe,
-                name: "avx2+vpclmulqdq-ymm",
+                lane: ClmulWideLane::YmmVpclmul,
             },
             wide512: ClmulWide512Fns {
                 clmul_fn: clmul_wide8_ymm_safe,
-                name: "avx2+vpclmulqdq-ymm",
+                lane: ClmulWideLane::YmmVpclmul,
             },
             wide571: ClmulWide571Fns {
                 clmul_fn: clmul_wide9_ymm_safe,
-                name: "avx2+vpclmulqdq-ymm",
+                lane: ClmulWideLane::YmmVpclmul,
             },
-            name: "avx2+vpclmulqdq-ymm",
+            lane: ClmulWideLane::YmmVpclmul,
         });
     }
 
@@ -114,17 +131,17 @@ pub fn detect() -> Option<Gf2mWideFns> {
             dot128_fn: dot2_xmm_safe,
             wide256: ClmulWide256Fns {
                 clmul_fn: clmul_wide4_xmm_safe,
-                name: "pclmulqdq-scalar-xmm",
+                lane: ClmulWideLane::XmmPclmul,
             },
             wide512: ClmulWide512Fns {
                 clmul_fn: clmul_wide8_xmm_safe,
-                name: "pclmulqdq-scalar-xmm",
+                lane: ClmulWideLane::XmmPclmul,
             },
             wide571: ClmulWide571Fns {
                 clmul_fn: clmul_wide9_xmm_safe,
-                name: "pclmulqdq-scalar-xmm",
+                lane: ClmulWideLane::XmmPclmul,
             },
-            name: "pclmulqdq-scalar-xmm",
+            lane: ClmulWideLane::XmmPclmul,
         });
     }
     None
@@ -241,15 +258,17 @@ mod tests {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {
                 let fns = fns.expect("expected PCLMULQDQ-backed kernel on this host");
-                assert!(
-                    fns.name == "pclmulqdq-scalar-xmm" || fns.name == "avx2+vpclmulqdq-ymm",
-                    "unexpected kernel name: {}",
-                    fns.name
-                );
-                assert_eq!(fns.wide256.name, fns.name);
-                assert_eq!(fns.wide571.name, fns.name);
+                assert_eq!(fns.wide256.lane, fns.lane);
+                assert_eq!(fns.wide512.lane, fns.lane);
+                assert_eq!(fns.wide571.lane, fns.lane);
             }
         }
+    }
+
+    #[test]
+    fn lane_names_are_the_recorded_tags() {
+        assert_eq!(ClmulWideLane::YmmVpclmul.name(), "avx2+vpclmulqdq-ymm");
+        assert_eq!(ClmulWideLane::XmmPclmul.name(), "pclmulqdq-scalar-xmm");
     }
 
     #[test]
@@ -285,7 +304,7 @@ mod tests {
                 got.as_slice(),
                 expected.as_slice(),
                 "{} mismatch for a={a:?}, b={b:?}",
-                fns.name
+                fns.lane.name()
             );
         }
     }
@@ -329,7 +348,7 @@ mod tests {
                 got.as_slice(),
                 expected.as_slice(),
                 "{} mismatch for a={a:?}, b={b:?}",
-                fns.name
+                fns.lane.name()
             );
         }
     }

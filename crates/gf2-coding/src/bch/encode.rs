@@ -80,6 +80,8 @@ use gf2_core::field::extension::{FieldExtension, FieldIdentity};
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::{packed_window, BitVec};
+#[cfg(any(test, feature = "test-support"))]
+use gf2_kernels_simd::bch_encode::BchEncodeLane;
 use gf2_kernels_simd::bch_encode::{self, BchEncodeFns, BITSLICE_LANES};
 
 use crate::bch::error::BchError;
@@ -3138,25 +3140,25 @@ fn encode_kernels_accelerated<F: FiniteField>(plan: &SystematicPlan<'_, F>) -> b
     plan.kernels.choice == EncodeKernelChoice::Detected
 }
 
-/// The name of the kernel bundle `code`'s encodes run.
+/// The lane of the kernel bundle `code`'s encodes run.
 ///
 /// Exposed to tests through [`crate::test_support`].
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn code_encode_kernels<X, S, M>(code: &BchCode<X, S, M>) -> &'static str
+pub(crate) fn code_encode_lane<X, S, M>(code: &BchCode<X, S, M>) -> BchEncodeLane
 where
     X: FieldExtension,
     S: SymbolSequence<X::Base>,
     M: SymbolMatrix<X::Base>,
 {
-    code_kernels(code).fns.name
+    code_kernels(code).fns.lane
 }
 
-/// The name of the kernel bundle the host's detection selects.
+/// The lane of the kernel bundle the host's detection selects.
 ///
 /// Exposed to tests through [`crate::test_support`].
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn selected_encode_kernels() -> &'static str {
-    detected_encode_kernels().name
+pub(crate) fn selected_encode_lane() -> BchEncodeLane {
+    detected_encode_kernels().lane
 }
 
 /// Reduces a whole batch in lane groups of
@@ -4094,7 +4096,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_kernel_choice_is_identity_independent_of_reported_name() {
+    fn plan_kernel_choice_is_identity_independent_of_reported_lane() {
         gf2_kernels_simd::contract::require_detected(
             "avx2+pclmulqdq+sse4.1+ssse3",
             bch_encode::detect(),
@@ -4108,15 +4110,15 @@ mod tests {
         assert!(encode_kernels_accelerated(&detected_plan));
         assert!(!encode_kernels_accelerated(&forced_plan));
 
-        let renamed = PlanKernels {
+        let relabelled = PlanKernels {
             fns: BchEncodeFns {
-                name: forced_plan.kernels.fns.name,
+                lane: forced_plan.kernels.fns.lane,
                 ..detected_plan.kernels.fns
             },
             ..*detected_plan.kernels
         };
-        detected_plan.kernels = &renamed;
-        assert_eq!(detected_plan.kernels.fns.name, forced_plan.kernels.fns.name);
+        detected_plan.kernels = &relabelled;
+        assert_eq!(detected_plan.kernels.fns.lane, forced_plan.kernels.fns.lane);
         assert_ne!(detected_plan, forced_plan);
         assert!(encode_kernels_accelerated(&detected_plan));
         assert!(!encode_kernels_accelerated(&forced_plan));
@@ -5566,10 +5568,10 @@ mod tests {
                 let mother = code.mother();
                 let plan = mother.plan();
                 assert_eq!(plan.layout(), SystematicLayout::MessageParityDescending);
-                let kernels = encode_kernels(&plan).name;
+                let lane = encode_kernels(&plan).lane;
                 assert_eq!(
-                    kernels == "scalar",
-                    forced || selected_encode_kernels() == "scalar"
+                    lane == BchEncodeLane::Scalar,
+                    forced || selected_encode_lane() == BchEncodeLane::Scalar
                 );
                 let messages = boundary_messages(code.k(), code.k() as u64);
                 let staged: Vec<BitVec> = messages
@@ -5583,7 +5585,12 @@ mod tests {
                     })
                     .collect();
                 let expected = bit_serial_codewords(&plan, &staged);
-                let context = format!("n = {}, k = {}, {kernels} kernels", code.n(), code.k());
+                let context = format!(
+                    "n = {}, k = {}, {} kernels",
+                    code.n(),
+                    code.k(),
+                    lane.name()
+                );
 
                 let accumulators = plan_accumulators(&plan, None);
                 assert!(accumulators > 0, "{context}");
@@ -5796,7 +5803,7 @@ mod tests {
                     let expected = bit_serial_codewords(&plan, &messages);
                     let context = format!(
                         "k = {dimension}, r = {redundancy}, {} kernels",
-                        kernels.fns.name
+                        kernels.fns.lane.name()
                     );
                     for &count in &counts {
                         assert_eq!(
@@ -5873,9 +5880,10 @@ mod tests {
                         }
                         let context = format!("{family}, k = {dimension}, r = {redundancy}, {layout:?}, batch {batch}");
                         assert_eq!(
-                            codewords, expected,
+                            codewords,
+                            expected,
                             "{context}, {} kernels",
-                            kernels.fns.name
+                            kernels.fns.lane.name()
                         );
                     }
                 }
@@ -5961,7 +5969,7 @@ mod tests {
                     let context = format!(
                         "n = {}, {layout:?}, {} kernels",
                         code.n(),
-                        encode_kernels(&plan).name
+                        encode_kernels(&plan).lane.name()
                     );
                     assert_eq!(
                         (structural, zero_count, chunk_count),
@@ -6008,7 +6016,7 @@ mod tests {
                             expected,
                             "n = {}, batch {batch}, {layout:?}, {} kernels",
                             code.n(),
-                            code_encode_kernels(&code)
+                            code_encode_lane(&code).name()
                         );
                     }
                 }

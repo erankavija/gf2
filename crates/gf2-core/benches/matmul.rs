@@ -17,8 +17,8 @@ fn row_xor_fallback_inputs() -> (BitMatrix, BitMatrix) {
     // longest buffers do.
     assert_eq!(FALLBACK_INNER, 1);
     assert_eq!(
-        select_backend_for_size(FALLBACK_COLS.div_ceil(64)).name(),
-        select_backend_for_size(usize::MAX).name()
+        select_backend_for_size(FALLBACK_COLS.div_ceil(64)),
+        select_backend_for_size(usize::MAX)
     );
 
     let mut lhs = BitMatrix::zeros(FALLBACK_ROWS, FALLBACK_INNER);

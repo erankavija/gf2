@@ -40,6 +40,7 @@ use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{QuotientElement, QuotientField};
 use gf2_core::{BitMatrix, BitVec};
+use gf2_kernels_simd::bch_encode::BchEncodeLane;
 use gf2_kernels_simd::ldpc_lanes::LANES;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -157,21 +158,19 @@ pub fn bch_encode_tile_capacity(
     )
 }
 
-/// The name of the kernel bundle `code`'s encodes run, `"avx2-pclmul"` or
-/// `"scalar"`.
-pub fn encode_kernel_of<X, S, M>(code: &BchCode<X, S, M>) -> &'static str
+/// The lane of the kernel bundle `code`'s encodes run.
+pub fn encode_kernel_of<X, S, M>(code: &BchCode<X, S, M>) -> BchEncodeLane
 where
     X: FieldExtension,
     S: SymbolSequence<X::Base>,
     M: SymbolMatrix<X::Base>,
 {
-    crate::bch::encode::code_encode_kernels(code)
+    crate::bch::encode::code_encode_lane(code)
 }
 
-/// The name of the kernel bundle runtime detection selects,
-/// `"avx2-pclmul"` or `"scalar"`.
-pub fn selected_encode_kernel() -> &'static str {
-    crate::bch::encode::selected_encode_kernels()
+/// The lane of the kernel bundle runtime detection selects.
+pub fn selected_encode_kernel() -> BchEncodeLane {
+    crate::bch::encode::selected_encode_lane()
 }
 
 /// Zero-syndrome oracle for LDPC decoders, using the full Tanner product

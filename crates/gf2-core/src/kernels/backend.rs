@@ -52,21 +52,20 @@ pub trait Backend: Send + Sync {
 }
 
 /// Backend selection result.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SelectedBackend {
     /// Pure Rust scalar implementation.
     Scalar,
-    /// SIMD implementation from `gf2-kernels-simd`.
-    #[cfg(feature = "simd")]
+    /// SIMD implementation from `gf2-kernels-simd`, selected only under the
+    /// `simd` feature.
     Simd,
 }
 
 impl SelectedBackend {
     /// Returns the name of the selected backend.
-    pub fn name(&self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             SelectedBackend::Scalar => "scalar",
-            #[cfg(feature = "simd")]
             SelectedBackend::Simd => "simd",
         }
     }
@@ -461,9 +460,12 @@ mod tests {
 
     #[test]
     fn test_select_backend_small_size() {
-        assert_eq!(select_backend_for_size(1).name(), "scalar");
+        assert_eq!(select_backend_for_size(1), SelectedBackend::Scalar);
         if let Some(threshold) = routed_threshold() {
-            assert_eq!(select_backend_for_size(threshold - 1).name(), "scalar");
+            assert_eq!(
+                select_backend_for_size(threshold - 1),
+                SelectedBackend::Scalar
+            );
         }
     }
 
@@ -472,12 +474,20 @@ mod tests {
         match routed_threshold() {
             Some(threshold) => {
                 for words in [threshold, threshold + 1, 16, 1000] {
-                    assert_eq!(select_backend_for_size(words).name(), "simd", "{words}");
+                    assert_eq!(
+                        select_backend_for_size(words),
+                        SelectedBackend::Simd,
+                        "{words}"
+                    );
                 }
             }
             None => {
                 for words in [4, 8, 16, 1000] {
-                    assert_eq!(select_backend_for_size(words).name(), "scalar", "{words}");
+                    assert_eq!(
+                        select_backend_for_size(words),
+                        SelectedBackend::Scalar,
+                        "{words}"
+                    );
                 }
             }
         }
@@ -486,18 +496,12 @@ mod tests {
     #[test]
     fn test_select_backend_empty() {
         let backend = select_backend_for_size(0);
-        assert_eq!(backend.name(), "scalar");
+        assert_eq!(backend, SelectedBackend::Scalar);
     }
 
     #[test]
     fn test_backend_name() {
-        let scalar = SelectedBackend::Scalar;
-        assert_eq!(scalar.name(), "scalar");
-
-        #[cfg(feature = "simd")]
-        {
-            let simd = SelectedBackend::Simd;
-            assert_eq!(simd.name(), "simd");
-        }
+        assert_eq!(SelectedBackend::Scalar.name(), "scalar");
+        assert_eq!(SelectedBackend::Simd.name(), "simd");
     }
 }
