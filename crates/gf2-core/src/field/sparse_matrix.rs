@@ -683,6 +683,28 @@ pub(crate) mod log_products {
             }
         }
 
+        // Outlined, so that rows of one chunk keep their state in registers.
+        #[inline(never)]
+        fn accumulate_long_block(
+            &self,
+            sums: &mut [u64],
+            mut cols: &[usize],
+            mut logs: &[u16],
+            rhs: &[u32],
+            stride: usize,
+        ) {
+            while logs.len() > self.chunk {
+                let (c, tail_cols) = cols.split_at(self.chunk);
+                let (v, tail_logs) = logs.split_at(self.chunk);
+                self.accumulate_block(sums, c, v, rhs, stride);
+                for sum in &mut *sums {
+                    *sum = self.reduce(*sum);
+                }
+                (cols, logs) = (tail_cols, tail_logs);
+            }
+            self.accumulate_block(sums, cols, logs, rhs, stride);
+        }
+
         #[inline]
         fn row_sum(&self, columns: &[usize], values: &[u16], rhs: &[u32]) -> u64 {
             if values.len() <= self.chunk {
@@ -979,6 +1001,9 @@ pub(crate) mod log_products {
                 .table_matmat_with(b, shared, codec))
         }
 
+        // Outlined at one call per product, so that the caller of the product does
+        // not decide the register allocation of the row loop.
+        #[inline(never)]
         fn table_matmat_with(
             &self,
             b: &FieldMatrix<F>,
@@ -1026,17 +1051,11 @@ pub(crate) mod log_products {
                 let mut start = 0;
                 while start < width {
                     let sums = &mut sums[..block.min(width - start)];
-                    let (mut cols, mut logs) = (cols, logs);
-                    while logs.len() > tables.chunk {
-                        let (c, tail_cols) = cols.split_at(tables.chunk);
-                        let (v, tail_logs) = logs.split_at(tables.chunk);
-                        tables.accumulate_block(sums, c, v, &rhs[start..], width);
-                        for sum in &mut *sums {
-                            *sum = tables.reduce(*sum);
-                        }
-                        (cols, logs) = (tail_cols, tail_logs);
+                    if logs.len() <= tables.chunk {
+                        tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
+                    } else {
+                        tables.accumulate_long_block(sums, cols, logs, &rhs[start..], width);
                     }
-                    tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
                     start += sums.len();
                     out.extend(sums.iter_mut().map(|sum| decode(std::mem::take(sum))));
                 }
@@ -2378,10 +2397,97 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             self.matmat_rows(rhs, out_cols, winner.zero_like(), out, |v| {
                 v.rebind_like(winner)
             })
+        } else if F::zero_hint().is_some() && zero.extension_degree() > 1 {
+            // An element of a compile-time field is plain data. Its own copy keeps
+            // several coefficients in registers while the accumulator is written.
+            self.matmat_rows_by_value(rhs, out_cols, zero, out)
         } else {
             self.matmat_rows(rhs, out_cols, zero, out, |v| v)
         };
         FieldMatrix::from_raw_parts(self.rows, out_cols, data)
+    }
+
+    /// Outlined at one call per product, so that the caller of the product does
+    /// not decide the register allocation of the row loops.
+    #[inline(never)]
+    fn matmat_rows_by_value(
+        &self,
+        rhs: &[F],
+        out_cols: usize,
+        zero: F,
+        mut out_data: Vec<F>,
+    ) -> FieldVec<F> {
+        let kmax = F::max_unreduced_additions().max(1);
+        let mut wide_row = vec![zero.to_wide(); out_cols];
+        let rows = out_data.chunks_exact_mut(out_cols);
+        for (bounds, cells) in self.row_ptr.windows(2).zip(rows) {
+            let range = bounds[0]..bounds[1];
+            if range.is_empty() {
+                cells.fill(zero.clone());
+                continue;
+            }
+            let mut first = true;
+            for (cols, values) in self.col_idx[range.clone()]
+                .chunks(kmax)
+                .zip(self.values[range].chunks(kmax))
+            {
+                Self::products_by_value(&mut wide_row, cols, values, rhs, out_cols);
+                Self::reduce_row(&wide_row, cells, first);
+                first = false;
+            }
+        }
+        out_data.into()
+    }
+
+    // The loops over the products and over the reductions each need most
+    // registers. Functions of their own keep the state of one out of the other.
+    #[inline(never)]
+    fn products_by_value(
+        wide_row: &mut [F::Wide],
+        cols: &[usize],
+        values: &[F],
+        rhs: &[F],
+        out_cols: usize,
+    ) {
+        Self::accumulate_products(wide_row, cols, values, rhs, out_cols, &F::clone);
+    }
+
+    /// Stores the reduced sums, or adds them after the `first` chunk of a row.
+    #[inline(never)]
+    fn reduce_row(wide_row: &[F::Wide], cells: &mut [F], first: bool) {
+        let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
+        if first {
+            for (cell, sum) in cells.iter_mut().zip(reduced) {
+                *cell = sum;
+            }
+        } else {
+            for (cell, sum) in cells.iter_mut().zip(reduced) {
+                *cell += sum;
+            }
+        }
+    }
+
+    /// Sets `wide_row` to the unreduced sum of the products of one chunk of a row.
+    #[inline(always)]
+    fn accumulate_products<'a, B: Borrow<F>>(
+        wide_row: &mut [F::Wide],
+        cols: &[usize],
+        values: &'a [F],
+        rhs: &[F],
+        out_cols: usize,
+        bind: &impl Fn(&'a F) -> B,
+    ) {
+        let right_row = |k: usize| &rhs[k * out_cols..][..out_cols];
+        let first = bind(&values[0]);
+        for (w, bkj) in wide_row.iter_mut().zip(right_row(cols[0])) {
+            *w = first.borrow().mul_product_sum_wide(bkj);
+        }
+        for (&k, a) in cols[1..].iter().zip(&values[1..]) {
+            let a = bind(a);
+            for (w, bkj) in wide_row.iter_mut().zip(right_row(k)) {
+                *w += a.borrow().mul_product_sum_wide(bkj);
+            }
+        }
     }
 
     fn matmat_rows<'a, B: Borrow<F>>(
@@ -2392,7 +2498,6 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         mut out_data: Vec<F>,
         bind: impl Fn(&'a F) -> B,
     ) -> FieldVec<F> {
-        let right_row = |k: usize| &rhs[k * out_cols..][..out_cols];
         // Per-row accumulator in `F::Wide`: each output cell is reduced once
         // per row, or once per chunk of `kmax` non-zeros when the row has
         // more.
@@ -2410,19 +2515,15 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 .chunks(kmax)
                 .zip(self.values[range].chunks(kmax))
             {
-                let first = bind(&values[0]);
-                for (w, bkj) in wide_row.iter_mut().zip(right_row(cols[0])) {
-                    *w = first.borrow().mul_product_sum_wide(bkj);
-                }
-                for (&k, a) in cols[1..].iter().zip(&values[1..]) {
-                    let a = bind(a);
-                    for (w, bkj) in wide_row.iter_mut().zip(right_row(k)) {
-                        *w += a.borrow().mul_product_sum_wide(bkj);
-                    }
-                }
+                Self::accumulate_products(&mut wide_row, cols, values, rhs, out_cols, &bind);
                 let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
                 if start == out_data.len() {
                     out_data.extend(reduced);
+                    // An unbounded accumulator takes the whole row. End the loop
+                    // explicitly to keep chunk state out of its cleanup path.
+                    if kmax == usize::MAX && std::mem::needs_drop::<F::Wide>() {
+                        break;
+                    }
                 } else {
                     for (cell, sum) in out_data[start..].iter_mut().zip(reduced) {
                         *cell += sum;
