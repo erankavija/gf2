@@ -223,10 +223,13 @@ class Verdicts(unittest.TestCase):
                     self.assertEqual(timed.decide(*ratios), expected)
 
     def test_measured_medians_meet_both_limits_exactly(self):
-        for tip, expected in [(1050, "block"), (1049, "recorded-loss"), (1011, "recorded-loss"),
-                              (1010, "pass")]:
-            ratio = timed.reading([1000] * 5, [tip] * 5)["ratio"]
-            self.assertEqual(timed.decide(ratio, ratio), expected)
+        for base, tip, expected in [(1000, 1050, "block"), (1000, 1049, "recorded-loss"),
+                                    (1000, 1011, "recorded-loss"), (1000, 1010, "pass"),
+                                    (100.2, 105.21, "block"), (129.7, 130.997, "pass")]:
+            with self.subTest(base=base, tip=tip):
+                result = timed.reading([base] * 4 + [2 * base], [tip] * 5)
+                self.assertEqual(timed.decide(result["ratio"], result["ratio"]), expected)
+                self.assertEqual(result["undecided"], expected == "block")
 
     def test_layout_null_edges(self):
         for shift, expected in [(64, False), (-64, False), (65, True), (-65, True)]:
@@ -504,21 +507,20 @@ class TimedSources(unittest.TestCase):
         core, library, gfpn, coding = BASELINE
         for sources in (BASELINE, current):
             edited = self.edited(sources)
-            before, after = tomllib.loads(sources[core]), tomllib.loads(edited[core])
-            self.assertEqual(after["dev-dependencies"]["gf2-core"]["features"],
-                             ["rand", "io", "bench-seed"])
-            self.assertNotIn("features", after["dev-dependencies"]["gf2-kernels-simd"])
-            self.assertEqual(after["features"].pop("bench-seed"), ["rand"])
-            before["features"].pop("bench-seed", None)
-            for table in ("dependencies", "features", "bench"):
-                self.assertEqual(after[table], before[table])
             self.assertEqual(tomllib.loads(edited[gfpn])["dependencies"]["gf2-core"]["features"],
                              ["parallel", "bench-seed"])
-            before, after = tomllib.loads(sources[coding]), tomllib.loads(edited[coding])
-            for table in ("dependencies", "features"):
-                self.assertEqual(after[table], before[table])
-            self.assertFalse([name for name, table in after["dev-dependencies"].items()
-                              if "test-support" in str(table)])
+            for manifest in (core, coding):
+                before, after = tomllib.loads(sources[manifest]), tomllib.loads(edited[manifest])
+                deps = after.pop("dev-dependencies")
+                self.assertEqual(deps.keys(), before.pop("dev-dependencies").keys())
+                self.assertEqual(deps["gf2-core"]["features"], ["rand", "io", "bench-seed"])
+                for name, spec in deps.items():
+                    if isinstance(spec, dict):
+                        self.assertNotIn("test-support", spec.get("features", []), (manifest, name))
+                if manifest == core:
+                    self.assertEqual(after["features"].pop("bench-seed"), ["rand"])
+                    before["features"].pop("bench-seed", None)
+                self.assertEqual(after, before)
             # The one library line that differs is the gate of the generator.
             lines = [pair for pair in zip(sources[library].splitlines(),
                                           edited[library].splitlines(), strict=True)
@@ -1713,7 +1715,7 @@ class WitnessRun(unittest.TestCase):
         _, one, many = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
         for field in ("null_spread", "padded_null_spread"):
             with self.subTest(field=field):
-                old = dict(one, source="callgrind", null_spread=0, padded_null_spread=0)
+                old = dict(one, null_spread=0, padded_null_spread=0)
                 old[field] = 100
                 counts = {row["unit"]: row for row in (old, many)}
                 selected = timed.select_units([], counts, d37.DEFAULT_DRIVER)

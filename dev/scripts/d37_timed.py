@@ -44,6 +44,7 @@ Self-test: python3 dev/scripts/d37.test.py, from the repository root.
 """
 
 from datetime import datetime, timezone
+from enum import StrEnum
 from fractions import Fraction
 import hashlib
 import itertools
@@ -70,6 +71,12 @@ RECORD = 1.01
 RISE_FLOOR = Fraction(1, 1000)
 
 
+class Verdict(StrEnum):
+    BLOCK = "block"
+    RECORDED_LOSS = "recorded-loss"
+    PASS = "pass"
+
+
 def schedule():
     for alignment in d37.ALIGNMENTS:
         for i in range(ROUNDS):
@@ -92,14 +99,17 @@ def reading(base, tip):
         if len(values) != ROUNDS or not all(0 < x < math.inf for x in values):
             raise ValueError("expected five positive, finite samples per arm")
     before, after = statistics.median(base), statistics.median(tip)
-    ratio = after / before
+    # Divide the recorded decimals before rounding so exact D-75 limits stay exact.
+    ratio = float(Fraction(str(after)) / Fraction(str(before)))
     return dict(base_ns=base, tip_ns=tip, medians_ns=[before, after], ratio=ratio,
                 undecided=ratio >= BLOCK and (noisy(base) or noisy(tip)))
 
 
 def decide(a6, a7):
     ratio = min(a6, a7)
-    return "block" if ratio >= BLOCK else "recorded-loss" if ratio > RECORD else "pass"
+    if ratio >= BLOCK:
+        return Verdict.BLOCK
+    return Verdict.RECORDED_LOSS if ratio > RECORD else Verdict.PASS
 
 
 def timestamp(clock):
@@ -309,11 +319,11 @@ def main():
 
 def print_losses(results):
     """The number of units under each verdict, then every block and recorded loss."""
-    by_verdict = {verdict: [] for verdict in ("block", "recorded-loss", "pass")}
+    by_verdict = {verdict: [] for verdict in Verdict}
     for key, result in results.items():
         by_verdict[result["verdict"]].append((key, result))
     print(", ".join(f"{verdict}: {len(units)}" for verdict, units in by_verdict.items()))
-    for verdict in ("block", "recorded-loss"):
+    for verdict in (Verdict.BLOCK, Verdict.RECORDED_LOSS):
         for key, result in by_verdict[verdict]:
             print(f"{verdict} a6={result['a6']:.4f} a7={result['a7']:.4f} {key}")
 
