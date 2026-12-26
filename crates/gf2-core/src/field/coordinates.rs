@@ -141,8 +141,11 @@ pub trait PresentationCoordinates<F> {
             .expect("the value belongs to this presentation")
     }
 
-    /// [`encode`](Self::encode) under the contract of
-    /// [`encode_u16_same_field_unchecked`](Self::encode_u16_same_field_unchecked).
+    /// Writes the canonical digits of a value known to belong to this presentation.
+    ///
+    /// # Panics
+    /// May panic or produce unspecified digits for a foreign value or if the
+    /// destination length differs from the absolute degree.
     #[doc(hidden)]
     #[inline]
     fn encode_same_field_unchecked(&self, value: &F, digits: &mut [u64]) {
@@ -381,7 +384,9 @@ where
         }) as u16
     }
 
-    #[inline]
+    // Let packers consume the digits in registers. Wider loads from a buffer
+    // of scalar stores can stall until the stores retire.
+    #[inline(always)]
     fn encode_same_field_unchecked(&self, value: &F, digits: &mut [u64]) {
         assert_eq!(digits.len(), self.degree());
         for (i, chunk) in digits.chunks_exact_mut(self.base.degree()).enumerate() {

@@ -225,8 +225,11 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         // An operand holding another field's entry declines here, before the
         // matrix retains a packing that its product cannot use.
         let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
-        let packed_rhs = if F::zero_hint().is_none() && shared {
-            codec.encode(rhs.first()?, &mut [0; WORD_BITS][..codec.degree()])?;
+        let fixed = F::zero_hint().is_some();
+        let packed_rhs = if fixed || shared {
+            if !fixed {
+                codec.encode(rhs.first()?, &mut [0; WORD_BITS][..codec.degree()])?;
+            }
             geometry.pack(rhs, |v, digits| {
                 codec.encode_same_field_unchecked(v, digits);
                 Some(())

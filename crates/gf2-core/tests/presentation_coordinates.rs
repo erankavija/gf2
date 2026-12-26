@@ -43,6 +43,9 @@ fn carrier_answers() {
         let mut digits = vec![0; coords.len()];
         assert_eq!(codec.encode(&expected, &mut digits), Some(()));
         assert_eq!(digits, coords);
+        digits.fill(u64::MAX);
+        codec.encode_same_field_unchecked(&expected, &mut digits);
+        assert_eq!(digits, coords);
         let mut rebuilt = witness.zero_like();
         codec.decode(&mut rebuilt, &coords);
         assert_eq!(rebuilt, expected);
