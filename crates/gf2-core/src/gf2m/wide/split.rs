@@ -464,7 +464,7 @@ fn karatsuba_16(
     let (low, high) = out.split_at_mut(16);
     let low: &mut [u64; 16] = low.try_into().expect("a 32-word product");
     let high: &mut [u64; 16] = high.try_into().expect("a 32-word product");
-    record_clmul_wide_lane(WideProductLane::Kernel(fns.lane));
+    record_clmul_wide_lane(WideProductLane::Kernel(fns.lane), a0.len());
     (fns.clmul_fn)(&a0, &b0, low);
     (fns.clmul_fn)(&a1, &b1, high);
     let sum_a: [u64; 8] = std::array::from_fn(|i| a0[i] ^ a1[i]);
@@ -563,7 +563,7 @@ impl Kernels {
             macro_rules! basecase {
                 ($fns:expr, $width:literal) => {
                     if let (Some(fns), true) = ($fns, m <= $width) {
-                        record_clmul_wide_lane(WideProductLane::Kernel(fns.lane));
+                        record_clmul_wide_lane(WideProductLane::Kernel(fns.lane), $width);
                         if let (Ok(x), Ok(y), Ok(z)) =
                             (a.try_into(), b.try_into(), (&mut *out).try_into())
                         {
@@ -584,7 +584,7 @@ impl Kernels {
             basecase!(self.k8, 8);
             basecase!(self.k9, 9);
         }
-        record_clmul_wide_lane(WideProductLane::Portable);
+        record_clmul_wide_lane(WideProductLane::Portable, 1);
         out.fill(0);
         for (i, &x) in a.iter().enumerate() {
             for (j, &y) in b.iter().enumerate() {
