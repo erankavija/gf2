@@ -2364,6 +2364,26 @@ fn wide_extension_orders() {
 }
 
 #[test]
+fn wide_binary_quotient_order() {
+    struct Binary128;
+    impl ConstQuotientConfig<128> for Binary128 {
+        type BaseField = Fp<2>;
+        const MODULUS: [Fp<2>; 128] = {
+            let mut tail = [Fp::new(0); 128];
+            tail[0] = Fp::new(1);
+            tail[1] = Fp::new(1);
+            tail[2] = Fp::new(1);
+            tail[7] = Fp::new(1);
+            tail
+        };
+    }
+    type F = ConstQuotient<128, Binary128>;
+    assert!(catch_unwind(F::order).is_err());
+    assert_eq!(F::order_log2(), 128);
+    assert_eq!(F::cardinality_log2_hint(), Some(128));
+}
+
+#[test]
 fn declared_moduli_are_irreducible() {
     ConstQuotient::<2, Gf49A>::extension().unwrap();
     ConstQuotient::<2, Gf49B>::extension().unwrap();
