@@ -174,7 +174,7 @@ pub enum TriangularPanel {
 }
 
 /// Back substitution of a dense RREF with its transform. For tests and
-/// comparisons, bypass the size test with the same result.
+/// comparisons, force either route with the same result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BackSubstitution {
     /// Follow ordinary dispatch.

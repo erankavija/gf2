@@ -1816,14 +1816,17 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// `X · self = R` and `R` in RREF (`@/citation/DumasPernet2012` §2.2,
     /// alg. 2.7). The transform `X` is nonsingular and `m × m`.
     ///
-    /// A lower-triangular solve builds the echelon transform. Below the
-    /// [`back_sub_route`] threshold, scalar row operations reduce both
-    /// matrices. From the threshold on `max(m, n)`, a blocked upper-triangular
-    /// solve reduces the free columns and active transform columns.
+    /// A lower-triangular solve builds the echelon transform. At the resulting
+    /// rank, [back substitution](back_sub_route) uses a blocked upper solve on
+    /// the free and active transform columns if the first split predicts a
+    /// classical whole product or the estimated pivot work saved exceeds setup
+    /// and diagonal inversions. Otherwise scalar row operations reduce both
+    /// matrices.
     ///
     /// # Panics
     ///
-    /// Panics where [`row_echelon`](Self::row_echelon) does.
+    /// Panics where [`row_echelon`](Self::row_echelon) does or if a panel
+    /// field cannot report its degree for [`back_sub_route`].
     ///
     /// # Complexity
     ///
@@ -2012,16 +2015,6 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     }
 }
 
-/// The `max(m, n)` from which [`FieldMatrix::rref_with_transform`] reduces by
-/// a blocked solve.
-///
-/// This is a measured value (@/issue/8c868cbf). For example, on fraktaali a
-/// threshold that counts copies against products made orders 5 to 8 take 1.1
-/// to 1.4 times the time, and blocking every rank above one leaf took 1.08
-/// times at rank 9 of a 40 × 80 matrix.
-/// [`BackSubstitution`] forces either arm for one call.
-pub(crate) const BLOCKED_BACK_SUB_MIN_DIM: usize = 128;
-
 /// The selected arm of [`FieldMatrix::rref_with_transform`]'s back-substitution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackSubRoute {
@@ -2031,18 +2024,92 @@ pub enum BackSubRoute {
     Blocked,
 }
 
-/// Reports the [`FieldMatrix::rref_with_transform`] back-substitution arm for a matrix
-/// shape.
+/// Reports automatic back substitution for [`FieldMatrix::rref_with_transform`]
+/// at rank `r` with a witness of the field used for elimination.
+/// [`BackSubstitution`] forces either route for one call.
 ///
-/// The choice depends on `max(m, n)`: small shapes take the scalar loop. A
-/// pivot-free matrix is handled by the dispatcher before this selector is
-/// called.
+/// Above the nominal triangular leaf, predict the first split of the
+/// wider solve, of width `max(r, n−r)`. Block if its update admits a
+/// classical whole product. A field-specific leaf can keep the solve whole.
+///
+/// Otherwise compare these estimates per pivot row, assuming dense factors
+/// (the scalar loop skips zeros).
+///
+/// * Avoiding the pivot columns saves `r(r−1)` field operations, a multiply
+///   and subtract for each upper pair across `r` columns, divided by `r` rows.
+/// * Initializing, gathering and clearing the pivot square and scaling the
+///   transform cost `4r`. Charge the remaining `m−r` clears and two passes
+///   over `n−r` free columns at one unit per read/write pair, rounded up.
+///   This divides the entry count by twice the number of elements per
+///   machine word (at least one). For coefficient panels use the degree
+///   in place of elements per word, since copies are linear and products
+///   quadratic in the degree.
+/// * Each nonempty solve also inverts a diagonal entry. Estimate one lookup
+///   for byte elements with a byte panel kernel, a multiply and subtract per
+///   coefficient pair for panel fields, or two operations per bit for
+///   square-and-multiply. Without a field-size hint use the carrier width.
+///
+////// Ties and ranks below two take the scalar route. Rank zero needs no work.
+///
+/// # Panics
+///
+/// Panics if `r > min(m, n)` or a panel field cannot report its degree.
 #[must_use]
-pub fn back_sub_route(m: usize, n: usize) -> BackSubRoute {
-    if m.max(n) < BLOCKED_BACK_SUB_MIN_DIM {
-        BackSubRoute::Scalar
+pub fn back_sub_route<F: FiniteField>(sample: &F, m: usize, n: usize, r: usize) -> BackSubRoute {
+    back_sub_route_resolved(Routes::AUTOMATIC, sample, m, n, r)
+}
+
+fn back_sub_route_resolved<F: FiniteField>(
+    choice: Routes,
+    sample: &F,
+    m: usize,
+    n: usize,
+    r: usize,
+) -> BackSubRoute {
+    use super::matrix::{gemm_axpy_route, GemmAxpyRoute};
+
+    assert!(r <= m.min(n), "rank exceeds matrix dimensions");
+    if r < 2 {
+        return BackSubRoute::Scalar;
+    }
+    let free = n - r;
+    let (h, k, width) = (r / 2, r.div_ceil(2), r.max(free));
+    let kernel = sample.gemm_capability_for(choice, h, k, width);
+    if kernel.classical
+        && r > super::triangular::leaf_max_dim(choice)
+        && gemm_axpy_route(h, k, width) == GemmAxpyRoute::WholeGemm
+    {
+        return BackSubRoute::Blocked;
+    }
+
+    let (packing, inverse) = if kernel.panels {
+        let d = sample.extension_degree().max(1);
+        (d, d.saturating_mul(d).saturating_mul(2))
     } else {
+        let packing = (size_of::<usize>() / size_of::<F>().max(1)).max(1);
+        let inverse = if size_of::<F>() == 1
+            && F::simd_ple_panel_lane(Some(sample)) == Some(PlePanelLane::Byte)
+        {
+            1
+        } else {
+            let bits = F::cardinality_log2_hint()
+                .map_or(size_of::<F>().saturating_mul(u8::BITS as usize), |b| {
+                    (b as usize).saturating_add(1)
+                });
+            bits.saturating_mul(2)
+        };
+        (packing, inverse)
+    };
+    let transfers = (m - r).saturating_add(free.saturating_mul(2));
+    let solves = 1 + usize::from(free > 0);
+    let setup = r
+        .saturating_mul(4)
+        .saturating_add(transfers.div_ceil(packing.saturating_mul(2)))
+        .saturating_add(solves.saturating_mul(inverse));
+    if r.saturating_mul(r - 1) > setup {
         BackSubRoute::Blocked
+    } else {
+        BackSubRoute::Scalar
     }
 }
 
@@ -2056,8 +2123,7 @@ pub fn back_sub_route(m: usize, n: usize) -> BackSubRoute {
 /// rows are zero, so their transform rows stay unchanged.
 ///
 /// Returns `false` without touching `x` or `e` when `choice` or, by default,
-/// [`back_sub_route`] selects the scalar loop for `(m, n)`; otherwise returns
-/// `true`.
+/// [`back_sub_route`] selects the scalar loop at positive rank.
 pub(crate) fn try_blocked_back_sub<F: FiniteField>(
     choice: Routes,
     x: &mut FieldMatrix<F>,
@@ -2072,7 +2138,7 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
     }
 
     let route = match choice.back_substitution {
-        BackSubstitution::Automatic => back_sub_route(m, n),
+        BackSubstitution::Automatic => back_sub_route_resolved(choice, &e[(0, 0)], m, n, r),
         BackSubstitution::Scalar => BackSubRoute::Scalar,
         BackSubstitution::Blocked => BackSubRoute::Blocked,
     };
@@ -2230,10 +2296,9 @@ mod tests {
             let one = pivot.one_like();
             let zero = pivot.zero_like();
             for (width, route) in [
-                (2, BackSubRoute::Scalar),
-                (BLOCKED_BACK_SUB_MIN_DIM, BackSubRoute::Blocked),
+                (2, BackSubstitution::Scalar),
+                (128, BackSubstitution::Blocked),
             ] {
-                assert_eq!(back_sub_route(2, width), route);
                 let mut a = FieldMatrix::new(2, width, zero.clone());
                 a.set(0, 0, pivot.clone());
                 a.set(0, 1, one.clone());
@@ -2246,7 +2311,10 @@ mod tests {
                 let (_, _, echelon) = factors.into_factors();
                 assert_eq!(echelon[(0, 0)], pivot);
                 assert_eq!(echelon[(1, 1)], pivot);
-                let (x, reduced) = a.rref_with_transform();
+                let (x, reduced) = Routes::AUTOMATIC
+                    .with_back_substitution(route)
+                    .on(&a)
+                    .rref_with_transform();
                 assert_eq!(gemm(&x, &a), reduced);
                 assert_eq!(reduced[(0, 0)], one);
                 assert_eq!(reduced[(1, 1)], one);
@@ -3217,9 +3285,8 @@ mod tests {
     const EXPECTED_PLE_N64: u64 = 15;
     const MAX_PLE_N1024: u64 = 4736;
     const EXPECTED_ROW_ECHELON_N64: u64 = 19;
-    // Below `BLOCKED_BACK_SUB_MIN_DIM`, `rref_with_transform` runs the scalar loop and
-    // allocates what `row_echelon` does.
-    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = EXPECTED_ROW_ECHELON_N64;
+    // At full rank the upper solve adds only the pivot square.
+    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = EXPECTED_ROW_ECHELON_N64 + 1;
 
     // Word boundaries (0, 1, 63, 64, 65) and the 16-byte AVX2 boundary
     // (15, 16, 17).
@@ -4080,7 +4147,7 @@ mod tests {
         fn blocked_cycle<F: FieldIdentity>(zero: F) {
             // Pivot rows 1, 2, 3 move ahead of a zero row. The last two
             // rows are dependent, so the bottom product is also nonzero.
-            let n = BLOCKED_BACK_SUB_MIN_DIM;
+            let n = 128;
             let mut a = FieldMatrix::new(6, n, zero.clone());
             let one = zero.one_like();
             for (row, col) in [
@@ -4113,6 +4180,8 @@ mod tests {
             assert_eq!(a.echelon_form(), (echelon.1.clone(), 3));
             let reduced = scalar_back_sub_oracle(echelon);
             assert_eq!(a.rref_with_transform(), reduced);
+            let blocked = Routes::AUTOMATIC.with_back_substitution(BackSubstitution::Blocked);
+            assert_eq!(blocked.on(&a).rref_with_transform(), reduced);
             let rref = a.rref_with_metadata();
             assert_eq!((&rref.matrix, rref.rank), (&reduced.1, 3));
             assert_eq!(rref.row_perm, a.clone().ple().into_factors().0.inverse());
@@ -4846,7 +4915,6 @@ mod tests {
 
     #[test]
     fn test_rref_128x64_fp7_blocked_back_sub() {
-        // max(m, n) = 128 >= threshold; n = 64 < threshold.
         let a = random_fp::<7>(128, 64, 0xBB02);
         let (x_blocked, r_blocked) = a.rref_with_transform();
         let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
@@ -4856,7 +4924,6 @@ mod tests {
 
     #[test]
     fn test_rref_64x128_fp7_blocked_back_sub() {
-        // max(m, n) = 128 >= threshold; m = 64 < threshold.
         let a = random_fp::<7>(64, 128, 0xBB03);
         let (x_blocked, r_blocked) = a.rref_with_transform();
         let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
@@ -5050,7 +5117,7 @@ mod tests {
     }
 
     #[test]
-    fn forced_back_substitution_matches_the_oracle_on_both_sides_of_the_threshold() {
+    fn forced_back_substitution_matches_the_oracle_across_shapes() {
         for (m, n) in [(1, 5), (5, 5), (40, 40), (40, 80), (80, 40), (128, 128)] {
             let a = random_fp::<7>(m, n, 0x9E02 + (m * n) as u64);
             let expected = direct_rref_oracle_fp(&a);
@@ -5068,21 +5135,40 @@ mod tests {
     }
 
     #[test]
-    fn test_back_sub_route_boundary() {
-        assert_eq!(
-            back_sub_route(BLOCKED_BACK_SUB_MIN_DIM - 1, BLOCKED_BACK_SUB_MIN_DIM - 1),
-            BackSubRoute::Scalar
-        );
-        // `max(m, n)` carries the comparison, so either dimension alone
-        // reaching the threshold selects the blocked arm.
-        assert_eq!(
-            back_sub_route(BLOCKED_BACK_SUB_MIN_DIM, 1),
-            BackSubRoute::Blocked
-        );
-        assert_eq!(
-            back_sub_route(1, BLOCKED_BACK_SUB_MIN_DIM),
-            BackSubRoute::Blocked
-        );
+    fn back_substitution_uses_rank_after_elimination() {
+        use crate::bench_seed::field_matrix_with_rank_from_seed;
+
+        for (m, n, r, blocked) in [
+            (16, 16, 16, true),
+            (16, 16, 1, false),
+            (1, 128, 1, false),
+            (40, 80, 9, false),
+            (40, 80, 40, true),
+        ] {
+            let zero = Fp::<251>::zero();
+            assert_eq!(
+                back_sub_route(&zero, m, n, r) == BackSubRoute::Blocked,
+                blocked
+            );
+            let a = field_matrix_with_rank_from_seed(&zero, m, n, r, 0x8c86);
+            let (_, mut x, mut e) = a.echelon_transform_columns(Routes::AUTOMATIC);
+            let pivots: Vec<_> = (0..r).map(|i| (i, i)).collect();
+            assert_eq!(
+                try_blocked_back_sub(Routes::AUTOMATIC, &mut x, &mut e, &pivots, m, n),
+                blocked,
+                "{m}×{n} rank {r}"
+            );
+        }
+    }
+
+    #[test]
+    fn back_substitution_accounts_for_field_and_free_columns() {
+        let small = Fp::<251>::zero();
+        let large = Fp::<MERSENNE_31>::zero();
+        assert_eq!(back_sub_route(&small, 9, 9, 9), BackSubRoute::Blocked);
+        assert_eq!(back_sub_route(&large, 9, 9, 9), BackSubRoute::Scalar);
+        assert_eq!(back_sub_route(&small, 9, 80, 9), BackSubRoute::Scalar);
+        assert_eq!(back_sub_route(&small, 0, 0, 0), BackSubRoute::Scalar);
     }
 
     /// Runs the panel-base hook on `[col_lo, col_hi)` of `a` with fresh and
