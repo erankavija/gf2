@@ -3,6 +3,8 @@
 pub mod barrett;
 pub mod batch;
 pub(crate) mod byte_table;
+#[cfg(any(test, feature = "bench-seed"))]
+mod dvb_t2;
 #[cfg(not(verify_lean))]
 pub(crate) mod elimination;
 mod field;
@@ -31,14 +33,14 @@ pub use byte_table::{
     gf256_gemm_strip, last_gf256_table_lane, take_last_gf256_gemm_route, Gf256GemmRoute,
     Gf256TableLane,
 };
+#[cfg(any(test, feature = "bench-seed"))]
+pub use dvb_t2::DvbT2Degree16;
 pub use field::*;
 pub use gf256::{Gf256, Gf2mByte};
 #[cfg(feature = "test-support")]
 pub use gf256_karatsuba::product as gf256_karatsuba_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub use newton_john::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
-#[cfg(any(test, feature = "bench-seed"))]
-pub use presets::DvbT2Degree16;
 #[cfg(test)]
 pub(crate) use presets::POLY_11B;
 pub use presets::{Poly11b, Poly11d};
