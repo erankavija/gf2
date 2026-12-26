@@ -1508,7 +1508,7 @@ fn acceptable_handles_after_a_refused_entry_change_nothing() {
         let [first, second, third] = &twins;
         let handles = [first, second, refused, first, second, third];
         let entries = handles.iter().enumerate().map(|(i, f)| (i, i, f.one()));
-        SparseFieldMatrix::from_triplets(6, 6, entries.collect::<Vec<_>>())
+        SpFieldMatrix::from_coo(6, 6, entries)
     };
     let strict = Gf2mField::new(8, 0x11d).with_resources(Prohibit);
     let product = diagonal(&strict).matvec(&x);
@@ -1583,10 +1583,8 @@ fn scaled_sums_take_one_route_whatever_ran_before() {
             let prepared = Gf2mField::new(degree, modulus).with_resources(Prepare);
             prepared.element(3).prepare_resources();
             field.element(3).prepare_resources();
-            assert!((prepared.element(3) * prepared.element(5))
-                .inverse()
-                .is_some());
-            assert!((field.element(3) * field.element(5)).inverse().is_some());
+            assert!((prepared.element(3) * prepared.element(5)).inv().is_some());
+            assert!((field.element(3) * field.element(5)).inv().is_some());
             assert_eq!(runs(), fresh);
         }
     }
