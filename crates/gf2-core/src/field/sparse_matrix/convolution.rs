@@ -351,6 +351,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 F::max_unreduced_additions(),
                 |v| v,
                 |col| &rhs[col * width + lane],
+                super::add_whole_product,
             )
         };
         // Workers exchange only digit slices: field descriptors can be thread-local.
