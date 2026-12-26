@@ -31,11 +31,15 @@ import subprocess
 import sys
 
 import d37
+import d37_compat
 import repository_files
 import timed_build
 
 
+SEED = "crates/gf2-core/src/bench_seed.rs"
 DENSE_SOURCES = (
+    SEED,
+    "crates/gf2-core/src/gf2m/presets.rs",
     "crates/gf2-core/benches/fieldmatrix_dense.rs",
     "crates/gf2-core/benches/fieldmatrix_gemm.rs",
     "crates/gf2-core/benches/common/d37.rs",
@@ -45,7 +49,7 @@ DENSE_SOURCES = (
 )
 ELIMINATION_SOURCE = "crates/gf2-core/examples/elimination_perfstat.rs"
 # What a gfpn-compare arm takes from its own revision.
-LIBRARY_SOURCES = ("crates/gf2-core/src", "crates/gf2-kernels-simd")
+LIBRARY_SOURCES = ("crates/gf2-core/src", "crates/gf2-kernels-simd/src")
 
 
 # The sources that `drop_test_support` edits. The library file holds the module
@@ -61,10 +65,26 @@ TIMED_SOURCES = (
 def arm_sources(driver, revision, harness):
     """The revision to check out for an arm, and the revision and paths laid over it."""
     if driver == d37.DEFAULT_DRIVER:
-        return harness, revision, LIBRARY_SOURCES
+        return harness, revision, (*LIBRARY_SOURCES, f":(exclude){SEED}")
     if d37.DRIVERS[driver] is d37.Dense:
         return revision, harness, DENSE_SOURCES
     return revision, harness, (ELIMINATION_SOURCE,)
+
+
+def prepare_arm(checkout, driver, revision, harness):
+    """Stage the harness and baseline adapters. Return paths to restore after the arm."""
+    tree, source, paths = arm_sources(driver, revision, harness)
+    git = ["git", "-C", checkout]
+    subprocess.run([*git, "checkout", "--quiet", "--detach", tree], check=True)
+    # Staging the overlay lets the restore remove files that `tree` lacks.
+    subprocess.run([*git, "restore", "--source", source, "--staged", "--worktree", "--", *paths],
+                   check=True)
+    if driver != "elimination_perfstat":
+        edited = d37_compat.adapt(checkout, revision, d37.DRIVERS[driver] is d37.Dense)
+        if edited:
+            subprocess.run([*git, "add", "--", *edited], check=True)
+            return (*paths, *edited)
+    return paths
 
 
 def drop_test_support(checkout):
@@ -221,14 +241,10 @@ def main():
                     checkout], check=True)
     git = ["git", "-C", checkout]
     for side, revision in revisions.items():
-        tree, source, paths = arm_sources(args.driver, revision, harness)
-        subprocess.run([*git, "checkout", "--quiet", "--detach", tree], check=True)
-        # Staging the overlay lets the restore below remove files that `tree` lacks.
-        subprocess.run([*git, "restore", "--source", source, "--staged", "--worktree", "--", *paths],
-                       check=True)
+        paths = prepare_arm(checkout, args.driver, revision, harness)
         record["trees"][side] = subprocess.check_output([*git, "write-tree"], text=True).strip()
         if dense:
-            seed = d37.digest(checkout / "crates/gf2-core/src/bench_seed.rs")
+            seed = d37.digest(checkout / SEED)
             if record.setdefault("bench_seed_sha256", seed) != seed:
                 raise ValueError("dense input constructors differ between arms")
         drop_test_support(checkout)

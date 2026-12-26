@@ -1019,7 +1019,7 @@ class WitnessRun(unittest.TestCase):
         repo = self.root / "repo"
         core, library, gfpn, coding = BASELINE
         kernels = "crates/gf2-kernels-simd/"
-        shared = ("Cargo.lock", core, coding, gfpn, "experiments/gfpn-compare/src/runner.rs",
+        shared = ("Cargo.lock", "crates/gf2-core/src/bench_seed.rs", core, coding, gfpn, "experiments/gfpn-compare/src/runner.rs",
                   "experiments/common/src/lib.rs", build.ELIMINATION_SOURCE, *build.DENSE_SOURCES)
 
         def git(*args):
@@ -1033,7 +1033,6 @@ class WitnessRun(unittest.TestCase):
         for name in ("base", "tip", "harness"):
             files = {path: f"{BASELINE.get(path, '')}# {name}\n" for path in shared}
             files.update({library: BASELINE[library] + f"// {name}\n",
-                          "crates/gf2-core/src/bench_seed.rs": "// constructors\n",
                           f"crates/gf2-core/src/only_{name}.rs": name,
                           kernels + "Cargo.toml": name, kernels + "src/lib.rs": name})
             git("rm", "-rqf", "--ignore-unmatch", ".")
@@ -1088,16 +1087,16 @@ class WitnessRun(unittest.TestCase):
                 harness = {}
                 for (side, alignment), files in trees.items():
                     own = {path: text for path, text in files.items()
-                           if path.startswith(build.LIBRARY_SOURCES)}
+                           if path.startswith(build.LIBRARY_SOURCES) and path != build.SEED}
                     harness[side, alignment] = {k: v for k, v in files.items() if k not in own}
                     self.assertEqual(
                         set(own), set(git("ls-tree", "-r", "--name-only", revisions[side], "--",
-                                          *build.LIBRARY_SOURCES).splitlines()))
+                                          *build.LIBRARY_SOURCES).splitlines()) - {build.SEED})
+                    self.assertEqual(files["crates/gf2-kernels-simd/Cargo.toml"], "harness")
                     for path in own.keys() - library:
                         text = git("show", f"{revisions[side]}:{path}")
-                        if extra and path.endswith("bench_seed.rs"):
-                            text += "\npatched"
                         self.assertEqual(own[path].rstrip("\n"), text, path)
+                    self.assertEqual(files[build.SEED], "# harness\n" + ("patched\n" if extra else ""))
                     self.assertIn(f"// {side}\n", own["crates/gf2-core/src/lib.rs"])
                     self.assertNotIn("test-support\"))]\npub mod bench_seed",
                                      own["crates/gf2-core/src/lib.rs"])
@@ -1117,7 +1116,7 @@ class WitnessRun(unittest.TestCase):
                     self.assertTrue(all(path.startswith(build.LIBRARY_SOURCES) for path in changed))
                     self.assertEqual(subprocess.check_output(
                         ["git", "-C", checkout, "diff", revisions[side], tree, "--",
-                         *build.LIBRARY_SOURCES], text=True), "")
+                         *build.LIBRARY_SOURCES, f":(exclude){build.SEED}"], text=True), "")
 
     def test_the_other_drivers_overlay_their_harness_on_each_revision(self):
         repo, git, revisions = self.harness_repository()
