@@ -2049,7 +2049,7 @@ pub enum BackSubRoute {
 ///   coefficient pair for panel fields, or two operations per bit for
 ///   square-and-multiply. Without a field-size hint use the carrier width.
 ///
-////// Ties and ranks below two take the scalar route. Rank zero needs no work.
+/// Ties and ranks below two take the scalar route. Rank zero needs no work.
 ///
 /// # Panics
 ///
