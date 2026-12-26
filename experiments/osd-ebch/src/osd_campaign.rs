@@ -42,7 +42,8 @@ pub use crate::provenance::ArtifactIdentity;
 use crate::provenance::{Availability, Provenance};
 use experiments_common::{RngAlgorithm, Sha256Digest};
 use gf2_sim::checkpoint::{
-    CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter,
+    CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter, ConfigHash,
+    HashAlgorithm,
 };
 use gf2_sim::parallel::{
     frame_word_pos, map_indices_in_order, DEBUG_ASSERT_WORD_MARGIN, FRAME_STRIDE,
@@ -871,7 +872,7 @@ pub struct OsdCampaignReceipt {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invocation_history: Vec<OsdCampaignInvocation>,
     /// Deterministic configuration hash bound to the checkpoint envelope.
-    pub configuration_hash: String,
+    pub configuration_hash: ConfigHash,
     /// Ordered history of all cell attempts.
     pub cell_results: Vec<OsdCellReceipt>,
     /// Final state of this invocation.
@@ -955,7 +956,7 @@ impl OsdCampaign {
     ///
     /// Returns a serialization error if the in-memory campaign cannot be
     /// represented by the canonical JSON serializer.
-    pub fn config_hash(&self) -> Result<String, serde_json::Error> {
+    pub fn config_hash(&self) -> Result<ConfigHash, serde_json::Error> {
         let identity = CampaignCheckpointIdentity {
             schema_version: self.schema_version,
             campaign_seed: self.campaign_seed,
@@ -965,7 +966,7 @@ impl OsdCampaign {
             provenance: self.provenance.resume_identity(),
         };
         serde_json::to_vec(&identity)
-            .map(|bytes| format!("blake3:{}", blake3::hash(&bytes).to_hex()))
+            .map(|bytes| ConfigHash::new(HashAlgorithm::Blake3, blake3::hash(&bytes).into()))
     }
 }
 
@@ -1177,10 +1178,8 @@ where
         .config_hash()
         .map_err(OsdCampaignError::Serialization)?;
     let checkpoint_path = checkpoint_path.as_ref();
-    let reader = CheckpointReader::<OsdCampaignCheckpoint, _>::for_payload(
-        checkpoint_path,
-        configuration_hash.clone(),
-    );
+    let reader =
+        CheckpointReader::<OsdCampaignCheckpoint>::for_payload(checkpoint_path, configuration_hash);
     let mut checkpoint = match reader.load_payload() {
         Ok(Some(checkpoint)) => checkpoint,
         Ok(None) => new_checkpoint(campaign),
@@ -1188,11 +1187,9 @@ where
     };
     validate_checkpoint(&checkpoint, campaign)?;
 
-    let writer = CheckpointWriter::<OsdCampaignCheckpoint, _>::for_payload(
-        checkpoint_path,
-        configuration_hash.clone(),
-    )
-    .map_err(OsdCampaignError::Io)?;
+    let writer =
+        CheckpointWriter::<OsdCampaignCheckpoint>::for_payload(checkpoint_path, configuration_hash)
+            .map_err(OsdCampaignError::Io)?;
     let mut completed = settled_cell_ids(&checkpoint.cell_results);
     let invocation_index = u64::try_from(checkpoint.invocation_history.len()).map_err(|_| {
         OsdCampaignError::InvalidCheckpoint("invocation history length exceeds u64".to_owned())
@@ -1889,7 +1886,7 @@ fn validate_checkpoint(
 
 fn receipt_from_checkpoint(
     checkpoint: OsdCampaignCheckpoint,
-    configuration_hash: String,
+    configuration_hash: ConfigHash,
 ) -> OsdCampaignReceipt {
     OsdCampaignReceipt {
         schema_version: checkpoint.schema_version,
@@ -1907,9 +1904,9 @@ fn receipt_from_checkpoint(
 }
 
 fn receipt_from_persisted_checkpoint(
-    reader: &CheckpointReader<OsdCampaignCheckpoint, String>,
+    reader: &CheckpointReader<OsdCampaignCheckpoint>,
     campaign: &OsdCampaign,
-    configuration_hash: String,
+    configuration_hash: ConfigHash,
 ) -> Result<OsdCampaignReceipt, OsdCampaignError> {
     let checkpoint = reader
         .load_payload()

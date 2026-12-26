@@ -5,9 +5,10 @@
 
 mod common;
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_sim::EsN0Db;
 use std::collections::VecDeque;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -30,7 +31,7 @@ use gf2_sim::snr_checkpoint::{
 use gf2_sim::stage::Stage;
 use gf2_sim::stages::batch_decode::{BatchDecode, BatchDecodeScratch};
 use gf2_sim::test_support::AwgnLlrSource;
-use gf2_sim::PipelineConfig;
+use gf2_sim::{ConfigHash, PipelineConfig};
 
 fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV4> {
     let envelope: serde_json::Value = serde_json::from_slice(bytes)?;
@@ -126,7 +127,7 @@ where
         0,
         EsN0Db(6.25),
         &w_ref,
-        &h,
+        h,
         None,
         || (),
         &frame,
@@ -143,7 +144,7 @@ where
         0,
         EsN0Db(6.25),
         &writer,
-        &h,
+        h,
         None,
         || (),
         &frame,
@@ -161,7 +162,7 @@ where
         interrupted.counters
     );
 
-    let reader = CheckpointReader::new(dir.path(), h.clone());
+    let reader = CheckpointReader::new(dir.path(), h);
     let loaded = reader.load(0).unwrap().unwrap();
     assert!(!loaded.completed, "[{tag}] the checkpoint is resumable");
     let resumed = run_snr_point_checkpointed(
@@ -169,7 +170,7 @@ where
         0,
         EsN0Db(6.25),
         &writer,
-        &h,
+        h,
         Some(loaded),
         || (),
         &frame,
@@ -230,7 +231,7 @@ const BATCH_WORKERS: usize = 2;
 const BATCH_HEARTBEAT: u64 = 43;
 
 fn batch_code() -> LdpcCode {
-    QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+    QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121)
         .unwrap()
         .mother_code()
         .clone()
@@ -351,7 +352,7 @@ fn run_batch_campaign(
         0,
         EsN0Db(6.25),
         &CheckpointWriter::new(dir).unwrap(),
-        &config_hash(config),
+        config_hash(config),
         resume,
         BatchWorker::default,
         batch_decode_frame(&code, &stage, config, batch, &decoded),
@@ -504,7 +505,7 @@ fn test_v2_resume_nonzero_errors_present() {
         0,
         EsN0Db(6.25),
         &w,
-        &h,
+        h,
         None,
         || (),
         awgn_frame(&ch),
@@ -531,7 +532,7 @@ fn test_snr_checkpoint_uses_generic_envelope() {
         0,
         EsN0Db(6.25),
         &writer,
-        &h,
+        h,
         None,
         || (),
         awgn_frame(&ch),
@@ -865,7 +866,7 @@ fn sigterm_leaves_last_heartbeat_without_flushing() {
     );
 }
 
-fn sweep_checkpoint_identity(channel: &str) -> String {
+fn sweep_checkpoint_identity(channel: &str) -> ConfigHash {
     let dir = common::tempdir(&format!("ckcompat-sweep-identity-{channel}"));
     run_full_sweep(dir.path(), channel, 2, 8, 4);
     let bytes = std::fs::read(dir.path().join("snr_0000.json")).unwrap();
@@ -874,7 +875,7 @@ fn sweep_checkpoint_identity(channel: &str) -> String {
 
 #[test]
 fn test_sweep_checkpoint_identity_differs_per_channel_pair() {
-    let identities: Vec<String> = SWEEP_CHANNELS
+    let identities: Vec<ConfigHash> = SWEEP_CHANNELS
         .iter()
         .map(|c| sweep_checkpoint_identity(c))
         .collect();
@@ -994,4 +995,64 @@ fn test_kill_at_every_write_phase() {
             }
         }
     }
+}
+
+const DISABLED_IDENTITY: &str =
+    "blake3:55d129589bcf5ae087aadc98ebaba6c7b88469706591de3c48de4a8d9115030c";
+const MODULUS_32_IDENTITY: &str =
+    "blake3:de0b25a49260b7c26cd20de82d0ade417dccd000a3f940cdad196f3392b176b2";
+
+#[test]
+fn test_checkpoint_identities_are_stable() {
+    let mut config = cfg(1, 40, 13);
+    assert_eq!(config_hash(&config).to_string(), DISABLED_IDENTITY);
+    config.inject_gpu_oom_modulus = NonZeroU64::new(32);
+    assert_eq!(config_hash(&config).to_string(), MODULUS_32_IDENTITY);
+}
+
+/// A checkpoint file as a sweep of `cfg(1, 40, 13)` writes it.
+const STORED_CHECKPOINT: &str = r#"{
+  "schema_version": 4,
+  "payload_identity": "gf2-sim/snr-checkpoint-v4",
+  "config_hash": "blake3:55d129589bcf5ae087aadc98ebaba6c7b88469706591de3c48de4a8d9115030c",
+  "payload": {
+    "schema_version": 4,
+    "snr_index": 0,
+    "es_n0_db": 6.25,
+    "config_hash": "blake3:55d129589bcf5ae087aadc98ebaba6c7b88469706591de3c48de4a8d9115030c",
+    "frames_target": 40,
+    "errors_target": 0,
+    "max_frames": 40,
+    "frames_completed": 13,
+    "errors_accumulated": 2,
+    "total_iterations": 20,
+    "total_queries": 13,
+    "total_bits": 832,
+    "total_bit_errors": 2,
+    "completed": false,
+    "worker_states": [
+      {
+        "worker_idx": 0,
+        "frames_in_worker": 13
+      }
+    ],
+    "drain_committed_since_epoch_us": 1
+  }
+}"#;
+
+#[test]
+fn test_stored_checkpoint_loads_and_rewrites_byte_identical() {
+    let dir = common::tempdir("ckcompat-stored");
+    let path = dir.path().join("snr_0000.json");
+    std::fs::write(&path, STORED_CHECKPOINT).unwrap();
+    let loaded = CheckpointReader::new(dir.path(), config_hash(&cfg(1, 40, 13)))
+        .load(0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.frames_completed, 13);
+    CheckpointWriter::new(dir.path())
+        .unwrap()
+        .write(&loaded)
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), STORED_CHECKPOINT);
 }

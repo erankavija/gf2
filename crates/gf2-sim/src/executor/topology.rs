@@ -35,9 +35,9 @@ pub const NO_STREAM: usize = usize::MAX;
 enum StageIters {
     /// The GPU LDPC arm produced per-frame BP iteration counts.
     Gpu(Vec<u32>),
-    /// [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback)
-    /// substituted the stage's CPU fallback after a recoverable GPU
-    /// error; no per-frame counts cross the erased fallback boundary.
+    /// `dispatch_with_fallback` substituted the stage's CPU fallback after a
+    /// recoverable GPU error; no per-frame counts cross the erased fallback
+    /// boundary.
     CpuFallback,
     /// The stage is not an iteration source: CPU/Hybrid stages, the GPU AWGN
     /// and demap arms, and the no-stream `process_any` degrades (where no
@@ -267,7 +267,7 @@ fn execute_gpu_stage(
             if failure.injects_oom_at(batch_id) {
                 Err(StageError::Recoverable(
                     crate::error::RecoverableError::OutOfMemory {
-                        device_id: 0,
+                        device_id: gf2_kernels_hip::host::DeviceId::default(),
                         bytes_requested: 1024 * 1024 * 1024,
                     },
                 ))
@@ -304,7 +304,7 @@ fn execute_gpu_stage(
         crate::executor::failure::FaultContext {
             batch_id,
             snr_idx,
-            device_id: 0,
+            device_id: gf2_kernels_hip::host::DeviceId::default(),
             worker_idx,
         },
         failure.strict_gpu,

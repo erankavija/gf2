@@ -9,6 +9,7 @@ use gf2_coding::bcjr::BcjrDecoder;
 use gf2_coding::drm::DrmCode;
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::ParityCheckMatrixAccess;
+use gf2_kernels_hip::host::DeviceId;
 use gf2_kernels_hip::{extract_h_cols, GpuBcjrBatch};
 
 const BATCH: usize = 64;
@@ -37,7 +38,7 @@ fn bench_bcjr_batch(c: &mut Criterion) {
             }
         })
     });
-    match GpuBcjrBatch::new(&extract_h_cols(&h), 32, 21, BATCH, 0) {
+    match GpuBcjrBatch::new(&extract_h_cols(&h), 32, 21, BATCH, DeviceId::default()) {
         Ok(gpu) => {
             group.bench_function("gpu", |b| {
                 b.iter(|| black_box(gpu.decode_batch(&inputs).unwrap()))

@@ -5,6 +5,7 @@
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::gldpc::{self, GldpcDecoder, QcGldpcCode};
 use gf2_coding::grand::{OrbGrand, OrbGrandConfig};
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::nr_5g::{
     Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedCode, Nr5gRateMatchedDecoder,
 };
@@ -16,8 +17,8 @@ use gf2_coding::linear::LinearBlockCode;
 use gf2_coding::llr::Llr;
 use gf2_coding::osd::{GeneratorMatrixOsdDecoder, OsdConfig};
 use gf2_coding::product::{
-    ChasePyndiahConfig, ChasePyndiahDecoder, ExtendedBchComponent, ProductCode, TurboDecoder,
-    TurboDecoderConfig,
+    ChasePyndiahConfig, ChasePyndiahDecoder, ComponentEngine, ExtendedBchComponent, ProductCode,
+    TurboDecoder, TurboDecoderConfig,
 };
 use gf2_coding::test_support::{bpsk_awgn_llrs, generic_ebch_16_11, ldpc_batch_code};
 use gf2_coding::traits::block::ParityCheckMatrixAccess;
@@ -111,7 +112,7 @@ fn gldpc_code() -> QcGldpcCode {
 }
 
 fn nr_code() -> Nr5gRateMatchedCode {
-    QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49).unwrap()
+    QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 49).unwrap()
 }
 
 #[test]
@@ -170,7 +171,7 @@ fn turbo_decoders() -> [TurboDecoder<ExtendedBchComponent>; 2] {
         ..TurboDecoderConfig::default()
     };
     let bcjr = TurboDecoderConfig {
-        use_bcjr: true,
+        engine: ComponentEngine::Bcjr,
         ..limits.clone()
     };
     [limits, bcjr].map(|config| {
@@ -210,11 +211,17 @@ fn turbo_decoder_reports_the_queries_its_engine_counts() {
     let frame = frame_set(&product_code()).swap_remove(0);
     let [sogrand, bcjr] = turbo_decoders();
     let queries = |decoder: &TurboDecoder<_>| decoder.decode_soft_with_result(&frame).queries;
-    assert_eq!(
-        queries(&sogrand),
-        Some(sogrand.decode(&frame).total_queries)
-    );
+    let counted = queries(&sogrand);
+    assert!(counted > Some(0));
+    assert_eq!(counted, sogrand.decode(&frame).total_queries);
     assert_eq!(queries(&bcjr), None);
+    let chase = chase_pyndiah_decoder();
+    assert_eq!(chase.decode_soft_with_result(&frame).queries, None);
+    for result in [bcjr.decode(&frame), chase.decode(&frame)] {
+        assert_eq!(result.total_queries, None);
+        assert_eq!(result.queries_per_bit, None);
+        assert_eq!(DecoderResult::from(result).queries, None);
+    }
 }
 
 /// Without a codeword test per half-iteration the iterations run out on a
@@ -230,7 +237,7 @@ fn product_decoders_report_a_valid_word_after_their_last_iteration() {
     let every_iteration = TurboDecoderConfig {
         max_iterations: 2,
         no_early_termination: true,
-        use_bcjr: true,
+        engine: ComponentEngine::Bcjr,
         ..TurboDecoderConfig::default()
     };
     let no_iteration = TurboDecoderConfig {

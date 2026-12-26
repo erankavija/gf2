@@ -9,6 +9,7 @@
 
 use gf2_coding::bch::CodeRate;
 use gf2_coding::channel::AwgnChannel;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::nr_5g::FILLER_LLR;
 use gf2_coding::ldpc::QcRouteBounds;
 use gf2_coding::ldpc::{
@@ -472,14 +473,14 @@ fn case(code: LdpcCode, cap: usize, sigma: f64) -> Case {
 
 const CAP: usize = 10;
 
-fn nr_mother(base_graph: u8, lifting_size: usize, sigma: f64) -> Case {
+fn nr_mother(base_graph: NrBaseGraph, lifting_size: usize, sigma: f64) -> Case {
     let code = LdpcCode::nr_5g(base_graph, lifting_size);
     case(code, CAP, sigma)
 }
 
 /// Frames of a rate-matched 5G NR code as its rate-matching layer hands them
 /// to the mother-code decoder.
-fn nr_rate_matched(base_graph: u8, n: usize, k: usize, sigma: f64) -> Case {
+fn nr_rate_matched(base_graph: NrBaseGraph, n: usize, k: usize, sigma: f64) -> Case {
     let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
     let params = code.params();
     assert!(params.num_punctured_systematic > 0 && params.num_shortened > 0);
@@ -572,12 +573,16 @@ fn assert_fixture(case: Case, qc: bool, shared: bool) {
 /// Lifting size nine gives the QC route a vector and a scalar tail.
 #[test]
 fn nr_base_graph_2_mother_code() {
-    assert_fixture(nr_mother(2, 9, 1.2), true, true);
+    assert_fixture(nr_mother(NrBaseGraph::Bg2, 9, 1.2), true, true);
 }
 
 #[test]
 fn nr_base_graph_1_rate_matched_punctured_and_filler() {
-    assert_fixture(nr_rate_matched(1, 600, 200, 0.9), true, false);
+    assert_fixture(
+        nr_rate_matched(NrBaseGraph::Bg1, 600, 200, 0.9),
+        true,
+        false,
+    );
 }
 
 #[test]

@@ -12,9 +12,10 @@ use std::sync::Mutex;
 use common::{
     assert_point_independent_of_list, dvb_t2_waterfall_sweep, snr_point_to_counters, tempdir,
 };
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::modem::DemapMethod;
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
-use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::nr_5g::{Nr5gDecoderConfig, Nr5gRate, NrModulation};
 use gf2_sim::presets::Channel;
 use gf2_sim::snr_checkpoint::{config_hash, run_sweep_checkpointed, CheckpointWriter};
 use gf2_sim::{EsN0Db, Pipeline, Scheduler, SimulationResults, TopologyExecutor};
@@ -24,7 +25,7 @@ const NR_POINTS: [EsN0Db; 3] = [EsN0Db(-3.0), EsN0Db(-4.0), EsN0Db(-2.5)];
 
 fn nr_sweep(points: &[EsN0Db], dir: Option<PathBuf>) -> Pipeline {
     let mut pipeline = Pipeline::nr_5g()
-        .base_graph(BaseGraph::Bg2)
+        .base_graph(NrBaseGraph::Bg2)
         .lifting_size(8)
         .rate(Nr5gRate::R1_2)
         .decoder(Nr5gDecoderConfig::normalized_min_sum(6))
@@ -110,7 +111,7 @@ fn first_words(points: &[EsN0Db]) -> Vec<Vec<u64>> {
     run_sweep_checkpointed(
         &config,
         &writer,
-        &config_hash(&config),
+        config_hash(&config),
         false,
         |index, _| {
             let words = &words[index];

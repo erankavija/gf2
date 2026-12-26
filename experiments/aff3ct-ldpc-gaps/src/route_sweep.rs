@@ -7,6 +7,7 @@
 use crate::batch::route_selectors;
 use experiments_common::Sha256Digest;
 use experiments_common::{RepositoryRoot, RngAlgorithm, RngIdentity, RunIdentity, RunRecord};
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     BatchRoute, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend, LdpcBatchDecoder,
     LdpcCode, QuasiCyclicLdpc,
@@ -62,9 +63,9 @@ impl SweepConfig {
     #[must_use]
     pub fn issue_grid() -> Self {
         let mut codes = Vec::new();
-        for graph in [1, 2] {
+        for graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
             for z in [6, 8, 16, 24, 32, 40, 48, 52, 384] {
-                codes.push(format!("nr-bg{graph}-z{z}"));
+                codes.push(format!("nr-bg{}-z{z}", graph.number()));
             }
         }
         codes.push("dvb-t2-short-r1-2".to_owned());
@@ -133,9 +134,9 @@ pub fn build_code(name: &str) -> Result<LdpcCode, String> {
         None => {
             let parsed = name.strip_prefix("nr-bg").and_then(|rest| {
                 let (graph, z) = rest.split_once("-z")?;
-                let (graph, z) = (graph.parse::<u8>().ok()?, z.parse::<u16>().ok()?);
-                (matches!(graph, 1 | 2) && gf2_coding::ldpc::nr_5g::is_valid_lifting_size(z))
-                    .then_some((graph, usize::from(z)))
+                let graph = NrBaseGraph::from_number(graph.parse().ok()?)?;
+                let z = z.parse::<u16>().ok()?;
+                gf2_coding::ldpc::nr_5g::is_valid_lifting_size(z).then_some((graph, usize::from(z)))
             });
             let (graph, z) = parsed.ok_or_else(|| format!("unknown sweep code {name}"))?;
             LdpcCode::nr_5g(graph, z)
@@ -487,6 +488,19 @@ mod tests {
             frame_pool: 4,
             ..SweepConfig::issue_grid()
         }
+    }
+
+    #[test]
+    fn the_issue_grid_names_its_codes() {
+        let mut names: Vec<String> = [1, 2]
+            .iter()
+            .flat_map(|graph| {
+                [6, 8, 16, 24, 32, 40, 48, 52, 384].map(|z| format!("nr-bg{graph}-z{z}"))
+            })
+            .collect();
+        names.push("dvb-t2-short-r1-2".to_owned());
+        names.push("dvb-t2-normal-r1-2".to_owned());
+        assert_eq!(SweepConfig::issue_grid().codes, names);
     }
 
     #[test]

@@ -119,6 +119,13 @@ fn gpu_bcjr_engine(
 #[cfg(feature = "hip")]
 type DeviceBatch = Result<(Vec<Vec<f32>>, Vec<Vec<f32>>), gf2_kernels_hip::HipError>;
 
+/// Adds the queries of one component decode to a decode's total.
+fn add_queries(total: &mut Option<usize>, component: Option<usize>) {
+    if let (Some(total), Some(count)) = (total, component) {
+        *total += count;
+    }
+}
+
 /// SISO results of one device batch decode of `inputs`, decoded again on
 /// `cpu` when the device failed recoverably. Any other failure is returned.
 #[cfg(feature = "hip")]
@@ -134,8 +141,8 @@ fn gpu_batch_or_cpu(
             .map(|(app, ext)| SisoResult {
                 app_llrs: app.into_iter().map(Llr::new).collect(),
                 extrinsic_llrs: ext.into_iter().map(Llr::new).collect(),
-                list_bler_prediction: 0.0,
-                query_count: 0,
+                list_bler_prediction: None,
+                query_count: None,
             })
             .collect()),
         Err(error) if error.is_recoverable() => Ok(inputs
@@ -268,6 +275,17 @@ impl SisoEngine {
                     self.decode_siso(&input)
                 })
                 .collect()),
+        }
+    }
+
+    /// The query count before the first component decode, `None` for an engine
+    /// that issues no queries.
+    fn initial_queries(&self) -> Option<usize> {
+        match self {
+            SisoEngine::SoGrand(_) => Some(0),
+            SisoEngine::Bcjr(_) => None,
+            #[cfg(feature = "hip")]
+            SisoEngine::GpuBcjr { .. } => None,
         }
     }
 
@@ -477,11 +495,15 @@ impl<C: ProductComponent> ProductCode<C> {
         matrix
     }
 
-    /// The [`SoftDecoder`] report of a turbo decode, without queries. `hard`
-    /// holds the final hard decisions of a decode that accepted no codeword.
+    /// The [`SoftDecoder`] report of a turbo decode. `hard` holds the final
+    /// hard decisions of a decode that accepted no codeword.
     fn soft_result(&self, result: TurboDecoderResult, hard: Option<BitMatrix>) -> DecoderResult {
         let valid = hard.map_or(result.converged, |hard| self.is_valid_codeword(&hard));
-        DecoderResult::new(result.decoded_bits, result.iterations, valid, valid)
+        DecoderResult {
+            converged: valid,
+            syndrome_check_passed: valid,
+            ..result.into()
+        }
     }
 
     /// Extracts message bits from a valid product codeword matrix.
@@ -554,6 +576,41 @@ impl<C: ProductComponent> CanonicalBlockCode for ProductCode<C> {
     }
 }
 
+/// The SISO decoder of the component code in a [`TurboDecoder`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentEngine {
+    /// SOGRAND list decoding (`@/citation/Yuan2025`).
+    #[default]
+    Sogrand,
+
+    /// Forward-backward (BCJR) decoding on the code trellis, for exact APP
+    /// LLRs.
+    Bcjr,
+
+    /// BCJR on an AMD GPU through HIP/ROCm, one kernel launch for all rows or
+    /// all columns.
+    ///
+    /// The CPU BCJR decoder, which decodes to the same output, takes over in a
+    /// build without the `hip` feature, with one `tracing` warning per process
+    /// under `sim-observability`, and after a recoverable HIP failure.
+    /// [`TurboDecoder::with_config`] and [`TurboDecoder::try_decode`] return
+    /// the other HIP failures.
+    GpuBcjr,
+}
+
+impl ComponentEngine {
+    /// The serialized spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sogrand => "sogrand",
+            Self::Bcjr => "bcjr",
+            Self::GpuBcjr => "gpu_bcjr",
+        }
+    }
+}
+
 /// Configuration for the iterative block turbo decoder.
 #[derive(Debug, Clone)]
 pub struct TurboDecoderConfig {
@@ -566,10 +623,14 @@ pub struct TurboDecoderConfig {
     /// information to the next decoder step.
     pub alpha: f32,
 
-    /// ORBGRAND list size for the component SISO decoder.
+    /// Component SISO decoder.
+    pub engine: ComponentEngine,
+
+    /// ORBGRAND list size. Only [`ComponentEngine::Sogrand`] reads it.
     pub list_size: usize,
 
-    /// Maximum ORBGRAND queries per component decode.
+    /// Maximum ORBGRAND queries per component decode. Only
+    /// [`ComponentEngine::Sogrand`] reads it.
     pub max_queries: usize,
 
     /// Per-component list-BLER early-stop threshold for SOGRAND
@@ -580,7 +641,7 @@ pub struct TurboDecoderConfig {
     /// turbo loop itself terminates only when all rows and columns are
     /// valid codewords (`@/citation/Yuan2025` § V, step 1).
     ///
-    /// This threshold is ignored in BCJR and GPU-BCJR modes.
+    /// Only [`ComponentEngine::Sogrand`] reads it.
     pub list_bler_threshold: Option<f64>,
 
     /// Final alpha value for iteration-dependent scaling schedule.
@@ -610,24 +671,6 @@ pub struct TurboDecoderConfig {
     ///
     /// When `false` (default), `L_E = L_APP - L_Ch - L_A`.
     pub pyndiah_extrinsic: bool,
-
-    /// Use BCJR trellis decoder instead of SOGRAND for component SISO.
-    ///
-    /// When `true`, the turbo decoder uses a forward-backward (BCJR) algorithm
-    /// on the code trellis for exact APP LLR computation. The `list_size` and
-    /// `max_queries` fields are ignored in BCJR mode.
-    pub use_bcjr: bool,
-
-    /// Use GPU-accelerated batch BCJR via HIP/ROCm.
-    ///
-    /// When `true`, the turbo decoder batches all row (or column) SISO calls
-    /// into a single GPU kernel launch. Requires the `hip` feature and an AMD
-    /// GPU with ROCm. Takes precedence over `use_bcjr`. A recoverable HIP
-    /// failure selects the CPU BCJR decoder, which decodes to the same output;
-    /// [`TurboDecoder::with_config`] and [`TurboDecoder::try_decode`] return the
-    /// other HIP failures.
-    #[cfg(feature = "hip")]
-    pub use_gpu_bcjr: bool,
 }
 
 impl Default for TurboDecoderConfig {
@@ -635,6 +678,7 @@ impl Default for TurboDecoderConfig {
         Self {
             max_iterations: 20,
             alpha: 0.5,
+            engine: ComponentEngine::default(),
             list_size: 4,
             max_queries: 1_000_000,
             list_bler_threshold: None,
@@ -642,9 +686,6 @@ impl Default for TurboDecoderConfig {
             extrinsic_clamp: None,
             no_early_termination: false,
             pyndiah_extrinsic: false,
-            use_bcjr: false,
-            #[cfg(feature = "hip")]
-            use_gpu_bcjr: false,
         }
     }
 }
@@ -662,12 +703,13 @@ pub struct TurboDecoderResult {
     /// when the iterations ran out, whatever the final word is.
     pub converged: bool,
 
-    /// Total number of ORBGRAND queries across all component decodes.
-    pub total_queries: usize,
+    /// Total number of ORBGRAND queries across all component decodes. `None`
+    /// if the component decoder issues none, as BCJR and Chase-Pyndiah do.
+    pub total_queries: Option<usize>,
 
     /// Average number of ORBGRAND queries per information bit:
     /// `total_queries / k^2` for component message length k.
-    pub queries_per_bit: f64,
+    pub queries_per_bit: Option<f64>,
 }
 
 impl std::fmt::Debug for TurboDecoderResult {
@@ -683,10 +725,9 @@ impl std::fmt::Debug for TurboDecoderResult {
 }
 
 /// Carries the statistics of the inherent decode over: `converged` and
-/// `syndrome_check_passed` state that early termination accepted a codeword,
-/// and `queries` is `Some` for every component decoder, 0 under BCJR.
+/// `syndrome_check_passed` state that early termination accepted a codeword.
 /// [`SoftDecoder::decode_soft_with_result`] instead tests the final word, also
-/// when the iterations ran out, and reports `queries` only for SOGRAND.
+/// when the iterations ran out.
 impl From<TurboDecoderResult> for DecoderResult {
     fn from(t: TurboDecoderResult) -> Self {
         DecoderResult {
@@ -694,7 +735,7 @@ impl From<TurboDecoderResult> for DecoderResult {
             iterations: t.iterations,
             converged: t.converged,
             syndrome_check_passed: t.converged,
-            queries: Some(t.total_queries),
+            queries: t.total_queries,
         }
     }
 }
@@ -753,11 +794,7 @@ impl<C: ProductComponent + Clone> SoftDecoder for TurboDecoder<C> {
     /// Panics as [`Self::decode`] does.
     fn decode_soft_with_result(&self, llrs: &[Llr]) -> DecoderResult {
         let (result, hard) = self.run(llrs).unwrap_or_else(|error| panic!("{error}"));
-        let queries = matches!(self.siso, SisoEngine::SoGrand(_)).then_some(result.total_queries);
-        DecoderResult {
-            queries,
-            ..self.product_code.soft_result(result, hard)
-        }
+        self.product_code.soft_result(result, hard)
     }
 }
 
@@ -772,18 +809,15 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     }
 
     /// Creates a turbo decoder for the given component code, with the SISO
-    /// engine (SOGRAND, BCJR, or GPU-BCJR) selected by `config`.
-    ///
-    /// Device memory exhaustion or an unsupported architecture selects CPU
-    /// BCJR for a GPU-BCJR configuration.
+    /// engine selected by [`TurboDecoderConfig::engine`].
     ///
     /// # Errors
     ///
     /// Returns [`TurboDecoderError::Component`] if the component has no
     /// parity-check matrix, or for BCJR one with more than 20 rows, and for
-    /// GPU BCJR more than 11 (`gf2_kernels_hip::MAX_GPU_STATES` trellis
-    /// states). Any other device failure, a missing device included, is
-    /// `TurboDecoderError::Device`.
+    /// GPU BCJR under the `hip` feature more than 11
+    /// (`gf2_kernels_hip::MAX_GPU_STATES` trellis states). Any other device
+    /// failure, a missing device included, is `TurboDecoderError::Device`.
     ///
     /// # Panics
     ///
@@ -793,39 +827,53 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
         config: TurboDecoderConfig,
     ) -> Result<Self, TurboDecoderError> {
         let h = component.parity_check_matrix()?;
-        #[cfg(feature = "hip")]
-        if config.use_gpu_bcjr {
-            let n = component.n();
-            // Ahead of the CPU decoder and the column masks, whose limits are
-            // larger.
-            if h.rows() > gf2_kernels_hip::MAX_GPU_STATES.ilog2() as usize {
-                let checks = h.rows();
-                return Err(gf2_kernels_hip::GpuBcjrError::TooManyStates { checks }.into());
+        let siso = match config.engine {
+            ComponentEngine::Sogrand => {
+                let orb_config = OrbGrandConfig {
+                    list_size: config.list_size,
+                    max_queries: config.max_queries,
+                    even_code: component.comp_is_even(),
+                    systematic: true,
+                    list_bler_stop_threshold: config.list_bler_threshold,
+                    one_line_intercept: OneLineIntercept::Auto,
+                };
+                let orbgrand = OrbGrand::with_config(&h, orb_config);
+                SisoEngine::SoGrand(SoGrand::new(orbgrand))
             }
-            let cpu = BcjrDecoder::new(&h)?;
-            let device = gf2_kernels_hip::GpuBcjrBatch::new(
-                &gf2_kernels_hip::extract_h_cols(&h),
-                n,
-                component.k(),
-                n,
-                0,
-            );
-            let siso = gpu_bcjr_engine(device, cpu)?;
-            return Ok(Self::with_engine(component, config, siso));
-        }
-        let siso = if config.use_bcjr {
-            SisoEngine::Bcjr(BcjrDecoder::new(&h)?)
-        } else {
-            let orb_config = OrbGrandConfig {
-                list_size: config.list_size,
-                max_queries: config.max_queries,
-                even_code: component.comp_is_even(),
-                systematic: true,
-                list_bler_stop_threshold: config.list_bler_threshold,
-                one_line_intercept: OneLineIntercept::Auto,
-            };
-            let orbgrand = OrbGrand::with_config(&h, orb_config);
-            SisoEngine::SoGrand(SoGrand::new(orbgrand))
+            #[cfg(feature = "hip")]
+            ComponentEngine::GpuBcjr => {
+                let n = component.n();
+                // Ahead of the CPU decoder and the column masks, whose limits are
+                // larger.
+                if h.rows() > gf2_kernels_hip::MAX_GPU_STATES.ilog2() as usize {
+                    let checks = h.rows();
+                    return Err(gf2_kernels_hip::GpuBcjrError::TooManyStates { checks }.into());
+                }
+                let cpu = BcjrDecoder::new(&h)?;
+                let device = gf2_kernels_hip::GpuBcjrBatch::new(
+                    &gf2_kernels_hip::extract_h_cols(&h),
+                    n,
+                    component.k(),
+                    n,
+                    gf2_kernels_hip::host::DeviceId::default(),
+                );
+                gpu_bcjr_engine(device, cpu)?
+            }
+            #[cfg(not(feature = "hip"))]
+            ComponentEngine::GpuBcjr => {
+                #[cfg(feature = "sim-observability")]
+                {
+                    static WARNED: std::sync::Once = std::sync::Once::new();
+                    WARNED.call_once(|| {
+                        tracing::warn!(
+                            "gpu_bcjr selected but the crate was built without the `hip` \
+                             feature; decoding with the CPU BCJR decoder"
+                        );
+                    });
+                }
+                SisoEngine::Bcjr(BcjrDecoder::new(&h)?)
+            }
+            ComponentEngine::Bcjr => SisoEngine::Bcjr(BcjrDecoder::new(&h)?),
         };
         Ok(Self::with_engine(component, config, siso))
     }
@@ -902,7 +950,8 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
             .collect();
 
         let mut l_a: Vec<Vec<f32>> = vec![vec![0.0; n]; n];
-        let mut total_queries: usize = 0;
+        let mut total_queries = self.siso.initial_queries();
+        let per_bit = |queries: Option<usize>| queries.map(|q| q as f64 / (k * k) as f64);
 
         let accepted = |l_app: &[Vec<f32>]| {
             if self.config.no_early_termination {
@@ -922,7 +971,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                     .collect();
                 let results = self.siso.decode_siso_batch(&row_inputs)?;
                 for (i, siso_result) in results.into_iter().enumerate() {
-                    total_queries += siso_result.query_count;
+                    add_queries(&mut total_queries, siso_result.query_count);
                     for (j, app_llr) in siso_result.app_llrs.iter().enumerate() {
                         l_app_row[i][j] = app_llr.value();
                     }
@@ -932,7 +981,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                     let input: Vec<Llr> =
                         (0..n).map(|j| Llr::new(l_ch[i][j] + l_a[i][j])).collect();
                     let siso_result = self.siso.decode_siso(&input);
-                    total_queries += siso_result.query_count;
+                    add_queries(&mut total_queries, siso_result.query_count);
                     for (j, app_llr) in siso_result.app_llrs.iter().enumerate() {
                         l_app_row[i][j] = app_llr.value();
                     }
@@ -960,7 +1009,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
-                    queries_per_bit: total_queries as f64 / (k * k) as f64,
+                    queries_per_bit: per_bit(total_queries),
                 };
                 return Ok((result, None));
             }
@@ -984,7 +1033,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                     .collect();
                 let results = self.siso.decode_siso_batch(&col_inputs)?;
                 for (j, siso_result) in results.into_iter().enumerate() {
-                    total_queries += siso_result.query_count;
+                    add_queries(&mut total_queries, siso_result.query_count);
                     for (i, app_llr) in siso_result.app_llrs.iter().enumerate() {
                         l_app_col[i][j] = app_llr.value();
                     }
@@ -994,7 +1043,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                     let input: Vec<Llr> =
                         (0..n).map(|i| Llr::new(l_ch[i][j] + l_a[i][j])).collect();
                     let siso_result = self.siso.decode_siso(&input);
-                    total_queries += siso_result.query_count;
+                    add_queries(&mut total_queries, siso_result.query_count);
                     for (i, app_llr) in siso_result.app_llrs.iter().enumerate() {
                         l_app_col[i][j] = app_llr.value();
                     }
@@ -1021,7 +1070,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
-                    queries_per_bit: total_queries as f64 / (k * k) as f64,
+                    queries_per_bit: per_bit(total_queries),
                 };
                 return Ok((result, None));
             }
@@ -1043,7 +1092,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
             iterations: self.config.max_iterations,
             converged: false,
             total_queries,
-            queries_per_bit: total_queries as f64 / (k * k) as f64,
+            queries_per_bit: per_bit(total_queries),
         };
         Ok((result, Some(hard)))
     }
@@ -1553,7 +1602,7 @@ mod tests {
         assert_eq!(config.list_size, 4);
         assert_eq!(config.max_queries, 1_000_000);
         assert!(config.list_bler_threshold.is_none());
-        assert!(!config.use_bcjr);
+        assert_eq!(config.engine, ComponentEngine::Sogrand);
     }
 
     #[test]
@@ -1584,7 +1633,7 @@ mod tests {
         let component = ExtendedBchComponent::ebch_16_11();
         let config = TurboDecoderConfig {
             max_iterations: 5,
-            use_bcjr: true,
+            engine: ComponentEngine::Bcjr,
             ..TurboDecoderConfig::default()
         };
         let decoder = TurboDecoder::with_config(component, config).unwrap();
@@ -1598,7 +1647,7 @@ mod tests {
         let product = ProductCode::new(component.clone());
         let config = TurboDecoderConfig {
             max_iterations: 5,
-            use_bcjr: true,
+            engine: ComponentEngine::Bcjr,
             ..TurboDecoderConfig::default()
         };
         let decoder = TurboDecoder::with_config(component, config).unwrap();
@@ -1616,8 +1665,8 @@ mod tests {
             0,
             "Decoded message should be all zeros"
         );
-        // BCJR reports 0 queries (trellis-based, not query-based)
-        assert_eq!(result.total_queries, 0);
+        assert_eq!(result.total_queries, None);
+        assert_eq!(result.queries_per_bit, None);
     }
 
     #[test]
@@ -1626,7 +1675,7 @@ mod tests {
         let product = ProductCode::new(component.clone());
         let config = TurboDecoderConfig {
             max_iterations: 5,
-            use_bcjr: true,
+            engine: ComponentEngine::Bcjr,
             ..TurboDecoderConfig::default()
         };
         let decoder = TurboDecoder::with_config(component, config).unwrap();
@@ -1667,7 +1716,7 @@ mod tests {
         assert_eq!((product.n(), product.k()), (32 * 32, 21 * 21));
         let config = TurboDecoderConfig {
             max_iterations: 10,
-            use_bcjr: true,
+            engine: ComponentEngine::Bcjr,
             ..TurboDecoderConfig::default()
         };
         let decoder = TurboDecoder::with_config(component, config).unwrap();
@@ -1709,9 +1758,12 @@ mod tests {
             0,
             "Decoded message should be all zeros"
         );
-        assert!(result.total_queries > 0, "Should have performed queries");
         assert!(
-            result.queries_per_bit > 0.0,
+            result.total_queries.unwrap() > 0,
+            "Should have performed queries"
+        );
+        assert!(
+            result.queries_per_bit.unwrap() > 0.0,
             "queries_per_bit should be positive"
         );
     }
@@ -1805,7 +1857,7 @@ mod tests {
         let decode = |no_early_termination| {
             let config = TurboDecoderConfig {
                 max_iterations: 3,
-                use_bcjr: true,
+                engine: ComponentEngine::Bcjr,
                 no_early_termination,
                 ..TurboDecoderConfig::default()
             };
@@ -1847,11 +1899,13 @@ mod tests {
         let llrs_low: Vec<Llr> = vec![Llr::new(2.0); product.n()];
         let result_low = decoder.decode(&llrs_low);
 
+        let (high, low) = (
+            result_high.total_queries.unwrap(),
+            result_low.total_queries.unwrap(),
+        );
         assert!(
-            result_low.total_queries >= result_high.total_queries,
-            "Lower SNR should require at least as many queries: high={}, low={}",
-            result_high.total_queries,
-            result_low.total_queries,
+            low >= high,
+            "Lower SNR should require at least as many queries: high={high}, low={low}"
         );
     }
 
@@ -1870,11 +1924,12 @@ mod tests {
         let llrs: Vec<Llr> = vec![Llr::new(5.0); product.n()];
         let result = decoder.decode(&llrs);
 
-        let expected = result.total_queries as f64 / product.k() as f64;
+        let expected = result.total_queries.unwrap() as f64 / product.k() as f64;
+        let queries_per_bit = result.queries_per_bit.unwrap();
         assert!(
-            (result.queries_per_bit - expected).abs() < 1e-10,
+            (queries_per_bit - expected).abs() < 1e-10,
             "queries_per_bit should equal total_queries / k^2: got {}, expected {}",
-            result.queries_per_bit,
+            queries_per_bit,
             expected
         );
     }
@@ -1922,9 +1977,6 @@ mod tests {
 
     #[test]
     fn test_bcjr_ignores_list_bler_threshold() {
-        // BCJR always returns list_bler_prediction=0.0. A threshold check
-        // must be skipped in BCJR mode, otherwise any threshold > 0 would
-        // trigger immediate early termination after the first half-iteration.
         let component = ExtendedBchComponent::ebch_16_11();
         let product = ProductCode::new(component.clone());
 
@@ -1933,7 +1985,7 @@ mod tests {
             list_size: 2,
             max_queries: 10_000,
             list_bler_threshold: Some(0.5),
-            use_bcjr: true,
+            engine: ComponentEngine::Bcjr,
             ..TurboDecoderConfig::default()
         };
         let decoder = TurboDecoder::with_config(component, config).unwrap();
@@ -1965,7 +2017,7 @@ mod tests {
         );
         assert_eq!(result.decoded_bits.len(), product.k());
         assert_eq!(result.decoded_bits.count_ones(), 0);
-        assert!(result.queries_per_bit > 0.0);
+        assert!(result.queries_per_bit.unwrap() > 0.0);
     }
 
     #[test]
@@ -2027,7 +2079,7 @@ mod tests {
         );
         assert_eq!(result.decoded_bits.len(), product.k());
         assert_eq!(result.decoded_bits.count_ones(), 0);
-        assert!(result.queries_per_bit > 0.0);
+        assert!(result.queries_per_bit.unwrap() > 0.0);
     }
 
     #[test]
@@ -2233,7 +2285,7 @@ mod additional_component_tests {
             ))
         };
         let cpu = TurboDecoderConfig {
-            use_bcjr: true,
+            engine: ComponentEngine::Bcjr,
             ..TurboDecoderConfig::default()
         };
         let component = |checks: usize| crate::drm::DrmCode::new(6, 64 - checks);
@@ -2244,7 +2296,7 @@ mod additional_component_tests {
         #[cfg(feature = "hip")]
         {
             let gpu = TurboDecoderConfig {
-                use_gpu_bcjr: true,
+                engine: ComponentEngine::GpuBcjr,
                 ..TurboDecoderConfig::default()
             };
             assert_eq!(
@@ -2252,6 +2304,41 @@ mod additional_component_tests {
                 refused(12, 11)
             );
         }
+    }
+
+    /// The only test of this binary that selects GPU BCJR without `hip`, since
+    /// the warning is logged once per process.
+    #[cfg(all(not(feature = "hip"), feature = "sim-observability"))]
+    #[test]
+    fn a_build_without_hip_warns_once_and_decodes_gpu_bcjr_on_the_cpu() {
+        let decoder = |engine| {
+            let config = TurboDecoderConfig {
+                engine,
+                ..TurboDecoderConfig::default()
+            };
+            TurboDecoder::with_config(ExtendedBchComponent::ebch_16_11(), config).unwrap()
+        };
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+            .finish();
+        let (gpu, cpu) = tracing::subscriber::with_default(subscriber, || {
+            decoder(ComponentEngine::GpuBcjr);
+            (
+                decoder(ComponentEngine::GpuBcjr),
+                decoder(ComponentEngine::Bcjr),
+            )
+        });
+        let logged = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(logged.matches("gpu_bcjr").count(), 1, "{logged}");
+        assert_eq!(gpu.bcjr().n(), 16);
+        let llrs: Vec<Llr> = (0..256)
+            .map(|i| Llr::new(if i % 31 == 0 { -0.5 } else { 1.5 }))
+            .collect();
+        let (gpu, cpu) = (gpu.decode(&llrs), cpu.decode(&llrs));
+        assert_eq!(gpu.decoded_bits, cpu.decoded_bits);
+        assert_eq!(gpu.iterations, cpu.iterations);
+        assert_eq!(gpu.total_queries, None);
     }
 
     /// The GPU BCJR engine's answer to a HIP failure, at initialization and
@@ -2268,7 +2355,7 @@ mod additional_component_tests {
         fn recoverable_failures() -> [HipError; 2] {
             [
                 HipError::OutOfMemory {
-                    device_id: 0,
+                    device_id: gf2_kernels_hip::host::DeviceId::default(),
                     bytes_requested: 1 << 40,
                 },
                 HipError::UnsupportedArch {
@@ -2277,13 +2364,14 @@ mod additional_component_tests {
             ]
         }
 
-        fn fatal_failures() -> [HipError; 2] {
+        fn fatal_failures() -> [HipError; 3] {
             [
                 HipError::Hip {
                     code: 700,
                     context: "hipDeviceSynchronize",
                 },
                 HipError::NoDevice,
+                HipError::Gf7LutsUnregistered,
             ]
         }
 
@@ -2314,15 +2402,13 @@ mod additional_component_tests {
             let product = ProductCode::new(component.clone());
             let gpu_config = TurboDecoderConfig {
                 max_iterations: 8,
-                use_bcjr: false,
-                use_gpu_bcjr: true,
+                engine: ComponentEngine::GpuBcjr,
                 ..TurboDecoderConfig::default()
             };
             let cpu = TurboDecoder::with_config(
                 component.clone(),
                 TurboDecoderConfig {
-                    use_bcjr: true,
-                    use_gpu_bcjr: false,
+                    engine: ComponentEngine::Bcjr,
                     ..gpu_config.clone()
                 },
             )

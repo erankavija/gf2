@@ -37,6 +37,7 @@ use gf2_coding::transform::{Shortened, ShortenedDerivation};
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::FieldExtension;
 use gf2_core::field::FieldVec;
+use gf2_kernels_simd::bch_encode::BchEncodeLane;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde_json::json;
@@ -54,9 +55,9 @@ fn runs_kernel_bundle(family: EncodeFamily) -> bool {
 }
 
 /// The `<path>` segment of a benchmark ID.
-fn path_label(selection: &str, family: EncodeFamily, kernel: Option<&str>) -> String {
+fn path_label(selection: &str, family: EncodeFamily, kernel: Option<BchEncodeLane>) -> String {
     match kernel {
-        Some(kernel) => format!("{selection}={family}[{kernel}]"),
+        Some(kernel) => format!("{selection}={family}[{}]", kernel.name()),
         None => format!("{selection}={family}"),
     }
 }
@@ -80,7 +81,7 @@ struct Cell<'a> {
     entry: &'a str,
     selection: &'a str,
     family: EncodeFamily,
-    kernel: Option<&'a str>,
+    kernel: Option<BchEncodeLane>,
 }
 
 /// Output digests per row and batch; every path must agree.
@@ -127,7 +128,7 @@ fn register(
         "entry": cell.entry,
         "selection": cell.selection,
         "family": cell.family.name(),
-        "kernel": cell.kernel,
+        "kernel": cell.kernel.map(BchEncodeLane::name),
         "symbols": symbols,
         "rayon_pool_width": max_parallel_batch_workers().get(),
         "output_fnv1a": format!("{digest:016x}"),
@@ -276,9 +277,9 @@ fn scalar_arm() -> bool {
     std::env::var("GF2_W1_SCALAR").is_ok_and(|value| value == "true")
 }
 
-fn active_kernel() -> &'static str {
+fn active_kernel() -> BchEncodeLane {
     if scalar_arm() {
-        "scalar"
+        BchEncodeLane::Scalar
     } else {
         selected_encode_kernel()
     }
@@ -416,7 +417,10 @@ fn main() {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         for &family in EncodeFamily::REGISTERED {
             for scalar in [false, true] {
-                if scalar && (!runs_kernel_bundle(family) || selected_encode_kernel() == "scalar") {
+                if scalar
+                    && (!runs_kernel_bundle(family)
+                        || selected_encode_kernel() == BchEncodeLane::Scalar)
+                {
                     continue;
                 }
                 let status = std::process::Command::new(&executable)

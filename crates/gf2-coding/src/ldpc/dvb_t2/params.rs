@@ -1,15 +1,7 @@
 //! DVB-T2 LDPC code parameters from `@/citation/Etsi2015`.
 
+use crate::bch::dvb_t2::FrameSize;
 use crate::bch::CodeRate;
-
-/// DVB-T2 frame size (codeword length).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FrameSize {
-    /// Short frame: n = 16200 bits
-    Short,
-    /// Normal frame: n = 64800 bits
-    Normal,
-}
 
 /// DVB-T2 LDPC code parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

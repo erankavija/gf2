@@ -3,6 +3,8 @@
 use gf2_core::alg::m4rm::multiply;
 use gf2_core::compute::{ComputeBackend, CpuBackend};
 use gf2_core::matrix::BitMatrix;
+#[cfg(feature = "parallel")]
+use std::num::NonZeroUsize;
 
 fn naive_multiply(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     assert_eq!(
@@ -383,7 +385,10 @@ fn matmul_routes_match_bitwise_on_rectangular_boundaries() {
 
     #[cfg(feature = "parallel")]
     for workers in [1, 2, 4] {
-        gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, || check_routes(workers));
+        gf2_core::compute::field::run_in_dedicated_parallel_pool(
+            NonZeroUsize::new(workers),
+            || check_routes(workers),
+        );
     }
     #[cfg(not(feature = "parallel"))]
     check_routes(1);

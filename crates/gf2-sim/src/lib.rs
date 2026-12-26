@@ -65,6 +65,8 @@ pub mod test_support;
 #[doc(inline)]
 pub use batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
 #[doc(inline)]
+pub use checkpoint::{ConfigHash, HashAlgorithm};
+#[doc(inline)]
 pub use config::PipelineConfig;
 #[doc(inline)]
 pub use error::{BuildError, FatalError, RecoverableError, StageError};
@@ -99,3 +101,5 @@ pub use stage::{
 };
 
 pub use gf2_coding::{EbN0Db, EsN0Db};
+#[cfg(feature = "hip")]
+pub use gf2_kernels_hip::host::DeviceId;

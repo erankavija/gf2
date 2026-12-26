@@ -3,7 +3,7 @@
 
 use crate::gf256_region::{
     check_gemm_block, check_region_lengths, gemm_block_scalar, mul_add_scalar, scale_scalar,
-    xor_portable, GemmBlock, Gf256RegionFns, SplitTable,
+    xor_portable, GemmBlock, Gf256RegionFns, Gf256RegionLane, SplitTable,
 };
 use core::arch::x86_64::*;
 
@@ -20,7 +20,7 @@ pub(crate) fn detect() -> Option<Gf256RegionFns> {
         xor_fn: xor_avx2,
         gemm_block_fn: gemm_block_avx2,
         gemm_strip: STRIP,
-        name: "avx2-pshufb",
+        lane: Gf256RegionLane::Avx2Pshufb,
     })
 }
 

@@ -1,7 +1,7 @@
 //! Raw check-node messages for cross-checking the HIP kernel against a decoder.
 use super::{ffi, GpuBpAlgorithm, GpuLdpcBp, HipError, LdpcGraphLayout};
 use crate::check_hip;
-use crate::host::DefaultStream;
+use crate::host::{DefaultStream, DeviceId};
 use std::ptr;
 
 /// One host evaluation of the kernel's min-sum reduction per excluded edge.
@@ -43,7 +43,7 @@ pub fn host_check_row(values: &[f32], algorithm: GpuBpAlgorithm) -> Vec<f32> {
 pub fn device_check_rows(
     rows: &[[f32; 3]],
     algorithm: GpuBpAlgorithm,
-    device_id: i32,
+    device_id: DeviceId,
 ) -> Result<Vec<[f32; 3]>, HipError> {
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -112,6 +112,6 @@ pub fn device_check_rows(
 #[test]
 fn check_rows_waits_on_every_exit() {
     crate::host::completion::seam::check_device_launch("launch_ldpc_check_update", 4, 0, || {
-        device_check_rows(&[[1.0; 3]], GpuBpAlgorithm::MinSum, 0)
+        device_check_rows(&[[1.0; 3]], GpuBpAlgorithm::MinSum, DeviceId::default())
     });
 }

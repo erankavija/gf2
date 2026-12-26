@@ -6,9 +6,7 @@ mod support;
 use gf2_core::{
     kernels::{
         ops::{popcount_route, PopcountRoute},
-        select_backend_for_size,
-        simd::maybe_simd,
-        Backend,
+        select_backend_for_size, SelectedBackend,
     },
     tuning::{self, CoreTuning},
 };
@@ -32,18 +30,17 @@ support::fresh_tuning_test!(an_omitted_threshold_derives_from_the_vector_width, 
     );
     tuning::install(prepared).expect("profile has not been resolved");
 
-    match maybe_simd() {
-        // One 256-bit vector holds four words.
-        Some(backend) if backend.name() == "avx2" => {
-            assert_eq!(select_backend_for_size(3).name(), "scalar");
-            assert_eq!(select_backend_for_size(4).name(), "simd");
+    match gf2_kernels_simd::detect().map(|fns| fns.vector_words) {
+        Some(4) => {
+            assert_eq!(select_backend_for_size(3), SelectedBackend::Scalar);
+            assert_eq!(select_backend_for_size(4), SelectedBackend::Simd);
             assert_eq!(popcount_route(3), PopcountRoute::Scalar);
             assert_eq!(popcount_route(4), PopcountRoute::SimdNibbleLut);
         }
-        Some(backend) => panic!("no vector width is known for {}", backend.name()),
+        Some(words) => panic!("no expectations for vectors of {words} words"),
         None => {
             for words in [0, 1, 4, 8, 1024] {
-                assert_eq!(select_backend_for_size(words).name(), "scalar");
+                assert_eq!(select_backend_for_size(words), SelectedBackend::Scalar);
                 assert_eq!(popcount_route(words), PopcountRoute::Scalar);
             }
         }

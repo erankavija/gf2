@@ -1,6 +1,6 @@
 //! Run configuration of a [`Pipeline`](crate::Pipeline).
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -53,15 +53,15 @@ pub struct PipelineConfig {
     pub diagnostic_dump_dir: Option<PathBuf>,
     /// Test-only GPU out-of-memory fault injection.
     ///
-    /// `Some(m)` with `m >= 1` makes the GPU LDPC dispatch raise
-    /// [`RecoverableError::OutOfMemory`](crate::error::RecoverableError::OutOfMemory)
-    /// instead of launching the kernel: the topology executor on each frame
-    /// whose global index `g` satisfies `g % m == 0`, the scheduler and the
-    /// checkpointed sweep on each batch whose first global frame index does.
+    /// `Some(m)` makes the GPU LDPC dispatch raise
+    /// `RecoverableError::OutOfMemory` instead of launching the kernel: the
+    /// topology executor on each frame whose global index `g` satisfies
+    /// `g % m == 0`, the scheduler and the checkpointed sweep on each batch
+    /// whose first global frame index does.
     /// All three paths use the CPU fallback, or promote OOM to a
-    /// fatal error under `strict_gpu`. The effective modulus is part of the
-    /// checkpoint identity. Zero and `None` both disable injection.
-    pub inject_gpu_oom_modulus: Option<u64>,
+    /// fatal error under `strict_gpu`. The modulus is part of the
+    /// checkpoint identity.
+    pub inject_gpu_oom_modulus: Option<NonZeroU64>,
     /// Caller-owned interrupt request, read at chunk and GPU-batch boundaries.
     ///
     /// Once it is `true`, the checkpointed runners flush a resumable

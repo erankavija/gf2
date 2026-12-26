@@ -1,7 +1,12 @@
 //! Error type hierarchy for the simulation pipeline.
 
+use std::path::PathBuf;
+
+use crate::checkpoint::ConfigHash;
 use crate::graph::StageId;
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
+#[cfg(feature = "hip")]
+use gf2_kernels_hip::host::DeviceId;
 
 /// The top-level error returned by [`Stage::process`](crate::Stage::process)
 /// and the pipeline run entry points.
@@ -32,15 +37,17 @@ pub enum StageError {
 
 /// An error the executor may recover from by substituting a CPU fallback.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RecoverableError {
     /// A GPU allocation failed.
     ///
     /// The executor substitutes the stage's CPU fallback on the offending
     /// batch and continues. Promoted to
     /// [`FatalError::OutOfMemory`] when `--strict-gpu` is set.
+    #[cfg(feature = "hip")]
     OutOfMemory {
         /// The HIP device that ran out of memory.
-        device_id: i32,
+        device_id: DeviceId,
         /// The allocation size, in bytes, that failed.
         bytes_requested: usize,
     },
@@ -50,14 +57,16 @@ pub enum RecoverableError {
 
 /// An unrecoverable error that aborts the run.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum FatalError {
     /// A GPU allocation failed and no recovery is permitted.
     ///
     /// Promoted from [`RecoverableError::OutOfMemory`] when `--strict-gpu` is
     /// set, or raised unconditionally when a CPU fallback is also OOM.
+    #[cfg(feature = "hip")]
     OutOfMemory {
         /// The HIP device that ran out of memory.
-        device_id: i32,
+        device_id: DeviceId,
         /// The allocation size, in bytes, that failed.
         bytes_requested: usize,
     },
@@ -126,10 +135,10 @@ pub enum BuildError {
     /// it rejects without mapping them onto a shared enum.
     InvalidModcod {
         /// A human-readable rendering of the requested code rate (e.g.
-        /// `"Rate5_6"`).
+        /// `"5/6"`).
         rate: String,
         /// A human-readable rendering of the requested modulation (e.g.
-        /// `"Qpsk"`).
+        /// `"QPSK"`).
         modulation: String,
     },
     /// A stage does not implement a modulation.
@@ -185,14 +194,28 @@ pub enum BuildError {
         /// The format this version reads.
         expected: String,
     },
+    /// A checkpoint file exists and cannot be read.
+    CheckpointUnreadable {
+        /// The checkpoint file.
+        path: PathBuf,
+        /// The read failure.
+        source: std::io::Error,
+    },
+    /// A checkpoint file holds no valid checkpoint.
+    CheckpointInvalid {
+        /// The checkpoint file.
+        path: PathBuf,
+        /// What the file's content violates.
+        source: serde_json::Error,
+    },
     /// A loaded checkpoint's `config_hash` does not match the identity of the
     /// live run ([`pipeline_config_hash`](crate::snr_checkpoint::pipeline_config_hash)
     /// for a [`Pipeline`](crate::Pipeline) sweep); the resume aborts.
     ConfigHashMismatch {
         /// The hash recorded in the loaded checkpoint.
-        loaded: String,
+        loaded: ConfigHash,
         /// The hash of the live configuration.
-        expected: String,
+        expected: ConfigHash,
     },
 }
 
@@ -220,6 +243,8 @@ impl std::fmt::Display for BuildError {
                  checkpoint format may come from other random streams, so the sweep cannot be \
                  continued. Run it from the start in a new checkpoint directory"
             ),
+            Self::CheckpointUnreadable { path, source } => write!(f, "cannot read checkpoint {}: {source}", path.display()),
+            Self::CheckpointInvalid { path, source } => write!(f, "invalid checkpoint {}: {source}", path.display()),
             Self::ConfigHashMismatch { loaded, expected } => write!(f, "checkpoint configuration hash {loaded} does not match {expected}"),
         }
     }
@@ -229,6 +254,8 @@ impl std::error::Error for BuildError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::WorkerPool { source, .. } => Some(source),
+            Self::CheckpointUnreadable { source, .. } => Some(source),
+            Self::CheckpointInvalid { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -243,6 +270,7 @@ impl From<BuildError> for StageError {
 impl std::fmt::Display for RecoverableError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "hip")]
             Self::OutOfMemory {
                 device_id,
                 bytes_requested,
@@ -258,6 +286,7 @@ impl std::fmt::Display for RecoverableError {
 impl std::error::Error for RecoverableError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            #[cfg(feature = "hip")]
             Self::OutOfMemory { .. } => None,
             Self::Transient(cause) => Some(cause.as_ref()),
         }
@@ -267,6 +296,7 @@ impl std::error::Error for RecoverableError {
 impl std::fmt::Display for FatalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "hip")]
             Self::OutOfMemory {
                 device_id,
                 bytes_requested,
@@ -354,10 +384,7 @@ mod tests {
 
     #[test]
     fn test_stage_error_display_recoverable() {
-        let r = StageError::Recoverable(RecoverableError::OutOfMemory {
-            device_id: 0,
-            bytes_requested: 1024,
-        });
+        let r = StageError::Recoverable(RecoverableError::Transient("link reset".into()));
         let s = format!("{r}");
         assert!(s.contains("recoverable"), "Recoverable variant: {s}");
     }

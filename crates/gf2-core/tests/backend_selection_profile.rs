@@ -8,6 +8,7 @@ use gf2_core::{
         ops::{popcount_route, PopcountRoute},
         select_backend_for_size,
         simd::maybe_simd,
+        SelectedBackend,
     },
     tuning,
 };
@@ -31,11 +32,11 @@ support::fresh_tuning_test!(
             );
             // The direct word ops keep the one-width boundary, 4 words for AVX2.
             assert_eq!(
-                select_backend_for_size(words).name(),
+                select_backend_for_size(words),
                 if bundle && words >= 4 {
-                    "simd"
+                    SelectedBackend::Simd
                 } else {
-                    "scalar"
+                    SelectedBackend::Scalar
                 },
                 "{words} words under an installed threshold of 2"
             );

@@ -27,10 +27,11 @@
 //!
 //! Run:  cargo run --release --bin qc_layout_probe
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_core::sparse::SpBitMatrixDual;
 
-const BG: u8 = 1;
+const BG: NrBaseGraph = NrBaseGraph::Bg1;
 const TARGET_N: usize = 16896;
 const TARGET_K: usize = 8448;
 const Z: usize = 384;
@@ -91,7 +92,10 @@ fn main() {
     let m = h.rows();
     let e = h.nnz();
 
-    println!("# QC-layout memory-traffic probe — BG{BG} i_LS=1 Z={Z} r1/2");
+    println!(
+        "# QC-layout memory-traffic probe — BG{} i_LS=1 Z={Z} r1/2",
+        BG.number()
+    );
     println!(
         "m={m} E={e} wavefront={WAVEFRONT} line={LINE_BYTES}B f32-per-line={}",
         LINE_BYTES / F32

@@ -288,8 +288,8 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
                     decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
-                    total_queries: 0,
-                    queries_per_bit: 0.0,
+                    total_queries: None,
+                    queries_per_bit: None,
                 };
                 return (result, None);
             }
@@ -323,8 +323,8 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
                     decoded_bits: self.product_code.extract_message(&hard),
                     iterations: iteration + 1,
                     converged: true,
-                    total_queries: 0,
-                    queries_per_bit: 0.0,
+                    total_queries: None,
+                    queries_per_bit: None,
                 };
                 return (result, None);
             }
@@ -347,8 +347,8 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
             decoded_bits: self.product_code.extract_message(&hard),
             iterations: self.config.max_iterations,
             converged: false,
-            total_queries: 0,
-            queries_per_bit: 0.0,
+            total_queries: None,
+            queries_per_bit: None,
         };
         (result, Some(hard))
     }

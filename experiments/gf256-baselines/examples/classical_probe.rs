@@ -10,8 +10,8 @@ use gf2_core::field::triangular::{
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
     last_gf256_table_lane, take_last_gf256_gemm_route, with_gf256_classical_for_test,
-    Gf256GemmRoute, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
-    GF256_TABLE_LANE,
+    Gf256GemmRoute, Gf256TableLane, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b,
+    Poly11d,
 };
 use gf2_core::reference::{Routes, TriangularPanel};
 use gf2_core::tuning::{
@@ -188,7 +188,7 @@ fn check_probe_consumers<F: FiniteField>(
             };
             assert_eq!(last_gemm_axpy_dispatch_route(), Some(route));
             if route == GemmAxpyRoute::WholeGemm {
-                assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+                assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
             }
             fused_routes[usize::from(enabled)] = route;
             take_last_gf256_gemm_route();

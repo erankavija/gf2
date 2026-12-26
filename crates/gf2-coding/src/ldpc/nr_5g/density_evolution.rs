@@ -4,7 +4,8 @@ use super::{bg1, bg2};
 use crate::ldpc::density_evolution::{
     ChannelMix, CheckType, DeError, EdgeType, Ensemble, VariableType,
 };
-use crate::ldpc::flooding_profile::{NrBaseGraph, NrFloodingProfile, ReducedRational};
+use crate::ldpc::flooding_profile::{NrFloodingProfile, ReducedRational};
+use crate::ldpc::nr_5g::NrBaseGraph;
 
 /// Builds the density-evolution ensemble of an exact NR flooding profile
 /// (@/issue/bfe6faa5).

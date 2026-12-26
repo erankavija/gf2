@@ -2,6 +2,7 @@
 
 use gf2_coding::gldpc::{GldpcDecoder, QcGldpcCode};
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner};
 use gf2_coding::traits::block::BlockCode;
@@ -32,7 +33,7 @@ fn test_gldpc_1024_encode_decode_pipeline() {
 
 #[test]
 fn test_nr5g_ldpc_1024_646_pipeline() {
-    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 646).unwrap();
+    let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 1024, 646).unwrap();
     let mut decoder = Nr5gRateMatchedDecoder::new(rm_code.clone());
     let channel = BpskAwgnChannel;
 
@@ -49,7 +50,7 @@ fn test_nr5g_ldpc_1024_646_pipeline() {
 #[test]
 fn test_gldpc_and_ldpc_matching_parameters() {
     let gldpc = QcGldpcCode::lentmaier_1024();
-    let ldpc = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 646).unwrap();
+    let ldpc = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 1024, 646).unwrap();
 
     assert_eq!(gldpc.n(), 1024);
     assert_eq!(ldpc.n(), 1024);

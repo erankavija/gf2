@@ -8,6 +8,7 @@ use gf2_core::{
         ops::{popcount_route, PopcountRoute},
         select_backend_for_size,
         simd::maybe_simd,
+        SelectedBackend,
     },
     tuning,
 };
@@ -21,14 +22,14 @@ support::fresh_tuning_test!(
         assert_eq!(tuning::active().bit_backend().simd_min_words(), Some(16));
 
         let (route, simd) = if maybe_simd().is_some() {
-            (PopcountRoute::SimdNibbleLut, "simd")
+            (PopcountRoute::SimdNibbleLut, SelectedBackend::Simd)
         } else {
-            (PopcountRoute::Scalar, "scalar")
+            (PopcountRoute::Scalar, SelectedBackend::Scalar)
         };
         for words in [4, 8, 15] {
             assert_eq!(popcount_route(words), PopcountRoute::Scalar, "{words}");
             // The direct word ops keep the one-width boundary, 4 words for AVX2.
-            assert_eq!(select_backend_for_size(words).name(), simd, "{words}");
+            assert_eq!(select_backend_for_size(words), simd, "{words}");
         }
         assert_eq!(popcount_route(16), route);
         assert_eq!(popcount_route(17), route);

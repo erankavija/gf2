@@ -4,6 +4,7 @@
 //! fresh child installs tuning; reporting, validation, analysis and owner
 //! emission never resolve process-global tuning.
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -98,7 +99,7 @@ struct CodeSpec {
 const CODES: [CodeSpec; 3] = [
     CodeSpec {
         name: "nr5g-bg2-z16",
-        build: || LdpcCode::nr_5g(2, 16),
+        build: || LdpcCode::nr_5g(NrBaseGraph::Bg2, 16),
         noise_sigma_milli: 1200,
     },
     CodeSpec {
@@ -897,7 +898,7 @@ fn forced_profile(
         return Err("forced coding owner is not canonically stable".to_owned());
     }
     let ids: Vec<_> = reopened.section_ids().collect();
-    if ids != [CodingTuning::ID.as_str()] {
+    if ids != [CodingTuning::ID] {
         return Err(format!("forced coding owner has section IDs {ids:?}"));
     }
     let content_sha256 = reopened
@@ -1095,7 +1096,7 @@ fn execute_case(case: CodingCase, case_json: CanonicalJson) -> Result<ChildResul
 
     let expected = field.schedule(stratum, case.candidate)?;
     let case_sha256 = case_json.digest();
-    let observed = run_in_dedicated_parallel_pool(POOL_THREADS, || {
+    let observed = run_in_dedicated_parallel_pool(NonZeroUsize::new(POOL_THREADS), || {
         if rayon::current_num_threads() != POOL_THREADS {
             return Err("dedicated pool does not have the declared width".to_owned());
         }
@@ -1587,7 +1588,7 @@ fn emit_owner(request: EmitOwnerRequest) -> Result<(ArtifactIdentity, AnalysisOu
         .section::<CodingTuning>()
         .map_err(|error| error.to_string())?
         .ok_or("emitted coding owner lacks its section")?;
-    if reopened.section_ids().collect::<Vec<_>>() != [CodingTuning::ID.as_str()]
+    if reopened.section_ids().collect::<Vec<_>>() != [CodingTuning::ID]
         || reopened.profile_id().as_str() != request.campaign_id.as_str()
         || projection.section != &section
         || projection.measurement != &measurement
@@ -1811,7 +1812,8 @@ fn list_grid() -> Result<ReportOutput, String> {
 }
 
 fn capability_report() -> Result<ReportOutput, String> {
-    let width = run_in_dedicated_parallel_pool(POOL_THREADS, rayon::current_num_threads);
+    let width =
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(POOL_THREADS), rayon::current_num_threads);
     if width != POOL_THREADS {
         return Err(format!("dedicated pool exposed width {width}"));
     }

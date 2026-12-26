@@ -15,6 +15,7 @@
 use crate::EsN0Db;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::checkpoint::ConfigHash;
 use crate::config::PipelineConfig;
 use crate::error::{exec_err, BuildError, FatalError, StageError};
 use crate::executor::results::{SimulationResults, SnrPointResult};
@@ -127,7 +128,7 @@ impl Scheduler {
     /// The checkpoint identity of `pipeline` under this scheduler's effective
     /// route, including CPU degradation when a GPU stream pool is unavailable.
     #[must_use]
-    pub fn checkpoint_hash(&self, pipeline: &Pipeline) -> String {
+    pub fn checkpoint_hash(&self, pipeline: &Pipeline) -> ConfigHash {
         #[cfg(feature = "hip")]
         let hybrid = self
             .active_gpu_stage(pipeline)
@@ -288,7 +289,7 @@ impl Scheduler {
         })?;
         let expected_hash = self.checkpoint_hash(pipeline);
         let writer = CheckpointWriter::new(&dir).map_err(SweepError::Io)?;
-        let reader = CheckpointReader::new(dir, expected_hash.clone());
+        let reader = CheckpointReader::new(dir, expected_hash);
 
         let mut per_point = Vec::with_capacity(config.es_n0_points_db.len());
         let mut interrupted = false;
@@ -320,7 +321,7 @@ impl Scheduler {
                         snr_idx,
                         es_n0_db,
                         &writer,
-                        &expected_hash,
+                        expected_hash,
                         loaded,
                         frame_observer,
                     )?
@@ -334,7 +335,7 @@ impl Scheduler {
                             snr_idx,
                             es_n0_db,
                             &writer,
-                            &expected_hash,
+                            expected_hash,
                             loaded,
                             || point.worker_scratch(),
                             |g, ctx, scratch| {
@@ -398,7 +399,7 @@ impl Scheduler {
         snr_idx: usize,
         es_n0_db: EsN0Db,
         writer: &CheckpointWriter,
-        expected_hash: &str,
+        expected_hash: ConfigHash,
         resume: Option<CheckpointV4>,
         frame_observer: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<CheckpointedRun, SweepError> {
@@ -512,7 +513,7 @@ mod hybrid_checkpoint {
             snr_idx: usize,
             es_n0_db: EsN0Db,
             writer: &CheckpointWriter,
-            expected_hash: &str,
+            expected_hash: ConfigHash,
             resume: Option<CheckpointV4>,
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<CheckpointedRun, SweepError> {

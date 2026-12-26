@@ -7,8 +7,8 @@
 
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    gf256_gemm_strip, last_gf256_table_lane, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig,
-    Poly11d, GF256_TABLE_LANE,
+    gf256_gemm_strip, last_gf256_table_lane, Gf256TableLane, Gf2mElement, Gf2mField, Gf2mWide,
+    Gf2mWideConfig, Poly11d,
 };
 use thread_allocations::{count, CountingAllocator};
 
@@ -73,7 +73,7 @@ fn the_element_product_allocates_three_byte_buffers() {
         ));
     });
 
-    assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
     assert_eq!(counts.allocations + counts.reallocations, 3);
     assert_eq!(counts.bytes, expected_bytes());
 }
@@ -108,7 +108,7 @@ fn the_wide_product_allocates_three_byte_buffers() {
         ));
     });
 
-    assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+    assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
     assert_eq!(counts.allocations + counts.reallocations, 3);
     assert_eq!(counts.bytes, expected_bytes());
 }

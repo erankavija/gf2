@@ -23,6 +23,7 @@ use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::BitVec;
+use gf2_kernels_hip::host::DeviceId;
 use gf2_kernels_hip::{BchFieldTables, GpuBchSyndrome};
 use gf2_sim::test_support::SplitMix64;
 use rand::RngCore;
@@ -116,13 +117,19 @@ fn device_syndromes(words: &[BitVec], root: &Gf2mElement, count: usize) -> Vec<V
         .map(|point| u16::try_from(point.value()).unwrap())
         .collect();
     let stream: Vec<u64> = words.iter().flat_map(|w| w.words().to_vec()).collect();
-    GpuBchSyndrome::new(&tables, &points, words[0].len(), words.len(), 0)
-        .expect("build the device evaluator")
-        .evaluate_batch(&stream, words.len())
-        .expect("evaluate on the device")
-        .chunks_exact(count)
-        .map(|row| row.iter().map(|&value| u64::from(value)).collect())
-        .collect()
+    GpuBchSyndrome::new(
+        &tables,
+        &points,
+        words[0].len(),
+        words.len(),
+        DeviceId::default(),
+    )
+    .expect("build the device evaluator")
+    .evaluate_batch(&stream, words.len())
+    .expect("evaluate on the device")
+    .chunks_exact(count)
+    .map(|row| row.iter().map(|&value| u64::from(value)).collect())
+    .collect()
 }
 
 fn run_syndrome_identity(frame_size: FrameSize, label: &str, hidden: bool) {

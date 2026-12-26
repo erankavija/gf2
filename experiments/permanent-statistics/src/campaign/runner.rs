@@ -8,7 +8,9 @@ use super::{
 };
 use crate::sampler::StreamPurpose;
 use experiments_common::{ExecutionLog, RunIdentity, RunRecord};
-use gf2_sim::checkpoint::{CheckpointPayload, CheckpointReader, CheckpointWriter};
+use gf2_sim::checkpoint::{
+    CheckpointPayload, CheckpointReader, CheckpointWriter, ConfigHash, HashAlgorithm,
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -358,10 +360,9 @@ pub fn run_cell(
     let result = (|| {
         manifest.publish(directory)?;
         let mut state = replay(directory, &manifest)?;
-        let hash = format!("sha256:{}", config.digest()?);
+        let hash = ConfigHash::new(HashAlgorithm::Sha256, config.digest()?.to_bytes());
         let path = directory.join("checkpoint.json");
-        let checkpoint =
-            CheckpointReader::<Checkpoint, _>::for_payload(&path, &hash).load_payload()?;
+        let checkpoint = CheckpointReader::<Checkpoint>::for_payload(&path, hash).load_payload()?;
         if checkpoint.is_some() && !state.progressed {
             return invalid("checkpoint has no execution log progress");
         }

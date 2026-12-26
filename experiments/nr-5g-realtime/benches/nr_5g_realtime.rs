@@ -25,6 +25,7 @@ mod hip_bench {
     use std::sync::Arc;
     use std::time::Instant;
 
+    use gf2_coding::ldpc::nr_5g::NrBaseGraph;
     use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
     use gf2_coding::traits::block::BlockEncoder;
     use gf2_coding::Llr;
@@ -83,7 +84,9 @@ mod hip_bench {
         println!();
 
         let build_start = Instant::now();
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(1, TARGET_N, TARGET_K).unwrap());
+        let code = Arc::new(
+            QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, TARGET_N, TARGET_K).unwrap(),
+        );
         assert_eq!(code.params().lifting_factor, 384, "realised Z must be 384");
         let mut msg = BitVec::with_capacity(TARGET_K);
         for i in 0..TARGET_K {

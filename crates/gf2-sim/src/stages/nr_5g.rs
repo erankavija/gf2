@@ -440,6 +440,7 @@ impl Stage<LlrBatch, HardDecisionBatch> for Nr5gDecode {
 mod tests {
     use super::*;
     use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
+    use gf2_coding::ldpc::nr_5g::NrBaseGraph;
     use gf2_coding::ldpc::QuasiCyclicLdpc;
     use gf2_coding::traits::IterativeSoftDecoder;
     use gf2_coding::Llr;
@@ -493,7 +494,8 @@ mod tests {
     #[test]
     fn decode_matches_per_frame_decode_iterative_at_every_batch_size() {
         const WAVE: usize = 8;
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap());
+        let code =
+            Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap());
         let cap = 12;
         for algorithm in [
             DecoderAlgorithm::NormalizedMinSum(0.75),
@@ -531,7 +533,8 @@ mod tests {
 
     #[test]
     fn test_encode_decode_roundtrip_zero_message() {
-        let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap());
+        let code =
+            Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap());
         let enc = Nr5gEncode::new(code.clone());
         let dec = Nr5gDecode::new(code.clone(), 20);
         let msg = BitVec::zeros(121);

@@ -3,6 +3,7 @@
 //! decoder matches a per-edge reference decoder bit for bit for every algorithm
 //! and both early-termination settings.
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     min_sum_check_row, DecoderAlgorithm, DecoderConfig, LdpcCode, LdpcDecoder, MinSumRule,
 };
@@ -477,7 +478,7 @@ fn decoder_matches_the_reference_on_nr_base_graph_one() {
     // Base graph 1 has degree-19 checks, which is where an eight-lane kernel's
     // vector path engages and where the canonical reduction has to keep the
     // scalar contract.
-    let code = LdpcCode::nr_5g(1, 8);
+    let code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 8);
     assert_decoder_matches_reference(&code, "nr-bg1-z8", &[21, 22, 23], 20);
 }
 
@@ -503,7 +504,7 @@ fn extreme_patterns(n: usize) -> Vec<Vec<Llr>> {
 
 #[test]
 fn decoder_matches_the_scalar_contract_on_saturating_and_extreme_llrs() {
-    let code = LdpcCode::nr_5g(2, 8);
+    let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 8);
     for algorithm in [
         DecoderAlgorithm::MinSum,
         DecoderAlgorithm::NormalizedMinSum(0.75),
@@ -535,7 +536,7 @@ fn decoder_matches_the_scalar_contract_on_saturating_and_extreme_llrs() {
 #[cfg(feature = "simd")]
 #[test]
 fn the_public_reduction_api_and_the_scalar_contract_agree_on_non_finite_messages() {
-    let code = LdpcCode::nr_5g(2, 8);
+    let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 8);
     assert!(
         (0..code.m())
             .map(|check| code.tanner_matrix().row_iter(check).count())

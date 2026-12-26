@@ -13,7 +13,7 @@ use gf2_coding::tuning::{CodingTuning, CodingTuningCodec};
 use gf2_core::tuning::{
     AssemblyProvenance, CompiledProfileProvenance, CoreTuning, CoreTuningCodec, GitRevision,
     MeasurementProvenance, PreparedEnvelope, ProfileId, ProfileRegistry, ProfileRegistryBuilder,
-    RepoRelPath, Rfc3339Utc, Sha256, TuningSection,
+    RepoRelPath, Rfc3339Utc, SectionId, Sha256, TuningSection,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -272,7 +272,7 @@ fn coding_owner_text(
 ) -> Result<String, Box<dyn Error>> {
     let registry = owner_coding_registry()?;
     let calibrated = registry.from_json(calibrated_text)?;
-    require_ids(&calibrated, &[CodingTuning::ID.as_str()])?;
+    require_ids(&calibrated, &[CodingTuning::ID])?;
     let projection = calibrated
         .section::<CodingTuning>()?
         .ok_or("calibrated coding envelope is missing its typed section")?;
@@ -303,7 +303,7 @@ fn verify_core_owner(
         text,
         expected_profile_id,
         expected_assembly,
-        &[CoreTuning::ID.as_str()],
+        &[CoreTuning::ID],
     )?;
     let projection = reopened
         .section::<CoreTuning>()?
@@ -329,7 +329,7 @@ fn verify_algebra_owner(
         text,
         expected_profile_id,
         expected_assembly,
-        &[AlgebraTuning::ID.as_str()],
+        &[AlgebraTuning::ID],
     )?;
     let projection = reopened
         .section::<AlgebraTuning>()?
@@ -350,7 +350,7 @@ fn verify_coding_owner(
 ) -> Result<(), Box<dyn Error>> {
     let registry = owner_coding_registry()?;
     let calibrated = registry.from_json(calibrated_text)?;
-    require_ids(&calibrated, &[CodingTuning::ID.as_str()])?;
+    require_ids(&calibrated, &[CodingTuning::ID])?;
     let source = calibrated
         .section::<CodingTuning>()?
         .ok_or("calibrated coding envelope is missing its typed section")?;
@@ -364,7 +364,7 @@ fn verify_coding_owner(
         text,
         expected_profile_id,
         expected_assembly,
-        &[CodingTuning::ID.as_str()],
+        &[CodingTuning::ID],
     )?;
     let canonical_calibrated = registry.to_json(
         &calibrated,
@@ -373,7 +373,7 @@ fn verify_coding_owner(
             .ok_or("calibrated coding envelope lacks verified assembly")?
             .provenance,
     )?;
-    verify_wrapper_identity(&canonical_calibrated, text, CodingTuning::ID.as_str())
+    verify_wrapper_identity(&canonical_calibrated, text, CodingTuning::ID)
 }
 
 fn verify_owner_identity(
@@ -382,7 +382,7 @@ fn verify_owner_identity(
     text: &str,
     expected_profile_id: &ProfileId,
     expected_assembly: &AssemblyProvenance,
-    expected_ids: &[&str],
+    expected_ids: &[SectionId],
 ) -> Result<(), Box<dyn Error>> {
     require_ids(reopened, expected_ids)?;
     if reopened.profile_id() != expected_profile_id {
@@ -453,8 +453,8 @@ fn compose_texts(
 
     let core = core_registry.from_json(core_text)?;
     let algebra = algebra_registry.from_json(algebra_text)?;
-    require_ids(&core, &[CoreTuning::ID.as_str()])?;
-    require_ids(&algebra, &[AlgebraTuning::ID.as_str()])?;
+    require_ids(&core, &[CoreTuning::ID])?;
+    require_ids(&algebra, &[AlgebraTuning::ID])?;
 
     let core_projection = core
         .section::<CoreTuning>()?
@@ -476,7 +476,7 @@ fn compose_texts(
         )?;
     if let Some(coding_text) = coding_text {
         let coding = owner_coding_registry()?.from_json(coding_text)?;
-        require_ids(&coding, &[CodingTuning::ID.as_str()])?;
+        require_ids(&coding, &[CodingTuning::ID])?;
         let coding_projection = coding
             .section::<CodingTuning>()?
             .ok_or("coding owner envelope is missing its typed section")?;
@@ -513,13 +513,13 @@ fn verify_composition(
     let complete_registry = complete_registry()?;
     let core = core_registry.from_json(core_text)?;
     let algebra = algebra_registry.from_json(algebra_text)?;
-    require_ids(&core, &[CoreTuning::ID.as_str()])?;
-    require_ids(&algebra, &[AlgebraTuning::ID.as_str()])?;
+    require_ids(&core, &[CoreTuning::ID])?;
+    require_ids(&algebra, &[AlgebraTuning::ID])?;
 
     let reopened = complete_registry.from_json(complete_text)?;
-    let mut expected_ids = vec![AlgebraTuning::ID.as_str(), CoreTuning::ID.as_str()];
+    let mut expected_ids = vec![AlgebraTuning::ID, CoreTuning::ID];
     if coding_text.is_some() {
-        expected_ids.push(CodingTuning::ID.as_str());
+        expected_ids.push(CodingTuning::ID);
         expected_ids.sort_unstable();
     }
     require_ids(&reopened, &expected_ids)?;
@@ -557,16 +557,12 @@ fn verify_composition(
             .ok_or("algebra owner lacks verified assembly")?
             .provenance,
     )?;
-    verify_wrapper_identity(&canonical_core, complete_text, CoreTuning::ID.as_str())?;
-    verify_wrapper_identity(
-        &canonical_algebra,
-        complete_text,
-        AlgebraTuning::ID.as_str(),
-    )?;
+    verify_wrapper_identity(&canonical_core, complete_text, CoreTuning::ID)?;
+    verify_wrapper_identity(&canonical_algebra, complete_text, AlgebraTuning::ID)?;
     if let Some(coding_text) = coding_text {
         let coding_registry = owner_coding_registry()?;
         let coding = coding_registry.from_json(coding_text)?;
-        require_ids(&coding, &[CodingTuning::ID.as_str()])?;
+        require_ids(&coding, &[CodingTuning::ID])?;
         let canonical_coding = coding_registry.to_json(
             &coding,
             &coding
@@ -574,7 +570,7 @@ fn verify_composition(
                 .ok_or("coding owner lacks verified assembly")?
                 .provenance,
         )?;
-        verify_wrapper_identity(&canonical_coding, complete_text, CodingTuning::ID.as_str())?;
+        verify_wrapper_identity(&canonical_coding, complete_text, CodingTuning::ID)?;
     }
 
     Ok(())
@@ -606,8 +602,8 @@ fn complete_registry() -> Result<ProfileRegistry, Box<dyn Error>> {
         .build()?)
 }
 
-fn require_ids(envelope: &PreparedEnvelope, expected: &[&str]) -> Result<(), Box<dyn Error>> {
-    let found: Vec<&str> = envelope.section_ids().collect();
+fn require_ids(envelope: &PreparedEnvelope, expected: &[SectionId]) -> Result<(), Box<dyn Error>> {
+    let found: Vec<SectionId> = envelope.section_ids().collect();
     if found != expected {
         return Err(format!("section IDs {found:?} do not match {expected:?}").into());
     }
@@ -623,18 +619,18 @@ struct RawEnvelope<'a> {
 fn verify_wrapper_identity(
     owner: &str,
     complete: &str,
-    section_id: &str,
+    section_id: SectionId,
 ) -> Result<(), Box<dyn Error>> {
     let owner: RawEnvelope<'_> = serde_json::from_str(owner)?;
     let complete: RawEnvelope<'_> = serde_json::from_str(complete)?;
     let owner_wrapper = owner
         .sections
-        .get(section_id)
+        .get(section_id.as_str())
         .ok_or("owner canonical output lacks expected section")?
         .get();
     let complete_wrapper = complete
         .sections
-        .get(section_id)
+        .get(section_id.as_str())
         .ok_or("complete canonical output lacks expected section")?
         .get();
     let owner_digest = Sha256Hasher::digest(owner_wrapper.as_bytes());
@@ -931,11 +927,7 @@ mod tests {
             .from_json(&complete_text)
             .unwrap();
         assert_eq!(complete.profile_id().as_str(), "complete-campaign");
-        require_ids(
-            &complete,
-            &[AlgebraTuning::ID.as_str(), CoreTuning::ID.as_str()],
-        )
-        .unwrap();
+        require_ids(&complete, &[AlgebraTuning::ID, CoreTuning::ID]).unwrap();
 
         assert_eq!(gf2_core::tuning::install(complete), Ok(()));
     }

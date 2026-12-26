@@ -37,7 +37,7 @@ pub mod permanent;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
-use host::{DeviceBuffer, HipStream, PinnedHostBuffer};
+use host::{DeviceBuffer, DeviceId, HipStream, PinnedHostBuffer};
 
 /// Error type for HIP operations.
 ///
@@ -56,7 +56,7 @@ pub enum HipError {
     /// A device allocation failed because the device is out of memory.
     OutOfMemory {
         /// The HIP device that ran out of memory.
-        device_id: i32,
+        device_id: DeviceId,
         /// The allocation size, in bytes, that failed.
         bytes_requested: usize,
     },
@@ -68,30 +68,36 @@ pub enum HipError {
         /// `"gfx942:sramecc+:xnack-"`).
         gcn_arch_name: String,
     },
+    /// An F_7 permanent was launched before
+    /// `permanent::init_permanent_gf7_from_slices` registered its tables.
+    Gf7LutsUnregistered,
 }
 
 impl HipError {
     /// Returns the underlying `hipError_t` code for a [`HipError::Hip`], or the
     /// canonical sentinel for each typed variant: `hipErrorOutOfMemory` (2),
-    /// `hipErrorNoDevice` (100), or `hipErrorInvalidDevice` (101). Never returns
-    /// `0` (which means `hipSuccess`).
+    /// `hipErrorNoDevice` (100), `hipErrorInvalidDevice` (101), or
+    /// `hipErrorNotInitialized` (3) for [`HipError::Gf7LutsUnregistered`]. Never
+    /// returns `0` (which means `hipSuccess`).
     pub fn code(&self) -> i32 {
         match self {
             HipError::Hip { code, .. } => *code,
             HipError::OutOfMemory { .. } => 2,
             HipError::NoDevice => 100,
             HipError::UnsupportedArch { .. } => 101,
+            HipError::Gf7LutsUnregistered => 3,
         }
     }
 
     /// Reports whether a caller may answer this failure with a safe fallback
     /// (`@/inv/accelerator-safe-fallback`): [`HipError::OutOfMemory`] and
     /// [`HipError::UnsupportedArch`] are recoverable; [`HipError::NoDevice`] and
-    /// [`HipError::Hip`] are fatal.
+    /// [`HipError::Hip`] are fatal, and so is [`HipError::Gf7LutsUnregistered`],
+    /// a caller mistake that a fallback would hide.
     pub fn is_recoverable(&self) -> bool {
         match self {
             HipError::OutOfMemory { .. } | HipError::UnsupportedArch { .. } => true,
-            HipError::Hip { .. } | HipError::NoDevice => false,
+            HipError::Hip { .. } | HipError::NoDevice | HipError::Gf7LutsUnregistered => false,
         }
     }
 }
@@ -114,6 +120,12 @@ impl std::fmt::Display for HipError {
                 f,
                 "unsupported gfx arch '{gcn_arch_name}': no linked kernels for this architecture"
             ),
+            HipError::Gf7LutsUnregistered => {
+                write!(
+                    f,
+                    "F_7 permanent launched before its tables were registered"
+                )
+            }
         }
     }
 }
@@ -250,7 +262,7 @@ pub struct GpuBcjrBatch {
     k: usize,
     num_states: usize,
     max_batch: usize,
-    device_id: i32,
+    device_id: DeviceId,
 }
 
 impl std::fmt::Debug for GpuBcjrBatch {
@@ -292,7 +304,7 @@ impl GpuBcjrBatch {
         n: usize,
         k: usize,
         max_batch: usize,
-        device_id: i32,
+        device_id: DeviceId,
     ) -> Result<Self, GpuBcjrError> {
         assert_eq!(h_cols.len(), n);
         assert!(k <= n, "message length {k} exceeds codeword length {n}");
@@ -470,7 +482,7 @@ pub struct GpuGrayQamDemapper {
     m_half: u8,
     is_bpsk: bool,
     max_batch: usize,
-    device_id: i32,
+    device_id: DeviceId,
 }
 
 impl std::fmt::Debug for GpuGrayQamDemapper {
@@ -555,8 +567,8 @@ impl GpuGrayQamDemapper {
     ///
     /// # Panics
     ///
-    /// Panics if `pam_levels` has the wrong length for `m`, if `is_bpsk` disagrees with `m == 1`, or if
-    /// `max_batch` exceeds `i32::MAX`.
+    /// Panics if `pam_levels` has the wrong length for `m`, or if `max_batch`
+    /// exceeds `i32::MAX`.
     ///
     /// # Complexity
     ///
@@ -564,18 +576,13 @@ impl GpuGrayQamDemapper {
     pub fn new(
         pam_levels: &[f32],
         m: u8,
-        is_bpsk: bool,
         max_batch: usize,
-        device_id: i32,
+        device_id: DeviceId,
     ) -> Result<Self, GpuGrayQamError> {
         if !matches!(m, 1 | 2 | 4 | 6 | 8) {
             return Err(GpuGrayQamError::BitsPerSymbol { m });
         }
-        assert_eq!(
-            is_bpsk,
-            m == 1,
-            "GpuGrayQamDemapper::new: is_bpsk={is_bpsk} inconsistent with m={m}"
-        );
+        let is_bpsk = m == 1;
         let (m_half, axis_len) = if is_bpsk {
             (0u8, 2usize)
         } else {
@@ -962,7 +969,7 @@ mod tests {
         for checks in [12, 64] {
             let columns = vec![1; checks + 4];
             assert_eq!(
-                GpuBcjrBatch::new(&columns, checks + 4, 4, 1, 0).err(),
+                GpuBcjrBatch::new(&columns, checks + 4, 4, 1, DeviceId::default()).err(),
                 Some(GpuBcjrError::TooManyStates { checks })
             );
         }
@@ -972,7 +979,7 @@ mod tests {
     #[test]
     fn default_bcjr_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_bcjr_batch", 4, 0, || {
-            GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1, 0)
+            GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1, DeviceId::default())
                 .map_err(device_error)?
                 .decode_batch(&[vec![2.0; 7]])
         });
@@ -1025,15 +1032,16 @@ mod tests {
         /// `hipErrorInvalidDevice`.
         const HIP_ERROR_INVALID_DEVICE: i32 = 101;
 
-        let missing = host::test_device_count();
-        assert!(missing > 0, "a visible HIP device is required");
+        let count = host::test_device_count();
+        assert!(count > 0, "a visible HIP device is required");
+        let missing = DeviceId::new(count);
         let current = host::current_device().unwrap();
         let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
         let outcomes = [
             GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1, missing)
                 .err()
                 .map(device_error),
-            match GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1, missing) {
+            match GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, 1, missing) {
                 Err(GpuGrayQamError::Device(error)) => Some(error),
                 _ => None,
             },
@@ -1059,7 +1067,7 @@ mod tests {
     fn a_demapper_for_an_unserved_symbol_width_is_an_error() {
         for (m, levels) in [(0, 1), (3, 2), (10, 32)] {
             assert_eq!(
-                GpuGrayQamDemapper::new(&vec![0.0; levels], m, false, 1, 0).err(),
+                GpuGrayQamDemapper::new(&vec![0.0; levels], m, 1, DeviceId::default()).err(),
                 Some(GpuGrayQamError::BitsPerSymbol { m })
             );
         }
@@ -1074,24 +1082,54 @@ mod tests {
         type Refusal = (&'static str, fn(usize));
         let refusals: [Refusal; 6] = [
             ("bcjr", |over| {
-                drop(GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, over, 0));
+                drop(GpuBcjrBatch::new(
+                    &hamming74_h_cols(),
+                    7,
+                    4,
+                    over,
+                    DeviceId::default(),
+                ));
             }),
             ("demapper", |over| {
-                drop(GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, over, 0));
+                drop(GpuGrayQamDemapper::new(
+                    &[-1.0, 1.0],
+                    1,
+                    over,
+                    DeviceId::default(),
+                ));
             }),
             ("ldpc", |over| {
                 let layout = single_check_layout();
-                drop(launch_ldpc_bp::GpuLdpcBp::new(&layout, over, 0));
+                drop(launch_ldpc_bp::GpuLdpcBp::new(
+                    &layout,
+                    over,
+                    DeviceId::default(),
+                ));
             }),
             ("awgn", |over| {
-                drop(launch_chacha20_awgn::GpuChaChaAwgn::new([0; 32], 0, over));
+                drop(launch_chacha20_awgn::GpuChaChaAwgn::new(
+                    [0; 32],
+                    DeviceId::default(),
+                    over,
+                ));
             }),
             ("bch length", |over| {
                 let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
-                drop(GpuBchSyndrome::new(&tables, &[1], over, 1, 0));
+                drop(GpuBchSyndrome::new(
+                    &tables,
+                    &[1],
+                    over,
+                    1,
+                    DeviceId::default(),
+                ));
             }),
             ("permanent batch", |over| {
-                drop(permanent::permanent_gf3_batch_dispatch(&[], 1, over, 0));
+                drop(permanent::permanent_gf3_batch_dispatch(
+                    &[],
+                    1,
+                    over,
+                    DeviceId::default(),
+                ));
             }),
         ];
         for (launcher, refusal) in refusals {
@@ -1108,7 +1146,7 @@ mod tests {
     #[test]
     fn test_gpu_bcjr_hamming74_noiseless() {
         let h_cols = hamming74_h_cols();
-        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, 0).unwrap();
+        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, DeviceId::default()).unwrap();
 
         // All-zero codeword, high-confidence LLRs
         let input = vec![5.0f32; 7];
@@ -1137,7 +1175,7 @@ mod tests {
     #[test]
     fn test_gpu_bcjr_batch_multiple() {
         let h_cols = hamming74_h_cols();
-        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, 0).unwrap();
+        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, DeviceId::default()).unwrap();
 
         let inputs = vec![
             vec![5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
@@ -1156,7 +1194,7 @@ mod tests {
     #[test]
     fn test_gpu_bcjr_empty_batch() {
         let h_cols = hamming74_h_cols();
-        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, 0).unwrap();
+        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, DeviceId::default()).unwrap();
 
         let (app, ext) = gpu.decode_batch(&[]).unwrap();
         assert!(app.is_empty());
@@ -1200,7 +1238,7 @@ mod tests {
             .iter()
             .map(|v| v / 10.0f32.sqrt())
             .collect();
-        GpuGrayQamDemapper::new(&pam_levels, 4, false, 64, 0).expect("build demapper")
+        GpuGrayQamDemapper::new(&pam_levels, 4, 64, DeviceId::default()).expect("build demapper")
     }
 
     #[cfg(feature = "hip")]
@@ -1257,7 +1295,7 @@ mod tests {
         assert_eq!(reuse, Err(seam::injected_failure()));
 
         let fresh_stream = host::HipStream::new().unwrap();
-        let other = GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1, 0).unwrap();
+        let other = GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, 1, DeviceId::default()).unwrap();
         assert_eq!(
             other.demap_batch_on_stream(&rx, &rx, None, None, &nv, &fresh_stream, &mut scratch),
             Err(seam::injected_failure())

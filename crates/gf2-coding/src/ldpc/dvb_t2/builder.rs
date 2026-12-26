@@ -148,7 +148,7 @@ pub fn build_dvb_quasi_cyclic(table: &[&[usize]], params: &DvbParams) -> QuasiCy
 mod tests {
     use super::*;
     use crate::bch::CodeRate;
-    use crate::ldpc::dvb_t2::params::FrameSize;
+    use crate::ldpc::dvb_t2::FrameSize;
 
     #[test]
     #[should_panic(expected = "must have")]

@@ -30,6 +30,9 @@
 //! - `SpBitMatrixDual` (`type`, `rows`, `cols`, `nnz`, `version`): `u32`
 //!   arrays of row offsets (`rows + 1`), column indices (`nnz`), column
 //!   offsets (`cols + 1`) and row indices (`nnz`).
+//!
+//! `type` names the header's type and `version` is 1; the loaders reject other
+//! values.
 
 mod bitvec;
 mod error;

@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::host::alloc::Owner;
 use crate::host::streams::HipStream;
+use crate::host::DeviceId;
 use crate::HipError;
 
 /// Device addresses are scoped to their allocating device. Pinned addresses
@@ -12,7 +13,7 @@ use crate::HipError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Allocation {
     /// A `hipMalloc` allocation.
-    Device { device_id: i32, address: usize },
+    Device { device_id: DeviceId, address: usize },
     /// A `hipHostMalloc` allocation.
     PinnedHost(usize),
 }
@@ -928,8 +929,8 @@ mod tests {
     #[test]
     fn empty_buffers_add_no_pending_reference() {
         let stream = HipStream::default_stream_for_test();
-        let device = DeviceBuffer::<u32>::new(0, 0).unwrap();
-        let pinned = PinnedHostBuffer::<u32>::new(0, 0).unwrap();
+        let device = DeviceBuffer::<u32>::new(0, DeviceId::default()).unwrap();
+        let pinned = PinnedHostBuffer::<u32>::new(0, DeviceId::default()).unwrap();
         drop(
             stream
                 .pending
@@ -942,7 +943,7 @@ mod tests {
 
     fn recoverable() -> HipError {
         HipError::OutOfMemory {
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 1,
         }
     }
@@ -966,7 +967,7 @@ mod tests {
     fn failed_iteration_cannot_report_completion_on_retry() {
         let stream = HipStream::default_stream_for_test();
         let id = Allocation::Device {
-            device_id: 0,
+            device_id: DeviceId::default(),
             address: 1,
         };
         let owner = synthetic(id);
@@ -991,7 +992,7 @@ mod tests {
         let stream = HipStream::default_stream_for_test();
         let device = |device_id| {
             Some(Allocation::Device {
-                device_id,
+                device_id: DeviceId::new(device_id),
                 address: 7,
             })
         };
@@ -1017,8 +1018,8 @@ mod tests {
     #[test]
     fn test_confirmed_completion_frees_allocations() {
         let stream = HipStream::new().expect("create stream");
-        let device = DeviceBuffer::<u32>::new(4, 0).expect("device buffer");
-        let pinned = PinnedHostBuffer::<u32>::new(4, 0).expect("pinned buffer");
+        let device = DeviceBuffer::<u32>::new(4, DeviceId::default()).expect("device buffer");
+        let pinned = PinnedHostBuffer::<u32>::new(4, DeviceId::default()).expect("pinned buffer");
         let allocations = [device.allocation(), pinned.allocation()];
         drop(
             stream
@@ -1045,8 +1046,8 @@ mod tests {
     fn test_failed_wait_retains_allocations_and_returns_failure() {
         let _guard = seam::lock_retention_tests();
         let stream = HipStream::new().expect("create stream");
-        let device = DeviceBuffer::<u32>::new(4, 0).expect("device buffer");
-        let pinned = PinnedHostBuffer::<u32>::new(4, 0).expect("pinned buffer");
+        let device = DeviceBuffer::<u32>::new(4, DeviceId::default()).expect("device buffer");
+        let pinned = PinnedHostBuffer::<u32>::new(4, DeviceId::default()).expect("pinned buffer");
         let allocations = [device.allocation(), pinned.allocation()];
         seam::fail_next_wait(seam::injected_failure());
         drop(

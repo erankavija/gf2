@@ -75,28 +75,8 @@ impl Modcod {
 /// The [`BuildError::InvalidModcod`] of a pair.
 pub(crate) fn invalid_modcod(rate: CodeRate, modulation: DvbT2Modulation) -> BuildError {
     BuildError::InvalidModcod {
-        rate: rate_label(rate).to_string(),
-        modulation: modulation_label(modulation).to_string(),
-    }
-}
-
-fn rate_label(rate: CodeRate) -> &'static str {
-    match rate {
-        CodeRate::Rate1_2 => "1/2",
-        CodeRate::Rate3_5 => "3/5",
-        CodeRate::Rate2_3 => "2/3",
-        CodeRate::Rate3_4 => "3/4",
-        CodeRate::Rate4_5 => "4/5",
-        CodeRate::Rate5_6 => "5/6",
-    }
-}
-
-fn modulation_label(modulation: DvbT2Modulation) -> &'static str {
-    match modulation {
-        DvbT2Modulation::Qpsk => "QPSK",
-        DvbT2Modulation::Qam16 => "16-QAM",
-        DvbT2Modulation::Qam64 => "64-QAM",
-        DvbT2Modulation::Qam256 => "256-QAM",
+        rate: rate.to_string(),
+        modulation: modulation.to_string(),
     }
 }
 

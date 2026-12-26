@@ -4,6 +4,9 @@ use super::{error::*, format::*};
 use crate::{SpBitMatrix, SpBitMatrixDual};
 use std::io::{Read, Write};
 
+/// The `format` value of [`SpBitMatrix`] metadata.
+const COO_FORMAT: &str = "coo";
+
 #[derive(Debug)]
 #[cfg_attr(feature = "io", derive(serde::Serialize, serde::Deserialize))]
 struct SpBitMatrixMetadata {
@@ -260,12 +263,12 @@ impl SpBitMatrix {
 
     fn write_binary<W: Write>(&self, writer: &mut W) -> Result<()> {
         let metadata = SpBitMatrixMetadata {
-            type_name: "SpBitMatrix".to_string(),
+            type_name: TypeTag::SpBitMatrix.metadata_name().to_string(),
             rows: self.rows(),
             cols: self.cols(),
             nnz: self.nnz(),
-            format: "coo".to_string(),
-            version: 1,
+            format: COO_FORMAT.to_string(),
+            version: METADATA_VERSION,
         };
 
         let metadata_json = serde_json::to_vec(&metadata)
@@ -333,14 +336,9 @@ impl SpBitMatrix {
 
         let metadata: SpBitMatrixMetadata = header.read_metadata(reader)?;
 
-        if metadata.type_name != "SpBitMatrix" {
-            return Err(IoError::InvalidData(format!(
-                "Expected SpBitMatrix type, got {}",
-                metadata.type_name
-            )));
-        }
+        TypeTag::SpBitMatrix.check_metadata(&metadata.type_name, metadata.version)?;
 
-        if metadata.format != "coo" {
+        if metadata.format != COO_FORMAT {
             return Err(IoError::InvalidData(format!(
                 "Expected COO format, got {}",
                 metadata.format
@@ -437,11 +435,11 @@ impl SpBitMatrixDual {
 
     fn write_binary<W: Write>(&self, writer: &mut W) -> Result<()> {
         let metadata = SpBitMatrixDualMetadata {
-            type_name: "SpBitMatrixDual".to_string(),
+            type_name: TypeTag::SpBitMatrixDual.metadata_name().to_string(),
             rows: self.rows(),
             cols: self.cols(),
             nnz: self.nnz(),
-            version: 1,
+            version: METADATA_VERSION,
         };
 
         let metadata_json = serde_json::to_vec(&metadata)
@@ -513,12 +511,7 @@ impl SpBitMatrixDual {
 
         let metadata: SpBitMatrixDualMetadata = header.read_metadata(reader)?;
 
-        if metadata.type_name != "SpBitMatrixDual" {
-            return Err(IoError::InvalidData(format!(
-                "Expected SpBitMatrixDual type, got {}",
-                metadata.type_name
-            )));
-        }
+        TypeTag::SpBitMatrixDual.check_metadata(&metadata.type_name, metadata.version)?;
         let expected_bytes = metadata.payload_bytes()?;
         if header.data_len != expected_bytes {
             return Err(IoError::InvalidData(format!(
@@ -556,6 +549,7 @@ impl SpBitMatrixDual {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::format::tests::with_metadata_version_2;
     use crate::test_scratch::scratch;
     use crate::{SpBitMatrix, SpBitMatrixDual};
     use serde_json::json;
@@ -581,6 +575,71 @@ mod tests {
             .iter()
             .flat_map(|value| value.to_le_bytes())
             .collect()
+    }
+
+    #[test]
+    fn metadata_fixture_bytes_load_and_are_rewritten() {
+        let coo = sparse_fixture(
+            TypeTag::SpBitMatrix,
+            br#"{"type":"SpBitMatrix","rows":2,"cols":3,"nnz":2,"format":"coo","version":1}"#,
+            &[0, 2, 1, 0],
+        );
+        let expected = SpBitMatrix::from_coo(2, 3, &[(0, 2), (1, 0)]);
+        let mut encoded = Vec::new();
+        expected.write_to(&mut encoded).unwrap();
+        assert_eq!(encoded, coo);
+        let loaded = SpBitMatrix::read_from(&mut coo.as_slice()).unwrap();
+        let mut rewritten = Vec::new();
+        loaded.write_to(&mut rewritten).unwrap();
+        assert_eq!(rewritten, coo);
+
+        let dual = sparse_fixture(
+            TypeTag::SpBitMatrixDual,
+            br#"{"type":"SpBitMatrixDual","rows":2,"cols":3,"nnz":2,"version":1}"#,
+            &[0, 1, 2, 2, 0, 0, 1, 1, 2, 1, 0],
+        );
+        let expected = SpBitMatrixDual::from_coo(2, 3, &[(0, 2), (1, 0)]);
+        let mut encoded = Vec::new();
+        expected.write_to(&mut encoded).unwrap();
+        assert_eq!(encoded, dual);
+        let loaded = SpBitMatrixDual::read_from(&mut dual.as_slice()).unwrap();
+        let mut rewritten = Vec::new();
+        loaded.write_to(&mut rewritten).unwrap();
+        assert_eq!(rewritten, dual);
+    }
+
+    fn sparse_fixture(type_tag: TypeTag, metadata: &[u8], words: &[u32]) -> Vec<u8> {
+        let mut file = b"GF2DATA\0\x01\x00".to_vec();
+        file.extend_from_slice(&[type_tag as u8, 0]);
+        file.extend_from_slice(&[0; 8]);
+        file.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        file.extend_from_slice(&(words.len() as u64 * 4).to_le_bytes());
+        file.extend_from_slice(metadata);
+        file.extend(u32_payload(words));
+        file
+    }
+
+    #[test]
+    fn rejects_another_metadata_version() {
+        let mut file = Vec::new();
+        SpBitMatrix::from_coo(1, 1, &[(0, 0)])
+            .write_to(&mut file)
+            .unwrap();
+        let file = with_metadata_version_2(file);
+        assert!(matches!(
+            SpBitMatrix::read_from(&mut file.as_slice()),
+            Err(IoError::UnsupportedMetadataVersion(2))
+        ));
+
+        let mut file = Vec::new();
+        SpBitMatrixDual::from_coo(1, 1, &[(0, 0)])
+            .write_to(&mut file)
+            .unwrap();
+        let file = with_metadata_version_2(file);
+        assert!(matches!(
+            SpBitMatrixDual::read_from(&mut file.as_slice()),
+            Err(IoError::UnsupportedMetadataVersion(2))
+        ));
     }
 
     #[test]
