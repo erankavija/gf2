@@ -8,15 +8,6 @@ use crate::matrix::BitMatrix;
 use crate::reference::BitInverse;
 use crate::{packed_window, BitVec};
 
-/// The order from which [`BitMatrix::inv`] takes the blocked path.
-///
-/// This is a measured value (@/issue/8c868cbf). For example, with one worker
-/// on fraktaali a threshold of 6 took 1.14 times the scalar time at order 6
-/// and 0.93 times at order 7, and a threshold of 20 executed 1.38 to 3.12
-/// times the instructions at orders 8 to 19.
-/// [`BitInverse`] forces either path for one call.
-pub(crate) const INVERT_M4RI_THRESHOLD: usize = 8;
-
 /// The selected arm of the [`BitMatrix::inv`] dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvertRoute {
@@ -28,10 +19,22 @@ pub enum InvertRoute {
 
 /// Reports the [`BitMatrix::inv`] arm for a matrix of dimension `n`.
 ///
-/// Small orders take the scalar path, others the blocked M4RI path.
+/// Estimate work on dense full-rank input for a full table of `b` pivots
+/// before fusion. Scalar elimination visits each of the `n − b` other rows
+/// `b` times. M4RI builds `2^b` entries and visits each target once. Use
+/// M4RI when saved visits exceed entries, `(b − 1)(n − b) > 2^b`. Ties
+/// favor scalar to avoid table scratch.
+///
+/// Before cache limits, [`TableSchedule::for_shape`] minimizes `(2^b + n) / b`.
+/// Width `b + 1` beats `b` at `n > (b − 1)·2^b`. Through order four the
+/// width is at most two and the table cannot pay for itself. The first
+/// saving occurs in the next interval, with three pivots per table.
+/// [`BitInverse`] forces either path for one call.
 #[must_use]
 pub fn invert_route(n: usize) -> InvertRoute {
-    if n < INVERT_M4RI_THRESHOLD {
+    const BITS: usize = 3;
+    const FIRST_BLOCKED: usize = BITS + (1 << BITS) / (BITS - 1) + 1;
+    if n < FIRST_BLOCKED {
         InvertRoute::Scalar
     } else {
         InvertRoute::M4ri
@@ -311,7 +314,7 @@ mod tests {
 
     #[test]
     fn test_invert_dispatch_matches_explicit_paths() {
-        for n in [1, 2, 4, 7, 8, 9, 16, 32, 64, 65, 129] {
+        for n in [1, 2, 4, 6, 7, 8, 9, 16, 32, 63, 64, 65, 129] {
             let mut singular = BitMatrix::identity(n);
             singular.set(n - 1, n - 1, false);
             let random = (0..4).map(|seed| random_matrix(n, 0x744 + seed + n as u64));
@@ -323,12 +326,6 @@ mod tests {
                     assert_eq!(dispatch, forced, "{choice:?} n={n}");
                 }
             }
-        }
-        for (n, route) in [
-            (INVERT_M4RI_THRESHOLD - 1, InvertRoute::Scalar),
-            (INVERT_M4RI_THRESHOLD, InvertRoute::M4ri),
-        ] {
-            assert_eq!(invert_route(n), route);
         }
     }
 

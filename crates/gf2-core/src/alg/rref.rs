@@ -1666,6 +1666,23 @@ mod tests {
     }
 
     #[test]
+    fn invert_route_amortizes_table_builds_over_nonpivot_rows() {
+        use crate::alg::gauss::{invert_route, InvertRoute};
+
+        for n in 0..=65 {
+            let bits = TableSchedule::count_bits(n);
+            let targets = n.saturating_sub(bits);
+            let visits = bits * targets;
+            let blocked = (1 << bits) + targets;
+            assert_eq!(
+                invert_route(n) == InvertRoute::M4ri,
+                blocked < visits,
+                "n={n}"
+            );
+        }
+    }
+
+    #[test]
     fn default_schedule_fits_two_tables_in_l1d_for_rows_within_l2() {
         for order in [0usize, 1, 63, 64, 65] {
             // Square rref, then inversion's augmented width.
