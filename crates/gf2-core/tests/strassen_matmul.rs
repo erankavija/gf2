@@ -77,29 +77,24 @@ fn rectangular_shapes_preserve_m4rm_fallback_semantics() {
 
 #[test]
 fn forced_strassen_matches_m4rm_at_word_boundaries() {
-    for n in [64usize, 128, 256] {
-        let lhs = patterned_square(n, 3);
-        let rhs = patterned_square(n, 4);
-        let actual = lhs.strassen_mul_for_test(&rhs, 32, 3);
+    for (n, lhs_salt, rhs_salt, leaf_n, max_depth) in [
+        (64, 3, 4, 32, 3),
+        (128, 3, 4, 32, 3),
+        (256, 3, 4, 32, 3),
+        (512, 5, 6, 128, 2),
+        (1024, 5, 6, 128, 2),
+    ] {
+        let mut lhs = patterned_square(n, lhs_salt);
+        let mut rhs = patterned_square(n, rhs_salt);
+        // Without the diagonal flips, the repetitions of the base pattern cancel.
+        for i in 0..n {
+            lhs.set(i, i, !lhs.get(i, i));
+            rhs.set(i, i, !rhs.get(i, i));
+        }
+        let actual = lhs.strassen_mul_for_test(&rhs, leaf_n, max_depth);
         let expected = m4rm_multiply(&lhs, &rhs);
 
-        assert_eq!(actual, expected, "forced Strassen diverged at n={n}");
-        assert_tail_masked(&actual);
-    }
-}
-
-#[test]
-fn forced_strassen_release_validation_512_and_1024() {
-    if cfg!(debug_assertions) {
-        return;
-    }
-
-    for n in [512usize, 1024] {
-        let lhs = patterned_square(n, 5);
-        let rhs = patterned_square(n, 6);
-        let actual = lhs.strassen_mul_for_test(&rhs, 128, 2);
-        let expected = m4rm_multiply(&lhs, &rhs);
-
+        assert_ne!(expected, BitMatrix::zeros(n, n), "zero fixture at n={n}");
         assert_eq!(actual, expected, "forced Strassen diverged at n={n}");
         assert_tail_masked(&actual);
     }

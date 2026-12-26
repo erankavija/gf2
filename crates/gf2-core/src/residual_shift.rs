@@ -64,10 +64,9 @@ fn select(scalar_only: bool) -> Funnel {
 
 /// The route a residual shift takes on this host, in this build, right now.
 ///
-/// [`ResidualShiftRoute::Bmi2Funnel`] needs all of: this crate's `simd` cargo
-/// feature, which is not one of its defaults; the `bmi2` processor feature,
-/// which `gf2_kernels_simd::shift_funnel::detect` tests once per process.
-/// Anything else is [`ResidualShiftRoute::ScalarFunnel`].
+/// [`ResidualShiftRoute::Bmi2Funnel`] requires the `simd` Cargo feature and
+/// an `x86_64` processor with `bmi2` support. Otherwise, the route is
+/// [`ResidualShiftRoute::ScalarFunnel`].
 #[must_use]
 pub fn residual_shift_route() -> ResidualShiftRoute {
     select(false).route()
