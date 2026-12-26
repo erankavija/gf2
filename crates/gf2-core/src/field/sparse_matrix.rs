@@ -362,7 +362,6 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
     }
 }
 
-/// Adds the whole unreduced product `a * b` to `sum`.
 #[inline(always)]
 fn add_whole_product<F: FiniteField>(sum: &mut F::Wide, a: &F, b: &F) {
     *sum += a.mul_product_sum_wide(b);
