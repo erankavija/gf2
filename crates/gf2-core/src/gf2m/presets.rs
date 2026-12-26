@@ -56,15 +56,3 @@ impl Gf2mWideConfig<1> for Poly11b {
     const MODULUS: [u64; 1] = degree_8_tail(POLY_11B);
     const NAME: &'static str = "Poly11b";
 }
-
-/// The field of [`Gf2mField::gf65536`](super::Gf2mField::gf65536) as a
-/// compile-time config.
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug)]
-pub struct DvbT2Degree16;
-
-#[cfg(any(test, feature = "test-support"))]
-impl Gf2mWideConfig<1> for DvbT2Degree16 {
-    const M: usize = 16;
-    const MODULUS: [u64; 1] = [POLY_DVB_T2_16 ^ (1 << 16)];
-}
