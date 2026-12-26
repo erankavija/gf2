@@ -799,31 +799,35 @@ impl<F: FiniteField> FieldPoly<F> {
 
     pub(super) fn add_resolved(&self, other: &Self, rhs_is_neg: bool) -> Self {
         let (lhs, rhs) = (&self.coeffs, &other.coeffs);
-        let max_len = lhs.len().max(rhs.len());
-        let mut coeffs: Vec<F> = Vec::with_capacity(max_len);
-        for i in 0..max_len {
-            let a = lhs.get(i);
-            let b = rhs.get(i);
-            let merged = match (a, b) {
-                (Some(a), Some(b)) => {
-                    if rhs_is_neg {
-                        a.clone() - b
-                    } else {
-                        a.clone() + b
-                    }
+        // Collect equal lengths directly to avoid extra work on short sums.
+        let coeffs: Vec<F> = if lhs.len() == rhs.len() {
+            let pairs = lhs.iter().zip(rhs);
+            if rhs_is_neg {
+                pairs.map(|(a, b)| a.clone() - b).collect()
+            } else {
+                pairs.map(|(a, b)| a.clone() + b).collect()
+            }
+        } else {
+            let common = lhs.len().min(rhs.len());
+            let mut coeffs: Vec<F> = Vec::with_capacity(lhs.len().max(rhs.len()));
+            let pairs = lhs.iter().zip(rhs);
+            if rhs_is_neg {
+                coeffs.extend(pairs.map(|(a, b)| a.clone() - b));
+            } else {
+                coeffs.extend(pairs.map(|(a, b)| a.clone() + b));
+            }
+            if common < lhs.len() {
+                coeffs.extend(lhs[common..].iter().cloned());
+            } else {
+                let tail = rhs[common..].iter().cloned();
+                if rhs_is_neg {
+                    coeffs.extend(tail.map(|b| -b));
+                } else {
+                    coeffs.extend(tail);
                 }
-                (Some(a), None) => a.clone(),
-                (None, Some(b)) => {
-                    if rhs_is_neg {
-                        -b.clone()
-                    } else {
-                        b.clone()
-                    }
-                }
-                (None, None) => unreachable!(),
-            };
-            coeffs.push(merged);
-        }
+            }
+            coeffs
+        };
         FieldPoly::new(coeffs)
     }
 }
@@ -2100,6 +2104,35 @@ mod tests {
         assert_eq!(&a - b.clone(), expected);
         assert_eq!(a.clone() - &b, expected);
         assert_eq!(&a - &b, expected);
+    }
+
+    #[test]
+    fn add_and_sub_match_zero_padded_coefficients() {
+        fn check<F: FiniteField>(zero: F, element: impl Fn(usize) -> F) {
+            let poly = |len, shift| FieldPoly::new((0..len).map(|i| element(i + shift)).collect());
+            let at = |p: &FieldPoly<F>, i| p.try_coeff(i).cloned().unwrap_or_else(|| zero.clone());
+            for (m, n) in [
+                (0, 0),
+                (0, 3),
+                (1, 2),
+                (2, 7),
+                (4, 4),
+                (63, 65),
+                (64, 1),
+                (65, 65),
+            ] {
+                for (a, b) in [(poly(m, 0), poly(n, 1)), (poly(n, 1), poly(m, 0))] {
+                    let len = m.max(n);
+                    let sum = (0..len).map(|i| at(&a, i) + at(&b, i)).collect();
+                    let difference = (0..len).map(|i| at(&a, i) - at(&b, i)).collect();
+                    assert_eq!(&a + &b, FieldPoly::new(sum), "{m} {n}");
+                    assert_eq!(&a - &b, FieldPoly::new(difference), "{m} {n}");
+                }
+            }
+        }
+        check(fp7(0), |i| fp7(i as u64 % 6 + 1));
+        let field = Gf2mField::new(4, 0b10011);
+        check(field.zero(), |i| field.element(i as u64 % 15 + 1));
     }
 
     #[test]
