@@ -203,6 +203,8 @@ mod tests {
     use crate::field::FiniteField;
     use crate::gf2m::{DvbT2Degree16, Gf2mWide, Gf2mWideConfig};
     use crate::rng::Lcg;
+    #[cfg(feature = "parallel")]
+    use std::num::NonZeroUsize;
 
     mod support {
         use crate as gf2_core;
@@ -500,7 +502,8 @@ mod tests {
         };
         let a = matrix(n + 1, n);
         let b = matrix(n, n + 3);
-        let run = |threads| run_in_dedicated_parallel_pool(threads, || gemm(&a, &b));
+        let run =
+            |threads| run_in_dedicated_parallel_pool(NonZeroUsize::new(threads), || gemm(&a, &b));
         assert_eq!(run(1), run(4));
 
         struct Odd;
@@ -524,7 +527,8 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        let run = |threads| run_in_dedicated_parallel_pool(threads, || gemm(&a, &b));
+        let run =
+            |threads| run_in_dedicated_parallel_pool(NonZeroUsize::new(threads), || gemm(&a, &b));
         assert_eq!(run(1), run(4));
     }
 }

@@ -364,3 +364,27 @@ fn determinant_family_counts_only_companions_and_permanent_counts_all_cells() {
     assert!(row.determinant_verdict.is_none());
     assert!(plan.determinant_level.is_finite());
 }
+#[test]
+fn checkpoint_identity_is_the_configuration_digest() {
+    let config = common::config();
+    let dir = tempfile::tempdir().unwrap();
+    let invocation = Invocation {
+        max_shards: Some(1),
+        ..Invocation::default()
+    };
+    run_cell(
+        &config,
+        &common::record(&config),
+        dir.path(),
+        3,
+        2,
+        &invocation,
+    )
+    .unwrap();
+    let checkpoint: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("checkpoint.json")).unwrap()).unwrap();
+    assert_eq!(
+        checkpoint["config_hash"],
+        format!("sha256:{}", config.digest().unwrap())
+    );
+}

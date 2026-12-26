@@ -1,5 +1,6 @@
 //! Default settings of the simulation presets.
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_sim::EsN0Db;
 use std::error::Error;
 use std::num::NonZeroUsize;
@@ -124,7 +125,7 @@ fn checkpointed_preset_sweep_stops_at_the_same_boundary() -> Result<(), Box<dyn 
 #[test]
 fn nr_5g_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn Error>> {
     let pipeline = Pipeline::nr_5g()
-        .base_graph(nr_5g::BaseGraph::Bg2)
+        .base_graph(NrBaseGraph::Bg2)
         .lifting_size(2)
         .rate(nr_5g::Nr5gRate::R1_2)
         .channel(Channel::awgn(EsN0Db(6.0)))

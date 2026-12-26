@@ -7,6 +7,7 @@ use crate::field::resources::{
     Ordinary, Rebound, Resolution, ResourceMarker, ResourcePolicy, TablePermit,
 };
 use crate::field::FiniteField;
+use gf2_kernels_simd::gf2m_wide::ClmulWideLane;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -1320,13 +1321,25 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Co
     }
 }
 
-/// Name the carry-less product dispatch reports when it runs the portable
-/// bit-by-bit schoolbook rather than a capability-dispatched kernel.
-///
-/// The dispatched lanes report the names `gf2_kernels_simd::gf2m_wide`
-/// publishes (`"avx2+vpclmulqdq-ymm"`, `"pclmulqdq-scalar-xmm"`), so one
-/// vocabulary covers every path a product can take.
-pub const PORTABLE_LANE: &str = "portable-scalar";
+/// The path a carry-less product takes through the canonical dispatch.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum WideProductLane {
+    /// The portable bit-by-bit schoolbook, which this crate runs itself.
+    Portable,
+    /// A capability-dispatched kernel.
+    Kernel(ClmulWideLane),
+}
+
+impl WideProductLane {
+    /// The tag that witness records carry.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Portable => "portable-scalar",
+            Self::Kernel(lane) => lane.name(),
+        }
+    }
+}
 
 /// Records the lane a carry-less product just ran on, for the conformance
 /// suite's dispatch witness.
@@ -1335,33 +1348,32 @@ pub const PORTABLE_LANE: &str = "portable-scalar";
 /// is an empty inlined function.
 #[cfg(any(test, feature = "test-support"))]
 #[inline]
-fn record_clmul_wide_lane(lane: &'static str) {
+fn record_clmul_wide_lane(lane: WideProductLane) {
     LAST_CLMUL_WIDE_LANE.with(|cell| cell.set(Some(lane)));
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
 #[inline(always)]
-fn record_clmul_wide_lane(_lane: &'static str) {}
+fn record_clmul_wide_lane(_lane: WideProductLane) {}
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     /// Lane of the most recent carry-less product on this thread.
     // Restored by field::matrix::observation_cells.
-    pub(crate) static LAST_CLMUL_WIDE_LANE: std::cell::Cell<Option<&'static str>> =
+    pub(crate) static LAST_CLMUL_WIDE_LANE: std::cell::Cell<Option<WideProductLane>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// The lane the most recent carry-less wide product ran on in this thread:
-/// [`PORTABLE_LANE`] or the dispatched kernel's name.
+/// The lane the most recent carry-less wide product ran on in this thread.
 ///
 /// The witness the shared carry-less product conformance suite reads to prove
 /// which path a public call took. A thread that has run no product yet reports
-/// [`PORTABLE_LANE`].
+/// [`WideProductLane::Portable`].
 #[cfg(any(test, feature = "test-support"))]
-pub fn last_clmul_wide_lane() -> &'static str {
+pub fn last_clmul_wide_lane() -> WideProductLane {
     LAST_CLMUL_WIDE_LANE
         .with(std::cell::Cell::get)
-        .unwrap_or(PORTABLE_LANE)
+        .unwrap_or(WideProductLane::Portable)
 }
 
 /// How a carry-less product reaches the caller's destination.
@@ -1438,7 +1450,7 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
                 let b_arr: &[u64; 4] = (&b[..])
                     .try_into()
                     .expect("N == 4 guarantees a 4-limb slice");
-                record_clmul_wide_lane(fns.name);
+                record_clmul_wide_lane(WideProductLane::Kernel(fns.lane));
                 match write {
                     ProductWrite::Overwrite => {
                         let out_arr: &mut [u64; 8] = out
@@ -1462,7 +1474,7 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
                 let b_arr: &[u64; 9] = (&b[..])
                     .try_into()
                     .expect("N == 9 guarantees a 9-limb slice");
-                record_clmul_wide_lane(fns.name);
+                record_clmul_wide_lane(WideProductLane::Kernel(fns.lane));
                 match write {
                     ProductWrite::Overwrite => {
                         let out_arr: &mut [u64; 18] = out
@@ -1478,6 +1490,10 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
                 }
                 return;
             }
+            // Without the hint rustc 1.100.1 inlines the dispatch differently in
+            // a `test-support` build, and the nine-word field product of the
+            // `gf2m_wide_mul` bench costs 15 % more cycles on an AMD Ryzen 9 5900X.
+            std::hint::cold_path();
         }
     }
 
@@ -1590,7 +1606,7 @@ pub fn clmul_wide_slice_with_choice<const N: usize>(
 #[inline]
 pub fn clmul_wide_slice_portable<const N: usize>(a: &[u64; N], b: &[u64; N], out: &mut [u64]) {
     debug_assert_eq!(out.len(), 2 * N);
-    record_clmul_wide_lane(PORTABLE_LANE);
+    record_clmul_wide_lane(WideProductLane::Portable);
     for i in 0..N {
         for j in 0..N {
             let product: u128 = super::barrett::clmul(a[i], b[j]);
@@ -1767,8 +1783,8 @@ mod tests {
         let simd: Option<&gf2_kernels_simd::gf2m_gemm::Gf2mGemmFns> = None;
 
         println!("implementation: scalar panelized GEMM");
-        if let Some(fns) = simd {
-            println!("implementation: {}", fns.name);
+        if simd.is_some() {
+            println!("implementation: SIMD panelized GEMM");
         }
         let check = |shape, left: &[u32], right: &[u32]| {
             check_panelized_product::<Poly11b>(shape, simd, left, right);

@@ -5,6 +5,7 @@
 mod fresh;
 
 use gf2_coding::bch::encode::EncodeFamily;
+use gf2_kernels_simd::bch_encode::BchEncodeLane;
 
 #[test]
 fn an_uninstalled_process_encodes_under_the_preferred_family() {
@@ -12,7 +13,7 @@ fn an_uninstalled_process_encodes_under_the_preferred_family() {
     // The corpus row's redundancy is one table block, so the default
     // selectors admit every family at the child's batch and the preference
     // order decides.
-    let accelerated = gf2_coding::test_support::selected_encode_kernel() != "scalar";
+    let accelerated = gf2_coding::test_support::selected_encode_kernel() != BchEncodeLane::Scalar;
     assert_eq!(
         result["family"],
         EncodeFamily::preference(accelerated)[0].name()

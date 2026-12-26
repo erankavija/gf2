@@ -32,11 +32,9 @@ pub type Gf2mGemmFn = fn(
 pub struct Gf2mGemmFns {
     /// Panelized broadcast-multiply-accumulate GEMM.
     pub gemm_fn: Gf2mGemmFn,
-    /// Human-readable lane tag.
-    pub name: &'static str,
 }
 
-table_debug!(Gf2mGemmFns { name });
+table_debug!(Gf2mGemmFns);
 
 /// Detect and return the best available panelized GEMM bundle.
 ///
@@ -51,7 +49,6 @@ pub fn detect() -> Option<Gf2mGemmFns> {
     {
         return Some(Gf2mGemmFns {
             gemm_fn: gf2m_gemm_panelized_safe,
-            name: "avx2+vpclmulqdq-panelized",
         });
     }
     None

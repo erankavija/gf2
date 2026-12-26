@@ -20,11 +20,12 @@ pub struct SisoResult {
     pub extrinsic_llrs: Vec<Llr>,
 
     /// Predicted probability that the correct codeword is NOT in the list:
-    /// `P(C\L | r^n)`.
-    pub list_bler_prediction: f64,
+    /// `P(C\L | r^n)`. `None` if the decoder forms no list.
+    pub list_bler_prediction: Option<f64>,
 
-    /// Number of noise pattern queries performed by the underlying ORBGRAND.
-    pub query_count: usize,
+    /// Number of noise pattern queries performed. `None` if the decoder
+    /// issues none.
+    pub query_count: Option<usize>,
 }
 
 impl std::fmt::Debug for SisoResult {
@@ -111,8 +112,8 @@ impl SoGrand {
         SisoResult {
             app_llrs,
             extrinsic_llrs,
-            list_bler_prediction: list_bler,
-            query_count: orb_result.query_count,
+            list_bler_prediction: Some(list_bler),
+            query_count: Some(orb_result.query_count),
         }
     }
 }
@@ -708,14 +709,14 @@ mod tests {
         let result = sogrand.decode_siso(&input_llrs);
 
         assert!(
-            result.list_bler_prediction >= 0.0,
+            result.list_bler_prediction.unwrap() >= 0.0,
             "List BLER should be >= 0, got {}",
-            result.list_bler_prediction
+            result.list_bler_prediction.unwrap()
         );
         assert!(
-            result.list_bler_prediction <= 1.0,
+            result.list_bler_prediction.unwrap() <= 1.0,
             "List BLER should be <= 1, got {}",
-            result.list_bler_prediction
+            result.list_bler_prediction.unwrap()
         );
     }
 
@@ -726,9 +727,9 @@ mod tests {
         let result = sogrand.decode_siso(&input_llrs);
 
         assert!(
-            result.list_bler_prediction < 0.01,
+            result.list_bler_prediction.unwrap() < 0.01,
             "At high SNR, list BLER should be very small, got {}",
-            result.list_bler_prediction
+            result.list_bler_prediction.unwrap()
         );
     }
 
@@ -751,10 +752,11 @@ mod tests {
         let result_l4 = sogrand_l4.decode_siso(&input_llrs);
 
         assert!(
-            result_l4.list_bler_prediction <= result_l1.list_bler_prediction + 1e-10,
+            result_l4.list_bler_prediction.unwrap()
+                <= result_l1.list_bler_prediction.unwrap() + 1e-10,
             "Larger list should have lower BLER: L=1 got {}, L=4 got {}",
-            result_l1.list_bler_prediction,
-            result_l4.list_bler_prediction
+            result_l1.list_bler_prediction.unwrap(),
+            result_l4.list_bler_prediction.unwrap()
         );
     }
 
@@ -813,9 +815,9 @@ mod tests {
         let result = sogrand.decode_siso(&input_llrs);
 
         assert!(
-            result.query_count >= 1,
+            result.query_count.unwrap() >= 1,
             "Query count should be at least 1, got {}",
-            result.query_count
+            result.query_count.unwrap()
         );
     }
 
@@ -899,10 +901,10 @@ mod tests {
                 );
             }
             assert!(
-                result.list_bler_prediction.is_finite(),
+                result.list_bler_prediction.unwrap().is_finite(),
                 "List BLER not finite in test case {}: {}",
                 idx,
-                result.list_bler_prediction
+                result.list_bler_prediction.unwrap()
             );
         }
     }
@@ -997,9 +999,9 @@ mod tests {
                 let result = sogrand.decode_siso(&input_llrs);
 
                 prop_assert!(
-                    result.list_bler_prediction >= 0.0 && result.list_bler_prediction <= 1.0,
+                    result.list_bler_prediction.unwrap() >= 0.0 && result.list_bler_prediction.unwrap() <= 1.0,
                     "List BLER out of range: {} (input: {:?})",
-                    result.list_bler_prediction, llr_vals
+                    result.list_bler_prediction.unwrap(), llr_vals
                 );
             }
 
@@ -1113,7 +1115,7 @@ mod fig2_validation {
                 .collect();
 
             let result = sogrand.decode_siso(&llrs);
-            total_predicted_bler += result.list_bler_prediction;
+            total_predicted_bler += result.list_bler_prediction.unwrap();
 
             let orb_result = OrbGrand::with_config(
                 &code.parity_check_matrix().unwrap(),

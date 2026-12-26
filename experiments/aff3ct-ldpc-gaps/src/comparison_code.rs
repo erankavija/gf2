@@ -1,5 +1,6 @@
 //! Code selection shared by the `export_alist` and `ldpc_bler_sweep` binaries.
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::{CodeRate, LdpcCode};
 
@@ -42,9 +43,10 @@ impl ComparisonCode {
         match self {
             Self::DvbT2R12 => LdpcCode::dvb_t2_normal(CodeRate::Rate1_2),
             Self::NrBg1R12 => {
-                // nr_5g_rate_matched(1, 16896, 8448) selects Z = 384 for BG1;
+                // nr_5g_rate_matched(NrBaseGraph::Bg1, 16896, 8448) selects Z = 384 for BG1;
                 // the comparison uses its full (un-rate-matched) mother code.
-                let rm = QuasiCyclicLdpc::nr_5g_rate_matched(1, 16896, 8448).unwrap();
+                let rm =
+                    QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 16896, 8448).unwrap();
                 rm.mother_code().clone()
             }
         }

@@ -1,8 +1,8 @@
-//! DVB-T2 BICM-AWGN channel chain, FEC-encoder adapter and baseline-CSV
-//! helpers shared by the simulation harnesses.
+//! DVB-T2 BICM-AWGN channel chain and FEC-encoder adapter shared by the
+//! simulation harnesses.
 
 use crate::ldpc::dvb_t2::bit_interleaver::{
-    DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation, UnsupportedModcodError,
+    DvbT2BitInterleaver, DvbT2Modcod, UnsupportedModcodError,
 };
 use crate::ldpc::dvb_t2::cell_mapper::DvbT2CellMapper;
 use crate::ldpc::dvb_t2::concat::DvbT2Concat;
@@ -12,7 +12,6 @@ use crate::simulation::ChannelModel;
 use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::block::BlockEncoder;
 use crate::CodeError;
-use crate::CodeRate;
 use crate::{EbN0Db, EsN0Db};
 use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
@@ -25,53 +24,6 @@ use rand::Rng;
 pub fn box_muller_cos(u1: f64, u2: f64) -> f32 {
     let u1 = u1.max(1e-15);
     ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()) as f32
-}
-
-/// Code rate as a floating-point fraction.
-///
-/// Returns 1.0 for any code rate not in the DVB-T2 baseline set.
-pub fn rate_f64(r: CodeRate) -> f64 {
-    match r {
-        CodeRate::Rate1_2 => 0.5,
-        CodeRate::Rate2_3 => 2.0 / 3.0,
-        CodeRate::Rate3_4 => 0.75,
-        _ => 1.0,
-    }
-}
-
-/// Human-readable slash notation for a code rate (`"1/2"`, `"2/3"`, `"3/4"`).
-///
-/// Returns `"?"` for unrecognised rates.
-pub fn rate_display(r: CodeRate) -> &'static str {
-    match r {
-        CodeRate::Rate1_2 => "1/2",
-        CodeRate::Rate2_3 => "2/3",
-        CodeRate::Rate3_4 => "3/4",
-        _ => "?",
-    }
-}
-
-/// Filename-safe underscore notation for a code rate (`"1_2"`, `"2_3"`, `"3_4"`).
-///
-/// Returns `"unknown"` for unrecognised rates.
-pub fn rate_underscore(r: CodeRate) -> &'static str {
-    match r {
-        CodeRate::Rate1_2 => "1_2",
-        CodeRate::Rate2_3 => "2_3",
-        CodeRate::Rate3_4 => "3_4",
-        _ => "unknown",
-    }
-}
-
-/// Modulation string used in filenames and CSV columns (`"16qam"`, `"64qam"`).
-///
-/// Returns `"unknown"` for unrecognised modulations.
-pub fn mod_str(m: DvbT2Modulation) -> &'static str {
-    match m {
-        DvbT2Modulation::Qam16 => "16qam",
-        DvbT2Modulation::Qam64 => "64qam",
-        _ => "unknown",
-    }
 }
 
 /// [`BlockEncoder`] adapter for [`DvbT2Concat`]: `k` is the BBFRAME length
@@ -231,29 +183,5 @@ impl ChannelModel for BicmAwgnChannel {
             let u2 = rng.gen::<f64>();
             box_muller_cos(u1, u2)
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
-
-    #[test]
-    fn test_naming_all_6_modcods() {
-        assert_eq!(rate_display(CodeRate::Rate1_2), "1/2");
-        assert_eq!(rate_display(CodeRate::Rate2_3), "2/3");
-        assert_eq!(rate_display(CodeRate::Rate3_4), "3/4");
-
-        assert_eq!(rate_underscore(CodeRate::Rate1_2), "1_2");
-        assert_eq!(rate_underscore(CodeRate::Rate2_3), "2_3");
-        assert_eq!(rate_underscore(CodeRate::Rate3_4), "3_4");
-
-        assert_eq!(rate_f64(CodeRate::Rate1_2), 0.5);
-        assert!((rate_f64(CodeRate::Rate2_3) - 2.0 / 3.0).abs() < 1e-15);
-        assert_eq!(rate_f64(CodeRate::Rate3_4), 0.75);
-
-        assert_eq!(mod_str(DvbT2Modulation::Qam16), "16qam");
-        assert_eq!(mod_str(DvbT2Modulation::Qam64), "64qam");
     }
 }

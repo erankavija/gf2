@@ -7,6 +7,7 @@
 
 mod common;
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -241,8 +242,8 @@ fn dvb_t2_decode_is_worker_and_route_invariant() {
 fn nr_decode_is_worker_and_route_invariant() {
     const SIGMAS: [f64; 6] = [0.3, 0.7, 1.4, 0.65, 1.0, 0.75];
     let (z, max_iterations) = (16, 25);
-    let k = max_payload_for_lifting(1, z);
-    let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(1, 2 * k, k).unwrap());
+    let k = max_payload_for_lifting(NrBaseGraph::Bg1, z);
+    let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 2 * k, k).unwrap());
 
     let mut source = AwgnLlrSource::new(0x9e0c_d346);
     let sent: Vec<BitVec> = (0..LLR_FRAMES)
@@ -342,7 +343,7 @@ fn cpu_ldpc_decode_is_worker_and_route_invariant() {
 
 #[test]
 fn nr_chain_is_worker_and_route_invariant() {
-    let (base_graph, z, es_n0_db) = (1_u8, 16, 6.5_f32);
+    let (base_graph, z, es_n0_db) = (NrBaseGraph::Bg1, 16, 6.5_f32);
     let k = max_payload_for_lifting(base_graph, z);
     let messages: Vec<BitVec> = (0..LLR_FRAMES as u64)
         .map(|f| BitVec::random_seeded(k, SEED ^ f))

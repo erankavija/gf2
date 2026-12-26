@@ -1,4 +1,5 @@
 //! The same posterior, word and outcome contract runs on each QC backend.
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcCode, LdpcDecoder, QcCirculant, QcDecoder,
     QcDecoderError, QuasiCyclicLdpc,
@@ -233,7 +234,7 @@ fn empty_graphs_and_isolated_variables_follow_canonical() {
 }
 
 fn assert_nr_contract(lifting_sizes: &[usize]) {
-    for graph in [1, 2] {
+    for graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
         for &z in lifting_sizes {
             let code = LdpcCode::nr_5g(graph, z);
             assert_eq!(code.quasi_cyclic().unwrap().expansion_factor(), z);
@@ -261,7 +262,7 @@ fn nr_base_graphs_at_a_multiple_of_eight_follow_canonical() {
 
 #[test]
 fn nr_base_graphs_at_the_largest_lifting_size_follow_canonical() {
-    for graph in [1, 2] {
+    for graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
         assert_contract_once(&LdpcCode::nr_5g(graph, 384));
     }
 }

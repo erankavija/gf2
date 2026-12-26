@@ -1,4 +1,5 @@
 //! Block error rate of the 5G NR BG2, Z=13 mother code (no rate matching) under min-sum decoding.
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::traits::block::BlockEncoder;
@@ -8,7 +9,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 
 fn main() {
-    let code = LdpcCode::nr_5g(2, 13);
+    let code = LdpcCode::nr_5g(NrBaseGraph::Bg2, 13);
     println!(
         "Mother code: n={}, k={}, m={}",
         code.n(),

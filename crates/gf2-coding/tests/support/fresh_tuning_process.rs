@@ -22,6 +22,7 @@ use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::tuning::{CompiledProfileProvenance, PreparedEnvelope, ProfileId, SectionResolution};
 use gf2_core::BitVec;
+use gf2_kernels_simd::bch_encode::BchEncodeLane;
 
 #[cfg(feature = "tuning-profile")]
 use gf2_coding::tuning::CodingTuningCodec;
@@ -490,7 +491,7 @@ fn execute_allocation_child(
     gf2_core::tuning::install(compiled_envelope(selectors)).unwrap();
     let code = test_support::force_scalar_encode_kernels(corpus_row_b3(), scalar);
     if scalar {
-        assert_eq!(test_support::encode_kernel_of(&code), "scalar");
+        assert_eq!(test_support::encode_kernel_of(&code), BchEncodeLane::Scalar);
     }
     let layout = SystematicLayout::default();
     assert_eq!(

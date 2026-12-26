@@ -7,7 +7,7 @@
 
 use gf2_sim::EsN0Db;
 use std::collections::HashMap;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
@@ -139,7 +139,7 @@ fn build_gpu_pipeline_with_oom_injection(
         .build()
         .expect("in-scope MODCOD builds");
     let cfg = pipeline.config_mut();
-    cfg.inject_gpu_oom_modulus = Some(oom_modulus);
+    cfg.inject_gpu_oom_modulus = NonZeroU64::new(oom_modulus);
     cfg.diagnostic_dump_dir = Some(dump_dir.to_path_buf());
     let scheduler = Scheduler::from_pipeline(&pipeline).unwrap();
     assert!(scheduler.gpu_active());

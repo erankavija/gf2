@@ -71,7 +71,7 @@ fn bench_mul_ref_dispatched(c: &mut Criterion) {
 
     #[cfg(feature = "simd")]
     let lane_name = gf2_kernels_simd::gf2m_wide::detect()
-        .map(|f| f.name)
+        .map(|f| f.lane.name())
         .unwrap_or("scalar-fallback");
     #[cfg(not(feature = "simd"))]
     let lane_name = "scalar-fallback";
@@ -98,7 +98,7 @@ fn bench_raw_kernels(c: &mut Criterion) {
     #[cfg(feature = "simd")]
     {
         if let Some(fns) = gf2_kernels_simd::gf2m_wide::detect().map(|fns| fns.wide256) {
-            let id = format!("gf2m_wide4_simd_clmul_only[{}]", fns.name);
+            let id = format!("gf2m_wide4_simd_clmul_only[{}]", fns.lane.name());
             c.bench_function(&id, |bench| {
                 bench.iter(|| {
                     product.fill(0);
@@ -132,7 +132,7 @@ fn bench_mul_ref_dispatched_m571(c: &mut Criterion) {
 
     #[cfg(feature = "simd")]
     let lane_name = gf2_kernels_simd::gf2m_wide::detect()
-        .map(|f| f.name)
+        .map(|f| f.lane.name())
         .unwrap_or("scalar-fallback");
     #[cfg(not(feature = "simd"))]
     let lane_name = "scalar-fallback";
@@ -159,7 +159,7 @@ fn bench_raw_kernels_m571(c: &mut Criterion) {
     #[cfg(feature = "simd")]
     {
         if let Some(fns) = gf2_kernels_simd::gf2m_wide::detect().map(|fns| fns.wide571) {
-            let id = format!("gf2m_wide9_m571_simd_clmul_only[{}]", fns.name);
+            let id = format!("gf2m_wide9_m571_simd_clmul_only[{}]", fns.lane.name());
             c.bench_function(&id, |bench| {
                 bench.iter(|| {
                     product.fill(0);

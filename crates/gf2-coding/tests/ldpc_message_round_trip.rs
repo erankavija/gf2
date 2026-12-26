@@ -3,6 +3,7 @@
 //! matrix of a code is the encoder's.
 
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::{BinaryBlockCode, BlockEncoder, GeneratorMatrixAccess};
@@ -163,10 +164,10 @@ fn dvb_t2_codes_decode_the_encoded_message() {
 
 #[test]
 fn nr_5g_mother_codes_decode_the_encoded_message() {
-    for base_graph in [1, 2] {
+    for base_graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
         for lifting in [2, 3, 5, 7, 16] {
             assert_code_decodes_the_encoded_message(
-                &format!("nr bg{base_graph} z = {lifting}"),
+                &format!("nr {base_graph:?} z = {lifting}"),
                 LdpcCode::nr_5g(base_graph, lifting),
                 4,
             );
@@ -176,11 +177,16 @@ fn nr_5g_mother_codes_decode_the_encoded_message() {
 
 #[test]
 fn nr_5g_rate_matched_codes_decode_the_encoded_message() {
-    for (base_graph, n, k) in [(1, 264, 88), (1, 600, 300), (2, 200, 40), (2, 520, 100)] {
+    for (base_graph, n, k) in [
+        (NrBaseGraph::Bg1, 264, 88),
+        (NrBaseGraph::Bg1, 600, 300),
+        (NrBaseGraph::Bg2, 200, 40),
+        (NrBaseGraph::Bg2, 520, 100),
+    ] {
         let code = QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, n, k).unwrap();
         let mut decoder = Nr5gRateMatchedDecoder::new(code.clone());
         assert_decodes_the_encoded_message(
-            &format!("nr rate-matched bg{base_graph} ({n}, {k})"),
+            &format!("nr rate-matched {base_graph:?} ({n}, {k})"),
             &code,
             &mut decoder,
             4,
@@ -221,7 +227,7 @@ fn generator_matrix_rows_are_the_encoded_unit_messages() {
         ("qc (96, 48)", quasi_cyclic_96_48()),
         ("regular (3, 6)", regular_3_6(24)),
         ("random column weight 3", random_column_weight_3(20, 48)),
-        ("nr bg2 z = 2", LdpcCode::nr_5g(2, 2)),
+        ("nr bg2 z = 2", LdpcCode::nr_5g(NrBaseGraph::Bg2, 2)),
     ];
     for (label, code) in codes {
         let generator = code.generator_matrix().unwrap();

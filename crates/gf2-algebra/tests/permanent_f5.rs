@@ -8,6 +8,7 @@ use gf2_algebra::permanent::permanent_packed5;
 use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
+use gf2_kernels_hip::host::DeviceId;
 use gf2_kernels_hip::permanent::permanent_gf5_batch_dispatch;
 
 /// Compares `m_count` random n×n GF(5) matrices, drawn from the stream of
@@ -33,7 +34,8 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
         })
         .collect();
 
-    let gpu_results = permanent_gf5_batch_dispatch(&host_matrices, n, m_count, 0).unwrap();
+    let gpu_results =
+        permanent_gf5_batch_dispatch(&host_matrices, n, m_count, DeviceId::default()).unwrap();
 
     for i in 0..m_count {
         assert_eq!(

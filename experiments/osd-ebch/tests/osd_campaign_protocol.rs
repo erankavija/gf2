@@ -188,20 +188,17 @@ fn scripted_outcomes(
 }
 
 fn read_checkpoint(path: &Path, campaign: &OsdCampaign) -> OsdCampaignCheckpoint {
-    CheckpointReader::<OsdCampaignCheckpoint, _>::for_payload(path, campaign.config_hash().unwrap())
+    CheckpointReader::<OsdCampaignCheckpoint>::for_payload(path, campaign.config_hash().unwrap())
         .load_payload()
         .expect("checkpoint envelope is valid")
         .expect("checkpoint exists")
 }
 
 fn write_checkpoint(path: &Path, campaign: &OsdCampaign, checkpoint: &OsdCampaignCheckpoint) {
-    CheckpointWriter::<OsdCampaignCheckpoint, _>::for_payload(
-        path,
-        campaign.config_hash().unwrap(),
-    )
-    .expect("checkpoint writer")
-    .write_payload(checkpoint)
-    .expect("write checkpoint");
+    CheckpointWriter::<OsdCampaignCheckpoint>::for_payload(path, campaign.config_hash().unwrap())
+        .expect("checkpoint writer")
+        .write_payload(checkpoint)
+        .expect("write checkpoint");
 }
 
 fn tampered_completed_receipt_error(

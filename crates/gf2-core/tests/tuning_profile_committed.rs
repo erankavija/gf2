@@ -20,10 +20,7 @@ fn committed_core_owner_envelope_is_strict_canonical_and_complete() {
     let registry = registry();
 
     let prepared = registry.from_json(CONSERVATIVE_OWNER).unwrap();
-    assert_eq!(
-        prepared.section_ids().collect::<Vec<_>>(),
-        [CoreTuning::ID.as_str()]
-    );
+    assert_eq!(prepared.section_ids().collect::<Vec<_>>(), [CoreTuning::ID]);
     assert_eq!(
         prepared.section::<CoreTuning>().unwrap().unwrap().section,
         &CoreTuning::CONSERVATIVE

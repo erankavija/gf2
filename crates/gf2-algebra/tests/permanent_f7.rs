@@ -11,7 +11,7 @@ use gf2_algebra::permanent::permanent_packed7;
 use gf2_algebra::test_support::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
 use gf2_core::rng::Lcg;
-use gf2_kernels_hip::host::{synchronize_device, DeviceBuffer};
+use gf2_kernels_hip::host::{synchronize_device, DeviceBuffer, DeviceId};
 use gf2_kernels_hip::permanent::{
     compute_lut_checksum_gpu, init_permanent_gf7_from_slices, permanent_gf7_batch_dispatch,
 };
@@ -46,7 +46,8 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
     use gf2_algebra::packed::packed7::{ADD_LUT, SUB_LUT};
     init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT).expect("register the LUTs");
 
-    let gpu_results = permanent_gf7_batch_dispatch(&host_matrices, n, m_count, 0).unwrap();
+    let gpu_results =
+        permanent_gf7_batch_dispatch(&host_matrices, n, m_count, DeviceId::default()).unwrap();
 
     for i in 0..m_count {
         assert_eq!(
@@ -74,7 +75,7 @@ fn test_permanent_packed7_constant_lut_checksum_matches_host() {
 
     let host_sum: u64 = MUL_LUT.iter().map(|&b| b as u64).sum();
 
-    let d_out = DeviceBuffer::<u64>::new(1, 0).unwrap();
+    let d_out = DeviceBuffer::<u64>::new(1, DeviceId::default()).unwrap();
 
     init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT).expect("upload the LUTs");
 

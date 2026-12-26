@@ -171,7 +171,7 @@ fn coding_owner_mode_reassembles_a_calibrated_section_under_the_callers_identity
     let reopened = registry.from_json(&text).unwrap();
     assert_eq!(
         reopened.section_ids().collect::<Vec<_>>(),
-        [CodingTuning::ID.as_str()]
+        [CodingTuning::ID]
     );
     assert_eq!(reopened.profile_id().as_str(), PROFILE_ID);
     let composer_assembly = assembly(ASSEMBLED_AT, "dev/tools/tuning-profile-compose");
@@ -233,11 +233,7 @@ fn complete_mode_joins_the_coding_owner_as_a_third_section() {
         .build()
         .unwrap();
     let reopened = registry.from_json(&text).unwrap();
-    let mut ids = [
-        CoreTuning::ID.as_str(),
-        AlgebraTuning::ID.as_str(),
-        CodingTuning::ID.as_str(),
-    ];
+    let mut ids = [CoreTuning::ID, AlgebraTuning::ID, CodingTuning::ID];
     ids.sort_unstable();
     assert_eq!(reopened.section_ids().collect::<Vec<_>>(), ids);
     assert_eq!(reopened.profile_id().as_str(), PROFILE_ID);

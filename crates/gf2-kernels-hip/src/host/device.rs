@@ -9,13 +9,14 @@ use std::sync::{Arc, Mutex};
 
 use super::alloc::Owner;
 use super::completion::{CompletionTarget, StreamState};
+use super::DeviceId;
 use crate::{check_hip, ffi, HipError};
 
 #[derive(Default)]
-pub(super) struct DeviceStates(Mutex<BTreeMap<i32, Arc<StreamState>>>);
+pub(super) struct DeviceStates(Mutex<BTreeMap<DeviceId, Arc<StreamState>>>);
 
 impl DeviceStates {
-    fn get(&self, device_id: i32) -> Arc<StreamState> {
+    fn get(&self, device_id: DeviceId) -> Arc<StreamState> {
         let mut devices = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
         devices.entry(device_id).or_default().clone()
     }
@@ -38,7 +39,7 @@ pub(super) fn with_test_devices<T>(map: Arc<DeviceStates>, test: impl FnOnce() -
     test()
 }
 
-fn state(device_id: i32) -> Arc<StreamState> {
+fn state(device_id: DeviceId) -> Arc<StreamState> {
     #[cfg(all(test, feature = "hip"))]
     if let Some(state) = TEST_DEVICES.with_borrow(|map| map.as_ref().map(|map| map.get(device_id)))
     {
@@ -48,24 +49,24 @@ fn state(device_id: i32) -> Arc<StreamState> {
     DEVICES.get(device_id)
 }
 
-/// Returns the calling host thread's current HIP device index.
-pub(crate) fn current_device() -> Result<i32, HipError> {
+/// Returns the calling host thread's current HIP device.
+pub(crate) fn current_device() -> Result<DeviceId, HipError> {
     let mut current = 0;
     // SAFETY: HIP writes the current device index to a valid out-pointer.
     check_hip(unsafe { ffi::hip_get_device(&mut current) }, "hipGetDevice")?;
-    Ok(current)
+    Ok(DeviceId::new(current))
 }
 
-fn set_device(device_id: i32, context: &'static str) -> Result<(), HipError> {
+fn set_device(device_id: DeviceId, context: &'static str) -> Result<(), HipError> {
     // SAFETY: the call takes a device index, which HIP validates.
-    check_hip(unsafe { ffi::hip_set_device(device_id) }, context)
+    check_hip(unsafe { ffi::hip_set_device(device_id.index()) }, context)
 }
 
 /// Runs `call` with `device_id` current and restores the device that was
 /// current, also when `call` fails. An error of `call` precedes a restore
 /// error, which drops the value of `call`.
 pub(crate) fn on_device<T>(
-    device_id: i32,
+    device_id: DeviceId,
     call: impl FnOnce() -> Result<T, HipError>,
 ) -> Result<T, HipError> {
     let previous = current_device()?;
@@ -93,13 +94,13 @@ pub(super) fn raw_wait() -> Result<(), HipError> {
 
 pub(crate) struct DefaultStream {
     state: Arc<StreamState>,
-    previous: Option<i32>,
+    previous: Option<DeviceId>,
     // HIP device selection belongs to this host thread.
     _thread: PhantomData<Rc<()>>,
 }
 
 impl DefaultStream {
-    pub(crate) fn select(device_id: i32) -> Result<Self, HipError> {
+    pub(crate) fn select(device_id: DeviceId) -> Result<Self, HipError> {
         let current = current_device()?;
         let state = state(device_id);
         let previous = (current != device_id).then_some(current);
@@ -203,24 +204,24 @@ mod tests {
         }
         let _guard = seam::lock_retention_tests();
         with_test_devices(Default::default(), || {
-            let _ambient = DefaultStream::select(1).unwrap();
-            let buffer = DeviceBuffer::<u32>::new(1, 0).unwrap();
+            let _ambient = DefaultStream::select(DeviceId::new(1)).unwrap();
+            let buffer = DeviceBuffer::<u32>::new(1, DeviceId::default()).unwrap();
             let id = buffer.allocation().unwrap();
             {
-                let launch_device = DefaultStream::select(0).unwrap();
+                let launch_device = DefaultStream::select(DeviceId::default()).unwrap();
                 seam::fail_next_wait(seam::injected_failure());
                 let launch = launch_device.run([buffer.owner()], || {
-                    assert_eq!(current_device(), Ok(0));
+                    assert_eq!(current_device(), Ok(DeviceId::default()));
                     Err(HipError::OutOfMemory {
-                        device_id: 0,
+                        device_id: DeviceId::default(),
                         bytes_requested: 4,
                     })
                 });
                 assert_eq!(launch, Err(seam::injected_failure()));
             }
-            assert_eq!(current_device(), Ok(1));
+            assert_eq!(current_device(), Ok(DeviceId::new(1)));
             synchronize_device().unwrap();
-            let _launch_device = DefaultStream::select(0).unwrap();
+            let _launch_device = DefaultStream::select(DeviceId::default()).unwrap();
             assert_eq!(synchronize_device(), Err(seam::injected_failure()));
             drop(buffer);
             assert_eq!(seam::free_count(id), 0);

@@ -2,8 +2,8 @@
 
 use crate::CodeRate;
 
-/// DVB-T2 frame size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// DVB-T2 FECFRAME size, shared by the BCH and LDPC parameter tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FrameSize {
     /// Short frame: n_ldpc = 16200, BCH uses GF(2^14)
     Short,

@@ -317,7 +317,7 @@ where
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistryError {
     /// Two codecs claim the same stable section ID.
-    DuplicateSectionId(String),
+    DuplicateSectionId(SectionId),
     /// Two stable IDs claim the same Rust section type.
     DuplicateSectionType(&'static str),
     /// A registry with no codecs cannot validate any serialized owner section.
@@ -341,7 +341,7 @@ impl std::error::Error for RegistryError {}
 /// Builder for an explicit, safely erased codec registry.
 #[derive(Default)]
 pub struct ProfileRegistryBuilder {
-    codecs: BTreeMap<String, Box<dyn ErasedCodec>>,
+    codecs: BTreeMap<SectionId, Box<dyn ErasedCodec>>,
 }
 
 impl std::fmt::Debug for ProfileRegistryBuilder {
@@ -370,7 +370,7 @@ impl ProfileRegistryBuilder {
         T: TuningSection,
         C: SectionCodec<T>,
     {
-        let id = T::ID.as_str();
+        let id = T::ID;
         if self
             .codecs
             .values()
@@ -378,13 +378,11 @@ impl ProfileRegistryBuilder {
         {
             return Err(RegistryError::DuplicateSectionType(type_name::<T>()));
         }
-        if self.codecs.contains_key(id) {
-            return Err(RegistryError::DuplicateSectionId(id.to_owned()));
+        if self.codecs.contains_key(&id) {
+            return Err(RegistryError::DuplicateSectionId(id));
         }
-        self.codecs.insert(
-            id.to_owned(),
-            Box::new(TypedErasedCodec::<T, C>(PhantomData)),
-        );
+        self.codecs
+            .insert(id, Box::new(TypedErasedCodec::<T, C>(PhantomData)));
         Ok(self)
     }
 
@@ -405,7 +403,7 @@ impl ProfileRegistryBuilder {
 
 /// An explicit immutable set of owner codecs accepted by a caller.
 pub struct ProfileRegistry {
-    codecs: BTreeMap<String, Box<dyn ErasedCodec>>,
+    codecs: BTreeMap<SectionId, Box<dyn ErasedCodec>>,
 }
 
 impl std::fmt::Debug for ProfileRegistry {
@@ -489,26 +487,24 @@ impl ProfileRegistry {
 
         // Every present stable ID resolves in the registry before any wrapper
         // contents are read.
-        for id in sections.keys() {
+        let mut registered = Vec::with_capacity(sections.len());
+        for (id, section) in sections {
             if !valid_owned_section_id(id) {
                 return Err(ProfileError::Malformed);
             }
-            if !self.codecs.contains_key(id) {
+            let Some((&id, codec)) = self.codecs.get_key_value(id.as_str()) else {
                 return Err(ProfileError::UnexpectedSection { id: id.clone() });
-            }
+            };
+            registered.push((id, codec, section));
         }
 
         // Only schema_version is read here, so a bad version wins over
         // malformed measurement or body data.
-        for (id, section) in sections {
-            let codec = self
-                .codecs
-                .get(id)
-                .expect("the preceding registry phase found every codec");
+        for &(id, codec, section) in &registered {
             let version: WireSectionVersion = deserialize_wire(section)?;
             if version.schema_version != codec.schema_version() {
                 return Err(ProfileError::UnsupportedSectionSchemaVersion {
-                    id: id.clone(),
+                    id,
                     found: version.schema_version,
                     supported: codec.schema_version(),
                 });
@@ -516,18 +512,14 @@ impl ProfileRegistry {
         }
 
         let mut entries = BTreeMap::new();
-        for (id, raw_section) in sections {
-            let codec = self
-                .codecs
-                .get(id)
-                .expect("the registry and version phases found every codec");
+        for (id, codec, raw_section) in registered {
             let section: WireSection = deserialize_wire(raw_section)?;
             let measurement = section.measurement.into_semantic()?;
             let value = codec
                 .decode(&measurement, section.selectors)
-                .map_err(|source| section_error(id.clone(), source))?;
+                .map_err(|source| section_error(id, source))?;
             entries.insert(
-                id.clone(),
+                id,
                 ErasedSection {
                     value,
                     type_id: codec.section_type_id(),
@@ -563,25 +555,25 @@ impl ProfileRegistry {
         assembly: &AssemblyProvenance,
     ) -> Result<String, ProfileError> {
         let mut sections = BTreeMap::new();
-        for (id, entry) in &prepared.entries {
-            let Some(codec) = self.codecs.get(id) else {
-                return Err(ProfileError::UnregisteredSectionForEncoding { id: id.clone() });
+        for (&id, entry) in &prepared.entries {
+            let Some(codec) = self.codecs.get(&id) else {
+                return Err(ProfileError::UnregisteredSectionForEncoding { id });
             };
-            if codec.section_id().as_str() != id
+            if codec.section_id() != id
                 || codec.section_type_id() != entry.type_id
                 || codec.section_type_name() != entry.type_name
             {
                 return Err(ProfileError::RegistryInvariant {
-                    id: id.clone(),
+                    id,
                     expected_type: codec.section_type_name(),
                     stored_type: entry.type_name,
                 });
             }
             let selectors = codec
                 .encode(&entry.measurement, entry.value.as_ref())
-                .map_err(|source| section_error(id.clone(), source))?;
+                .map_err(|source| section_error(id, source))?;
             sections.insert(
-                id.clone(),
+                id.as_str().to_owned(),
                 WireSection {
                     schema_version: codec.schema_version(),
                     measurement: WireMeasurement::from_semantic(&entry.measurement),
@@ -611,7 +603,7 @@ impl ProfileRegistry {
     }
 }
 
-fn section_error(id: String, source: SectionError) -> ProfileError {
+fn section_error(id: SectionId, source: SectionError) -> ProfileError {
     match source {
         SectionError::UnsupportedHarnessSchema { found, supported } => {
             ProfileError::UnsupportedHarnessSchema {

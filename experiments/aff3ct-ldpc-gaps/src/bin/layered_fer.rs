@@ -15,6 +15,7 @@
 //! hours.
 
 use aff3ct_ldpc_gaps::frames::{chunk_frames, noise_variance, CHUNK};
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     DecoderAlgorithm, DecoderConfig, LayeredConfig, LayeredDecoder, LayeredRule, LdpcCode,
     LdpcDecoder, LdpcEncoder,
@@ -210,7 +211,7 @@ fn main() {
     match curve.as_deref() {
         Some("nr-bg1-z384") => {
             let grid: Vec<f64> = (0..16).map(|i| 0.1 * f64::from(i)).collect();
-            let code = LdpcCode::nr_5g(1, 384);
+            let code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 384);
             compare("nr bg1 z384", &code, LayeredConfig::nr_5g(), &grid);
         }
         Some("dvb-t2-normal-r12") => {

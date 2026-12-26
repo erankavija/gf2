@@ -19,6 +19,7 @@ use crate::packed::packed7::Packed7Matrix;
 #[cfg(feature = "f7")]
 use crate::packed::packed7::{ADD_LUT, MUL_LUT, SUB_LUT};
 
+use gf2_kernels_hip::host::DeviceId;
 use gf2_kernels_hip::permanent::permanent_gf3_batch_dispatch;
 #[doc(no_inline)]
 pub use gf2_kernels_hip::HipError;
@@ -92,7 +93,7 @@ mod upload_seam {
 }
 
 /// A `gf2_kernels_hip::permanent` batch dispatcher over serialised matrices.
-type BatchDispatch = fn(&[u8], usize, usize, i32) -> Result<Vec<u64>, HipError>;
+type BatchDispatch = fn(&[u8], usize, usize, DeviceId) -> Result<Vec<u64>, HipError>;
 
 /// The permanents `dispatch` computes on device 0 for `matrices`, serialised
 /// as one row-major residue byte per entry, or its error.
@@ -117,7 +118,7 @@ fn permanents_from<const P: u64, V: PackedFieldVec<Fp<P>>>(
         );
         host_buf.extend(matrix.to_row_major().iter().map(|x| x.value() as u8));
     }
-    Ok(dispatch(&host_buf, n, matrices.len(), 0)?
+    Ok(dispatch(&host_buf, n, matrices.len(), DeviceId::default())?
         .into_iter()
         .map(Fp::new)
         .collect())
@@ -220,7 +221,12 @@ mod tests {
 
     #[test]
     fn a_batch_reaches_the_dispatcher_as_row_major_residue_bytes() {
-        fn check_batch(bytes: &[u8], n: usize, m: usize, _: i32) -> Result<Vec<u64>, HipError> {
+        fn check_batch(
+            bytes: &[u8],
+            n: usize,
+            m: usize,
+            _: DeviceId,
+        ) -> Result<Vec<u64>, HipError> {
             assert_eq!((bytes, n, m), (&[0, 1, 2, 1, 2, 2, 0, 1][..], 2, 2));
             Ok(vec![2, 4])
         }
@@ -234,7 +240,12 @@ mod tests {
 
     #[test]
     fn a_batch_of_order_63_reaches_the_dispatcher() {
-        fn check_order(bytes: &[u8], n: usize, m: usize, _: i32) -> Result<Vec<u64>, HipError> {
+        fn check_order(
+            bytes: &[u8],
+            n: usize,
+            m: usize,
+            _: DeviceId,
+        ) -> Result<Vec<u64>, HipError> {
             assert_eq!((bytes.len(), n, m), (63 * 63, 63, 1));
             Ok(vec![2])
         }
@@ -253,14 +264,14 @@ mod tests {
         let _ = permanents_from(driver_failure, &[one_by_one, two_by_two]);
     }
 
-    fn exhausted_device(_: &[u8], _: usize, _: usize, _: i32) -> Result<Vec<u64>, HipError> {
+    fn exhausted_device(_: &[u8], _: usize, _: usize, _: DeviceId) -> Result<Vec<u64>, HipError> {
         Err(HipError::OutOfMemory {
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 1 << 40,
         })
     }
 
-    fn driver_failure(_: &[u8], _: usize, _: usize, _: i32) -> Result<Vec<u64>, HipError> {
+    fn driver_failure(_: &[u8], _: usize, _: usize, _: DeviceId) -> Result<Vec<u64>, HipError> {
         Err(HipError::Hip {
             code: 700,
             context: "hipDeviceSynchronize",

@@ -194,6 +194,10 @@ harness = false
 required-features = ["hip"]
 
 [[bench]]
+name = "product_decode"
+harness = false
+
+[[bench]]
 name = "gpu_bcjr_batch"
 harness = false
 required-features = ["hip"]

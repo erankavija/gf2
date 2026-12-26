@@ -1,4 +1,5 @@
 //! `Clone` and `Debug` of the public encoder, decoder and code types.
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
     LayeredConfig, LayeredDecoder, LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
 };
@@ -93,7 +94,7 @@ fn layered_decoder_clone_returns_the_same_decisions_and_iterations() {
 
 #[test]
 fn debug_of_matrix_holders_omits_contents() {
-    let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 96));
+    let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg1, 96));
     let layered = LayeredDecoder::with_config(&code, LayeredConfig::nr_5g()).unwrap();
     let encoder = LdpcEncoder::new(code.clone()).unwrap();
     let decoder = LdpcDecoder::new(code.clone());
@@ -269,7 +270,7 @@ fn debug_of_ldpc_types_is_bounded() {
     use gf2_coding::traits::block::BatchEncoder;
     use gf2_coding::CodeRate;
 
-    let nr = LdpcCode::nr_5g(2, 32);
+    let nr = LdpcCode::nr_5g(NrBaseGraph::Bg2, 32);
     let n = nr.n();
     assert_bounded(
         &LdpcBatchDecoder::new(nr.clone()).with_max_iterations(20),
@@ -279,7 +280,7 @@ fn debug_of_ldpc_types_is_bounded() {
         &QcCirculant::new(0, 0, 5).with_masked_rows((0..4000).collect()),
         Some(4000),
     );
-    assert_bounded(&QuasiCyclicLdpc::nr_5g(2, 384), Some(384));
+    assert_bounded(&QuasiCyclicLdpc::nr_5g(NrBaseGraph::Bg2, 384), Some(384));
     assert_bounded(&QcDecoder::new(&nr).unwrap(), Some(32));
     assert_bounded(&EdgeLayout::from_parity_check(nr.tanner_matrix()), Some(n));
     assert_bounded(&nr.encode_workspace().unwrap(), Some(n));
@@ -293,7 +294,7 @@ fn debug_of_ldpc_types_is_bounded() {
         Some(n),
     );
 
-    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 2048, 1024).unwrap();
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 2048, 1024).unwrap();
     assert_bounded(&rm, Some(2048));
     assert_bounded(&Nr5gRateMatchedDecoder::new(rm.clone()), Some(2048));
     assert_bounded(
@@ -418,8 +419,8 @@ fn debug_of_codes_channels_and_grand_is_bounded() {
     let siso = SisoResult {
         app_llrs: vec![Llr::new(1.0); 4000],
         extrinsic_llrs: vec![Llr::new(1.0); 4000],
-        list_bler_prediction: 0.0,
-        query_count: 0,
+        list_bler_prediction: Some(0.0),
+        query_count: Some(0),
     };
     assert_bounded(&siso, Some(4000));
     assert_bounded(
@@ -574,7 +575,7 @@ fn debug_of_osd_types_is_bounded() {
     assert_bounded(corrected.outcome(), Some(2047));
     assert_bounded(corrected.candidate().unwrap(), Some(2047));
 
-    let nr = LdpcCode::nr_5g(2, 32);
+    let nr = LdpcCode::nr_5g(NrBaseGraph::Bg2, 32);
     let mut bp_osd = BpOsdDecoder::new(nr.clone(), OsdConfig::new(1));
     let result = bp_osd.decode(&vec![Llr::new(4.0); nr.n()], 20).unwrap();
     assert_bounded(&result, Some(nr.n()));
@@ -612,8 +613,8 @@ fn debug_of_erased_product_and_transform_types_is_bounded() {
         decoded_bits: BitVec::zeros(4000),
         iterations: 1,
         converged: true,
-        total_queries: 0,
-        queries_per_bit: 0.0,
+        total_queries: Some(0),
+        queries_per_bit: Some(0.0),
     };
     assert_bounded(&turbo_result, Some(4000));
     assert_bounded(&CodingTuning::CONSERVATIVE, None);

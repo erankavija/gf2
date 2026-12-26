@@ -11,11 +11,15 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
-use gf2_sim::error::{FatalError, RecoverableError, StageError};
+#[cfg(feature = "hip")]
+use gf2_sim::error::RecoverableError;
+use gf2_sim::error::{FatalError, StageError};
 use gf2_sim::executor::{SimulationResults, SnrPointResult};
 use gf2_sim::parallel::WorkerCounters;
 use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{BatchSize, ExecutionClass, Stage};
+#[cfg(feature = "hip")]
+use gf2_sim::DeviceId;
 use gf2_sim::{EsN0Db, Pipeline};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -218,7 +222,7 @@ pub fn build_dvb_t2_graph_chain(
 /// do, and if the chain fails to build.
 #[allow(clippy::too_many_arguments)]
 pub fn build_nr_5g_graph_chain(
-    base_graph: u8,
+    base_graph: gf2_coding::ldpc::nr_5g::NrBaseGraph,
     target_n: usize,
     target_k: usize,
     q_m: usize,
@@ -252,7 +256,7 @@ pub fn build_nr_5g_graph_chain(
 /// As [`build_nr_5g_graph_chain`].
 #[allow(clippy::too_many_arguments)]
 pub fn build_nr_5g_graph_chain_with_decode(
-    base_graph: u8,
+    base_graph: gf2_coding::ldpc::nr_5g::NrBaseGraph,
     target_n: usize,
     target_k: usize,
     q_m: usize,
@@ -285,7 +289,7 @@ pub fn build_nr_5g_graph_chain_with_decode(
 /// Builds the same NR chain with caller-supplied channel and decoder stages.
 #[allow(clippy::too_many_arguments)]
 pub fn nr_graph_with_channel_and_decode(
-    base_graph: u8,
+    base_graph: gf2_coding::ldpc::nr_5g::NrBaseGraph,
     target_n: usize,
     target_k: usize,
     q_m: usize,
@@ -405,15 +409,17 @@ impl Stage<TinyBatch, TinyBatch> for Identity {
 
 /// Wraps a stage and returns `RecoverableError::OutOfMemory` on the
 /// `trigger_on`th `process` call (1-indexed); other calls pass through.
+#[cfg(feature = "hip")]
 pub struct OomInjector<I, O, S: Stage<I, O>> {
     inner: S,
     call_count: Arc<AtomicU64>,
     trigger_on: u64,
-    device_id: i32,
+    device_id: DeviceId,
     bytes_requested: usize,
     _marker: std::marker::PhantomData<fn(I) -> O>,
 }
 
+#[cfg(feature = "hip")]
 impl<I, O, S: Stage<I, O> + Clone> OomInjector<I, O, S> {
     /// Wraps `inner`; the injected error reports device 0 and 1 GiB requested.
     ///
@@ -426,14 +432,14 @@ impl<I, O, S: Stage<I, O> + Clone> OomInjector<I, O, S> {
             inner,
             call_count: Arc::new(AtomicU64::new(0)),
             trigger_on,
-            device_id: 0,
+            device_id: DeviceId::default(),
             bytes_requested: 1024 * 1024 * 1024,
             _marker: std::marker::PhantomData,
         }
     }
 
     /// Sets the device id and byte count the injected error reports.
-    pub fn with_oom_params(mut self, device_id: i32, bytes_requested: usize) -> Self {
+    pub fn with_oom_params(mut self, device_id: DeviceId, bytes_requested: usize) -> Self {
         self.device_id = device_id;
         self.bytes_requested = bytes_requested;
         self
@@ -445,6 +451,7 @@ impl<I, O, S: Stage<I, O> + Clone> OomInjector<I, O, S> {
     }
 }
 
+#[cfg(feature = "hip")]
 impl<I, O, S> Stage<I, O> for OomInjector<I, O, S>
 where
     I: Send + Sync + std::any::Any,

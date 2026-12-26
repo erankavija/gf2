@@ -17,7 +17,7 @@ mod imp {
     use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
     use gf2_coding::modem::{DemapMethod, FastGrayQamDemapper};
     use gf2_coding::Llr;
-    use gf2_kernels_hip::host::HipStream;
+    use gf2_kernels_hip::host::{DeviceId, HipStream};
     use gf2_kernels_hip::{GpuGrayQamDemapper as KernelGpuDemapper, GpuGrayQamError, HipError};
 
     use crate::batch::{LlrBatch, SymbolBatch};
@@ -143,7 +143,7 @@ mod imp {
         /// demapper's `f64` table.
         pam_levels: Vec<f32>,
         noise_var: f32,
-        device_id: i32,
+        device_id: DeviceId,
         fallback: CpuGrayQamDemapper,
     }
 
@@ -196,14 +196,14 @@ mod imp {
                 m: m as u8,
                 pam_levels,
                 noise_var,
-                device_id: 0,
+                device_id: DeviceId::default(),
                 fallback,
             })
         }
 
         /// Targets a non-default HIP device for the device demapper.
         #[must_use]
-        pub fn on_device(mut self, device_id: i32) -> Self {
+        pub fn on_device(mut self, device_id: DeviceId) -> Self {
             self.device_id = device_id;
             self
         }
@@ -239,7 +239,7 @@ mod imp {
         /// The HIP device the demapper targets.
         #[inline]
         #[must_use]
-        pub fn device_id(&self) -> i32 {
+        pub fn device_id(&self) -> DeviceId {
             self.device_id
         }
 
@@ -259,13 +259,12 @@ mod imp {
         /// Returns a [`StageError`] (via [`map_hip_error`](crate::gpu::map_hip_error))
         /// if the device allocation or level-table upload fails.
         pub fn build_demapper(&self, max_batch: usize) -> Result<KernelGpuDemapper, StageError> {
-            // `new` accepts only m = 4 or 6, so the kernel's
-            // `is_bpsk == (m == 1)` invariant holds with `false`.
-            KernelGpuDemapper::new(&self.pam_levels, self.m, false, max_batch, self.device_id)
-                .map_err(|e| match e {
+            KernelGpuDemapper::new(&self.pam_levels, self.m, max_batch, self.device_id).map_err(
+                |e| match e {
                     GpuGrayQamError::Device(e) => map_hip_error(e, "GpuGrayQamDemapper::new"),
                     GpuGrayQamError::BitsPerSymbol { m } => unreachable!("m = {m} is not 4 or 6"),
-                })
+                },
+            )
         }
 
         /// Demaps each frame with one call of `demap`, given the frame's I and Q
@@ -441,7 +440,10 @@ mod imp {
             let stage =
                 GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25).unwrap();
             assert!(stage.build_demapper(1).is_ok());
-            assert!(stage.on_device(i32::MAX).build_demapper(1).is_err());
+            assert!(stage
+                .on_device(DeviceId::new(i32::MAX))
+                .build_demapper(1)
+                .is_err());
         }
 
         #[test]

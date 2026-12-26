@@ -2202,6 +2202,8 @@ mod policy_tests;
 mod tests {
     use super::*;
     use crate::field::FiniteField;
+    #[cfg(feature = "parallel")]
+    use std::num::NonZeroUsize;
 
     /// Element multiplication reads its kernels from the parameters, so a
     /// scalar-dispatch field holds none while the dispatched field holds the
@@ -2852,7 +2854,8 @@ mod tests {
                     #[cfg(feature = "parallel")]
                     for workers in [1, 4] {
                         use crate::compute::field::run_in_dedicated_parallel_pool;
-                        let other = run_in_dedicated_parallel_pool(workers, product);
+                        let other =
+                            run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), product);
                         assert_eq!(other, out);
                         assert!(same_handles(&other, &out));
                     }

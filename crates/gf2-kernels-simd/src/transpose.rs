@@ -46,7 +46,7 @@ impl TransposeLane {
         TransposeLane::Avx2Movemask,
     ];
 
-    /// The tag that benchmark records and [`TransposeFns::name`] carry.
+    /// The tag that benchmark records carry.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -76,12 +76,9 @@ pub struct TransposeFns {
     pub transpose_64x64_fn: Transpose64x64Fn,
     /// The lane [`Self::transpose_64x64_fn`] implements.
     pub lane: TransposeLane,
-    /// Human-readable tag of the chosen lane, equal to
-    /// [`TransposeLane::name`] of [`lane`](Self::lane).
-    pub name: &'static str,
 }
 
-table_debug!(TransposeFns { lane, name });
+table_debug!(TransposeFns { lane });
 
 /// Returns the kernel of one named lane, or `None` when this host or target
 /// cannot run it.
@@ -137,7 +134,6 @@ pub fn detect() -> Option<TransposeFns> {
     lane(LANE).map(|transpose_64x64_fn| TransposeFns {
         transpose_64x64_fn,
         lane: LANE,
-        name: LANE.name(),
     })
 }
 
@@ -356,13 +352,8 @@ mod tests {
     #[test]
     fn detect_publishes_a_lane_of_the_family() {
         let fns = crate::contract::require_detected("transpose::detect()", detect());
-        assert_eq!(fns.name, fns.lane.name());
-        assert_eq!(
-            TransposeLane::from_name(fns.name),
-            Some(fns.lane),
-            "the reported tag names the lane it came from"
-        );
-        assert_block_contract(fns.name, fns.transpose_64x64_fn);
+        assert!(TransposeLane::ALL.contains(&fns.lane));
+        assert_block_contract(fns.lane.name(), fns.transpose_64x64_fn);
     }
 
     #[test]

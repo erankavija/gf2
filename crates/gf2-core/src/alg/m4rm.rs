@@ -504,6 +504,8 @@ fn multiply_groups(
 pub(crate) mod tests {
     use super::*;
     use crate::kernels::ops::xor_inplace;
+    #[cfg(feature = "parallel")]
+    use std::num::NonZeroUsize;
 
     #[cfg(feature = "parallel")]
     #[test]
@@ -867,7 +869,7 @@ pub(crate) mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn products_match_serial_for_each_strip_count() {
-        crate::compute::field::run_in_dedicated_parallel_pool(3, || {
+        crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(3), || {
             for (m, k, n) in [(65, 129, 65), (64, 1, 300), (7, 64, 1)] {
                 let a = BitMatrix::random_seeded(m, k, 11);
                 let b = BitMatrix::random_seeded(k, n, 12);
@@ -1022,7 +1024,7 @@ pub(crate) mod tests {
             })
             .collect();
         for workers in [1, 2, 4] {
-            let admitted = run_in_dedicated_parallel_pool(workers, || {
+            let admitted = run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), || {
                 let mut admitted = 0;
                 for (a, b, serial) in &cases {
                     let shape = (a.rows(), a.cols(), b.cols());
@@ -1062,7 +1064,7 @@ pub(crate) mod tests {
             let b = BitMatrix::random_seeded(order, order, 654);
             let mut previous = 1;
             for workers in [1, 2, 4, 6, 12] {
-                let strips = run_in_dedicated_parallel_pool(workers, || {
+                let strips = run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), || {
                     M4RM_ROW_STRIPS.set(None);
                     drop(CpuBackend::new().matmul(&a, &b));
                     M4RM_ROW_STRIPS.get().unwrap()
@@ -1127,7 +1129,7 @@ pub(crate) mod tests {
         let rhs = BitMatrix::identity(65);
         for (workers, rows, strips) in [(1, 65, 1), (4, 8, 1), (4, 512, 4)] {
             let lhs = BitMatrix::random_seeded(rows, 65, 653);
-            run_in_dedicated_parallel_pool(workers, || {
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), || {
                 assert_eq!(CpuBackend::new().matmul(&lhs, &rhs), lhs);
                 assert_eq!(
                     M4RM_ROW_STRIPS.get(),
@@ -1150,7 +1152,7 @@ pub(crate) mod tests {
         assert!(select_row_strips(m4rm, (m, k, n), route, 4, Caller::PoolWorker, caches) > 1);
         let a = BitMatrix::random_seeded(m, k, 653);
         let b = BitMatrix::identity(n);
-        crate::compute::field::run_in_dedicated_parallel_pool(4, || {
+        crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(4), || {
             M4RM_ROW_STRIPS.set(None);
             assert_eq!(CpuBackend::new().matmul(&a, &b), a);
             assert_eq!(M4RM_ROW_STRIPS.get(), Some(1));
@@ -1164,7 +1166,7 @@ pub(crate) mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn row_strip_observation_counts_the_strips_made() {
-        crate::compute::field::run_in_dedicated_parallel_pool(4, || {
+        crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(4), || {
             for inner in [1, 65] {
                 let b = BitMatrix::random_seeded(inner, 65, 654);
                 for (rows, strips) in [(1, 1), (3, 3), (4, 4), (5, 4), (7, 4), (64, 4)] {

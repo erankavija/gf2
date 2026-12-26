@@ -11,7 +11,7 @@ pub mod nr_5g_ldpc;
 
 #[cfg(feature = "hip")]
 mod imp {
-    use gf2_kernels_hip::host::{GfxTarget, HipStreamPool, PinnedHostBuffer};
+    use gf2_kernels_hip::host::{DeviceId, GfxTarget, HipStreamPool, PinnedHostBuffer};
     use gf2_kernels_hip::HipError;
 
     use crate::error::{FatalError, RecoverableError, StageError};
@@ -26,6 +26,8 @@ mod imp {
     ///   [`StageError::Fatal`]).
     /// - `HipError::Hip` → [`FatalError::KernelLaunch`] (wrapped in
     ///   [`StageError::Fatal`]) carrying the raw `hipError_t` code.
+    /// - `HipError::Gf7LutsUnregistered` → [`FatalError::KernelLaunch`] with
+    ///   `HipError::code`.
     ///
     /// `kernel` names the failing operation in the resulting
     /// [`FatalError::KernelLaunch`].
@@ -55,6 +57,11 @@ mod imp {
                 kernel,
                 args: format!("hip context: {context}"),
             }),
+            HipError::Gf7LutsUnregistered => StageError::Fatal(FatalError::KernelLaunch {
+                hip_code: err.code(),
+                kernel,
+                args: err.to_string(),
+            }),
         }
     }
 
@@ -74,7 +81,7 @@ mod imp {
         /// Returns a [`StageError`] (via [`map_hip_error`]) if the pinned
         /// allocation fails — an OOM here is recoverable, any other HIP failure
         /// is fatal.
-        pub fn new(capacity: usize, device_id: i32) -> Result<Self, StageError> {
+        pub fn new(capacity: usize, device_id: DeviceId) -> Result<Self, StageError> {
             let staging = PinnedHostBuffer::<f32>::new(capacity, device_id)
                 .map_err(|e| map_hip_error(e, "StageScratch::new"))?;
             Ok(Self { staging })
@@ -95,7 +102,7 @@ mod imp {
     /// workers call `acquire` / `acquire_idle` on the shared `&HipStreamPool`.
     #[derive(Debug)]
     pub struct HipDispatcher {
-        device_id: i32,
+        device_id: DeviceId,
         /// The gfx target detected at construction.
         target: GfxTarget,
         streams: HipStreamPool,
@@ -118,7 +125,7 @@ mod imp {
         /// unsupported arch, fatal for an absent device) or the stream pool
         /// cannot be created. An OOM is surfaced as recoverable; any other HIP
         /// failure as fatal.
-        pub fn new(device_id: i32, n_streams: usize) -> Result<Self, StageError> {
+        pub fn new(device_id: DeviceId, n_streams: usize) -> Result<Self, StageError> {
             let target = GfxTarget::detect_device(device_id)
                 .map_err(|e| map_hip_error(e, "GfxTarget::detect_device"))?;
             let streams = HipStreamPool::new(device_id, n_streams)
@@ -144,7 +151,7 @@ mod imp {
         }
 
         /// The device this dispatcher's resources are bound to.
-        pub fn device_id(&self) -> i32 {
+        pub fn device_id(&self) -> DeviceId {
             self.device_id
         }
 
@@ -202,7 +209,7 @@ mod imp {
         #[test]
         fn test_map_oom_is_recoverable() {
             let err = HipError::OutOfMemory {
-                device_id: 0,
+                device_id: DeviceId::default(),
                 bytes_requested: 1 << 40,
             };
             match map_hip_error(err, "test") {
@@ -210,7 +217,7 @@ mod imp {
                     device_id,
                     bytes_requested,
                 }) => {
-                    assert_eq!(device_id, 0);
+                    assert_eq!(device_id, DeviceId::default());
                     assert_eq!(bytes_requested, 1 << 40);
                 }
                 other => panic!("expected recoverable OOM, got {other:?}"),
@@ -261,13 +268,14 @@ mod imp {
         fn test_stage_error_split_matches_the_kernel_predicate() {
             let errors = [
                 HipError::OutOfMemory {
-                    device_id: 0,
+                    device_id: DeviceId::default(),
                     bytes_requested: 1 << 40,
                 },
                 HipError::UnsupportedArch {
                     gcn_arch_name: "gfx908".to_string(),
                 },
                 HipError::NoDevice,
+                HipError::Gf7LutsUnregistered,
                 HipError::Hip {
                     code: 7,
                     context: "hipMalloc",
@@ -296,9 +304,10 @@ mod imp {
         fn test_dispatcher_acquires_stream_and_allocates() {
             use gf2_kernels_hip::host::DeviceBuffer;
 
-            let target = GfxTarget::detect_device(0).expect("detect HIP device");
-            let mut disp = HipDispatcher::new(0, 4).expect("build dispatcher on detected device");
-            assert_eq!(disp.device_id(), 0);
+            let target = GfxTarget::detect_device(DeviceId::default()).expect("detect HIP device");
+            let mut disp = HipDispatcher::new(DeviceId::default(), 4)
+                .expect("build dispatcher on detected device");
+            assert_eq!(disp.device_id(), DeviceId::default());
             assert_eq!(disp.target(), target);
             assert_eq!(disp.streams().len(), 4);
 
@@ -339,7 +348,7 @@ mod imp {
 
             // 256 GiB of u8 exceeds total device memory.
             let huge: usize = 256 * 1024 * 1024 * 1024;
-            let result = DeviceBuffer::<u8>::new_with_fallback(huge, 0);
+            let result = DeviceBuffer::<u8>::new_with_fallback(huge, DeviceId::default());
             let err = result.expect_err("256 GiB alloc must fail");
             match map_hip_error(err, "oom-test") {
                 StageError::Recoverable(RecoverableError::OutOfMemory {

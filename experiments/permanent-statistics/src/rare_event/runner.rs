@@ -14,9 +14,10 @@ use experiments_common::{
 use gf2_algebra::permanent::SupportedPrimeField;
 use gf2_core::gfp::Fp;
 use gf2_sim::checkpoint::{
-    CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter,
+    CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter, ConfigHash,
+    HashAlgorithm,
 };
-use gf2_stats::weighted::{ExponentHistogram, WeightedError, WeightedRuns};
+use gf2_stats::weighted::{ExactRatio, ExponentHistogram, WeightedError, WeightedRuns};
 use serde::{Deserialize, Serialize};
 
 use super::{RareEventError, TrajectoryCursor};
@@ -277,12 +278,12 @@ pub fn execute_frozen_run(
             "run identity does not match the configuration".into(),
         ));
     }
-    let hash = format!(
-        "sha256:{}",
-        Sha256Digest::of(&serde_json::to_vec(&record.identity)?)
+    let hash = ConfigHash::new(
+        HashAlgorithm::Sha256,
+        Sha256Digest::of(&serde_json::to_vec(&record.identity)?).to_bytes(),
     );
     let path = directory.join("checkpoint.json");
-    let checkpoint = CheckpointReader::<Progress, _>::for_payload(&path, &hash).load_payload()?;
+    let checkpoint = CheckpointReader::<Progress>::for_payload(&path, hash).load_payload()?;
     let logged = logged_progress(&directory.join("execution.jsonl"), &record.identity)?;
     let mut progress = match (checkpoint, logged) {
         (Some(checkpoint), Some(logged)) if checkpoint == logged => checkpoint,
@@ -366,7 +367,7 @@ pub fn execute_frozen_run(
 fn save_progress(
     progress: &Progress,
     log: &mut ExecutionLog,
-    writer: &CheckpointWriter<Progress, String>,
+    writer: &CheckpointWriter<Progress>,
 ) -> Result<(), RunError> {
     log.append(&ExecutionEvent::Progress {
         progress: progress.clone(),
@@ -380,7 +381,7 @@ fn advance<const Q: u64>(
     progress: &mut Progress,
     mut budget: usize,
     log: &mut ExecutionLog,
-    writer: &CheckpointWriter<Progress, String>,
+    writer: &CheckpointWriter<Progress>,
 ) -> Result<(), RunError>
 where
     Fp<Q>: SupportedPrimeField,
@@ -430,23 +431,32 @@ fn summarize(configuration: &Configuration, progress: &Progress) -> Result<Summa
     }
     let runs = WeightedRuns::from_histograms(histograms)?;
     let interval = runs
-        .student_interval(
+        .student_interval(ExactRatio::new(
             configuration.student_critical_numerator,
             configuration.student_critical_denominator,
-        )?
+        )?)?
         .render_outward(16)?;
     Ok(Summary {
         run_count: runs.run_count(),
         sample_count: runs.sample_count(),
-        likelihood: runs.mean_decimal(),
-        weight_sum: runs.weight_sum_decimal(),
-        squared_weight_sum: runs.squared_weight_sum_decimal(),
-        run_means: runs.run_means_decimal(),
+        likelihood: runs.mean().decimal_pair(),
+        weight_sum: runs.weight_sum().decimal_pair(),
+        squared_weight_sum: runs.squared_weight_sum().decimal_pair(),
+        run_means: runs
+            .run_means()
+            .iter()
+            .map(ExactRatio::decimal_pair)
+            .collect(),
         mean_variance: runs
-            .mean_variance_decimal()
-            .ok_or(WeightedError::TooFewRuns)?,
-        final_weight_ess: runs.final_weight_ess_decimal(),
-        per_run_ess: runs.per_run_ess_decimal(),
+            .mean_variance()
+            .ok_or(WeightedError::TooFewRuns)?
+            .decimal_pair(),
+        final_weight_ess: runs.final_weight_ess().decimal_pair(),
+        per_run_ess: runs
+            .per_run_ess()
+            .iter()
+            .map(ExactRatio::decimal_pair)
+            .collect(),
         interval_lower: interval.lower,
         interval_upper: interval.upper,
     })

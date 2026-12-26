@@ -7,7 +7,7 @@
 
 use gf2_core::gf2m::wide::{
     clmul_wide, clmul_wide_slice, clmul_wide_slice_portable, clmul_wide_slice_with_choice,
-    last_clmul_wide_lane, PORTABLE_LANE,
+    last_clmul_wide_lane, WideProductLane,
 };
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
 use gf2_core::rng::splitmix64;
@@ -166,9 +166,9 @@ fn check_public_product<const N: usize, const M: usize>() {
 /// and the build enables it: its own kernel at 4 and 9 words, otherwise the
 /// kernel of the split's last basecase product, the narrowest that holds it.
 #[cfg(feature = "simd")]
-fn expected_lane<const N: usize>() -> &'static str {
+fn expected_lane<const N: usize>() -> WideProductLane {
     let Some(fns) = gf2_kernels_simd::gf2m_wide::detect() else {
-        return PORTABLE_LANE;
+        return WideProductLane::Portable;
     };
     let mut words = N;
     if N != 4 && N != 9 {
@@ -176,17 +176,17 @@ fn expected_lane<const N: usize>() -> &'static str {
             words = words.div_ceil(2);
         }
     }
-    if words <= 4 {
-        fns.wide256.name
+    WideProductLane::Kernel(if words <= 4 {
+        fns.wide256.lane
     } else {
-        fns.wide571.name
-    }
+        fns.wide571.lane
+    })
 }
 
 /// Without the `simd` feature no width dispatches, whatever the host detects.
 #[cfg(not(feature = "simd"))]
-fn expected_lane<const N: usize>() -> &'static str {
-    PORTABLE_LANE
+fn expected_lane<const N: usize>() -> WideProductLane {
+    WideProductLane::Portable
 }
 
 /// Asserts that both public entry points run on the dispatched lane of width
@@ -194,7 +194,7 @@ fn expected_lane<const N: usize>() -> &'static str {
 /// fallback without changing a single output word.
 fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
     let lane = expected_lane::<N>();
-    eprintln!("dispatch-lane-witness N={N} lane={lane}");
+    eprintln!("dispatch-lane-witness N={N} lane={}", lane.name());
     let (a, b) = pairs::<N>(seed)[0];
 
     let dispatched_owned = clmul_wide::<N, M>(&a, &b);
@@ -215,14 +215,14 @@ fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
     clmul_wide_slice_with_choice::<N>(&a, &b, &mut portable_owned, false, true);
     assert_eq!(
         last_clmul_wide_lane(),
-        PORTABLE_LANE,
+        WideProductLane::Portable,
         "clmul_wide::<{N}, {M}> ignored the scalar choice"
     );
     let mut portable_slice = vec![0u64; M];
     clmul_wide_slice_with_choice::<N>(&a, &b, &mut portable_slice, true, true);
     assert_eq!(
         last_clmul_wide_lane(),
-        PORTABLE_LANE,
+        WideProductLane::Portable,
         "clmul_wide_slice::<{N}> ignored the scalar choice"
     );
 
@@ -251,7 +251,7 @@ fn check_portable_fallback<const N: usize, const M: usize>(seed: u64) {
             expected.as_slice(),
             "the portable fallback of clmul_wide::<{N}, {M}> disagrees with the oracle"
         );
-        assert_eq!(last_clmul_wide_lane(), PORTABLE_LANE);
+        assert_eq!(last_clmul_wide_lane(), WideProductLane::Portable);
         let mut slice = vec![0u64; M];
         clmul_wide_slice_with_choice::<N>(&a, &b, &mut slice, true, true);
         assert_eq!(
@@ -275,7 +275,7 @@ impl Gf2mWideConfig<4> for Gf2m256Config {
 fn public_product_matches_the_oracle_at_every_width() {
     #[cfg(feature = "simd")]
     let implementations = {
-        let mut implementations = vec![(PORTABLE_LANE, true)];
+        let mut implementations = vec![(WideProductLane::Portable.name(), true)];
         let dispatched_lanes = [
             expected_lane::<1>(),
             expected_lane::<2>(),
@@ -287,14 +287,15 @@ fn public_product_matches_the_oracle_at_every_width() {
             expected_lane::<16>(),
         ];
         for lane in dispatched_lanes {
-            if lane != PORTABLE_LANE && !implementations.iter().any(|(name, _)| *name == lane) {
-                implementations.push((lane, true));
+            let candidate = (lane.name(), true);
+            if !implementations.contains(&candidate) {
+                implementations.push(candidate);
             }
         }
         implementations
     };
     #[cfg(not(feature = "simd"))]
-    let implementations = vec![(PORTABLE_LANE, true)];
+    let implementations = vec![(WideProductLane::Portable.name(), true)];
     gf2_kernels_simd::contract::require(&implementations);
 
     check_public_product::<1, 2>();
@@ -351,7 +352,7 @@ fn field_multiplication_shares_the_canonical_dispatch() {
         Gf2mWide::<4, ScalarDispatch<Gf2m256Config>>::new(*x.words())
     };
     let portable = scalar(a) * scalar(b);
-    assert_eq!(last_clmul_wide_lane(), PORTABLE_LANE);
+    assert_eq!(last_clmul_wide_lane(), WideProductLane::Portable);
 
     assert_eq!(dispatched.words(), portable.words());
 }
@@ -377,12 +378,12 @@ fn scalar_dispatch_keeps_one_word_products_portable() {
             "pclmulqdq+sse4.1",
             gf2_kernels_simd::gf2m_wide::detect(),
         );
-        assert_ne!(last_clmul_wide_lane(), PORTABLE_LANE);
+        assert_ne!(last_clmul_wide_lane(), WideProductLane::Portable);
     }
     let a = Gf2mWide::<1, ScalarDispatch<Gf2m63Config>>::new([0xDEAD_BEEF_CAFE_BABE >> 1]);
     let b = Gf2mWide::<1, ScalarDispatch<Gf2m63Config>>::new([0x0123_4567_89AB_CDEF]);
     let portable = a * b;
-    assert_eq!(last_clmul_wide_lane(), PORTABLE_LANE);
+    assert_eq!(last_clmul_wide_lane(), WideProductLane::Portable);
     let dispatched =
         Gf2mWide::<1, Gf2m63Config>::new(*a.words()) * Gf2mWide::<1, Gf2m63Config>::new(*b.words());
     assert_eq!(portable.words(), dispatched.words());

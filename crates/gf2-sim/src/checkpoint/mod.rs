@@ -1,6 +1,6 @@
 //! Generic crash-safe checkpoint persistence: [`CheckpointWriter`] and
-//! [`CheckpointReader`] persist any [`CheckpointPayload`] behind a
-//! caller-supplied [`ConfigHashProvider`]. Writers of one file are coordinated
+//! [`CheckpointReader`] persist any [`CheckpointPayload`] under a
+//! caller-supplied [`ConfigHash`]. Writers of one file are coordinated
 //! by the caller: the PID-tagged temporary file separates processes, not
 //! several writers in one process.
 
@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+mod config_hash;
+
+pub use config_hash::{ConfigHash, HashAlgorithm, ParseConfigHashError};
 
 /// A serializable, owned payload stored by the checkpoint mechanism.
 ///
@@ -30,41 +34,11 @@ pub trait CheckpointPayload: Serialize + DeserializeOwned {
     const SCHEMA_VERSION: u32;
 }
 
-/// Supplies the deterministic hash that binds a checkpoint to live config.
-///
-/// Implementations must hash every input that can affect resumed results using
-/// a canonical encoding. Paths and other output-only settings may be excluded
-/// only when they cannot affect computation. The returned string is persisted
-/// verbatim and compared for exact equality; callers should therefore include
-/// an algorithm prefix such as `"blake3:"` and keep the encoding stable.
-pub trait ConfigHashProvider {
-    /// Returns the configuration identity for the current run.
-    fn config_hash(&self) -> String;
-}
-
-impl ConfigHashProvider for String {
-    fn config_hash(&self) -> String {
-        self.clone()
-    }
-}
-
-impl ConfigHashProvider for str {
-    fn config_hash(&self) -> String {
-        self.to_string()
-    }
-}
-
-impl<T: ConfigHashProvider + ?Sized> ConfigHashProvider for &T {
-    fn config_hash(&self) -> String {
-        (*self).config_hash()
-    }
-}
-
 #[derive(Serialize)]
 struct CheckpointEnvelope<'a, P> {
     schema_version: u32,
     payload_identity: &'static str,
-    config_hash: String,
+    config_hash: ConfigHash,
     payload: &'a P,
 }
 
@@ -86,7 +60,8 @@ struct RawCheckpointEnvelope {
 pub enum CheckpointLoadError {
     /// The checkpoint exists but could not be read.
     Io(std::io::Error),
-    /// The file is not a structurally valid checkpoint envelope or payload.
+    /// The file is not a structurally valid checkpoint envelope or payload,
+    /// which includes a configuration hash that is no [`ConfigHash`].
     Invalid(serde_json::Error),
     /// The envelope's schema version differs from the payload contract.
     SchemaVersionMismatch {
@@ -105,9 +80,9 @@ pub enum CheckpointLoadError {
     /// The checkpoint was written under a different configuration.
     ConfigHashMismatch {
         /// Configuration hash found on disk.
-        loaded: String,
-        /// Hash produced by the live provider.
-        expected: String,
+        loaded: ConfigHash,
+        /// The hash the reader was created with.
+        expected: ConfigHash,
     },
 }
 
@@ -126,7 +101,7 @@ impl std::fmt::Display for CheckpointLoadError {
             ),
             Self::ConfigHashMismatch { loaded, expected } => write!(
                 f,
-                "checkpoint configuration hash mismatch: loaded {loaded:?}, expected {expected:?}"
+                "checkpoint configuration hash mismatch: loaded {loaded}, expected {expected}"
             ),
         }
     }
@@ -306,7 +281,7 @@ pub fn is_interrupted_write(checkpoint: &Path, candidate: &Path) -> bool {
 /// # Examples
 ///
 /// ```no_run
-/// use gf2_sim::checkpoint::{CheckpointPayload, CheckpointWriter, ConfigHashProvider};
+/// use gf2_sim::checkpoint::{CheckpointPayload, CheckpointWriter, ConfigHash, HashAlgorithm};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Serialize, Deserialize)]
@@ -315,40 +290,32 @@ pub fn is_interrupted_write(checkpoint: &Path, candidate: &Path) -> bool {
 ///     const IDENTITY: &'static str = "example/shard-progress";
 ///     const SCHEMA_VERSION: u32 = 1;
 /// }
-/// struct ConfigHash;
-/// impl ConfigHashProvider for ConfigHash {
-///     fn config_hash(&self) -> String { "blake3:example".to_string() }
-/// }
-/// let writer = CheckpointWriter::<Progress, _>::for_payload(
-///     "/tmp/progress.json",
-///     ConfigHash,
-/// ).unwrap();
+/// let settings = br#"{"shards":8,"seed":1}"#;
+/// let hash = ConfigHash::new(HashAlgorithm::Blake3, blake3::hash(settings).into());
+/// let writer = CheckpointWriter::<Progress>::for_payload("/tmp/progress.json", hash).unwrap();
 /// writer.write_payload(&Progress { completed_shards: 3 }).unwrap();
 /// ```
 #[derive(Debug, Clone)]
-pub struct CheckpointWriter<P, H> {
+pub struct CheckpointWriter<P> {
     path: PathBuf,
-    hash_provider: H,
+    config_hash: ConfigHash,
     payload: PhantomData<fn() -> P>,
 }
 
-impl<P, H> CheckpointWriter<P, H>
+impl<P> CheckpointWriter<P>
 where
     P: CheckpointPayload,
-    H: ConfigHashProvider,
 {
     /// Creates a writer for one canonical checkpoint file.
     ///
     /// `path` names the final file, not a directory. Its parent directory is
-    /// created when needed. `hash_provider` is evaluated for every write so a
-    /// caller whose live configuration changes cannot stamp a stale cached
-    /// hash onto a new checkpoint.
+    /// created when needed. Every write carries `config_hash`.
     ///
     /// # Errors
     ///
     /// Returns an I/O error when the parent directory cannot be created or the
     /// path does not name a file.
-    pub fn for_payload(path: impl Into<PathBuf>, hash_provider: H) -> std::io::Result<Self> {
+    pub fn for_payload(path: impl Into<PathBuf>, config_hash: ConfigHash) -> std::io::Result<Self> {
         let path = path.into();
         if path.file_name().is_none() {
             return Err(std::io::Error::new(
@@ -364,7 +331,7 @@ where
         }
         Ok(Self {
             path,
-            hash_provider,
+            config_hash,
             payload: PhantomData,
         })
     }
@@ -418,7 +385,7 @@ where
         let envelope = CheckpointEnvelope {
             schema_version: P::SCHEMA_VERSION,
             payload_identity: P::IDENTITY,
-            config_hash: self.hash_provider.config_hash(),
+            config_hash: self.config_hash,
             payload,
         };
         serde_json::to_vec_pretty(&envelope).map_err(std::io::Error::other)
@@ -432,26 +399,25 @@ where
 /// `Ok(None)`; present invalid files return [`CheckpointLoadError`] and must not
 /// be treated as fresh work.
 #[derive(Debug, Clone)]
-pub struct CheckpointReader<P, H> {
+pub struct CheckpointReader<P> {
     path: PathBuf,
-    hash_provider: H,
+    config_hash: ConfigHash,
     payload: PhantomData<fn() -> P>,
 }
 
-impl<P, H> CheckpointReader<P, H>
+impl<P> CheckpointReader<P>
 where
     P: CheckpointPayload,
-    H: ConfigHashProvider,
 {
     /// Creates a reader for one canonical checkpoint file.
     ///
     /// This does not create the parent directory: a missing directory and a
     /// missing file both mean fresh work.
     #[must_use]
-    pub fn for_payload(path: impl Into<PathBuf>, hash_provider: H) -> Self {
+    pub fn for_payload(path: impl Into<PathBuf>, config_hash: ConfigHash) -> Self {
         Self {
             path: path.into(),
-            hash_provider,
+            config_hash,
             payload: PhantomData,
         }
     }
@@ -496,11 +462,15 @@ where
                 expected: P::IDENTITY,
             });
         }
-        let expected_hash = self.hash_provider.config_hash();
-        if raw.config_hash != expected_hash {
+        // Parsed after the format checks: another format may spell it otherwise.
+        let loaded: ConfigHash = raw
+            .config_hash
+            .parse()
+            .map_err(|error| CheckpointLoadError::Invalid(serde::de::Error::custom(error)))?;
+        if loaded != self.config_hash {
             return Err(CheckpointLoadError::ConfigHashMismatch {
-                loaded: raw.config_hash,
-                expected: expected_hash,
+                loaded,
+                expected: self.config_hash,
             });
         }
         serde_json::from_value(raw.payload)
@@ -524,13 +494,8 @@ mod tests {
         const SCHEMA_VERSION: u32 = 7;
     }
 
-    #[derive(Debug, Clone)]
-    struct TestConfigHash(&'static str);
-
-    impl ConfigHashProvider for TestConfigHash {
-        fn config_hash(&self) -> String {
-            self.0.to_string()
-        }
+    fn hash(byte: u8) -> ConfigHash {
+        ConfigHash::new(HashAlgorithm::Blake3, [byte; 32])
     }
 
     #[test]
@@ -542,11 +507,8 @@ mod tests {
         };
         let write = |name: &str, hooked: bool| {
             let path = dir.path().join(name);
-            let writer = CheckpointWriter::<UnrelatedPayload, _>::for_payload(
-                &path,
-                TestConfigHash("blake3:campaign-a"),
-            )
-            .unwrap();
+            let writer =
+                CheckpointWriter::<UnrelatedPayload>::for_payload(&path, hash(0xaa)).unwrap();
             if hooked {
                 let mut seen = Vec::new();
                 writer
@@ -565,11 +527,7 @@ mod tests {
     fn an_interrupted_write_leaves_a_recognizable_temporary() {
         let dir = tempdir();
         let path = dir.path().join("progress.json");
-        let writer = CheckpointWriter::<UnrelatedPayload, _>::for_payload(
-            &path,
-            TestConfigHash("blake3:campaign-a"),
-        )
-        .unwrap();
+        let writer = CheckpointWriter::<UnrelatedPayload>::for_payload(&path, hash(0xaa)).unwrap();
         let payload = UnrelatedPayload {
             shard_name: "q5-n12-s003".to_string(),
             samples: 1,
@@ -610,17 +568,10 @@ mod tests {
             samples: 41_000,
         };
 
-        let writer = CheckpointWriter::<UnrelatedPayload, _>::for_payload(
-            &path,
-            TestConfigHash("blake3:campaign-a"),
-        )
-        .unwrap();
+        let writer = CheckpointWriter::<UnrelatedPayload>::for_payload(&path, hash(0xaa)).unwrap();
         writer.write_payload(&payload).unwrap();
 
-        let reader = CheckpointReader::<UnrelatedPayload, _>::for_payload(
-            &path,
-            TestConfigHash("blake3:campaign-a"),
-        );
+        let reader = CheckpointReader::<UnrelatedPayload>::for_payload(&path, hash(0xaa));
         assert_eq!(reader.load_payload().unwrap(), Some(payload));
     }
 
@@ -632,22 +583,14 @@ mod tests {
             shard_name: "q7-n10-s001".to_string(),
             samples: 13,
         };
-        CheckpointWriter::<UnrelatedPayload, _>::for_payload(
-            &path,
-            TestConfigHash("blake3:expected"),
-        )
-        .unwrap()
-        .write_payload(&payload)
-        .unwrap();
+        CheckpointWriter::<UnrelatedPayload>::for_payload(&path, hash(0xee))
+            .unwrap()
+            .write_payload(&payload)
+            .unwrap();
 
         let original: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let reader = || {
-            CheckpointReader::<UnrelatedPayload, _>::for_payload(
-                &path,
-                TestConfigHash("blake3:expected"),
-            )
-        };
+        let reader = || CheckpointReader::<UnrelatedPayload>::for_payload(&path, hash(0xee));
 
         let mut wrong_schema = original.clone();
         wrong_schema["schema_version"] = serde_json::json!(8);
@@ -666,20 +609,29 @@ mod tests {
         ));
 
         let mut wrong_hash = original;
-        wrong_hash["config_hash"] = serde_json::json!("blake3:stale");
+        wrong_hash["config_hash"] = serde_json::json!(hash(0x11));
         std::fs::write(&path, serde_json::to_vec(&wrong_hash).unwrap()).unwrap();
         assert!(matches!(
             reader().load_payload(),
             Err(CheckpointLoadError::ConfigHashMismatch { .. })
+        ));
+
+        let mut malformed_hash =
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        malformed_hash["config_hash"] = serde_json::json!("blake3:stale");
+        std::fs::write(&path, serde_json::to_vec(&malformed_hash).unwrap()).unwrap();
+        assert!(matches!(
+            reader().load_payload(),
+            Err(CheckpointLoadError::Invalid(_))
         ));
     }
 
     #[test]
     fn test_generic_reader_treats_absence_as_fresh_work() {
         let dir = tempdir();
-        let reader = CheckpointReader::<UnrelatedPayload, _>::for_payload(
+        let reader = CheckpointReader::<UnrelatedPayload>::for_payload(
             dir.path().join("absent.json"),
-            TestConfigHash("blake3:fresh"),
+            hash(0xff),
         );
         assert_eq!(reader.load_payload().unwrap(), None);
     }

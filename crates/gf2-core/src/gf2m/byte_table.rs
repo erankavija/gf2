@@ -629,13 +629,15 @@ pub(crate) fn gemm_region<T>(
     }
 }
 
-/// Name the GF(2^8) table dispatch reports when it runs the byte-region
-/// kernels over the cached split tables.
-pub const GF256_TABLE_LANE: &str = "gf256-split-table";
-
-/// Name the GF(2^8) table dispatch reports when it declines, leaving the
-/// caller on the route it takes without the table.
-pub const GF256_SCALAR_LANE: &str = "gf256-table-declined";
+/// The outcome of one GF(2^8) table dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Gf256TableLane {
+    /// The byte-region kernels over the cached split tables.
+    SplitTable,
+    /// The dispatch declined, leaving the caller on the route it takes
+    /// without the table.
+    Declined,
+}
 
 /// Selects between the cached-table lane and the consumer's own scalar path
 /// for one GF(2^8) operation.
@@ -678,10 +680,10 @@ pub(crate) fn gf256_table_dispatch(
     if let Some(permit) =
         permit.filter(|_| degree == 8 && single_u64_word && shared_field_context())
     {
-        record_gf256_table_lane(GF256_TABLE_LANE);
+        record_gf256_table_lane(Gf256TableLane::SplitTable);
         Some(permit.byte_products(degree, reduction_low))
     } else {
-        record_gf256_table_lane(GF256_SCALAR_LANE);
+        record_gf256_table_lane(Gf256TableLane::Declined);
         None
     }
 }
@@ -692,19 +694,19 @@ pub(crate) fn gf256_table_dispatch(
 /// is an empty inlined function.
 #[cfg(any(test, feature = "test-support"))]
 #[inline]
-fn record_gf256_table_lane(lane: &'static str) {
+fn record_gf256_table_lane(lane: Gf256TableLane) {
     LAST_GF256_TABLE_LANE.with(|cell| cell.set(Some(lane)));
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
 #[inline(always)]
-fn record_gf256_table_lane(_lane: &'static str) {}
+fn record_gf256_table_lane(_lane: Gf256TableLane) {}
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     /// Lane of the most recent GF(2^8) table dispatch on this thread.
     // Restored by field::matrix::observation_cells.
-    pub(crate) static LAST_GF256_TABLE_LANE: std::cell::Cell<Option<&'static str>> =
+    pub(crate) static LAST_GF256_TABLE_LANE: std::cell::Cell<Option<Gf256TableLane>> =
         const { std::cell::Cell::new(None) };
     // Restored by field::matrix::observation_cells.
     pub(crate) static LAST_GF256_GEMM_ROUTE: std::cell::Cell<Option<Gf256GemmRoute>> =
@@ -738,17 +740,16 @@ pub fn gf256_gemm_strip() -> usize {
     crate::gf256_region(false).gemm_strip
 }
 
-/// The lane the most recent GF(2^8) table dispatch took on this thread:
-/// [`GF256_TABLE_LANE`] or [`GF256_SCALAR_LANE`].
+/// The lane the most recent GF(2^8) table dispatch took on this thread.
 ///
 /// The witness the conformance suite reads to prove which path a public call
 /// took. A thread that has dispatched nothing yet reports
-/// [`GF256_SCALAR_LANE`].
+/// [`Gf256TableLane::Declined`].
 #[cfg(any(test, feature = "test-support"))]
-pub fn last_gf256_table_lane() -> &'static str {
+pub fn last_gf256_table_lane() -> Gf256TableLane {
     LAST_GF256_TABLE_LANE
         .with(std::cell::Cell::get)
-        .unwrap_or(GF256_SCALAR_LANE)
+        .unwrap_or(Gf256TableLane::Declined)
 }
 
 #[cfg(test)]
@@ -776,8 +777,10 @@ mod tests {
             force_gemm_task_rows(NonZeroUsize::new(7));
             let shape = GemmShape { m: 19, k: 3, n: 5 };
             let plan = || GemmPlan::new(&shape, Gf256GemmBlocking::structural(), false);
-            run_in_dedicated_parallel_pool(1, || assert_eq!(plan().grain, shape.m));
-            run_in_dedicated_parallel_pool(3, || {
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
+                assert_eq!(plan().grain, shape.m)
+            });
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(3), || {
                 assert_eq!(plan().grain, 7);
                 #[cfg(feature = "simd")]
                 if gf2_kernels_simd::mersenne::detect().is_some() {
@@ -1077,11 +1080,11 @@ mod tests {
             n: 64,
         };
         let forced = || row_grain(&tiny, blocking, 32, NonZeroUsize::new(7));
-        run_in_dedicated_parallel_pool(1, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
             assert_eq!(forced(), tiny.m);
             assert_eq!(row_grain(&large, blocking, 32, None), large.m);
         });
-        run_in_dedicated_parallel_pool(3, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(3), || {
             let rows = row_grain(&large, blocking, 32, None);
             assert_eq!(large.m.div_ceil(rows), 3);
             assert_eq!(row_grain(&tiny, blocking, 32, None), tiny.m);
@@ -1205,7 +1208,7 @@ mod tests {
             gf256_table_dispatch(8, true, crate::gf2m::POLY_11D as u8, permit(true), || true)
                 .is_some()
         );
-        assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+        assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
 
         for (degree, single_word, scalar_only, shared) in [
             (4usize, true, false, true),
@@ -1222,7 +1225,7 @@ mod tests {
                 || shared
             )
             .is_none());
-            assert_eq!(last_gf256_table_lane(), GF256_SCALAR_LANE);
+            assert_eq!(last_gf256_table_lane(), Gf256TableLane::Declined);
         }
     }
 

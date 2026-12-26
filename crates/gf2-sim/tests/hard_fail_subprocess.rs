@@ -3,6 +3,7 @@
 //! `tracing::error!` event carrying the HIP error code, device id, SNR index
 //! and batch id. The probe constructs the fatal error on the host, so the test
 //! needs no GPU.
+#![cfg(feature = "hip")]
 
 use std::path::PathBuf;
 use std::process::Command;

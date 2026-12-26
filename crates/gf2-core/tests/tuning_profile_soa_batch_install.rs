@@ -15,6 +15,7 @@ use gf2_core::compute::field::{
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{BatchExtField, CubicExt, ExtConfig, QuadraticExt};
 use gf2_core::tuning::{self, CoreTuning};
+use std::num::NonZeroUsize;
 
 struct CfgBeta3;
 impl ExtConfig for CfgBeta3 {
@@ -104,7 +105,7 @@ support::fresh_tuning_test!(
         // call's own. The loop runs inside a dedicated two-thread pool, which
         // satisfies the dispatcher's thread gate
         // (`rayon::current_num_threads() > 1`).
-        run_in_dedicated_parallel_pool(2, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(2), || {
             for &len in &[
                 TWO_FULL_INSTALLED_CHUNKS,
                 TWO_FULL_INSTALLED_CHUNKS + 3,
@@ -266,7 +267,7 @@ support::fresh_tuning_test!(
             .collect();
         let short_q_batch = BatchExtField::<Fp<65537>, 2>::from_quadratic::<CfgBeta3>(&short_q);
         let short_c_batch = BatchExtField::<Fp<65537>, 3>::from_cubic::<CfgCubicBeta3>(&short_c);
-        run_in_dedicated_parallel_pool(1, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
             assert_eq!(soa_parallel_route(14), SoaParallelRoute::Parallel);
             reset_last_effective_soa_chunk();
             let _ = short_q_batch.batch_mul_quadratic::<CfgBeta3>(&short_q_batch);
@@ -291,7 +292,7 @@ support::fresh_tuning_test!(
         let one_chunk_q = BatchExtField::<Fp<65537>, 2>::from_quadratic::<CfgBeta3>(&short_q[..13]);
         let one_chunk_c =
             BatchExtField::<Fp<65537>, 3>::from_cubic::<CfgCubicBeta3>(&short_c[..13]);
-        run_in_dedicated_parallel_pool(2, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(2), || {
             for q in [&empty_q, &one_chunk_q] {
                 reset_last_effective_soa_chunk();
                 let _ = q.batch_mul_quadratic::<CfgBeta3>(q);
@@ -314,7 +315,7 @@ support::fresh_tuning_test!(
             }
         });
 
-        run_in_dedicated_parallel_pool(2, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(2), || {
             let a: Vec<Fq2Big> = (0..15)
                 .map(|i| Fq2Big::new(Fp::new(i as u64), Fp::new((i + 1) as u64)))
                 .collect();

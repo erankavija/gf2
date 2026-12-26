@@ -20,10 +20,11 @@ use gf2_coding::CodeRate;
 use gf2_coding::ldpc::nr_5g::max_payload_for_lifting;
 use gf2_core::BitVec;
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch};
 use gf2_sim::channels::es_n0_db_to_n0;
 use gf2_sim::parallel::WorkerCounters;
-use gf2_sim::presets::nr_5g::{BaseGraph, Nr5gDecoderConfig, Nr5gRate, NrModulation};
+use gf2_sim::presets::nr_5g::{Nr5gDecoderConfig, Nr5gRate, NrModulation};
 use gf2_sim::presets::{dvb_t2::Modcod, Channel};
 use gf2_sim::stage::{AnyScratch, TypedBatch};
 use gf2_sim::stages::batch_decode::BatchDecodeScratch;
@@ -91,7 +92,7 @@ const NR_SMOKE_FRAMES: usize = 20;
 /// A rate-1/2 5G NR point at the full payload of its lifting size.
 #[derive(Clone, Copy)]
 struct NrPoint {
-    base_graph: BaseGraph,
+    base_graph: NrBaseGraph,
     z: usize,
     modulation: NrModulation,
     /// Waterfall Es/N0 in dB at [`SEED`].
@@ -114,9 +115,9 @@ fn build_nr_preset(point: NrPoint, workers: usize) -> Pipeline {
 }
 
 fn build_nr_graph(point: NrPoint, workers: usize) -> Pipeline {
-    let target_k = max_payload_for_lifting(point.base_graph.number(), point.z);
+    let target_k = max_payload_for_lifting(point.base_graph, point.z);
     common::build_nr_5g_graph_chain(
-        point.base_graph.number(),
+        point.base_graph,
         2 * target_k,
         target_k,
         point.modulation.bits_per_symbol(),
@@ -131,7 +132,7 @@ fn build_nr_graph(point: NrPoint, workers: usize) -> Pipeline {
 }
 
 fn nr_messages(point: NrPoint, frames: usize) -> Vec<BitVec> {
-    let k = max_payload_for_lifting(point.base_graph.number(), point.z);
+    let k = max_payload_for_lifting(point.base_graph, point.z);
     (0..frames as u64)
         .map(|f| BitVec::random_seeded(k, SEED ^ f))
         .collect()
@@ -247,7 +248,7 @@ fn assert_nr_byte_identical(point: NrPoint, frames: usize) {
 fn test_nr_preset_vs_graph_smoke_bg1_z16_16qam() {
     assert_nr_byte_identical(
         NrPoint {
-            base_graph: BaseGraph::Bg1,
+            base_graph: NrBaseGraph::Bg1,
             z: 16,
             modulation: NrModulation::Qam16,
             es_n0_db: 6.5,

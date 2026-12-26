@@ -6,6 +6,7 @@ mod bch_workloads;
 #[path = "support/ldpc_workers.rs"]
 mod ldpc_workers;
 
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::process::Command;
@@ -126,7 +127,7 @@ fn ldpc(check: bool) {
         .unwrap()
         .with_qc_route(QcRouteBounds::CLOSED);
     for (name, code) in [
-        ("nr-bg2-z16", LdpcCode::nr_5g(2, 16)),
+        ("nr-bg2-z16", LdpcCode::nr_5g(NrBaseGraph::Bg2, 16)),
         (
             "dvb-t2-short-r12",
             LdpcCode::dvb_t2_short(CodeRate::Rate1_2),

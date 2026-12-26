@@ -22,7 +22,7 @@ mod imp {
     use gf2_coding::tuning::{self, DecodeSelectors};
     use gf2_coding::Llr;
     use gf2_core::BitVec;
-    use gf2_kernels_hip::host::HipStream;
+    use gf2_kernels_hip::host::{DeviceId, HipStream};
     use gf2_kernels_hip::launch_ldpc_bp::{GpuBpAlgorithm, LdpcGraphLayout, LdpcStreamScratch};
     use gf2_kernels_hip::GpuLdpcBp as KernelGpuLdpcBp;
     use std::sync::Mutex;
@@ -233,7 +233,7 @@ mod imp {
         code: LdpcCode,
         config: DecoderConfig,
         max_iterations: usize,
-        device_id: i32,
+        device_id: DeviceId,
         fallback: CpuLdpcBp,
     }
 
@@ -261,14 +261,14 @@ mod imp {
                 code,
                 config,
                 max_iterations,
-                device_id: 0,
+                device_id: DeviceId::default(),
                 fallback,
             }
         }
 
         /// Targets a non-default HIP device for the device decoder.
         #[must_use]
-        pub fn on_device(mut self, device_id: i32) -> Self {
+        pub fn on_device(mut self, device_id: DeviceId) -> Self {
             self.device_id = device_id;
             self
         }
@@ -290,7 +290,7 @@ mod imp {
         /// The HIP device the decoder targets.
         #[inline]
         #[must_use]
-        pub fn device_id(&self) -> i32 {
+        pub fn device_id(&self) -> DeviceId {
             self.device_id
         }
 

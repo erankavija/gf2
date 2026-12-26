@@ -11,6 +11,7 @@ use gf2_coding::dvb_t2_bicm_harness::BicmFecEncoder;
 use gf2_coding::gldpc::QcGldpcCode;
 use gf2_coding::ldpc::dvb_t2::{concat::DvbT2Concat, FrameSize};
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedCode;
+use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder, QuasiCyclicLdpc};
 use gf2_coding::linear::LinearBlockCode;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode};
@@ -165,7 +166,8 @@ fn qc_gldpc_code_has_canonical_dimensions_and_rate() {
 
 #[test]
 fn nr_5g_rate_matched_code_has_canonical_dimensions_and_rate() {
-    let code: Nr5gRateMatchedCode = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121).unwrap();
+    let code: Nr5gRateMatchedCode =
+        QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
 
     assert_binary_shape(&code, 256, 121);
     assert_eq!(code.rate(), 121.0 / 256.0);

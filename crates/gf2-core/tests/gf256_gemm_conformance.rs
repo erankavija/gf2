@@ -26,8 +26,8 @@ use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
     last_gf256_table_lane, take_last_gf256_gemm_route, with_gf256_classical_for_test,
-    DvbT2Degree16, Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide,
-    Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    DvbT2Degree16, Gf256GemmRoute, Gf256TableLane, Gf2mElement, Gf2mElement_, Gf2mField,
+    Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 
@@ -366,7 +366,7 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
             for reduction_low in SWEEP_POLYNOMIALS {
                 let expected = schoolbook_gemm(&left, &right, shape, reduction_low);
                 let element = element_gemm(&element_field(reduction_low), shape, &left, &right);
-                assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+                assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
                 assert_eq!(
                     take_last_gf256_gemm_route(),
                     Some(unpadded),
@@ -379,7 +379,7 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
                     POLY_11D => wide_gemm::<Poly11d>(shape, &left, &right),
                     _ => unreachable!(),
                 };
-                assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+                assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
                 assert_eq!(
                     take_last_gf256_gemm_route(),
                     Some(wide_route),
@@ -498,7 +498,10 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
     };
     #[cfg(feature = "parallel")]
     for workers in [1, 4] {
-        gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, check_cases);
+        gf2_core::compute::field::run_in_dedicated_parallel_pool(
+            NonZeroUsize::new(workers),
+            check_cases,
+        );
     }
     #[cfg(not(feature = "parallel"))]
     check_cases();
@@ -553,7 +556,10 @@ fn check_byte_squares<Cfg: Gf2mWideConfig<1>>(poly: u8) {
     };
     #[cfg(feature = "parallel")]
     for workers in [1, 2, 3, 4, 5, 6, 12] {
-        gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, || check(workers));
+        gf2_core::compute::field::run_in_dedicated_parallel_pool(
+            NonZeroUsize::new(workers),
+            || check(workers),
+        );
     }
     #[cfg(not(feature = "parallel"))]
     check(1);
@@ -657,7 +663,7 @@ fn byte_row_partitions_preserve_every_output_at_each_pool_width() {
         check();
         #[cfg(feature = "parallel")]
         for workers in [1, 2, 3, 6] {
-            run_in_dedicated_parallel_pool(workers, check);
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), check);
         }
     }
 }
@@ -845,10 +851,10 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
     let _ = wide_gemm::<ScalarDispatch<Poly11d>>(shape, &left, &right);
     let forced_wide_lane = last_gf256_table_lane();
 
-    assert_eq!(element_lane, GF256_TABLE_LANE);
-    assert_eq!(wide_lane, GF256_TABLE_LANE);
-    assert_eq!(forced_element_lane, GF256_SCALAR_LANE);
-    assert_eq!(forced_wide_lane, GF256_SCALAR_LANE);
+    assert_eq!(element_lane, Gf256TableLane::SplitTable);
+    assert_eq!(wide_lane, Gf256TableLane::SplitTable);
+    assert_eq!(forced_element_lane, Gf256TableLane::Declined);
+    assert_eq!(forced_wide_lane, Gf256TableLane::Declined);
 }
 
 #[cfg(feature = "parallel")]
@@ -876,7 +882,7 @@ fn parallel_base_products_return_their_gf256_records() {
             )
         });
         assert_eq!(products, [first.clone(), expected]);
-        assert_eq!(records, (GF256_TABLE_LANE, Some(route)));
+        assert_eq!(records, (Gf256TableLane::SplitTable, Some(route)));
     }
 }
 
@@ -893,13 +899,13 @@ fn every_shape_that_reaches_the_hook_takes_the_table_lane() {
         let _ = element_gemm(&element_field(POLY_11B), shape, &left, &right);
         assert_eq!(
             last_gf256_table_lane(),
-            GF256_TABLE_LANE,
+            Gf256TableLane::SplitTable,
             "element, shape {m}x{k}x{n}"
         );
         let _ = wide_gemm::<Poly11b>(shape, &left, &right);
         assert_eq!(
             last_gf256_table_lane(),
-            GF256_TABLE_LANE,
+            Gf256TableLane::SplitTable,
             "wide, shape {m}x{k}x{n}"
         );
     }
@@ -925,7 +931,7 @@ fn naive_gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> Vec<F> 
 fn declined_case<F: FiniteField>(
     shape: (usize, usize, usize),
     value: impl Fn(u64) -> F,
-) -> (Vec<F>, Vec<F>, &'static str) {
+) -> (Vec<F>, Vec<F>, Gf256TableLane) {
     let (m, k, n) = shape;
     let mut a = FieldMatrix::new(m, k, value(0));
     for i in 0..m {
@@ -956,7 +962,7 @@ fn another_degree_declines_and_keeps_its_result() {
         let m = field.extension_degree();
         let mask = (1u64 << m) - 1;
         let (product, naive, lane) = declined_case((9, 7, 5), |v| field.element(v & mask));
-        assert_eq!(lane, GF256_SCALAR_LANE, "degree {m}");
+        assert_eq!(lane, Gf256TableLane::Declined, "degree {m}");
         assert_eq!(product, naive, "degree {m}");
     }
 }
@@ -968,7 +974,7 @@ fn another_backing_width_declines_and_keeps_its_result() {
     let (product, naive, lane) =
         declined_case::<Gf2mElement_<u128>>((9, 7, 5), |v| field.element(u128::from(v) & 0xff));
 
-    assert_eq!(lane, GF256_SCALAR_LANE);
+    assert_eq!(lane, Gf256TableLane::Declined);
     assert_eq!(product, naive);
 }
 
@@ -976,7 +982,7 @@ fn another_backing_width_declines_and_keeps_its_result() {
 fn a_multi_word_configuration_declines_and_keeps_its_result() {
     let (product, naive, lane) = declined_case((9, 7, 5), Gf2mWide::<4, Gf2m256Cfg>::from_u64);
 
-    assert_eq!(lane, GF256_SCALAR_LANE);
+    assert_eq!(lane, Gf256TableLane::Declined);
     assert_eq!(product, naive);
 }
 
@@ -986,7 +992,7 @@ fn a_single_word_configuration_of_another_degree_declines_and_keeps_its_result()
         Gf2mWide::<1, DvbT2Degree16>::from_u64(v & 0xffff)
     });
 
-    assert_eq!(lane, GF256_SCALAR_LANE);
+    assert_eq!(lane, Gf256TableLane::Declined);
     assert_eq!(product, naive);
 }
 

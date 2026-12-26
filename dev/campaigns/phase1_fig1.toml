@@ -13,7 +13,7 @@ output_dir = "target/simulation_results"
 name = "fig1_drm_product"
 type = "product"
 component = "drm_32_21"
-turbo = { max_iterations = 20, alpha = 0.5, list_size = 4, max_queries = 50000, use_bcjr = true, use_gpu_bcjr = true }
+turbo = { max_iterations = 20, alpha = 0.5, list_size = 4, max_queries = 50000, engine = "gpu_bcjr" }
 snr = { start = 0.5, stop = 2.0, step = 0.25 }
 min_errors = 100
 max_frames = 200000

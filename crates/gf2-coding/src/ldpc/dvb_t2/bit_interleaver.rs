@@ -2,7 +2,7 @@
 //! (`@/citation/Etsi2015` §6.1.3, Tables 9 and 10).
 
 use crate::bch::CodeRate;
-use crate::ldpc::dvb_t2::params::{DvbParams, FrameSize};
+use crate::ldpc::dvb_t2::{DvbParams, FrameSize};
 use gf2_core::BitVec;
 
 use crate::llr::Llr;
@@ -35,6 +35,18 @@ impl DvbT2Modulation {
             DvbT2Modulation::Qam64 => 6,
             DvbT2Modulation::Qam256 => 8,
         }
+    }
+}
+
+/// The constellation name, such as `16-QAM`.
+impl std::fmt::Display for DvbT2Modulation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Qpsk => "QPSK",
+            Self::Qam16 => "16-QAM",
+            Self::Qam64 => "64-QAM",
+            Self::Qam256 => "256-QAM",
+        })
     }
 }
 

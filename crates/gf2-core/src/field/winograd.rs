@@ -418,6 +418,8 @@ mod tests {
     use crate::field::matrix::gemm;
     use crate::gf2m::Poly11b;
     use crate::gfp::Fp;
+    #[cfg(feature = "parallel")]
+    use std::num::NonZeroUsize;
 
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
     use rand::{Rng, SeedableRng};
@@ -733,7 +735,10 @@ mod tests {
 
     fn in_pool<R: Send>(workers: usize, run: impl FnOnce() -> R + Send) -> R {
         #[cfg(feature = "parallel")]
-        return crate::compute::field::run_in_dedicated_parallel_pool(workers, run);
+        return crate::compute::field::run_in_dedicated_parallel_pool(
+            NonZeroUsize::new(workers),
+            run,
+        );
         #[cfg(not(feature = "parallel"))]
         {
             let _ = workers;

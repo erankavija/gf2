@@ -93,8 +93,8 @@ impl ProducedCoreProfile {
             .map_err(|error| format!("core registry is invalid: {error}"))?
             .from_json(document)
             .map_err(|error| format!("core owner envelope is invalid: {error}"))?;
-        let ids: Vec<&str> = prepared.section_ids().collect();
-        if ids != ["gf2-core/selectors"] {
+        let ids: Vec<_> = prepared.section_ids().collect();
+        if ids != [CoreTuning::ID] {
             return Err(format!("core owner envelope has section IDs {ids:?}"));
         }
         let projection = prepared
@@ -2200,8 +2200,8 @@ fn forced_profile_digests(profile: &PreparedEnvelope) -> Result<ForcedProfileDig
     let reopened = registry
         .from_json(&document)
         .map_err(|error| format!("the forced profile does not strictly reopen: {error}"))?;
-    let ids: Vec<&str> = reopened.section_ids().collect();
-    if ids != [CoreTuning::ID.as_str()] {
+    let ids: Vec<_> = reopened.section_ids().collect();
+    if ids != [CoreTuning::ID] {
         return Err(format!("the forced profile has section IDs {ids:?}"));
     }
     let envelope_content_sha256 = reopened
@@ -5824,6 +5824,7 @@ mod campaign_owner {
     use gf2_core::field::vec::{DotChunkCandidate, FieldVec};
     use gf2_core::gf2m::{Gf2mElement, Gf2mField, Gf2mWideConfig, Poly11b};
     use serde::{Deserialize, Serialize};
+    use std::num::NonZeroUsize;
     use tuning_campaign_support::{seed, statistics, transport};
 
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
@@ -7221,7 +7222,7 @@ mod campaign_owner {
                     ))
                 };
                 if cell.field == ExtentField::Soa {
-                    run_in_dedicated_parallel_pool(4, finish)?
+                    run_in_dedicated_parallel_pool(NonZeroUsize::new(4), finish)?
                 } else {
                     finish()?
                 }
@@ -8102,11 +8103,9 @@ mod campaign_owner {
                 scalar_equal: result == oracle,
             });
         }
-        let dedicated_pool_width =
-            run_in_dedicated_parallel_pool(
-                4,
-                || Ok::<usize, String>(rayon::current_num_threads()),
-            )?;
+        let dedicated_pool_width = run_in_dedicated_parallel_pool(NonZeroUsize::new(4), || {
+            Ok::<usize, String>(rayon::current_num_threads())
+        })?;
         let report = CapabilityReport {
             scope: CapabilityScope::RepresentativePrerequisites,
             full_grid_probes: false,
