@@ -3,7 +3,7 @@
 use core::cmp::Ordering;
 use core::num::NonZeroUsize;
 
-use super::poly_mod::{frobenius_gcd, is_one, mul_mod, pow_mod, q_frobenius};
+use super::poly_mod::{binary_square_mod, frobenius_gcd, is_one, mul_mod, pow_mod, q_frobenius};
 use super::{
     convert_element, formal_derivative, FieldError, FieldId, FieldIdentity, FieldPoly, FiniteField,
     FiniteFieldExt,
@@ -312,7 +312,7 @@ impl<F: FieldIdentity> Splitter<'_, F> {
                     continue;
                 }
                 if p == 2 {
-                    v = mul_mod(&v, &v, b);
+                    v = binary_square_mod(&v, b);
                     h = h.add_resolved(&v, false);
                 } else {
                     v = pow_mod(&v, p, b, self.witness);

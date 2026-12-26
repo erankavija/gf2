@@ -1,11 +1,13 @@
 //! Polynomial factorization over finite fields.
 
-use gf2_core::field::resources::ResourcePolicy;
+use gf2_core::field::resources::{Prohibit, ResourcePolicy};
 use gf2_core::field::{
     convert_element, factor, factor_with_seed, prove_irreducible, FieldError, FieldIdentity,
-    FieldPoly, PolynomialFactor, PolynomialFactorization,
+    FieldPoly, FiniteField, PolynomialFactor, PolynomialFactorization,
 };
-use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
+use gf2_core::gf2m::{
+    DvbT2Degree16, Gf256, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
+};
 use gf2_core::gfp::Fp;
 use gf2_core::rng::splitmix64;
 #[cfg(feature = "parallel")]
@@ -142,7 +144,12 @@ fn binary_carriers_share_the_contract() {
     contract(Gf2mField::gf256().element(0));
     contract(Gf2mField_::<u128>::new(8, 0x100 | u128::from(Poly11d::MODULUS[0])).element(0));
     contract(Gf256::<Poly11d>::new(0));
+    contract(Gf256::<Poly11d, Prohibit>::new(0));
     contract(Gf2mWide::<1, Poly11d>::from_u64(0));
+    contract(Gf2mWide::<1, DvbT2Degree16>::from_u64(0));
+    let one = Fp::<2>::new(1);
+    let extension = gf2_core::gfpn::QuotientField::new(one, FieldPoly::new(vec![one; 3])).unwrap();
+    contract(extension.indeterminate());
 }
 
 #[test]
@@ -171,6 +178,21 @@ fn equivalent_descriptors_work_but_mixed_fields_fail_before_arithmetic() {
     let b = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
     let good = FieldPoly::new(vec![a.element(3), b.element(2), a.element(1)]);
     check(&good);
+    let restricted = Gf2mField::gf256().with_resources(ResourcePolicy::Prohibit);
+    let mixed = FieldPoly::new(vec![
+        b.element(0),
+        restricted.element(2),
+        a.element(3),
+        b.element(1),
+    ]);
+    let result = check(&mixed);
+    assert!(result.unit.shares_handle(&restricted.element(1)));
+    for term in result.factors {
+        assert!(term
+            .polynomial
+            .iter()
+            .all(|c| c.shares_handle(&result.unit)));
+    }
     let c = Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]);
     let mixed = FieldPoly::new(vec![a.element(3), c.element(1)]);
     assert_eq!(
