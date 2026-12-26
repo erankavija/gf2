@@ -243,9 +243,9 @@ pub(crate) fn csr_matvec_into<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
     // no gather buffer: products accumulate in `F::Wide` and are reduced
     // once per chunk of at most `max_unreduced_additions()` terms.
     let kmax = F::max_unreduced_additions();
-    for (r, cell) in y.iter_mut().enumerate() {
-        let start = row_ptr[r];
-        let end = row_ptr[r + 1];
+    for (bounds, cell) in row_ptr[..=y.len()].windows(2).zip(y) {
+        let start = bounds[0];
+        let end = bounds[1];
         if start == end {
             continue;
         }
@@ -382,6 +382,11 @@ fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
 ) -> F {
     let n = values_row.len();
     let at = |i: usize| value(&values_row[i]);
+
+    // One Montgomery product skips the high-limb remainder needed for a wide sum.
+    if F::zero_hint().is_some() && zero.extension_degree() == 1 && n == 1 {
+        return at(0).borrow().clone() * rhs(cols_row[0]).clone();
+    }
 
     if kmax == usize::MAX {
         // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
