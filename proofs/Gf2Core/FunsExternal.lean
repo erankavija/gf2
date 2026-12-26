@@ -1,6 +1,5 @@
 -- External models for the selected gf2-core extraction.
--- Wrapping negation, U128 addition and the PhantomData operations are concrete;
--- other externals are trusted.
+-- Concrete definitions and trusted declarations are described in WORKAROUNDS.md.
 module
 public import Aeneas
 public import Gf2Core.Types
@@ -136,16 +135,6 @@ def U128.Insts.CoreOpsArithAddU128U128.add (x y : Std.U128) : Result Std.U128 :=
 def U128.Insts.CoreOpsArithAddAssignU128.add_assign (x y : Std.U128) : Result Std.U128 :=
   UScalar.add x y
 
-/-- [core::option::{core::option::Option<T>}::and_then]:
-    Source: '/rustc/library/core/src/option.rs'
-    Name pattern: [core::option::{core::option::Option<@T>}::and_then]
-    Visibility: public -/
-@[rust_fun "core::option::{core::option::Option<@T>}::and_then"]
-axiom core.option.Option.and_then
-  {T : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTOptionInst :
-  core.ops.function.FnOnce F T (Option U)) :
-  Option T → F → Result (Option U)
-
 /-- [gf2_core::field::traits::FiniteField::zero_hint]:
     Source: 'crates/gf2-core/src/field/traits.rs'
     Visibility: public -/
@@ -160,11 +149,11 @@ axiom field.traits.FiniteField.zero_hint.default
     Source: 'crates/gf2-core/src/field/traits.rs'
     Visibility: public -/
 @[trait_default]
-axiom field.traits.FiniteField.cardinality_log2_hint.default
+def field.traits.FiniteField.cardinality_log2_hint.default
   {Self : Type _} {Clause0_Characteristic : Type _} {Clause0_Wide : Type _}
   (FiniteFieldInst : field.traits.FiniteField Self Clause0_Characteristic
   Clause0_Wide) :
-  Result (Option Std.U32)
+  Result (Option Std.U32) := ok none
 
 /-- [gf2_core::field::traits::FiniteField::mul_product_sum_wide]:
     Source: 'crates/gf2-core/src/field/traits.rs'

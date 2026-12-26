@@ -157,8 +157,8 @@ pub fn test_const_field_axioms<F: ConstField + Debug>(
 
 /// [`test_const_field_axioms`] with an explicit case count per axiom.
 ///
-/// Checks the exact floor of the base-two logarithm even when the order
-/// exceeds `u128::MAX`.
+/// Checks both the order width and the cardinality hint against the exact
+/// floor of the base-two logarithm, even when the order exceeds `u128::MAX`.
 ///
 /// # Panics
 ///
@@ -182,6 +182,11 @@ pub fn test_const_field_axioms_with_cases<F: ConstField + Debug>(
         u64::from(F::order_log2()),
         expected_log2,
         "floor(log2({characteristic}^{m}))"
+    );
+    assert_eq!(
+        F::cardinality_log2_hint().map(u64::from),
+        Some(expected_log2),
+        "cardinality hint for {characteristic}^{m}"
     );
     if expected_log2 < 128 {
         assert_eq!(

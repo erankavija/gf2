@@ -35,6 +35,43 @@ use crate::gf2m::{Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig, UintExt};
 use crate::gfp::Fp;
 use crate::gfpn::{CubicExt, ExtConfig, QuadraticExt};
 
+// Round only after raising the characteristic to the absolute degree.
+// A binary order or one fitting u128 needs no multiword allocation.
+#[inline]
+pub(crate) fn extension_order_log2<B: ConstField<Characteristic: Into<u64>>>(
+    relative_degree: usize,
+) -> Option<u32> {
+    let base = B::zero();
+    let degree = u32::try_from(relative_degree.checked_mul(base.extension_degree())?).ok()?;
+    let p = base.characteristic().into();
+    if p == 2 {
+        return Some(degree);
+    }
+    if let Some(order) = u128::from(p).checked_pow(degree) {
+        return Some(order.ilog2());
+    }
+    large_order_log2(p, degree)
+}
+
+fn large_order_log2(p: u64, degree: u32) -> Option<u32> {
+    // Little-endian 64-bit limbs of p^degree.
+    let mut limbs: Vec<u64> = vec![1];
+    for _ in 0..degree {
+        let mut carry = 0u64;
+        for limb in &mut limbs {
+            let wide = u128::from(*limb) * u128::from(p) + u128::from(carry);
+            *limb = wide as u64;
+            carry = (wide >> 64) as u64;
+        }
+        if carry != 0 {
+            limbs.push(carry);
+        }
+    }
+    let top = *limbs.last()?;
+    let bits = u32::try_from(limbs.len() - 1).ok()?.checked_mul(64)?;
+    bits.checked_add(top.checked_ilog2()?)
+}
+
 /// Failure conditions of the algebra layer: identity construction, coordinate
 /// conversion, extension validation, and identity encoding.
 ///

@@ -2457,6 +2457,8 @@ mod tests {
     fn test_const_field_order_m128() {
         use crate::field::ConstField;
         type F = Gf2mWide<2, Gf2m128TestConfig>;
+        assert_eq!(F::order_log2(), 128);
+        assert_eq!(F::cardinality_log2_hint(), Some(128));
         let result = std::panic::catch_unwind(<F as ConstField>::order);
         assert!(result.is_err(), "order() must panic for M = 128");
         let msg = result.unwrap_err();

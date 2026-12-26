@@ -52,16 +52,15 @@ use tower_fields::{Fq2Fp7NegOne, Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq
 
 #[path = "support/carrier_families.rs"]
 mod carriers;
-use carriers::{const_quotient, mix, Gf243, Gf343, Gf4, Gf49A, Gf961, ORDERS as SHAPES};
+use carriers::{
+    const_quotient, mix, Gf243, Gf343, Gf4, Gf49A, Gf961, WideCubic, WideTower, ORDERS as SHAPES,
+    P62,
+};
 
 #[path = "support/quotient_fields.rs"]
 #[allow(dead_code)]
 mod test_fields;
 use test_fields::{Gf81QuotientConfig, Gf9};
-
-/// $p_{62} = 2^{62} - 57$: neither Mersenne nor Proth, so `Fp` stores it in
-/// Montgomery form.
-const P62: u64 = 4_611_686_018_427_387_847;
 
 /// A prime-field coordinate: `p - 1` for every seed divisible by 5 and for
 /// [`EXTREME`], uniform otherwise.
@@ -2308,6 +2307,83 @@ impl ConstQuotientConfig<2> for M31Sq {
 }
 
 #[test]
+fn wide_cubic_field_laws() {
+    use gf2_core::field::axiom_tests::{cubic_strategy, fp_strategy, test_const_field_axioms};
+    use gf2_core::field::FiniteFieldExt;
+    assert_ne!(WideCubic::NON_RESIDUE.pow((P62 - 1) / 3), Fp::one());
+    test_const_field_axioms(cubic_strategy::<WideCubic>(fp_strategy()), P62);
+}
+
+struct WideFourth;
+impl ExtConfig for WideFourth {
+    type BaseField = QuadraticExt<WideTower>;
+    // The norm of 2 + i is 5, a nonsquare modulo P62.
+    const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(2), Fp::new(1));
+}
+
+#[test]
+fn wide_tower_field_laws() {
+    use gf2_core::field::axiom_tests::{fp_strategy, quadratic_strategy, test_const_field_axioms};
+    use gf2_core::field::FiniteFieldExt;
+    assert_ne!(Fp::<P62>::new(5).pow((P62 - 1) / 2), Fp::one());
+    test_const_field_axioms(
+        quadratic_strategy::<WideFourth>(quadratic_strategy::<WideTower>(fp_strategy())),
+        P62,
+    );
+}
+
+// P62^3 is 3 modulo 4, so x² + 1 stays irreducible over the cubic.
+struct WideSixth;
+impl ConstQuotientConfig<2> for WideSixth {
+    type BaseField = CubicExt<WideCubic>;
+    const MODULUS: [Self::BaseField; 2] = [
+        CubicExt::new(Fp::new(1), Fp::new(0), Fp::new(0)),
+        CubicExt::new(Fp::new(0), Fp::new(0), Fp::new(0)),
+    ];
+}
+
+#[test]
+fn wide_extension_orders() {
+    fn check<F: ConstField>(degree: u32) {
+        let p = u128::from(P62);
+        if let Some(q) = p.checked_pow(degree) {
+            assert_eq!(F::order(), q);
+        } else {
+            assert!(catch_unwind(F::order).is_err());
+        }
+        // These powers lie just below 2^(62 * degree).
+        assert_eq!(F::order_log2(), 62 * degree - 1);
+        assert_eq!(F::cardinality_log2_hint(), Some(F::order_log2()));
+    }
+    check::<QuadraticExt<WideTower>>(2);
+    check::<ConstQuotient<2, P62Sq>>(2);
+    check::<CubicExt<WideCubic>>(3);
+    check::<QuadraticExt<WideFourth>>(4);
+    check::<ConstQuotient<4, P62Fourth>>(4);
+    check::<ConstQuotient<2, WideSixth>>(6);
+}
+
+#[test]
+fn wide_binary_quotient_order() {
+    struct Binary128;
+    impl ConstQuotientConfig<128> for Binary128 {
+        type BaseField = Fp<2>;
+        const MODULUS: [Fp<2>; 128] = {
+            let mut tail = [Fp::new(0); 128];
+            tail[0] = Fp::new(1);
+            tail[1] = Fp::new(1);
+            tail[2] = Fp::new(1);
+            tail[7] = Fp::new(1);
+            tail
+        };
+    }
+    type F = ConstQuotient<128, Binary128>;
+    assert!(catch_unwind(F::order).is_err());
+    assert_eq!(F::order_log2(), 128);
+    assert_eq!(F::cardinality_log2_hint(), Some(128));
+}
+
+#[test]
 fn declared_moduli_are_irreducible() {
     ConstQuotient::<2, Gf49A>::extension().unwrap();
     ConstQuotient::<2, Gf49B>::extension().unwrap();
@@ -2990,16 +3066,6 @@ fn reused_evaluation_workspace_tracks_runtime_modulus_changes() {
 #[path = "support/core_tuning.rs"]
 mod support;
 
-struct WideTower;
-impl ExtConfig for WideTower {
-    type BaseField = Fp<P62>;
-    const NON_RESIDUE: Fp<P62> = Fp::new(P62 - 1);
-}
-struct WideCubic;
-impl ExtConfig for WideCubic {
-    type BaseField = Fp<P62>;
-    const NON_RESIDUE: Fp<P62> = Fp::new(3);
-}
 struct Linear;
 impl ConstQuotientConfig<1> for Linear {
     type BaseField = Fp<P62>;

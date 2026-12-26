@@ -15,7 +15,9 @@ It does not replace function bodies or synthesize default methods.
 ## External models
 
 `Gf2Core/FunsExternal.lean` is hand-maintained. It provides concrete definitions
-for wrapping negation and checked U128 addition/add-assignment.
+for wrapping negation and checked U128 addition/add-assignment. It models
+the default `FiniteField::cardinality_log2_hint` as `ok none`. Aeneas needs
+an unfoldable body to construct the recursive extension-field dictionaries.
 
 The `core::marker::PhantomData` operations reached by the derived `Clone`,
 `PartialEq` and `Hash` impls of `Fp<P, M>` are concrete models of the pinned
@@ -59,6 +61,14 @@ field containers, SIMD dispatch, and unrelated modules stay opaque.
 `NON_RESIDUE()` as a method, and `Fp` uses scalar trait defaults instead of
 SIMD hooks. Ordinary Rust builds retain their public associated constant and
 runtime dispatch. These extraction-specific Rust branches remain in use.
+
+The quadratic and cubic `order()` proofs use the production checked
+multiplications. No proof calls `cardinality_log2_hint` or `order_log2`.
+For these two carriers `cfg(verify_lean)` retains the trait defaults for
+both probes. Extracting the multiword width calculation would require
+external models for integer logarithms, checked powers and mutable vector
+iteration. The Rust field laws check both widths against an independent
+integer calculation (@/issue/d4914dce).
 
 The algebra arithmetic proofs target the inherent `add`, `sub`, `mul`, and
 `neg` wrappers of the packed field elements. The Packed7 lookup tables are

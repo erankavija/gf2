@@ -52,13 +52,9 @@ pub trait ExtConfig: 'static {
 
     /// The base field being extended.
     ///
-    /// Only [`ConstField`] is required at the algebra layer. The
-    /// `fmt::Display` bound that individual extension types need (e.g. for
-    /// `impl Display for QuadraticExt<C>`) is added as a `where`-clause at
-    /// those presentation impls rather than inherited here, so a base field
-    /// that does not implement `Display` can still participate in tower
-    /// arithmetic.
-    type BaseField: ConstField;
+    /// Its characteristic must convert losslessly to `u64` for exact
+    /// order widths, including towers whose orders exceed `u128`.
+    type BaseField: ConstField<Characteristic: Into<u64>>;
 
     /// The non-residue β defining the extension polynomial.
     ///
