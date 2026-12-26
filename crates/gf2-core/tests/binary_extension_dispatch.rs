@@ -1489,6 +1489,13 @@ type Degree31 = BinaryModulus<31, 0b1001>;
 type Degree63 = BinaryModulus<63, 0b11>;
 type Degree64 = BinaryModulus<64, 0x1b>;
 
+#[path = "binary_extension_dispatch/two_word.rs"]
+mod two_word;
+
+type Degree65 = TwoWordModulus<65, 0x40001>;
+type Degree127 = TwoWordModulus<127, 3>;
+type Degree128 = TwoWordModulus<128, 0x87>;
+
 /// A binary modulus `x^DEGREE + LOW` on two words.
 struct TwoWordModulus<const DEGREE: usize, const LOW: u64>;
 
@@ -1506,9 +1513,7 @@ fn runtime_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
         .boxed()
 }
 
-/// Primitive trinomials and pentanomials at degrees 2, 16 (the fixture
-/// modulus of the binary comparison), 31, 63 and 64, and degrees 127 and 128
-/// on two words.
+/// One- and two-word binary fields with partial and full high words.
 #[test]
 fn field_laws_and_product_sums_at_word_degrees() {
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, BinaryModulus<2, 0b11>>(), 2, 200);
@@ -1522,16 +1527,9 @@ fn field_laws_and_product_sums_at_word_degrees() {
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree63>(), 2, 200);
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree64>(), 2, 200);
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, ScalarDispatch<Degree64>>(), 2, 200);
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<2, TwoWordModulus<127, 0b11>>(),
-        2,
-        100,
-    );
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<2, TwoWordModulus<128, 0x87>>(),
-        2,
-        100,
-    );
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<2, Degree65>(), 2, 100);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<2, Degree127>(), 2, 100);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<2, Degree128>(), 2, 100);
 }
 
 /// The run-time carrier at degrees 31, 33 and 63, and at degree 16 without
