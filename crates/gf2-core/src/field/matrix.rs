@@ -3699,11 +3699,11 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
     }
 
     #[inline]
-    fn get_one_policy(&self, row: usize, col: usize) -> F {
+    fn get_one_policy_unchecked(&self, row: usize, col: usize) -> F {
         if self.diag == UnitDiag::Implicit && row == col {
             self.one.clone()
         } else {
-            self.inner.get_one_policy(row, col)
+            self.inner.get_one_policy_unchecked(row, col)
         }
     }
 

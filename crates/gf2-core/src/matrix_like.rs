@@ -95,10 +95,9 @@ pub trait MatrixLike<Elem> {
 
     /// Value at `(row, col)` for inputs of one resource policy.
     ///
-    /// The caller has observed every input of the expression, for instance
-    /// with [`visit_leaves`](Self::visit_leaves), and their policies agree.
-    /// Otherwise the evaluation may read a table that one input prohibits.
-    /// The value is correct in either case.
+    /// The caller must establish that all inputs to the expression share the
+    /// same resource policy, for example with [`visit_leaves`](Self::visit_leaves).
+    /// A mismatch may let evaluation read a table that one input prohibits.
     ///
     /// The default, [`get`](Self::get), suits every implementation. A lazy
     /// expression can override it to combine its inputs without resolving
@@ -108,7 +107,7 @@ pub trait MatrixLike<Elem> {
     ///
     /// As for [`get`](Self::get) on out-of-bounds indices.
     #[inline]
-    fn get_one_policy(&self, row: usize, col: usize) -> Elem {
+    fn get_one_policy_unchecked(&self, row: usize, col: usize) -> Elem {
         self.get(row, col)
     }
 
@@ -228,8 +227,8 @@ impl<Elem, T: MatrixLike<Elem> + ?Sized> MatrixLike<Elem> for &T {
     }
 
     #[inline]
-    fn get_one_policy(&self, row: usize, col: usize) -> Elem {
-        (**self).get_one_policy(row, col)
+    fn get_one_policy_unchecked(&self, row: usize, col: usize) -> Elem {
+        (**self).get_one_policy_unchecked(row, col)
     }
 
     #[inline]

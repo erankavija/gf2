@@ -458,7 +458,7 @@ pub(crate) fn resolved_get<F: FiniteField>(
         return matrix.get(row, col);
     }
     let Some(witness) = witness else {
-        return matrix.get_one_policy(row, col);
+        return matrix.get_one_policy_unchecked(row, col);
     };
     matrix
         .get_with(row, col, &mut |v| Some(v.rebind_like(witness)))

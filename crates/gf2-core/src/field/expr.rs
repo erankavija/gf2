@@ -857,8 +857,8 @@ where
             .map(|(a, b)| a + b)
     }
     #[inline]
-    fn get_one_policy(&self, r: usize, c: usize) -> F {
-        self.0.get_one_policy(r, c) + &self.1.get_one_policy(r, c)
+    fn get_one_policy_unchecked(&self, r: usize, c: usize) -> F {
+        self.0.get_one_policy_unchecked(r, c) + &self.1.get_one_policy_unchecked(r, c)
     }
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         self.0.visit_leaves(leaf);
@@ -898,8 +898,8 @@ where
     }
     /// The entry comes first because its product reuses its own handle.
     #[inline]
-    fn get_one_policy(&self, r: usize, c: usize) -> F {
-        self.1.get_one_policy(r, c) * &self.0
+    fn get_one_policy_unchecked(&self, r: usize, c: usize) -> F {
+        self.1.get_one_policy_unchecked(r, c) * &self.0
     }
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         leaf(from_ref(&self.0));
@@ -932,8 +932,8 @@ where
         self.0.get_with(r, c, leaf).map(Neg::neg)
     }
     #[inline]
-    fn get_one_policy(&self, r: usize, c: usize) -> F {
-        -self.0.get_one_policy(r, c)
+    fn get_one_policy_unchecked(&self, r: usize, c: usize) -> F {
+        -self.0.get_one_policy_unchecked(r, c)
     }
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         self.0.visit_leaves(leaf);
@@ -992,8 +992,8 @@ where
         Sum(&self.0, &self.1).get_with(r, c, leaf)
     }
     #[inline]
-    fn get_one_policy(&self, r: usize, c: usize) -> F {
-        Sum(&self.0, &self.1).get_one_policy(r, c)
+    fn get_one_policy_unchecked(&self, r: usize, c: usize) -> F {
+        Sum(&self.0, &self.1).get_one_policy_unchecked(r, c)
     }
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         Sum(&self.0, &self.1).visit_leaves(leaf);
@@ -2171,7 +2171,9 @@ mod tests {
             let (rows, cols) = MatrixLike::shape(&expr);
             let cells = || (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c)));
             let expected: Vec<_> = cells().map(|(r, c)| MatrixLike::get(&expr, r, c)).collect();
-            let one_policy: Vec<_> = cells().map(|(r, c)| expr.get_one_policy(r, c)).collect();
+            let one_policy: Vec<_> = cells()
+                .map(|(r, c)| expr.get_one_policy_unchecked(r, c))
+                .collect();
             assert_eq!(one_policy, expected);
             let mut out = FieldMatrix::new(rows, cols, expected[0].zero_like());
             expr.evaluate_into(&mut out);
