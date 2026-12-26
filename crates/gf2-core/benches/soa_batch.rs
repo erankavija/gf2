@@ -7,7 +7,11 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::gfp::Fp;
-use gf2_core::gfpn::{BatchExtField, CubicExt, ExtConfig, QuadraticExt};
+use gf2_core::gfpn::{BatchExtField, ExtConfig, QuadraticExt};
+
+#[path = "common/soa_cubic.rs"]
+mod soa_cubic;
+use soa_cubic::{make_fq3_inputs, CubicCfg, Fq3, CUBIC_PRIME};
 
 const DESIGN_BATCH_LEN: usize = 1 << 20;
 
@@ -18,33 +22,12 @@ impl ExtConfig for QuadCfg {
 }
 type Fq2 = QuadraticExt<QuadCfg>;
 
-struct CubicCfg;
-impl ExtConfig for CubicCfg {
-    type BaseField = Fp<65537>;
-    const NON_RESIDUE: Fp<65537> = Fp::<65537>::new(3);
-}
-type Fq3 = CubicExt<CubicCfg>;
-
 fn make_fq2_inputs(n: usize, seed: u64) -> Vec<Fq2> {
     (0..n)
         .map(|i| {
             let a = ((i as u64).wrapping_mul(2_654_435_761).wrapping_add(seed)) % 65537;
             let b = ((i as u64).wrapping_mul(40_503).wrapping_add(seed * 7)) % 65537;
             Fq2::new(Fp::new(a), Fp::new(b))
-        })
-        .collect()
-}
-
-fn make_fq3_inputs(n: usize, seed: u64) -> Vec<Fq3> {
-    (0..n)
-        .map(|i| {
-            let a = ((i as u64).wrapping_mul(2_654_435_761).wrapping_add(seed)) % 65537;
-            let b = ((i as u64).wrapping_mul(40_503).wrapping_add(seed * 7)) % 65537;
-            let c = ((i as u64)
-                .wrapping_mul(1_103_515_245)
-                .wrapping_add(seed * 13))
-                % 65537;
-            Fq3::new(Fp::new(a), Fp::new(b), Fp::new(c))
         })
         .collect()
 }
@@ -98,7 +81,7 @@ fn bench_quadratic_soa_vs_sequential(c: &mut Criterion) {
 }
 
 fn bench_cubic_soa_vs_sequential(c: &mut Criterion) {
-    let mut group = c.benchmark_group("soa_batch_mul_fq3_fp65537");
+    let mut group = c.benchmark_group(format!("soa_batch_mul_fq3_fp{CUBIC_PRIME}"));
 
     for &n in &[64usize, 256, 1000] {
         let xs = make_fq3_inputs(n, 11);
@@ -117,8 +100,8 @@ fn bench_cubic_soa_vs_sequential(c: &mut Criterion) {
             },
         );
 
-        let bxs = BatchExtField::<Fp<65537>, 3>::from_cubic::<CubicCfg>(&xs);
-        let bys = BatchExtField::<Fp<65537>, 3>::from_cubic::<CubicCfg>(&ys);
+        let bxs = BatchExtField::from_cubic(&xs);
+        let bys = BatchExtField::from_cubic(&ys);
         group.bench_with_input(
             BenchmarkId::new("batch_soa", n),
             &(bxs, bys),
@@ -132,8 +115,8 @@ fn bench_cubic_soa_vs_sequential(c: &mut Criterion) {
             &(xs.clone(), ys.clone()),
             |bench, (xs, ys)| {
                 bench.iter(|| {
-                    let bxs = BatchExtField::<Fp<65537>, 3>::from_cubic::<CubicCfg>(xs);
-                    let bys = BatchExtField::<Fp<65537>, 3>::from_cubic::<CubicCfg>(ys);
+                    let bxs = BatchExtField::from_cubic(xs);
+                    let bys = BatchExtField::from_cubic(ys);
                     let bzs = bxs.batch_mul_cubic::<CubicCfg>(&bys);
                     black_box(bzs.to_cubic::<CubicCfg>())
                 });
@@ -166,14 +149,14 @@ fn bench_quadratic_soa_design_size(c: &mut Criterion) {
 }
 
 fn bench_cubic_soa_design_size(c: &mut Criterion) {
-    let mut group = c.benchmark_group("soa_batch_mul_fq3_fp65537_design");
+    let mut group = c.benchmark_group(format!("soa_batch_mul_fq3_fp{CUBIC_PRIME}_design"));
     group.sample_size(10);
     group.throughput(Throughput::Elements(DESIGN_BATCH_LEN as u64));
 
     let xs = make_fq3_inputs(DESIGN_BATCH_LEN, 307);
     let ys = make_fq3_inputs(DESIGN_BATCH_LEN, 401);
-    let bxs = BatchExtField::<Fp<65537>, 3>::from_cubic::<CubicCfg>(&xs);
-    let bys = BatchExtField::<Fp<65537>, 3>::from_cubic::<CubicCfg>(&ys);
+    let bxs = BatchExtField::from_cubic(&xs);
+    let bys = BatchExtField::from_cubic(&ys);
 
     group.bench_with_input(
         BenchmarkId::new("batch_soa", DESIGN_BATCH_LEN),

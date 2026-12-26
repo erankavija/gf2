@@ -53,12 +53,10 @@ pub type Fp65537BatchSubFn = fn(&[u32], &[u32], &mut [u32]);
 /// Panics if any input or output slice has a different length from `a0`.
 pub type Fp65537BatchKaratsubaFn = fn(&[u32], &[u32], &[u32], &[u32], u32, &mut [u32], &mut [u32]);
 
-/// Fused Karatsuba-3 combine for `GF(p³)` element-wise multiplication over
-/// `Fp<65537>`.
+/// Fused Karatsuba-3 products in the quotient algebra `Fp<65537>[X] / (X^3 - beta)`.
 ///
-/// Computes six independent base-field products per element and writes the
-/// three output coefficient lanes in SoA order for
-/// `Fp<65537>[X] / (X^3 - beta)`.
+/// Cubing permutes this base field, so every such cubic has a root.
+/// Six base-field products per element yield three output coefficient lanes in SoA order.
 ///
 /// # Panics
 ///
@@ -79,7 +77,7 @@ pub struct Fp65537Fns {
     pub batch_sub_fn: Fp65537BatchSubFn,
     /// Fused Karatsuba combine for `GF(p²) / Fp<65537>`.
     pub batch_karatsuba_fn: Fp65537BatchKaratsubaFn,
-    /// Fused Karatsuba-3 combine for `GF(p³) / Fp<65537>`.
+    /// Fused multiplication in the cubic quotient algebra.
     pub batch_cubic_karatsuba_fn: Fp65537BatchCubicKaratsubaFn,
 }
 

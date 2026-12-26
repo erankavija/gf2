@@ -376,8 +376,7 @@ unsafe fn fp65537_mul_beta8(x: __m256i, beta: u32, beta_vec: __m256i) -> __m256i
     }
 }
 
-/// Fused batch Karatsuba-3 combine for `GF(p³)` element-wise multiplication
-/// over `Fp<65537>`.
+/// Fused batch Karatsuba-3 products in the quotient algebra `Fp<65537>[X] / (X^3 - beta)`.
 ///
 /// For every `i`, computes the same six-product formula as
 /// `CubicExt::mul`, with inputs and outputs in SoA coefficient-lane order.
