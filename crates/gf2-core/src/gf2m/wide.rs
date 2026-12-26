@@ -1484,9 +1484,9 @@ pub(crate) enum ProductWrite {
 /// docs of this module and [`crate::gf2m::barrett`]) cites it by name rather
 /// than restate it.
 ///
-/// A width runs its own kernel directly only at 4 words (GF(2^256)) and 9 words
-/// (GF(2^571)), and any kernel of `gf2-kernels-simd` (4, 8 and 9 words) runs
-/// only when *all* of the following hold, exactly as
+/// Two words use a single term of the unreduced dot product. Four and nine
+/// words run their exact-width multiplication kernels. These and the split's
+/// basecase kernels run only when *all* of the following hold, exactly as
 /// `gf2_kernels_simd::gf2m_wide::detect` evaluates them:
 ///
 /// 1. The crate's `simd` feature is enabled.
@@ -1526,7 +1526,17 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
 
     #[cfg(feature = "simd")]
     if !scalar_only {
-        if N == 4 {
+        if N == 2 {
+            if let Some(fns) = crate::simd::maybe_gf2m_wide() {
+                record_clmul_wide_lane(WideProductLane::Kernel(fns.lane), N);
+                let product = (fns.dot128_fn)(a.as_chunks::<2>().0, b.as_chunks::<2>().0);
+                match write {
+                    ProductWrite::Overwrite => out.copy_from_slice(&product),
+                    ProductWrite::Accumulate => xor_into(out, &product),
+                }
+                return;
+            }
+        } else if N == 4 {
             if let Some(fns) = crate::simd::maybe_gf2m_wide256() {
                 let a_arr: &[u64; 4] = (&a[..])
                     .try_into()
