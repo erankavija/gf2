@@ -81,13 +81,13 @@
       "rationale": "C4's SoA benchmark is defined as a current SoA-vs-AoS comparison: `batch_soa` excludes transposition cost for data already in SoA form, and `sequential_aos` calls the unchanged `QuadraticExt::mul` path. The pinned ppc-v0 saved-baseline leaf was unavailable/polluted for this new SoA path, so compare the two current leaves apples-to-apples."
     },
     "C5": {
-      "title": "CubicExt::mul Karatsuba SoA batched SIMD",
-      "bench_target": "soa_batch_mul_fq3_fp65537/batch_soa",
-      "baseline_bench_target": "soa_batch_mul_fq3_fp65537/sequential_aos",
+      "title": "CubicExt::mul Karatsuba SoA batch over Fp<65539>",
+      "bench_target": "soa_batch_mul_fq3_fp65539/batch_soa",
+      "baseline_bench_target": "soa_batch_mul_fq3_fp65539/sequential_aos",
       "baseline_name": "current-sequential-aos",
-      "commit_hash": "33d3f5b7",
+      "commit_hash": "4c9e6f37bac44a502413d0ed1af624792790e41b",
       "design_size_class": ["256", "1000"],
-      "rationale": "C5's SoA benchmark mirrors C4: `batch_soa` excludes transposition cost for data already in SoA form, and `sequential_aos` calls the unchanged CubicExt::mul AoS path. The C5 bench leaf was added with the implementation, so compare the two current leaves apples-to-apples rather than a missing saved baseline."
+      "rationale": "Both leaves use the same cubic field and inputs. The SoA measurement excludes transposition. The AoS baseline calls CubicExt::mul once per element."
     },
     "D1": {
       "title": "SpBitMatrix::matvec block-CSR + prefetch",

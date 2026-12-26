@@ -808,6 +808,7 @@ mod tests {
     }
     type Fq3Small = CubicExt<CfgCubicSmall>;
 
+    // This cubic quotient exercises the specialized kernel (@/issue/46db0a10).
     struct CfgCubicBeta3;
     impl ExtConfig for CfgCubicBeta3 {
         type BaseField = Fp<65537>;
