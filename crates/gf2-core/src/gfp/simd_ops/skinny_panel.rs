@@ -50,15 +50,15 @@ pub(super) fn gemm<const P: u64, M: ResourceMarker>(
     let tile_groups = groups.div_ceil(tiles);
     let tile_cols = tile_groups * LANES;
     let panel_len = tile_groups * depth;
-    let tables = super::small_prime_tables::<P, M>();
+    let from_mont = super::small_prime_tables::<P, M>().map(|t| &*t.from_mont);
     let (b, stride_t, stride_j) = match right {
         RightOperand::RowMajor(b) => (b, n, 1),
         RightOperand::Transposed(bt) => (bt, 1, k),
     };
     let canon = |t: usize, j: usize| {
         let x = b[t * stride_t + j * stride_j];
-        match tables {
-            Some(t) => t.from_mont[usize::from(x.raw_storage() as u8)],
+        match from_mont {
+            Some(table) => table[usize::from(x.raw_storage() as u8)],
             None => super::canonical_byte(x),
         }
     };
