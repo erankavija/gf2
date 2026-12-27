@@ -176,8 +176,6 @@ fn dormant_streams_and_neutral_gathers() {
 
 #[test]
 fn short_blocks_fallback_and_mixed_routes() {
-    let repeated = Ensemble::degree_distributions(&[(3, 1.0)], &[(6, 1.0)]).unwrap();
-    let multiple = Ensemble::degree_distributions(&[(2, 0.5), (3, 0.5)], &[(6, 1.0)]).unwrap();
     let mixed = Ensemble::new(
         0.5,
         1,
@@ -196,14 +194,7 @@ fn short_blocks_fallback_and_mixed_routes() {
         }],
     )
     .unwrap();
-    for (g, n) in [
-        (graph(), 1),
-        (graph(), 8),
-        (graph(), 1025),
-        (mixed, 64),
-        (repeated, 64),
-        (multiple, 64),
-    ] {
+    for (g, n) in [(graph(), 1), (graph(), 8), (graph(), 1025), (mixed, 64)] {
         let config = DeConfig::nr(n, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
         assert!(joint::Plan::compile(&g, &config).is_none());
         let (control, baseline) = run(g.clone(), &config, true);
@@ -215,20 +206,21 @@ fn short_blocks_fallback_and_mixed_routes() {
 
 #[test]
 fn exceptional_messages_discard_partial_evaluation() {
-    let graph = graph();
-    let config = DeConfig::nr(16, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
-    for invalid in [f64::NEG_INFINITY, f64::NAN, -0.0] {
-        let plan = joint::Plan::compile(&graph, &config).unwrap();
-        plan.guard(&[0.0, -1.0, f64::INFINITY]);
-        assert!(!plan.invalid());
-        plan.guard(&[invalid]);
-        let streams = SampleStreams {
-            plan: Some(plan),
-            seed: config.seed,
-            snr_bits: 0,
-            audit: None,
-        };
-        assert!(graph.evaluate(&config, 0.75, 2.0, &streams).is_none());
+    let mut config = DeConfig::nr(16, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
+    config.stopping_rule = DeStoppingRule::IterationCap;
+    let (original, baseline) = run(graph(), &config, true);
+    for probe in [0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -0.0] {
+        // Exercise the guard after the first pruned iteration without
+        // changing channel draws or manufacturing an invalid ensemble.
+        let mut g = graph();
+        g.guard_probe = Some(probe);
+        let (output, trace) = run(g, &config, false);
+        same(&original, &output);
+        if probe == f64::NEG_INFINITY || probe.is_nan() || probe.to_bits() == (-0.0f64).to_bits() {
+            assert_eq!(baseline, trace);
+        } else {
+            assert!(trace.len() < baseline.len());
+        }
     }
 }
 
@@ -330,4 +322,110 @@ fn negative_zero_initializer_requests_signed_replay_even_for_app() {
         -0.0
     });
     assert!(plan.invalid());
+}
+
+fn check_dispatch(g: Ensemble, eligible: bool) {
+    let mut config = DeConfig::nr(16, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
+    config.stopping_rule = DeStoppingRule::IterationCap;
+    assert_eq!(joint::Plan::compile(&g, &config).is_some(), eligible);
+    let (a, control) = run(g.clone(), &config, true);
+    let (b, trial) = run(g, &config, false);
+    same(&a, &b);
+    if eligible {
+        assert!(trial.len() < control.len());
+    } else {
+        assert_eq!(control, trial);
+    }
+}
+
+#[test]
+fn repeated_or_multiple_routes_on_either_side_disable_elision() {
+    // All three encodings have the same socket mass. Keep an independent
+    // erased leaf in each so a lack of constants cannot cause fallback.
+    let single = vec![(2.0, vec![EdgeType(1)])];
+    let repeated = vec![(1.0, vec![EdgeType(1); 2])];
+    let multiple = vec![(1.0, vec![EdgeType(1)]); 2];
+    for (i, v) in [&single, &repeated, &multiple].into_iter().enumerate() {
+        for (j, c) in [&single, &repeated, &multiple].into_iter().enumerate() {
+            let mut vars = vec![VariableType {
+                weight: 1.0,
+                sockets: vec![EdgeType(0)],
+                channel: ChannelMix::ERASED,
+            }];
+            vars.extend(v.iter().map(|(weight, sockets)| VariableType {
+                weight: *weight,
+                sockets: sockets.clone(),
+                channel: ChannelMix::GAUSSIAN,
+            }));
+            let mut checks = vec![CheckType {
+                weight: 1.0,
+                sockets: vec![EdgeType(0)],
+            }];
+            checks.extend(c.iter().map(|(weight, sockets)| CheckType {
+                weight: *weight,
+                sockets: sockets.clone(),
+            }));
+            check_dispatch(
+                Ensemble::new(0.5, 2, vars, checks).unwrap(),
+                i == 0 && j == 0,
+            );
+        }
+    }
+}
+
+#[test]
+fn scratch_limit_includes_all_app_slots_but_excludes_the_target_check_slot() {
+    for slots in [64, 65] {
+        let edges: Vec<_> = (0..=slots).map(EdgeType).collect();
+        let variable = |sockets: Vec<EdgeType>| VariableType {
+            weight: 1.0,
+            channel: if sockets[0] == EdgeType(0) {
+                ChannelMix::KNOWN
+            } else {
+                ChannelMix::GAUSSIAN
+            },
+            sockets,
+        };
+        let check = |sockets| CheckType {
+            weight: 1.0,
+            sockets,
+        };
+        let variable_side = Ensemble::new(
+            0.5,
+            edges.len(),
+            vec![variable(vec![edges[0]]), variable(edges[1..].to_vec())],
+            edges.iter().map(|&e| check(vec![e])).collect(),
+        )
+        .unwrap();
+        let check_side = Ensemble::new(
+            0.5,
+            edges.len(),
+            edges.iter().map(|&e| variable(vec![e])).collect(),
+            vec![check(edges)],
+        )
+        .unwrap();
+        for g in [variable_side, check_side] {
+            check_dispatch(g, slots == 64);
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn trial_streams_and_outputs_match_across_worker_counts() {
+    let mut config = DeConfig::nr(2048, 2, 0.1, [EbN0Db(-8.0), EbN0Db(8.0)]);
+    config.stopping_rule = DeStoppingRule::IterationCap;
+    let trial = |count| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(count)
+            .build()
+            .unwrap()
+            .install(|| run(graph(), &config, false))
+    };
+    let (one, streams) = trial(1);
+    for workers in [2, 4] {
+        let (output, observed) = trial(workers);
+        same(&one, &output);
+        assert_eq!(streams, observed);
+    }
 }

@@ -488,6 +488,8 @@ pub struct Ensemble {
     #[cfg(test)]
     reference: bool,
     #[cfg(test)]
+    guard_probe: Option<f64>,
+    #[cfg(test)]
     audit: Option<audit::Audit>,
 }
 
@@ -599,6 +601,8 @@ impl Ensemble {
             check_routes,
             #[cfg(test)]
             reference: false,
+            #[cfg(test)]
+            guard_probe: None,
             #[cfg(test)]
             audit: None,
         })
@@ -764,6 +768,10 @@ impl Ensemble {
                     );
                 },
             );
+            #[cfg(test)]
+            if let (Some(probe), Some(plan)) = (self.guard_probe, &streams.plan) {
+                plan.guard(&[probe]);
+            }
             if streams.plan.as_ref().is_some_and(joint::Plan::invalid) {
                 return None;
             }
