@@ -288,6 +288,8 @@ fn check_block_krylov(width: usize, f64_cap: usize, expected: Option<usize>) {
 /// Factors `a` and compares the largest resident update chunk with
 /// `expected`, or with `None` when the host has no exact f64 tile.
 fn check_resident_depth<const P: u64>(a: &FieldMatrix<Fp<P>>, expected: Option<usize>) {
+    #[cfg(not(feature = "simd"))]
+    let _ = expected;
     let rank = a.rank();
     #[cfg(feature = "simd")]
     {
