@@ -24,7 +24,7 @@ fn config(dir: &Path) -> SimulationConfig {
 }
 
 fn point(db: EbN0Db) -> SimulationResult {
-    SimulationResult::from_coded_counts(db, 100, 2, 50, 1, 150, 200)
+    SimulationResult::from_coded_counts(db, 100, 2, 50, 1, 150, Some(200))
 }
 
 #[test]
@@ -66,20 +66,15 @@ fn invalid_later_point_precedes_any_work_or_writes() {
     }
 }
 
-#[test]
-fn existing_bytes_resume_and_only_a_missing_point_runs() {
-    let dir = tempfile::tempdir().unwrap();
-    let cfg = config(dir.path());
-    let marker = dir.path().join("config_hash.txt");
-    let first = dir.path().join("snr_0000.json");
-    let checkpoint = format!(
+fn point_file() -> String {
+    format!(
         r#"{{
   "snr_index": 0,
   "eb_n0_db": 1.3,
   "frames_completed": 50,
   "errors_accumulated": 1,
   "total_iterations": 150,
-  "total_queries": 200,
+  "decoder_queries": 200,
   "total_bits": 100,
   "total_bit_errors": 2,
   "frames_target": 50,
@@ -87,7 +82,16 @@ fn existing_bytes_resume_and_only_a_missing_point_runs() {
   "completed": true,
   "config_hash": "{HASH}"
 }}"#
-    );
+    )
+}
+
+#[test]
+fn existing_bytes_resume_and_only_a_missing_point_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let marker = dir.path().join("config_hash.txt");
+    let first = dir.path().join("snr_0000.json");
+    let checkpoint = point_file();
     fs::write(&marker, HASH).unwrap();
     fs::write(&first, &checkpoint).unwrap();
     let mut ran = Vec::new();
@@ -190,4 +194,98 @@ fn mismatches_report_both_identities_before_any_write() {
         assert!(!first.exists());
         fs::write(file, bytes).unwrap();
     }
+}
+
+#[test]
+fn legacy_query_totals_are_refused_before_resume() {
+    for completed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        let later = dir.path().join("snr_0001.json");
+        let first = dir.path().join("snr_0000.json");
+        let marker = dir.path().join("config_hash.txt");
+        let mut old: serde_json::Value =
+            serde_json::from_str(&point_file().replace("decoder_queries", "total_queries"))
+                .unwrap();
+        old["snr_index"] = 1.into();
+        old["completed"] = completed.into();
+        if !completed {
+            old["frames_completed"] = 1.into();
+        }
+        let bytes = serde_json::to_vec_pretty(&old).unwrap();
+        fs::write(&later, &bytes).unwrap();
+        fs::write(&marker, HASH).unwrap();
+        let error = SimulationRunner::run_points(&cfg, |_, _, _| unreachable!()).unwrap_err();
+        assert!(
+            matches!(error, SimulationError::InvalidCheckpoint { ref path, .. } if path == &later)
+        );
+        assert!(error.to_string().contains("decoder_queries"));
+        assert!(!first.exists());
+        assert_eq!(fs::read(&later).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), HASH);
+    }
+}
+
+#[test]
+fn query_presence_survives_checkpoint_and_csv_resume() {
+    for expected in [None, Some(0.0), Some(2.0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        let csv = dir.path().join("curve.csv");
+        cfg.output_path = Some(csv.clone());
+        let fresh = SimulationRunner::run_points(&cfg, |_, db, _| {
+            let mut result = point(db);
+            result.avg_queries_per_bit = expected;
+            result
+        })
+        .unwrap();
+        let first = dir.path().join("snr_0000.json");
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&first).unwrap()).unwrap();
+        assert_eq!(
+            stored.get("decoder_queries"),
+            Some(&serde_json::json!(expected.map(|q| (q * 100.0) as usize)))
+        );
+        let rows = fs::read(&csv).unwrap();
+        for index in 0..2 {
+            fs::remove_file(dir.path().join(format!("snr_{index:04}.json"))).unwrap();
+            let recovered = SimulationRunner::run_points(&cfg, |_, _, _| unreachable!()).unwrap();
+            assert_eq!(recovered.to_json(), fresh.to_json());
+            assert_eq!(fs::read(&csv).unwrap(), rows);
+        }
+        for p in &fresh.points {
+            let json: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+            let value = json.get("avg_queries_per_bit").unwrap();
+            match expected {
+                Some(q) => assert_eq!(value.as_f64(), Some(q)),
+                None => assert!(value.is_null()),
+            }
+            assert_eq!(
+                p.to_csv_row().split(',').nth(8).unwrap(),
+                expected.map_or_else(String::new, |q| q.to_string())
+            );
+        }
+    }
+}
+
+#[test]
+fn matching_seed_does_not_make_an_ambiguous_query_column_resumable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    let path = dir.path().join("curve.csv");
+    cfg.output_path = Some(path.clone());
+    let old = concat!(
+        "eb_n0_db,ber,bler,num_bits,num_bit_errors,num_frames,num_frame_errors,avg_iterations,avg_queries_per_bit,rng_seed\n",
+        "1.3,0.02,0.02,100,2,50,1,3,1.5,42\n",
+    );
+    fs::write(&path, old).unwrap();
+    let (header, row) = old.trim_end().split_once('\n').unwrap();
+    assert!(SimulationResult::from_csv_row(header, row).is_none());
+    assert!(std::panic::catch_unwind(|| point(EbN0Db(1.3)).append_csv_row_to(&path)).is_err());
+    let err = SimulationRunner::run_points(&cfg, |_, db, _| point(db)).unwrap_err();
+    assert!(matches!(err, SimulationError::IncompatibleCsv { path: ref p } if p == &path));
+    assert!(err.to_string().contains(&path.display().to_string()));
+    assert!(err.to_string().contains("avg_queries_per_bit"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), old);
+    assert!(!dir.path().join("config_hash.txt").exists());
+    assert!(!dir.path().join("snr_0001.json").exists());
 }

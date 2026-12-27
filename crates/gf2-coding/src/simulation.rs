@@ -61,7 +61,9 @@ struct SnrCheckpoint {
     frames_completed: usize,
     errors_accumulated: usize,
     total_iterations: usize,
-    total_queries: usize,
+    // Explicit null means no count. A missing field leaves the query units unknown.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    decoder_queries: Option<usize>,
     total_bits: usize,
     total_bit_errors: usize,
     frames_target: usize,
@@ -84,7 +86,7 @@ impl SnrCheckpoint {
             self.frames_completed,
             self.errors_accumulated,
             self.total_iterations,
-            self.total_queries,
+            self.decoder_queries,
         )
     }
 }
@@ -147,10 +149,9 @@ fn save_completed_point(
                 .avg_iterations
                 .map(|a| (a * result.num_frames as f64).round() as usize)
                 .unwrap_or(0),
-            total_queries: result
+            decoder_queries: result
                 .avg_queries_per_bit
-                .map(|q| (q * result.num_bits as f64).round() as usize)
-                .unwrap_or(0),
+                .map(|q| (q * result.num_bits as f64).round() as usize),
             total_bits: result.num_bits,
             total_bit_errors: result.num_bit_errors,
             frames_target: config.max_frames,
@@ -240,8 +241,10 @@ fn snr_point_span(
     span
 }
 
+type StoredRows = HashMap<PointId<EbN0Db>, SimulationResult>;
+
 const CSV_HEADER: &str =
-    "eb_n0_db,ber,bler,num_bits,num_bit_errors,num_frames,num_frame_errors,avg_iterations,avg_queries_per_bit,rng_seed";
+    "eb_n0_db,ber,bler,num_bits,num_bit_errors,num_frames,num_frame_errors,avg_iterations_per_frame,avg_queries_per_bit,rng_seed";
 
 /// Modulation, channel noise and demodulation combined: maps transmitted bits
 /// to received LLRs.
@@ -378,6 +381,10 @@ pub struct SimulationConfig {
     /// the end of the sweep; any other path is CSV, appended per completed SNR
     /// point, and its completed rows are reused on a later run.
     ///
+    /// The runner returns [`SimulationError::IncompatibleCsv`] when a seeded
+    /// CSV lacks the `avg_iterations_per_frame` header distinguishing decoder
+    /// queries from other counts. Choose a new output path for such a file.
+    ///
     /// Every CSV row records its base seed. The runner panics, and leaves the
     /// file unchanged, when a stored row records no seed or another seed than
     /// [`rng_seed`](Self::rng_seed). Such rows stay valid as counts over their
@@ -473,10 +480,12 @@ impl SimulationConfig {
     /// The base seed of a resumable sweep and the rows of its CSV at either
     /// stopping limit, keyed by point. Without a configured seed the rows
     /// decide it. Panics when a row was drawn with another seed.
-    fn seed_and_stored_rows(&self) -> (u64, HashMap<PointId<EbN0Db>, SimulationResult>) {
-        let rows = self.csv_path().map_or_else(Vec::new, |path| {
-            load_csv_results(path, self.rng_seed).unwrap_or_else(|e| panic!("{e}"))
-        });
+    fn seed_and_stored_rows(&self) -> Result<(u64, StoredRows), SimulationError> {
+        let rows = self
+            .csv_path()
+            .map(|path| load_csv_results(path, self.rng_seed))
+            .transpose()?
+            .unwrap_or_default();
         let recorded = rows.first().and_then(|row| row.rng_seed);
         let seed = recorded.unwrap_or_else(|| self.base_seed());
         let stored = rows
@@ -491,7 +500,7 @@ impl SimulationConfig {
             })
             .map(|row| (row.eb_n0_db.into(), row))
             .collect();
-        (seed, stored)
+        Ok((seed, stored))
     }
 
     fn base_seed(&self) -> u64 {
@@ -519,10 +528,9 @@ pub struct SimulationResult {
     /// Average decoder iterations per frame, if applicable.
     pub avg_iterations: Option<f64>,
 
-    /// Average parity-check queries per decoded bit.
-    ///
-    /// Computed from `DecoderResult.queries` when available, falling back
-    /// to `DecoderResult.iterations` when `queries` is `None`.
+    /// Decoder queries per decoded message bit. Absent for an empty
+    /// population or if any frame lacks a [`DecoderResult::queries`] count.
+    /// A reported count of zero contributes zero.
     pub avg_queries_per_bit: Option<f64>,
 
     /// Total number of decoded message bits.
@@ -545,7 +553,9 @@ pub struct SimulationResult {
 impl SimulationResult {
     /// Computes the error rates and decoder averages from totals at one
     /// coded SNR point. `num_bits` counts message bits. An empty population
-    /// has zero error rate and no decoder average. `rng_seed` is `None`.
+    /// has zero error rate and no decoder average. Supply the total
+    /// `queries` only if the decoder reports a count on every frame.
+    /// `rng_seed` is `None`.
     pub fn from_coded_counts(
         eb_n0_db: EbN0Db,
         num_bits: usize,
@@ -553,7 +563,7 @@ impl SimulationResult {
         num_frames: usize,
         num_frame_errors: usize,
         iterations: usize,
-        queries: usize,
+        queries: Option<usize>,
     ) -> Self {
         let per_bit = |n: usize| (num_bits > 0).then(|| n as f64 / num_bits as f64);
         let per_frame = |n: usize| (num_frames > 0).then(|| n as f64 / num_frames as f64);
@@ -566,7 +576,7 @@ impl SimulationResult {
             ber: per_bit(num_bit_errors).unwrap_or(0.0),
             bler: per_frame(num_frame_errors).unwrap_or(0.0),
             avg_iterations: per_frame(iterations),
-            avg_queries_per_bit: per_bit(queries),
+            avg_queries_per_bit: queries.and_then(per_bit),
             rng_seed: None,
         }
     }
@@ -580,7 +590,8 @@ impl SimulationResult {
 
     /// Exports result as a CSV row.
     ///
-    /// Format: `eb_n0_db,ber,bler,num_bits,num_bit_errors,num_frames,num_frame_errors,avg_iterations,avg_queries_per_bit,rng_seed`
+    /// The order is given by the header in [`SimulationResults::to_csv`].
+    /// An unavailable query count gives an empty `avg_queries_per_bit` field.
     pub fn to_csv_row(&self) -> String {
         let avg_iter = self
             .avg_iterations
@@ -604,10 +615,13 @@ impl SimulationResult {
         )
     }
 
-    /// Parses a row produced by [`to_csv_row`](Self::to_csv_row); the three
-    /// trailing optional columns may be absent. Returns `None` if the row
-    /// cannot be parsed.
-    pub fn from_csv_row(row: &str) -> Option<Self> {
+    /// Parses a row and its file's header from [`SimulationResults::to_csv`].
+    /// The three trailing optional values may be absent. Returns `None` if
+    /// the row cannot be parsed or the header uses other column semantics.
+    pub fn from_csv_row(header: &str, row: &str) -> Option<Self> {
+        if header != CSV_HEADER {
+            return None;
+        }
         let fields: Vec<&str> = row.split(',').collect();
         if fields.len() < 7 {
             return None;
@@ -641,16 +655,41 @@ impl SimulationResult {
     ///
     /// # Panics
     ///
-    /// Panics if the file cannot be opened or written.
+    /// Panics if the file cannot be read or written, or its existing
+    /// header cannot distinguish decoder queries from other statistics.
     pub fn append_csv_row_to(&self, path: &Path) {
+        use std::io::{BufRead, BufReader};
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let header = BufReader::new(file)
+                    .lines()
+                    .next()
+                    .transpose()
+                    .unwrap_or_else(|e| panic!("Cannot read result CSV {}: {e}", path.display()));
+                if header.is_some_and(|h| h != CSV_HEADER) {
+                    panic!(
+                        "{}",
+                        SimulationError::IncompatibleCsv {
+                            path: path.to_owned()
+                        }
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("Cannot read result CSV {}: {e}", path.display()),
+        }
+        self.append_csv_row_unchecked(path);
+    }
+
+    /// The caller must have checked the header of any nonempty file.
+    fn append_csv_row_unchecked(&self, path: &Path) {
         use std::io::Write;
-        let needs_header = !path.exists() || std::fs::metadata(path).map_or(true, |m| m.len() == 0);
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
             .unwrap_or_else(|e| panic!("Failed to open {} for append: {e}", path.display()));
-        if needs_header {
+        if file.metadata().unwrap().len() == 0 {
             writeln!(file, "{}", CSV_HEADER).unwrap();
         }
         writeln!(file, "{}", self.to_csv_row()).unwrap();
@@ -915,7 +954,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
                 frames_completed: 0, // uncoded: no frame concept
                 errors_accumulated: 0,
                 total_iterations: 0,
-                total_queries: 0,
+                decoder_queries: None,
                 total_bits,
                 total_bit_errors: total_errors,
                 frames_target: config.max_frames,
@@ -977,6 +1016,9 @@ impl SimulationRunner {
     /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
     /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
+    /// An incompatible [`SimulationConfig::output_path`] header returns
+    /// [`SimulationError::IncompatibleCsv`].
+    ///
     /// # Panics
     ///
     /// As [`SimulationConfig::output_path`], or if the output cannot be written.
@@ -984,7 +1026,7 @@ impl SimulationRunner {
         config: &SimulationConfig,
         mut simulate: impl FnMut(usize, EbN0Db, PointStream) -> SimulationResult,
     ) -> Result<SimulationResults, SimulationError> {
-        let (base_seed, stored) = config.seed_and_stored_rows();
+        let (base_seed, stored) = config.seed_and_stored_rows()?;
         let csv = config.csv_path();
         #[cfg(feature = "sim-observability")]
         let (hash, mut checkpoints) = config.checkpoints(base_seed)?;
@@ -1014,7 +1056,7 @@ impl SimulationRunner {
             #[cfg(feature = "sim-observability")]
             save_completed_point(config, &hash, index, &point)?;
             if let Some(path) = csv {
-                point.append_csv_row_to(path);
+                point.append_csv_row_unchecked(path);
             }
             points.push(point);
         }
@@ -1162,48 +1204,57 @@ fn progress_path_for(csv_path: &Path) -> PathBuf {
 }
 
 /// Reads the rows of a result CSV for resuming; a missing or empty file has
-/// none. Fails unless all rows record one seed, equal to `seed` when given.
-fn load_csv_results(path: &Path, seed: Option<u64>) -> Result<Vec<SimulationResult>, String> {
-    let refuse = |stored: &str, requested: &str| {
-        Err(format!(
+/// none. Rejects incompatible headers and panics if the file cannot be
+/// read or its rows fail to record one seed, equal to `seed` when given.
+fn load_csv_results(
+    path: &Path,
+    seed: Option<u64>,
+) -> Result<Vec<SimulationResult>, SimulationError> {
+    let refuse = |stored: &str, requested: &str| -> ! {
+        panic!(
             "Result CSV seed mismatch at {}.\n  stored:    {stored}\n  requested: {requested}\n\
              The file is unchanged, and its rows stay valid as counts over their own frames. \
              Resume with the seed the rows record, if any. To start a fresh file, \
              choose another output path or move this file away.",
             path.display()
-        ))
+        )
     };
     let requested = seed.map_or_else(|| "the recorded seed".to_owned(), |s| s.to_string());
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("Cannot read result CSV {}: {e}", path.display())),
+        Err(e) => panic!("Cannot read result CSV {}: {e}", path.display()),
     };
     let mut lines = content.lines();
-    if lines.next().is_some_and(|header| header != CSV_HEADER) {
-        return refuse("no seed", &requested);
+    let Some(header) = lines.next() else {
+        return Ok(Vec::new());
+    };
+    if header != CSV_HEADER {
+        if !header.ends_with(",rng_seed") {
+            refuse("no seed", &requested);
+        }
+        return Err(SimulationError::IncompatibleCsv {
+            path: path.to_owned(),
+        });
     }
     let rows: Vec<_> = lines
-        .filter_map(|line| SimulationResult::from_csv_row(line.trim()))
+        .filter_map(|line| SimulationResult::from_csv_row(header, line.trim()))
         .collect();
     let mut expected = seed;
     for row in &rows {
         let Some(stored) = row.rng_seed else {
-            return refuse("no seed", &requested);
+            refuse("no seed", &requested);
         };
         let expected = *expected.get_or_insert(stored);
         if stored != expected {
-            return refuse(&stored.to_string(), &expected.to_string());
+            refuse(&stored.to_string(), &expected.to_string());
         }
     }
     Ok(rows)
 }
 
 /// The result stored for the point `eb_n0_db`, which it carries as configured.
-fn stored_result(
-    stored: &HashMap<PointId<EbN0Db>, SimulationResult>,
-    eb_n0_db: EbN0Db,
-) -> Option<SimulationResult> {
+fn stored_result(stored: &StoredRows, eb_n0_db: EbN0Db) -> Option<SimulationResult> {
     let result = stored.get(&eb_n0_db.into())?.clone();
     Some(SimulationResult { eb_n0_db, ..result })
 }
@@ -1220,7 +1271,7 @@ struct SnrAccumulator {
     total_frame_errors: usize,
     total_frames: usize,
     total_iterations: usize,
-    total_queries: usize,
+    decoder_queries: Option<usize>,
     k: usize,
     start_time: Instant,
     last_progress_time: Instant,
@@ -1239,7 +1290,7 @@ impl SnrAccumulator {
             total_frame_errors: 0,
             total_frames: 0,
             total_iterations: 0,
-            total_queries: 0,
+            decoder_queries: Some(0),
             k,
             start_time: now,
             last_progress_time: now,
@@ -1254,7 +1305,7 @@ impl SnrAccumulator {
         self.total_frames = ckpt.frames_completed;
         self.total_frame_errors = ckpt.errors_accumulated;
         self.total_iterations = ckpt.total_iterations;
-        self.total_queries = ckpt.total_queries;
+        self.decoder_queries = ckpt.decoder_queries;
         self.total_bits = ckpt.total_bits;
         self.total_bit_errors = ckpt.total_bit_errors;
     }
@@ -1272,7 +1323,7 @@ impl SnrAccumulator {
             frames_completed: self.total_frames,
             errors_accumulated: self.total_frame_errors,
             total_iterations: self.total_iterations,
-            total_queries: self.total_queries,
+            decoder_queries: self.decoder_queries,
             total_bits: self.total_bits,
             total_bit_errors: self.total_bit_errors,
             frames_target: ctx.config.max_frames,
@@ -1304,11 +1355,10 @@ impl SnrAccumulator {
             self.total_frame_errors += 1;
         }
         self.total_iterations += iterations;
-        if let Some(q) = queries {
-            self.total_queries += q;
-        } else {
-            self.total_queries += iterations;
-        }
+        self.decoder_queries = self
+            .decoder_queries
+            .zip(queries)
+            .map(|(total, frame)| total + frame);
     }
 
     fn should_stop(&self, min_errors: usize, max_frames: usize) -> bool {
@@ -1394,7 +1444,7 @@ impl SnrAccumulator {
             self.total_frames,
             self.total_frame_errors,
             self.total_iterations,
-            self.total_queries,
+            self.decoder_queries,
         )
     }
 }
@@ -1673,7 +1723,7 @@ impl ParallelResultCollector {
 
         if let Some(ref path) = self.output_path {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                result.append_csv_row_to(path);
+                result.append_csv_row_unchecked(path);
             }
         }
 
@@ -1721,7 +1771,7 @@ where
     C: ChannelModel,
     F: FnMut(&[crate::llr::Llr]) -> DecoderResult,
 {
-    let (base_seed, existing) = config.seed_and_stored_rows();
+    let (base_seed, existing) = config.seed_and_stored_rows()?;
     #[cfg(feature = "sim-observability")]
     let (config_hash, mut checkpoints) = config.checkpoints(base_seed)?;
     #[cfg(feature = "sim-observability")]
@@ -1796,7 +1846,7 @@ where
         }
         // JSON output is written once at the end of the sweep.
         if let Some(path) = config.csv_path() {
-            result.append_csv_row_to(path);
+            result.append_csv_row_unchecked(path);
         }
         points.push(result);
     }
@@ -1838,6 +1888,9 @@ impl SimulationRunner {
     ///
     /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
     /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
+    ///
+    /// An incompatible [`SimulationConfig::output_path`] header returns
+    /// [`SimulationError::IncompatibleCsv`].
     ///
     /// # Panics
     ///
@@ -1893,6 +1946,9 @@ impl SimulationRunner {
     /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
     /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
+    /// An incompatible [`SimulationConfig::output_path`] header returns
+    /// [`SimulationError::IncompatibleCsv`].
+    ///
     /// # Panics
     ///
     /// As [`run_coded`](Self::run_coded).
@@ -1936,6 +1992,9 @@ impl SimulationRunner {
     /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
     /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
+    /// An incompatible [`SimulationConfig::output_path`] header returns
+    /// [`SimulationError::IncompatibleCsv`].
+    ///
     /// # Panics
     ///
     /// As [`run_coded`](Self::run_coded).
@@ -1959,7 +2018,7 @@ impl SimulationRunner {
         let n = encoder.n();
         let k = encoder.k();
         let rate = k as f64 / n as f64;
-        let (base_seed, existing) = config.seed_and_stored_rows();
+        let (base_seed, existing) = config.seed_and_stored_rows()?;
         #[cfg(feature = "sim-observability")]
         let (config_hash, mut checkpoints) = config.checkpoints(base_seed)?;
         #[cfg(feature = "sim-observability")]
@@ -2098,6 +2157,9 @@ impl SimulationRunner {
     ///
     /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
     /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
+    ///
+    /// An incompatible [`SimulationConfig::output_path`] header returns
+    /// [`SimulationError::IncompatibleCsv`].
     ///
     /// # Panics
     ///
@@ -2904,7 +2966,7 @@ mod tests {
         let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
         let point = &results.points[0];
 
-        // 5 frames, each with 42 queries, k=2 bits per frame -> total_queries=210, total_bits=10
+        // 5 frames, each with 42 queries, k=2 bits per frame -> decoder_queries=210, total_bits=10
         // avg_queries_per_bit = 210 / 10 = 21.0
         assert!(
             point.avg_queries_per_bit.is_some(),
@@ -2938,8 +3000,7 @@ mod tests {
         assert_eq!(acc.total_frame_errors, 2);
         assert_eq!(acc.total_bits, 30);
         assert_eq!(acc.total_iterations, 15);
-        // queries: 5 (fallback) + 3 (fallback) + 100 (explicit) = 108
-        assert_eq!(acc.total_queries, 108);
+        assert_eq!(acc.into_result().avg_queries_per_bit, None);
     }
 
     #[test]
@@ -3119,7 +3180,7 @@ mod tests {
         };
 
         let row = result.to_csv_row();
-        let parsed = SimulationResult::from_csv_row(&row).unwrap();
+        let parsed = SimulationResult::from_csv_row(CSV_HEADER, &row).unwrap();
 
         assert!((parsed.eb_n0_db.0 - result.eb_n0_db.0).abs() < 1e-10);
         assert!((parsed.ber - result.ber).abs() < 1e-10);
@@ -3151,16 +3212,16 @@ mod tests {
         };
 
         let row = result.to_csv_row();
-        let parsed = SimulationResult::from_csv_row(&row).unwrap();
+        let parsed = SimulationResult::from_csv_row(CSV_HEADER, &row).unwrap();
         assert!(parsed.avg_iterations.is_none());
         assert!(parsed.avg_queries_per_bit.is_none());
     }
 
     #[test]
     fn test_from_csv_row_bad_input() {
-        assert!(SimulationResult::from_csv_row("").is_none());
-        assert!(SimulationResult::from_csv_row("not,enough,fields").is_none());
-        assert!(SimulationResult::from_csv_row("abc,def,ghi,1,2,3,4").is_none());
+        assert!(SimulationResult::from_csv_row(CSV_HEADER, "").is_none());
+        assert!(SimulationResult::from_csv_row(CSV_HEADER, "not,enough,fields").is_none());
+        assert!(SimulationResult::from_csv_row(CSV_HEADER, "abc,def,ghi,1,2,3,4").is_none());
     }
 
     #[test]
@@ -3456,10 +3517,10 @@ mod tests {
     #[test]
     fn csv_rows_round_trip_eb_n0_and_seed_exactly() {
         for db in [1.234_567_89, 0.1 + 0.2, 1.3f64.next_up(), -1.0 / 3.0, 1e-9] {
-            let row = SimulationResult::from_coded_counts(EbN0Db(db), 8, 1, 2, 1, 2, 2)
+            let row = SimulationResult::from_coded_counts(EbN0Db(db), 8, 1, 2, 1, 2, Some(2))
                 .drawn_with(u64::MAX)
                 .to_csv_row();
-            let parsed = SimulationResult::from_csv_row(&row).unwrap();
+            let parsed = SimulationResult::from_csv_row(CSV_HEADER, &row).unwrap();
             assert_eq!(parsed.eb_n0_db.0.to_bits(), db.to_bits(), "{row}");
             assert_eq!(parsed.rng_seed, Some(u64::MAX));
             assert_eq!(parsed.to_csv_row(), row);
@@ -3498,7 +3559,7 @@ mod tests {
         config.min_errors = 1;
         config.rng_seed = Some(42);
         config.output_path = Some(path);
-        let (_, stored) = config.seed_and_stored_rows();
+        let (_, stored) = config.seed_and_stored_rows().unwrap();
         let errors = |db| stored_result(&stored, EbN0Db(db)).map(|r| r.num_bit_errors);
         assert_eq!(errors(1.3), Some(1));
         assert_eq!(errors(1.300_000_1), Some(2));
@@ -4395,6 +4456,88 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&point).unwrap(), stored);
         }
 
+        #[test]
+        fn parallel_promotion_preserves_csv_query_availability() {
+            for queries in [None, Some(0), Some(10)] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut config = SimulationConfig {
+                    eb_n0_points_db: vec![EbN0Db(3.0)],
+                    output_path: Some(dir.path().join("curve.csv")),
+                    max_frames: 2,
+                    ..SimulationConfig::quick_test()
+                };
+                let original = SimulationRunner::run_points(&config, |_, db, _| {
+                    SimulationResult::from_coded_counts(db, 4, 1, 2, 1, 6, queries)
+                })
+                .unwrap();
+                config.checkpoint_dir = Some(dir.path().to_owned());
+                let resume = || {
+                    SimulationRunner::run_coded_iterative_parallel(
+                        &MockEncoder,
+                        || -> MockIterativeDecoder { unreachable!() },
+                        &BpskAwgnChannel,
+                        &config,
+                    )
+                    .unwrap()
+                };
+                assert_eq!(resume().to_json(), original.to_json());
+                std::fs::remove_file(config.output_path.as_ref().unwrap()).unwrap();
+                assert_eq!(resume().to_json(), original.to_json());
+
+                let progress = dir.path().join("point.jsonl");
+                append_point_complete_jsonl(&progress, &original.points[0], Duration::ZERO)
+                    .unwrap();
+                let event: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(progress).unwrap()).unwrap();
+                let value = event.get("avg_queries_per_bit").unwrap();
+                match queries {
+                    Some(q) => assert_eq!(value.as_f64(), Some(q as f64 / 4.0)),
+                    None => assert!(value.is_null()),
+                }
+            }
+        }
+
+        #[test]
+        fn partial_resume_preserves_query_availability() {
+            let db = EbN0Db(3.0);
+            let dir = tempfile::tempdir().unwrap();
+            let config = SimulationConfig {
+                eb_n0_points_db: vec![db],
+                checkpoint_dir: Some(dir.path().to_owned()),
+                ..SimulationConfig::quick_test()
+            };
+            let hash = compute_config_hash(&config, QUICK_TEST_SEED);
+            let ctx = SnrPointContext {
+                eb_n0_db: db,
+                rate: 0.5,
+                config: &config,
+                stream: PointStream::new(QUICK_TEST_SEED, db),
+                progress_path: None,
+                snr_index: 0,
+                config_hash: &hash,
+                heartbeat_every_frames: Some(1),
+                partial: None,
+            };
+            for (first, next, expected) in [
+                (None, None, None),
+                (Some(0), Some(0), Some(0.0)),
+                (Some(4), Some(8), Some(3.0)),
+                (None, Some(8), None),
+                (Some(4), None, None),
+            ] {
+                let mut acc = SnrAccumulator::new(db, 2);
+                acc.record_frame(1, 5, first);
+                acc.write_partial_checkpoint(dir.path(), &ctx).unwrap();
+                let (_, saved) = config.checkpoints(QUICK_TEST_SEED).unwrap();
+                let mut resumed = SnrAccumulator::new(db, 2);
+                resumed.restore(&saved[&0]);
+                resumed.record_frame(0, 7, next);
+                let result = resumed.into_result();
+                assert_eq!(result.avg_queries_per_bit, expected);
+                assert_eq!(result.avg_iterations, Some(6.0));
+            }
+        }
+
         /// A partial checkpoint at any frame continues to the counts of an
         /// uninterrupted point, and -0 dB resumes a point stored as 0 dB.
         #[test]
@@ -4736,9 +4879,7 @@ mod tests {
                     };
                     let first = run(1);
                     let original_output = std::fs::read(&path).unwrap();
-                    if max_frames > 0 {
-                        assert!(first.points.iter().all(|p| p.avg_queries_per_bit.is_some()));
-                    }
+                    assert!(first.points.iter().all(|p| p.avg_queries_per_bit.is_none()));
                     for workers in [2, 4] {
                         assert_eq!(first.to_json(), run(workers).to_json());
                         assert_eq!(original_output, std::fs::read(&path).unwrap());
@@ -4854,7 +4995,7 @@ mod tests {
             config.eb_n0_points_db = vec![EbN0Db(f64::INFINITY)];
             config.checkpoint_dir = Some(dir.path().join("checkpoints"));
             let first = SimulationRunner::run_points(&config, |_, db, _| {
-                SimulationResult::from_coded_counts(db, 40, 3, 10, 2, 50, 60)
+                SimulationResult::from_coded_counts(db, 40, 3, 10, 2, 50, Some(60))
             })
             .unwrap();
             let resumed =

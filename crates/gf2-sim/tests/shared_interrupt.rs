@@ -60,7 +60,7 @@ fn run_sim(
 }
 
 fn point(db: EbN0Db, n: usize) -> SimulationResult {
-    SimulationResult::from_coded_counts(db, n, 0, n, 0, n, 0)
+    SimulationResult::from_coded_counts(db, n, 0, n, 0, n, None)
 }
 
 fn interrupt_both(coding: &SimulationConfig, sim: &PipelineConfig) {

@@ -127,8 +127,10 @@ fn assert_sigint_finishes_points(curve: &str, parallel: bool, checkpoint: bool, 
 
     let csv = fs::read_to_string(&csv).unwrap();
     let mut finished = BTreeSet::new();
-    for line in csv.lines().skip(1) {
-        let point = SimulationResult::from_csv_row(line).unwrap();
+    let mut lines = csv.lines();
+    let header = lines.next().unwrap();
+    for line in lines {
+        let point = SimulationResult::from_csv_row(header, line).unwrap();
         assert_eq!(point.num_frames, frames);
         assert!(finished.insert(format!("{:.6}", point.eb_n0_db)));
     }
@@ -183,8 +185,10 @@ fn parallel_product_resumes_sparse_csv_exactly() {
     let expected = fs::read_to_string(&csv).unwrap();
     let lines: Vec<_> = expected.lines().collect();
     assert_eq!(lines.len(), 6);
-    let error_limited = gf2_coding::simulation::SimulationResult::from_csv_row(lines[2]).unwrap();
-    let frame_limited = gf2_coding::simulation::SimulationResult::from_csv_row(lines[5]).unwrap();
+    let error_limited =
+        gf2_coding::simulation::SimulationResult::from_csv_row(lines[0], lines[2]).unwrap();
+    let frame_limited =
+        gf2_coding::simulation::SimulationResult::from_csv_row(lines[0], lines[5]).unwrap();
     assert_eq!(error_limited.num_frame_errors, 1);
     assert_eq!(frame_limited.num_frames, 2);
     assert_eq!(frame_limited.num_frame_errors, 0);
@@ -206,10 +210,11 @@ const SWEEP: &str = "start = -40.0, stop = 40.0, step = 20.0";
 const SWEEP_COUNTS: [(usize, usize); 5] = [(1, 70), (1, 60), (1, 21), (2, 0), (2, 0)];
 
 fn counts(csv: &str) -> Vec<(usize, usize)> {
-    csv.lines()
-        .skip(1)
+    let mut lines = csv.lines();
+    let header = lines.next().unwrap();
+    lines
         .map(|line| {
-            let point = SimulationResult::from_csv_row(line).unwrap();
+            let point = SimulationResult::from_csv_row(header, line).unwrap();
             (point.num_frames, point.num_bit_errors)
         })
         .collect()

@@ -176,7 +176,7 @@ fn gldpc_points_stand_alone_in_both_runners() {
 fn run_points(config: &SimulationConfig) -> Result<SimulationResults, SimulationError> {
     SimulationRunner::run_points(config, |_, eb_n0_db, stream| {
         let errors = usize::from(stream.frame_rng(0).gen::<u8>()) + 1;
-        SimulationResult::from_coded_counts(eb_n0_db, 1000, errors, 3, 3, 3, 3)
+        SimulationResult::from_coded_counts(eb_n0_db, 1000, errors, 3, 3, 3, Some(3))
     })
 }
 

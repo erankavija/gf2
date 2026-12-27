@@ -101,7 +101,7 @@ fn main() -> ExitCode {
             say("ready");
             done_rx.recv().expect("the gf2-sim campaign returns");
         }
-        SimulationResult::from_coded_counts(eb_n0_db, 1, 0, 1, 0, 1, 0)
+        SimulationResult::from_coded_counts(eb_n0_db, 1, 0, 1, 0, 1, None)
     });
     match result {
         Err(SimulationError::Interrupted) => ExitCode::FAILURE,

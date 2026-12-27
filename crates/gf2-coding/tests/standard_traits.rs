@@ -634,7 +634,7 @@ fn debug_of_simulation_results_is_bounded() {
                     10,
                     1,
                     0,
-                    0,
+                    None,
                 )
             })
             .collect(),
