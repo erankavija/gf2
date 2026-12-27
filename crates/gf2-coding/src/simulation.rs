@@ -42,10 +42,11 @@ fn is_interrupted(config: &SimulationConfig) -> bool {
 }
 
 #[cfg(feature = "sim-observability")]
-fn stop_at_point_boundary(interrupted: bool) {
-    if interrupted {
-        std::process::exit(1);
+fn check_interrupt(config: &SimulationConfig) -> Result<(), SimulationError> {
+    if is_interrupted(config) {
+        return Err(SimulationError::Interrupted);
     }
+    Ok(())
 }
 
 /// Per-SNR-point checkpoint stored at `<checkpoint_dir>/snr_<index>.json`.
@@ -120,10 +121,13 @@ fn config_hash_path(dir: &Path) -> PathBuf {
 
 /// Writes to a `.tmp` file then renames, so an interrupt leaves no torn checkpoint.
 #[cfg(feature = "sim-observability")]
-fn write_checkpoint_atomic(path: &Path, ckpt: &SnrCheckpoint) -> std::io::Result<()> {
+fn write_checkpoint_atomic(path: &Path, ckpt: &SnrCheckpoint) -> Result<(), SimulationError> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(ckpt)?)?;
-    std::fs::rename(&tmp, path)
+    serde_json::to_string_pretty(ckpt)
+        .map_err(std::io::Error::from)
+        .and_then(|contents| std::fs::write(&tmp, contents))
+        .map_err(resume::io_at(&tmp))?;
+    std::fs::rename(&tmp, path).map_err(resume::io_at(path))
 }
 
 #[cfg(feature = "sim-observability")]
@@ -132,7 +136,7 @@ fn save_completed_point(
     config_hash: &ConfigHash,
     idx: usize,
     result: &SimulationResult,
-) {
+) -> Result<(), SimulationError> {
     if let Some(ref ckpt_dir) = config.checkpoint_dir {
         let ckpt = SnrCheckpoint {
             snr_index: idx,
@@ -154,10 +158,9 @@ fn save_completed_point(
             completed: true,
             config_hash: *config_hash,
         };
-        if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, idx), &ckpt) {
-            tracing::warn!(error = %e, "failed to write completed simulation checkpoint");
-        }
+        write_checkpoint_atomic(&checkpoint_path(ckpt_dir, idx), &ckpt)?;
     }
+    Ok(())
 }
 
 #[cfg(feature = "sim-observability")]
@@ -388,7 +391,8 @@ pub struct SimulationConfig {
     /// directory records the BLAKE3 hash of this configuration; the runner
     /// validates all participating checkpoints before starting any point or
     /// writing output, retaining one record per saved point in memory.
-    /// Directory access, decoding and configuration mismatch failures return a [`SimulationError`].
+    /// Directory access, checkpoint reads and writes, and configuration
+    /// mismatches can return a [`SimulationError`].
     ///
     /// The hash binds the actual base seed and the random-stream scheme.
     /// Resume a run started with `rng_seed = None` by supplying its logged
@@ -412,12 +416,12 @@ pub struct SimulationConfig {
 
     /// Caller-owned interrupt request (`sim-observability` feature).
     ///
-    /// The runners read it at each SNR point boundary: once it is `true`, no
-    /// further point starts and the process exits with status 1 after the
-    /// in-flight points finish. A sequential coded runner with a set
-    /// [`heartbeat_every_frames`](Self::heartbeat_every_frames) also reads it
-    /// between frames; it then writes a within-point checkpoint when
-    /// [`checkpoint_dir`](Self::checkpoint_dir) is set and exits at once.
+    /// Once the runners observe a request, they admit no more SNR points.
+    /// They finish in-flight points and flush configured checkpoints before
+    /// returning [`SimulationError::Interrupted`]. A sequential coded runner with
+    /// [`heartbeat_every_frames`](Self::heartbeat_every_frames) set stops between
+    /// frames instead and saves the completed prefix. A failed checkpoint write
+    /// returns [`SimulationError::Io`] even when interrupted.
     /// The runners never clear it. A binary that handles SIGINT sets it from
     /// its handler; the library installs no signal handler.
     pub interrupt: Arc<AtomicBool>,
@@ -806,7 +810,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
     let mut results = Vec::with_capacity(config.eb_n0_points_db.len());
     for (snr_idx, &eb_n0_db) in config.eb_n0_points_db.iter().enumerate() {
         #[cfg(feature = "sim-observability")]
-        stop_at_point_boundary(is_interrupted(config));
+        check_interrupt(config)?;
         #[cfg(feature = "sim-observability")]
         let ckpt_resume = checkpoints.remove(&snr_idx);
         #[cfg(feature = "sim-observability")]
@@ -919,9 +923,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
                 completed: true,
                 config_hash,
             };
-            if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, snr_idx), &ckpt) {
-                tracing::warn!(error = %e, "failed to write uncoded simulation checkpoint");
-            }
+            write_checkpoint_atomic(&checkpoint_path(ckpt_dir, snr_idx), &ckpt)?;
         }
 
         // Checked after the SNR-boundary checkpoint is on disk.
@@ -933,7 +935,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
                 last_snr_index = snr_idx,
                 last_eb_n0_db = eb_n0_db.0,
             );
-            std::process::exit(1);
+            return Err(SimulationError::Interrupted);
         }
 
         results.push(SimulationResult {
@@ -949,6 +951,8 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
             rng_seed: Some(base_seed),
         });
     }
+    #[cfg(feature = "sim-observability")]
+    check_interrupt(config)?;
     Ok(results)
 }
 
@@ -966,11 +970,12 @@ impl SimulationRunner {
     /// [`SimulationResult::from_coded_counts`]. A CSV row is complete at
     /// either stopping limit. Completed checkpoints take precedence over CSV.
     /// With `sim-observability`, a set [`SimulationConfig::interrupt`]
-    /// finishes the in-flight point and exits the process with status 1.
+    /// stops the sweep after the in-flight point finishes.
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
     ///
@@ -991,7 +996,7 @@ impl SimulationRunner {
         for (index, &db) in config.eb_n0_points_db.iter().enumerate() {
             #[cfg(feature = "sim-observability")]
             {
-                stop_at_point_boundary(is_interrupted(config));
+                check_interrupt(config)?;
                 if let Some(saved) = checkpoints
                     .remove(&index)
                     .filter(|p| p.completed)
@@ -1007,14 +1012,14 @@ impl SimulationRunner {
             }
             let point = simulate(index, db, PointStream::new(base_seed, db)).drawn_with(base_seed);
             #[cfg(feature = "sim-observability")]
-            save_completed_point(config, &hash, index, &point);
+            save_completed_point(config, &hash, index, &point)?;
             if let Some(path) = csv {
                 point.append_csv_row_to(path);
             }
             points.push(point);
         }
         #[cfg(feature = "sim-observability")]
-        stop_at_point_boundary(is_interrupted(config));
+        check_interrupt(config)?;
         let results = SimulationResults { points };
         if let Some(path) = &config.output_path {
             results.write_to(path);
@@ -1027,7 +1032,8 @@ impl SimulationRunner {
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
     ///
@@ -1053,15 +1059,16 @@ impl SimulationRunner {
     /// `config.max_frames` transmitted bits; `max_decoder_iterations` and
     /// `heartbeat_every_frames` are unused. With `sim-observability`, a
     /// checkpoint is written per completed SNR point, completed points are
-    /// skipped on resume, and a set [`SimulationConfig::interrupt`] exits the
-    /// process at the next SNR boundary.
+    /// skipped on resume, and [`SimulationConfig::interrupt`] stops the sweep
+    /// at the next SNR boundary.
     ///
     /// Returns one [`SimulationResult`] per entry of `config.eb_n0_points_db`
     /// with `num_bits` and `num_bit_errors` populated; the frame counts stay 0.
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
     ///
@@ -1087,7 +1094,8 @@ impl SimulationRunner {
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
     ///
@@ -1257,7 +1265,7 @@ impl SnrAccumulator {
         &self,
         dir: &Path,
         ctx: &SnrPointContext<'_>,
-    ) -> std::io::Result<()> {
+    ) -> Result<(), SimulationError> {
         let ckpt = SnrCheckpoint {
             snr_index: ctx.snr_index,
             eb_n0_db: Some(self.eb_n0_db),
@@ -1530,7 +1538,7 @@ fn simulate_single_point<E, C, F>(
     channel: &C,
     ctx: &SnrPointContext<'_>,
     mut decode_frame: F,
-) -> (SimulationResult, Duration)
+) -> Result<(SimulationResult, Duration), SimulationError>
 where
     E: BinaryBlockCode + BlockEncoder,
     C: ChannelModel,
@@ -1550,18 +1558,16 @@ where
         #[cfg(feature = "sim-observability")]
         if ctx.heartbeat_every_frames.is_some() && is_interrupted(config) {
             if let Some(dir) = &config.checkpoint_dir {
-                match acc.write_partial_checkpoint(dir, ctx) {
-                    Err(e) => tracing::warn!(error = %e, "failed to write interrupt checkpoint"),
-                    Ok(()) => tracing::info!(
-                        name: "interrupt_checkpoint_flushed",
-                        event_type = "interrupt_checkpoint_flushed",
-                        snr_index = ctx.snr_index,
-                        eb_n0_db = eb_n0_db.0,
-                        frames_completed = acc.total_frames,
-                    ),
-                }
+                acc.write_partial_checkpoint(dir, ctx)?;
+                tracing::info!(
+                    name: "interrupt_checkpoint_flushed",
+                    event_type = "interrupt_checkpoint_flushed",
+                    snr_index = ctx.snr_index,
+                    eb_n0_db = eb_n0_db.0,
+                    frames_completed = acc.total_frames,
+                );
             }
-            std::process::exit(1);
+            return Err(SimulationError::Interrupted);
         }
 
         let mut rng = ctx.stream.frame_rng(acc.total_frames);
@@ -1595,15 +1601,13 @@ where
                 elapsed_seconds = acc.elapsed().as_secs_f64(),
             );
             if let Some(dir) = &config.checkpoint_dir {
-                if let Err(e) = acc.write_partial_checkpoint(dir, ctx) {
-                    tracing::warn!(error = %e, "failed to write heartbeat checkpoint");
-                }
+                acc.write_partial_checkpoint(dir, ctx)?;
             }
         }
     }
 
     let point_elapsed = acc.elapsed();
-    (acc.into_result(), point_elapsed)
+    Ok((acc.into_result(), point_elapsed))
 }
 
 /// Emits the `snr_completed` event of a coded point.
@@ -1737,7 +1741,7 @@ where
         #[cfg(not(feature = "sim-observability"))]
         let _ = point_idx;
         #[cfg(feature = "sim-observability")]
-        stop_at_point_boundary(is_interrupted(config));
+        check_interrupt(config)?;
 
         // A checkpoint takes precedence over the CSV row.
         #[cfg(feature = "sim-observability")]
@@ -1777,12 +1781,12 @@ where
             #[cfg(feature = "sim-observability")]
             partial: partial.as_ref(),
         };
-        let (result, elapsed) = simulate_single_point(encoder, channel, &ctx, &mut decode_frame);
+        let (result, elapsed) = simulate_single_point(encoder, channel, &ctx, &mut decode_frame)?;
         let result = result.drawn_with(base_seed);
 
         #[cfg(feature = "sim-observability")]
         {
-            save_completed_point(config, &config_hash, point_idx, &result);
+            save_completed_point(config, &config_hash, point_idx, &result)?;
             log_snr_completed(point_idx, &result, elapsed);
         }
         if let Some(path) = &progress_path {
@@ -1798,7 +1802,7 @@ where
     }
 
     #[cfg(feature = "sim-observability")]
-    stop_at_point_boundary(is_interrupted(config));
+    check_interrupt(config)?;
     let results = SimulationResults { points };
     if let Some(ref path) = config.output_path {
         results.write_to(path);
@@ -1832,7 +1836,8 @@ impl SimulationRunner {
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
     ///
@@ -1885,7 +1890,8 @@ impl SimulationRunner {
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
     ///
@@ -1918,8 +1924,8 @@ impl SimulationRunner {
     /// With `sim-observability`, a checkpoint is written per completed SNR
     /// point and completed points are skipped on resume; a partial checkpoint
     /// restarts its point. `heartbeat_every_frames` is unused. Once
-    /// [`SimulationConfig::interrupt`] is set, workers that have not started skip their point and
-    /// the process exits non-zero once the running ones finish.
+    /// [`SimulationConfig::interrupt`] is set, workers skip unstarted points.
+    /// The sweep returns after running workers finish their points.
     ///
     /// Results are in the order of `config.eb_n0_points_db` and equal those of
     /// [`SimulationRunner::run_coded_iterative`] when a reset decoder decodes
@@ -1927,7 +1933,8 @@ impl SimulationRunner {
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
     ///
@@ -1985,7 +1992,7 @@ impl SimulationRunner {
             }
             if let Some(point) = stored_result(&existing, db) {
                 #[cfg(feature = "sim-observability")]
-                save_completed_point(config, &config_hash, idx, &point);
+                save_completed_point(config, &config_hash, idx, &point)?;
                 collector.record_resumed_point(idx, point);
             } else {
                 pending_points.push((idx, db));
@@ -1993,12 +2000,12 @@ impl SimulationRunner {
         }
         let collector = Mutex::new(collector);
 
-        let simulate_and_record = |(idx, eb_n0_db): (usize, EbN0Db)| {
+        let simulate_and_record = |(idx, eb_n0_db)| -> Result<(), SimulationError> {
             // Workers that have not started skip their point; the flag is
             // checked again after all workers return.
             #[cfg(feature = "sim-observability")]
             if is_interrupted(config) {
-                return;
+                return Ok(());
             }
 
             // `set_default` is thread-local; skipped without a JSON subscriber.
@@ -2035,33 +2042,38 @@ impl SimulationRunner {
 
             let (result, point_elapsed) = simulate_single_point(encoder, channel, &ctx, |llrs| {
                 decode_iterative_frame(&mut decoder, llrs, max_iter)
-            });
+            })?;
             let result = result.drawn_with(base_seed);
 
             #[cfg(feature = "sim-observability")]
             {
                 log_snr_completed(idx, &result, point_elapsed);
-                save_completed_point(config, &config_hash, idx, &result);
+                save_completed_point(config, &config_hash, idx, &result)?;
             }
 
             let mut coll = collector
                 .lock()
                 .expect("ParallelResultCollector lock poisoned");
             coll.record_completed_point(idx, result, point_elapsed);
+            Ok(())
         };
 
         #[cfg(feature = "parallel")]
         {
             use rayon::prelude::*;
-            pending_points.into_par_iter().for_each(simulate_and_record);
+            pending_points
+                .into_par_iter()
+                .try_for_each(simulate_and_record)?;
         }
         #[cfg(not(feature = "parallel"))]
         {
-            pending_points.into_iter().for_each(simulate_and_record);
+            pending_points
+                .into_iter()
+                .try_for_each(simulate_and_record)?;
         }
 
         #[cfg(feature = "sim-observability")]
-        stop_at_point_boundary(is_interrupted(config));
+        check_interrupt(config)?;
 
         let points = collector
             .into_inner()
@@ -2084,7 +2096,8 @@ impl SimulationRunner {
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
     ///
@@ -3687,6 +3700,148 @@ mod tests {
         static TRACING_SUBSCRIBER_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
         #[test]
+        fn interrupt_flushes_the_exact_frame_prefix() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = SimulationConfig {
+                eb_n0_points_db: vec![EbN0Db(1.0)],
+                max_frames: 5,
+                heartbeat_every_frames: Some(2),
+                ..SimulationConfig::quick_test()
+            };
+            let reference = RngProbeChannel(Mutex::new(Vec::new()));
+            let expected =
+                SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &reference, &cfg)
+                    .unwrap();
+            cfg.checkpoint_dir = Some(dir.path().to_owned());
+            cfg.output_path = Some(dir.path().join("points.csv"));
+            let observed = RngProbeChannel(Mutex::new(Vec::new()));
+            let mut frames = 0;
+            let run = SimulationRunner::run_with_decoder(
+                &MockEncoder,
+                |llrs| {
+                    frames += 1;
+                    if frames == 3 {
+                        cfg.interrupt.store(true, Ordering::SeqCst);
+                    }
+                    MockSoftDecoder.decode_soft_with_result(llrs)
+                },
+                &observed,
+                &cfg,
+            );
+            assert!(matches!(run, Err(SimulationError::Interrupted)));
+            assert!(!cfg.output_path.as_ref().unwrap().exists());
+            let (_, saved) = cfg.checkpoints(QUICK_TEST_SEED).unwrap();
+            assert!(!saved[&0].completed);
+            assert_eq!(saved[&0].frames_completed, 3);
+
+            cfg.interrupt = Arc::default();
+            let resumed =
+                SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &observed, &cfg)
+                    .unwrap();
+            assert_eq!(
+                observed.0.into_inner().unwrap(),
+                reference.0.into_inner().unwrap()
+            );
+            assert_eq!(resumed.to_csv(true), expected.to_csv(true));
+        }
+
+        #[test]
+        fn interrupt_drains_started_parallel_points_before_returning() {
+            let run = || {
+                let dir = tempfile::tempdir().unwrap();
+                let mut cfg = SimulationConfig {
+                    max_frames: 5,
+                    heartbeat_every_frames: Some(1),
+                    ..SimulationConfig::quick_test()
+                };
+                let channel = DeterministicChannel {
+                    flip_positions: vec![0, 1],
+                };
+                let decoder = || MockIterativeDecoder { last_iterations: 0 };
+                let expected = SimulationRunner::run_coded_iterative(
+                    &MockEncoder,
+                    &mut decoder(),
+                    &channel,
+                    &cfg,
+                )
+                .unwrap();
+                cfg.checkpoint_dir = Some(dir.path().to_owned());
+                let admitted = std::sync::atomic::AtomicUsize::new(0);
+                let result = SimulationRunner::run_coded_iterative_parallel(
+                    &MockEncoder,
+                    || {
+                        cfg.interrupt.store(true, Ordering::SeqCst);
+                        admitted.fetch_add(1, Ordering::SeqCst);
+                        decoder()
+                    },
+                    &channel,
+                    &cfg,
+                );
+                assert!(matches!(result, Err(SimulationError::Interrupted)));
+                let (_, saved) = cfg.checkpoints(QUICK_TEST_SEED).unwrap();
+                assert!((1..cfg.eb_n0_points_db.len()).contains(&saved.len()));
+                assert_eq!(saved.len(), admitted.into_inner());
+                for ckpt in saved.values() {
+                    assert!(ckpt.completed);
+                    assert_eq!(ckpt.frames_completed, cfg.max_frames);
+                }
+                cfg.interrupt = Arc::default();
+                let remaining = std::sync::atomic::AtomicUsize::new(0);
+                let resumed = SimulationRunner::run_coded_iterative_parallel(
+                    &MockEncoder,
+                    || {
+                        remaining.fetch_add(1, Ordering::SeqCst);
+                        decoder()
+                    },
+                    &channel,
+                    &cfg,
+                )
+                .unwrap();
+                assert_eq!(
+                    saved.len() + remaining.into_inner(),
+                    cfg.eb_n0_points_db.len()
+                );
+                assert_eq!(resumed.to_csv(true), expected.to_csv(true));
+            };
+            #[cfg(feature = "parallel")]
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap()
+                .install(run);
+            #[cfg(not(feature = "parallel"))]
+            run();
+        }
+
+        #[test]
+        fn interrupt_does_not_mask_a_checkpoint_write_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let tmp = checkpoint_path(dir.path(), 0).with_extension("tmp");
+            std::fs::create_dir(&tmp).unwrap();
+            let config = SimulationConfig {
+                checkpoint_dir: Some(dir.path().to_owned()),
+                eb_n0_points_db: vec![EbN0Db(0.0)],
+                max_frames: 5,
+                heartbeat_every_frames: Some(4),
+                ..SimulationConfig::quick_test()
+            };
+            let channel = DeterministicChannel {
+                flip_positions: vec![],
+            };
+            let result = SimulationRunner::run_with_decoder(
+                &MockEncoder,
+                |llrs| {
+                    config.interrupt.store(true, Ordering::SeqCst);
+                    MockSoftDecoder.decode_soft_with_result(llrs)
+                },
+                &channel,
+                &config,
+            );
+            assert!(matches!(result, Err(SimulationError::Io { path, .. }) if path == tmp));
+            assert!(!checkpoint_path(dir.path(), 0).exists());
+        }
+
+        #[test]
         fn every_sweep_refuses_a_bad_later_point_before_output() {
             let dir = tempfile::tempdir().unwrap();
             let config = SimulationConfig {
@@ -4266,7 +4421,7 @@ mod tests {
                 .unwrap();
                 let dir = tempfile::tempdir().unwrap();
                 cfg.checkpoint_dir = Some(dir.path().to_owned());
-                save_completed_point(&cfg, &hash, 0, &totals.points[0]);
+                save_completed_point(&cfg, &hash, 0, &totals.points[0]).unwrap();
                 let path = checkpoint_path(dir.path(), 0);
                 let partial = std::fs::read_to_string(&path)
                     .unwrap()

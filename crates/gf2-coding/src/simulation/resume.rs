@@ -1,10 +1,14 @@
 use crate::checkpoint::ConfigHash;
 use std::path::PathBuf;
+#[cfg(feature = "sim-observability")]
+use std::{io, path::Path};
 
-/// A failure to prepare a simulation sweep.
+/// A reason a simulation sweep could not complete.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SimulationError {
+    /// The caller requested a stop. Configured checkpoints were flushed.
+    Interrupted,
     /// A checkpoint directory or file could not be accessed.
     Io {
         /// Directory or file being accessed.
@@ -33,6 +37,7 @@ pub enum SimulationError {
 impl std::fmt::Display for SimulationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Interrupted => f.write_str("simulation interrupted"),
             Self::Io { path, source } => {
                 write!(f, "checkpoint I/O at {}: {source}", path.display())
             }
@@ -57,25 +62,26 @@ impl std::error::Error for SimulationError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::InvalidCheckpoint { source, .. } => Some(source.as_ref()),
-            Self::ConfigHashMismatch { .. } => None,
+            Self::Interrupted | Self::ConfigHashMismatch { .. } => None,
         }
     }
 }
 
 #[cfg(feature = "sim-observability")]
+pub(super) fn io_at(path: &Path) -> impl FnOnce(io::Error) -> SimulationError + '_ {
+    |source| SimulationError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+#[cfg(feature = "sim-observability")]
 mod preflight {
-    use super::{ConfigHash, SimulationError};
+    use super::{io, io_at, ConfigHash, Path, SimulationError};
     use crate::simulation::{
         checkpoint_path, compute_config_hash, config_hash_path, SimulationConfig, SnrCheckpoint,
     };
-    use std::{collections::HashMap, fs, io, path::Path};
-
-    fn io_at(path: &Path) -> impl FnOnce(io::Error) -> SimulationError + '_ {
-        |source| SimulationError::Io {
-            path: path.to_owned(),
-            source,
-        }
-    }
+    use std::{collections::HashMap, fs};
 
     fn check_hash(
         path: &Path,

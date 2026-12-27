@@ -1,13 +1,15 @@
-//! Interrupt-and-resume of a checkpointed sequential sweep in a subprocess:
+//! Interrupt and resume of checkpointed sequential sweeps.
 //! `sim_checkpoint_helper` is run to completion, then run again, interrupted
 //! and resumed, and the resumed run's `results.csv` must equal the
 //! uninterrupted one byte for byte.
-//! An interrupted sweep exits its process, so every case runs in a child.
 #![cfg(feature = "sim-observability")]
 
+use gf2_coding::simulation::{ChannelModel, SimulationConfig, SimulationError, SimulationRunner};
+use gf2_coding::{EbN0Db, Llr};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn helper(dir: &Path, args: &[&str]) -> Option<i32> {
     Command::new(env!("CARGO_BIN_EXE_sim_checkpoint_helper"))
@@ -70,41 +72,49 @@ fn interrupt_with_heartbeat_flushes_the_point_and_resumes_exactly() {
     assert_interrupt_keeps_finished_points(true);
 }
 
-/// Selects the child half of [`set_token_admits_no_uncoded_point`].
-const UNCODED_CHILD: &str = "GF2_UNCODED_INTERRUPT_CHILD";
+struct TokenChannel<'a>(Option<&'a AtomicBool>);
 
-/// An uncoded sweep whose token is set before it starts admits no point: the
-/// child exits with status 1 before its channel, which panics, is called.
+impl ChannelModel for TokenChannel<'_> {
+    fn transmit_and_demodulate<R: rand::Rng>(
+        &self,
+        bits: &gf2_core::BitVec,
+        _: EbN0Db,
+        _: f64,
+        _: &mut R,
+    ) -> Vec<Llr> {
+        self.0
+            .expect("unexpected point")
+            .store(true, Ordering::SeqCst);
+        vec![Llr::new(1.0); bits.len()]
+    }
+}
+
 #[test]
 fn set_token_admits_no_uncoded_point() {
-    use gf2_coding::simulation::{ChannelModel, SimulationConfig, SimulationRunner};
-    use gf2_coding::{EbN0Db, Llr};
+    let config = SimulationConfig::quick_test();
+    config.interrupt.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        SimulationRunner::run_uncoded_ber_with_channel(&TokenChannel(None), &config),
+        Err(SimulationError::Interrupted)
+    ));
+}
 
-    struct UnusedChannel;
-    impl ChannelModel for UnusedChannel {
-        fn transmit_and_demodulate<R: rand::Rng>(
-            &self,
-            _: &gf2_core::BitVec,
-            eb_n0_db: EbN0Db,
-            _: f64,
-            _: &mut R,
-        ) -> Vec<Llr> {
-            panic!("admitted the point at {eb_n0_db:?}")
-        }
-    }
-
-    if std::env::var_os(UNCODED_CHILD).is_some() {
-        let config = SimulationConfig::quick_test();
-        config
-            .interrupt
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        SimulationRunner::run_uncoded_ber_with_channel(&UnusedChannel, &config).unwrap();
-        return;
-    }
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "set_token_admits_no_uncoded_point"])
-        .env(UNCODED_CHILD, "1")
-        .status()
-        .expect("spawn the child test");
-    assert_eq!(status.code(), Some(1), "{status}");
+#[test]
+fn uncoded_interrupt_saves_the_last_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = SimulationConfig {
+        checkpoint_dir: Some(dir.path().to_owned()),
+        eb_n0_points_db: vec![EbN0Db(0.0)],
+        max_frames: 5,
+        ..SimulationConfig::quick_test()
+    };
+    let channel = TokenChannel(Some(&config.interrupt));
+    assert!(matches!(
+        SimulationRunner::run_uncoded_ber_with_channel(&channel, &config),
+        Err(SimulationError::Interrupted)
+    ));
+    config.interrupt = Default::default();
+    let saved =
+        SimulationRunner::run_uncoded_ber_with_channel(&TokenChannel(None), &config).unwrap();
+    assert_eq!(saved[0].num_bits, config.max_frames);
 }

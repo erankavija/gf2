@@ -2,17 +2,20 @@
 //! handler sets the interrupt token shared by a running gf2-sim checkpointed
 //! point and a running gf2-coding sweep. The probe prints `ready` once both
 //! campaigns run, then `gf2-sim interrupted: <bool>` when the gf2-sim campaign
-//! returns. The gf2-coding sweep then exits the process with status 1 at its
-//! next point boundary; `gf2-coding finished` marks a sweep that ignored the
-//! token. The one argument is the checkpoint directory.
+//! returns. The probe exits with status 1 when the gf2-coding sweep reports
+//! interruption. `gf2-coding finished` marks a sweep that ignored the token.
+//! The one argument is the checkpoint directory.
 
 use std::io::Write as _;
 use std::num::NonZeroUsize;
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use gf2_coding::simulation::{SimulationConfig, SimulationResult, SimulationRunner};
+use gf2_coding::simulation::{
+    SimulationConfig, SimulationError, SimulationResult, SimulationRunner,
+};
 use gf2_coding::EbN0Db;
 use gf2_sim::parallel::FrameOutcome;
 use gf2_sim::snr_checkpoint::{config_hash, run_snr_point_checkpointed, CheckpointWriter};
@@ -24,7 +27,7 @@ fn say(line: &str) {
     out.flush().expect("flush stdout");
 }
 
-fn main() {
+fn main() -> ExitCode {
     let dir = std::env::args_os()
         .nth(1)
         .expect("usage: sigint_probe <checkpoint_dir>");
@@ -93,16 +96,22 @@ fn main() {
         heartbeat_every_frames: None,
         interrupt,
     };
-    SimulationRunner::run_points(&coding_config, |index, eb_n0_db, _| {
+    let result = SimulationRunner::run_points(&coding_config, |index, eb_n0_db, _| {
         if index == 0 {
             say("ready");
             done_rx.recv().expect("the gf2-sim campaign returns");
         }
         SimulationResult::from_coded_counts(eb_n0_db, 1, 0, 1, 0, 1, 0)
-    })
-    .unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1)
     });
-    say("gf2-coding finished");
+    match result {
+        Err(SimulationError::Interrupted) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+        Ok(_) => {
+            say("gf2-coding finished");
+            ExitCode::SUCCESS
+        }
+    }
 }

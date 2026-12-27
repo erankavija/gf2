@@ -6,11 +6,14 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Mutex};
 
-use gf2_coding::simulation::{SimulationConfig, SimulationResult, SimulationRunner};
+use gf2_coding::simulation::{
+    SimulationConfig, SimulationError, SimulationResult, SimulationRunner,
+};
 use gf2_coding::EbN0Db;
 use gf2_sim::parallel::FrameOutcome;
 use gf2_sim::snr_checkpoint::{
-    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointWriter,
+    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV4, CheckpointWriter,
+    CheckpointedRun,
 };
 use gf2_sim::PipelineConfig;
 
@@ -27,48 +30,63 @@ fn configs(root: &Path) -> (SimulationConfig, PipelineConfig) {
     (coding, sim)
 }
 
+fn run_sim(
+    sim: &PipelineConfig,
+    resume: Option<CheckpointV4>,
+    observe: impl Fn(usize) + Sync,
+) -> CheckpointedRun {
+    let writer = CheckpointWriter::new(sim.checkpoint_dir.as_ref().unwrap()).unwrap();
+    run_snr_point_checkpointed(
+        sim,
+        0,
+        sim.es_n0_points_db[0],
+        &writer,
+        config_hash(sim),
+        resume,
+        || (),
+        |frame, _, _| {
+            observe(frame);
+            FrameOutcome {
+                errored: false,
+                iterations: frame as u64 + 1,
+                info_bits: 1,
+                bit_errors: 0,
+                extra: (),
+            }
+        },
+        |_, _| panic!("heartbeats disabled"),
+    )
+    .unwrap()
+}
+
+fn point(db: EbN0Db, n: usize) -> SimulationResult {
+    SimulationResult::from_coded_counts(db, n, 0, n, 0, n, 0)
+}
+
 fn interrupt_both(coding: &SimulationConfig, sim: &PipelineConfig) {
     std::thread::scope(|scope| {
         let (started, running) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let wait = Mutex::new(wait);
         let worker = scope.spawn(move || {
-            let writer = CheckpointWriter::new(sim.checkpoint_dir.as_ref().unwrap()).unwrap();
-            run_snr_point_checkpointed(
-                sim,
-                0,
-                sim.es_n0_points_db[0],
-                &writer,
-                config_hash(sim),
-                None,
-                || (),
-                |frame, _, _| {
-                    if frame == 0 {
-                        started.send(()).unwrap();
-                        wait.lock().unwrap().recv().unwrap();
-                    }
-                    FrameOutcome {
-                        errored: false,
-                        iterations: frame as u64 + 1,
-                        info_bits: 1,
-                        bit_errors: 0,
-                        extra: (),
-                    }
-                },
-                |_, _| panic!("heartbeats disabled"),
-            )
-            .unwrap()
+            run_sim(sim, None, |frame| {
+                if frame == 0 {
+                    started.send(()).unwrap();
+                    wait.lock().unwrap().recv().unwrap();
+                }
+            })
         });
 
         running.recv().unwrap();
-        SimulationRunner::run_points(coding, |index, db, _| {
+        let result = SimulationRunner::run_points(coding, |index, db, _| {
             assert_eq!(index, 0);
             coding.interrupt.store(true, Ordering::SeqCst);
-            let n = coding.max_frames;
-            SimulationResult::from_coded_counts(db, n, 0, n, 0, n, 0)
+            point(db, coding.max_frames)
         });
         release.send(()).unwrap();
         let run = worker.join().unwrap();
+        assert!(matches!(result, Err(SimulationError::Interrupted)));
+        assert!(coding.interrupt.load(Ordering::SeqCst));
         assert!(run.interrupted);
         assert!(!run.completed);
     });
@@ -91,7 +109,7 @@ fn shared_interrupt_flushes_both_campaigns() {
         .status()
         .unwrap();
     let (coding, sim) = configs(root.path());
-    let dir = coding.checkpoint_dir.unwrap();
+    let dir = coding.checkpoint_dir.as_ref().unwrap();
     assert!(dir.join("snr_0000.json").is_file());
     assert!(!dir.join("snr_0001.json").exists());
     // With no heartbeat and zero errors, the first two-frame chunk can
@@ -103,4 +121,24 @@ fn shared_interrupt_flushes_both_campaigns() {
     assert_eq!(saved.frames_completed, sim.target_errors);
     assert!(!saved.completed);
     assert!(status.success(), "{status}");
+
+    let (fresh_coding, fresh_sim) = configs(&root.path().join("fresh"));
+    let expected =
+        SimulationRunner::run_points(&fresh_coding, |_, db, _| point(db, fresh_coding.max_frames))
+            .unwrap();
+    let mut ran = Vec::new();
+    let resumed = SimulationRunner::run_points(&coding, |i, db, _| {
+        ran.push(i);
+        point(db, coding.max_frames)
+    })
+    .unwrap();
+    assert_eq!(ran, [1]);
+    assert_eq!(resumed.to_csv(true), expected.to_csv(true));
+
+    let frames = Mutex::new(Vec::new());
+    let resumed = run_sim(&sim, Some(saved), |frame| {
+        frames.lock().unwrap().push(frame)
+    });
+    assert_eq!(frames.into_inner().unwrap(), [2, 3, 4]);
+    assert_eq!(resumed, run_sim(&fresh_sim, None, |_| {}));
 }
