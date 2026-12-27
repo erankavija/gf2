@@ -24,6 +24,9 @@ use gf2_core::gf2m::Gf2mField;
 use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
 
+#[cfg(feature = "hip")]
+type FallbackObserver = std::sync::Arc<dyn Fn() + Send + Sync + std::panic::RefUnwindSafe>;
+
 enum SisoEngine {
     SoGrand(SoGrand),
     Bcjr(BcjrDecoder),
@@ -33,6 +36,7 @@ enum SisoEngine {
     GpuBcjr {
         gpu: gf2_kernels_hip::GpuBcjrBatch,
         cpu: BcjrDecoder,
+        on_fallback: Option<FallbackObserver>,
     },
 }
 
@@ -108,7 +112,11 @@ fn gpu_bcjr_engine(
 ) -> Result<SisoEngine, TurboDecoderError> {
     use gf2_kernels_hip::GpuBcjrError;
     match device {
-        Ok(gpu) => Ok(SisoEngine::GpuBcjr { gpu, cpu }),
+        Ok(gpu) => Ok(SisoEngine::GpuBcjr {
+            gpu,
+            cpu,
+            on_fallback: None,
+        }),
         Err(GpuBcjrError::Device(error)) if error.is_recoverable() => Ok(SisoEngine::Bcjr(cpu)),
         Err(error) => Err(error.into()),
     }
@@ -133,6 +141,7 @@ fn gpu_batch_or_cpu(
     device: DeviceBatch,
     cpu: &BcjrDecoder,
     inputs: &[Vec<f32>],
+    on_fallback: impl FnOnce(),
 ) -> Result<Vec<SisoResult>, gf2_kernels_hip::HipError> {
     match device {
         Ok((app_batch, ext_batch)) => Ok(app_batch
@@ -145,13 +154,16 @@ fn gpu_batch_or_cpu(
                 query_count: None,
             })
             .collect()),
-        Err(error) if error.is_recoverable() => Ok(inputs
-            .iter()
-            .map(|llrs| {
-                let input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
-                cpu.decode_siso(&input)
-            })
-            .collect()),
+        Err(error) if error.is_recoverable() => {
+            on_fallback();
+            Ok(inputs
+                .iter()
+                .map(|llrs| {
+                    let input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
+                    cpu.decode_siso(&input)
+                })
+                .collect())
+        }
         Err(error) => Err(error),
     }
 }
@@ -265,9 +277,20 @@ impl SisoEngine {
     fn decode_siso_batch(&self, inputs: &[Vec<f32>]) -> Result<Vec<SisoResult>, TurboDecoderError> {
         match self {
             #[cfg(feature = "hip")]
-            SisoEngine::GpuBcjr { gpu, cpu } => {
-                Ok(gpu_batch_or_cpu(gpu.decode_batch(inputs), cpu, inputs)?)
-            }
+            SisoEngine::GpuBcjr {
+                gpu,
+                cpu,
+                on_fallback,
+            } => Ok(gpu_batch_or_cpu(
+                gpu.decode_batch(inputs),
+                cpu,
+                inputs,
+                || {
+                    if let Some(notify) = on_fallback {
+                        notify();
+                    }
+                },
+            )?),
             _ => Ok(inputs
                 .iter()
                 .map(|llrs| {
@@ -876,6 +899,32 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
             ComponentEngine::Bcjr => SisoEngine::Bcjr(BcjrDecoder::new(&h)?),
         };
         Ok(Self::with_engine(component, config, siso))
+    }
+
+    /// Observes CPU fallback from [`ComponentEngine::GpuBcjr`].
+    ///
+    /// Calls `notify` immediately if construction selected CPU BCJR instead,
+    /// including builds without `hip`. Otherwise it replaces any previous
+    /// observer and calls `notify` before each batch retried on the CPU after
+    /// a recoverable device error. Explicit CPU engines never call it.
+    ///
+    /// # Panics
+    ///
+    /// A panic in `notify` propagates to the caller.
+    #[must_use]
+    pub fn on_gpu_fallback(
+        mut self,
+        notify: impl Fn() + Send + Sync + std::panic::RefUnwindSafe + 'static,
+    ) -> Self {
+        match &mut self.siso {
+            SisoEngine::Bcjr(_) if self.config.engine == ComponentEngine::GpuBcjr => notify(),
+            #[cfg(feature = "hip")]
+            SisoEngine::GpuBcjr { on_fallback, .. } => {
+                *on_fallback = Some(std::sync::Arc::new(notify));
+            }
+            _ => {}
+        }
+        self
     }
 
     fn with_engine(component: C, config: TurboDecoderConfig, siso: SisoEngine) -> Self {
@@ -2435,8 +2484,14 @@ mod additional_component_tests {
             for failure in recoverable_failures() {
                 let siso = gpu_bcjr_engine(Err(failure.into()), cpu_bcjr(&component))
                     .expect("a recoverable failure selects the CPU path");
+                let observed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let decoder =
-                    TurboDecoder::with_engine(component.clone(), gpu_config.clone(), siso);
+                    TurboDecoder::with_engine(component.clone(), gpu_config.clone(), siso)
+                        .on_gpu_fallback({
+                            let observed = std::sync::Arc::clone(&observed);
+                            move || observed.store(true, std::sync::atomic::Ordering::Relaxed)
+                        });
+                assert!(observed.load(std::sync::atomic::Ordering::Relaxed));
                 let result = decoder
                     .try_decode(&llrs)
                     .expect("the CPU path reports no device failure");
@@ -2477,8 +2532,10 @@ mod additional_component_tests {
             let inputs = row_inputs();
 
             for failure in recoverable_failures() {
-                let results = gpu_batch_or_cpu(Err(failure), &cpu, &inputs)
+                let mut observed = false;
+                let results = gpu_batch_or_cpu(Err(failure), &cpu, &inputs, || observed = true)
                     .expect("a recoverable failure selects the CPU path");
+                assert!(observed);
 
                 assert_eq!(results.len(), inputs.len());
                 for (result, input) in results.iter().zip(&inputs) {
@@ -2491,12 +2548,25 @@ mod additional_component_tests {
         }
 
         #[test]
+        fn successful_device_batch_does_not_report_cpu_fallback() {
+            let cpu = cpu_bcjr(&ExtendedBchComponent::ebch_16_11());
+            let output = (vec![vec![1.0; 16]], vec![vec![0.5; 16]]);
+            let results = gpu_batch_or_cpu(Ok(output), &cpu, &[vec![1.0; 16]], || {
+                panic!("unexpected fallback")
+            })
+            .unwrap();
+            assert_eq!(results.len(), 1);
+        }
+
+        #[test]
         fn a_fatal_batch_failure_is_returned() {
             let component = ExtendedBchComponent::ebch_16_11();
             let cpu = cpu_bcjr(&component);
             for failure in fatal_failures() {
                 let code = failure.code();
-                let result = gpu_batch_or_cpu(Err(failure), &cpu, &row_inputs());
+                let result = gpu_batch_or_cpu(Err(failure), &cpu, &row_inputs(), || {
+                    panic!("unexpected fallback")
+                });
                 assert!(
                     matches!(&result, Err(error) if error.code() == code),
                     "HIP error {code} stays explicit"

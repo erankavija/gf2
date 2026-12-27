@@ -31,6 +31,7 @@ use gf2_coding::traits::block::BlockCode;
 
 /// TOML channel parameters for one curve.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ChannelToml {
     kind: ChannelKind,
     /// Rician LOS-to-scatter power ratio.
@@ -155,12 +156,14 @@ fn build_channel(cfg: Option<&ChannelToml>) -> Result<AnyChannel, String> {
 
 /// Top-level campaign configuration, deserialized from a TOML file.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CampaignConfig {
     campaign: CampaignMeta,
     curve: Vec<CurveConfig>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CampaignMeta {
     /// Human-readable campaign name (used in log output).
     name: String,
@@ -179,6 +182,7 @@ fn base_graph_number<'de, D: serde::Deserializer<'de>>(
 
 /// Configuration for a single simulation curve.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CurveConfig {
     /// Unique name used in output file names and `--curve` filtering.
     name: String,
@@ -218,6 +222,7 @@ struct CurveConfig {
 /// Eb/N0 sweep specification: the points `start + i * step` up to and
 /// including `stop`, in decimal arithmetic on the numbers as written.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SnrRange {
     start: f64,
     stop: f64,
@@ -294,8 +299,15 @@ struct TurboConfig {
     chase_pyndiah: Option<ChasePyndiahToml>,
 }
 
+impl TurboConfig {
+    fn requests_gpu(&self) -> bool {
+        self.chase_pyndiah.is_none() && self.engine == ComponentEngine::GpuBcjr
+    }
+}
+
 /// Chase-Pyndiah decoder parameters (optional override in TOML).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ChasePyndiahToml {
     /// Chase search depth (number of least reliable positions).
     p: Option<usize>,
@@ -305,6 +317,7 @@ struct ChasePyndiahToml {
 
 /// SOGRAND check-node decoder parameters for GLDPC curves.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SograndConfig {
     list_size: usize,
     max_queries: usize,
@@ -555,12 +568,20 @@ fn run_curve(
                 .as_ref()
                 .ok_or("product curve requires `turbo` config")?;
 
+            let notice = turbo_cfg.requests_gpu().then(|| {
+                let name = curve.name.clone();
+                once_per_curve(move || {
+                    eprintln!("Curve {name} requested gpu_bcjr and is falling back to CPU BCJR.");
+                })
+            });
+
             // One component instance goes to the encoder, one to the decoder.
             match component {
                 ComponentCode::Ebch16x11 => run_product(
                     ExtendedBchComponent::ebch_16_11(),
                     ExtendedBchComponent::ebch_16_11(),
                     turbo_cfg,
+                    notice.as_ref(),
                     &channel,
                     &config,
                     parallel,
@@ -569,6 +590,7 @@ fn run_curve(
                     ExtendedBchComponent::ebch_16_7(),
                     ExtendedBchComponent::ebch_16_7(),
                     turbo_cfg,
+                    notice.as_ref(),
                     &channel,
                     &config,
                     parallel,
@@ -577,6 +599,7 @@ fn run_curve(
                     ExtendedBchComponent::ebch_32_26(),
                     ExtendedBchComponent::ebch_32_26(),
                     turbo_cfg,
+                    notice.as_ref(),
                     &channel,
                     &config,
                     parallel,
@@ -585,6 +608,7 @@ fn run_curve(
                     ExtendedBchComponent::ebch_64_57(),
                     ExtendedBchComponent::ebch_64_57(),
                     turbo_cfg,
+                    notice.as_ref(),
                     &channel,
                     &config,
                     parallel,
@@ -593,6 +617,7 @@ fn run_curve(
                     CrcCode::crc_25_15(),
                     CrcCode::crc_25_15(),
                     turbo_cfg,
+                    notice.as_ref(),
                     &channel,
                     &config,
                     parallel,
@@ -601,6 +626,7 @@ fn run_curve(
                     DrmCode::drm_32_21(),
                     DrmCode::drm_32_21(),
                     turbo_cfg,
+                    notice.as_ref(),
                     &channel,
                     &config,
                     parallel,
@@ -609,6 +635,7 @@ fn run_curve(
                     DrmCode::drm_32_21_dynamic(),
                     DrmCode::drm_32_21_dynamic(),
                     turbo_cfg,
+                    notice.as_ref(),
                     &channel,
                     &config,
                     parallel,
@@ -687,10 +714,21 @@ fn build_chase_pyndiah_config(cp_toml: &ChasePyndiahToml) -> ChasePyndiahConfig 
     cp_config
 }
 
+type GpuNotice = Arc<dyn Fn() + Send + Sync + std::panic::RefUnwindSafe>;
+
+// Parallel workers can construct a decoder more than once for the same curve.
+fn once_per_curve(
+    report: impl Fn() + Send + Sync + std::panic::RefUnwindSafe + 'static,
+) -> GpuNotice {
+    let once = std::sync::Once::new();
+    Arc::new(move || once.call_once(&report))
+}
+
 fn run_product<C>(
     encoder_component: C,
     decoder_component: C,
     turbo_cfg: &TurboConfig,
+    notice: Option<&GpuNotice>,
     channel: &AnyChannel,
     config: &SimulationConfig,
     parallel: bool,
@@ -702,10 +740,17 @@ where
     channel.check_codeword(product.n())?;
 
     if parallel {
-        return run_product_frame_parallel(product, decoder_component, turbo_cfg, channel, config);
+        return run_product_frame_parallel(
+            product,
+            decoder_component,
+            turbo_cfg,
+            notice,
+            channel,
+            config,
+        );
     }
 
-    let mut decode = product_decoder(decoder_component, turbo_cfg)?;
+    let mut decode = product_decoder(decoder_component, turbo_cfg, notice)?;
     Ok(SimulationRunner::run_with_decoder(
         &product,
         &mut decode,
@@ -728,7 +773,11 @@ fn product_report(result: TurboDecoderResult) -> gf2_coding::traits::DecoderResu
 }
 
 /// Builds the decoder `turbo_cfg` selects for the product code of `component`.
-fn product_decoder<C>(component: C, turbo_cfg: &TurboConfig) -> Result<ProductDecodeFn, String>
+fn product_decoder<C>(
+    component: C,
+    turbo_cfg: &TurboConfig,
+    notice: Option<&GpuNotice>,
+) -> Result<ProductDecodeFn, String>
 where
     C: gf2_coding::product::ProductComponent + Clone + 'static,
 {
@@ -748,8 +797,13 @@ where
         if turbo_cfg.engine == ComponentEngine::Sogrand {
             check_list_size(turbo_cfg.list_size)?;
         }
-        let decoder = TurboDecoder::with_config(component, build_turbo_decoder_config(turbo_cfg))
-            .map_err(|e| e.to_string())?;
+        let mut decoder =
+            TurboDecoder::with_config(component, build_turbo_decoder_config(turbo_cfg))
+                .map_err(|e| e.to_string())?;
+        if let Some(notice) = notice {
+            let notify = Arc::clone(notice);
+            decoder = decoder.on_gpu_fallback(move || notify());
+        }
         Ok(Box::new(move |llrs| product_report(decoder.decode(llrs))))
     }
 }
@@ -773,6 +827,7 @@ fn run_product_frame_parallel<C, CH>(
     product: ProductCode<C>,
     decoder_component: C,
     turbo_cfg: &TurboConfig,
+    notice: Option<&GpuNotice>,
     channel: &CH,
     config: &SimulationConfig,
 ) -> Result<SimulationResults, String>
@@ -787,7 +842,7 @@ where
     let k = product.k();
     let rate = product.rate();
 
-    drop(product_decoder(decoder_component.clone(), turbo_cfg)?);
+    drop(product_decoder(decoder_component.clone(), turbo_cfg, None)?);
 
     let results = SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
         let point_start = std::time::Instant::now();
@@ -803,7 +858,7 @@ where
         #[cfg(not(feature = "parallel"))]
         let workers = 1usize;
         let make_decoder = || {
-            product_decoder(decoder_component.clone(), turbo_cfg)
+            product_decoder(decoder_component.clone(), turbo_cfg, notice)
                 .expect("this configuration built a decoder before the sweep")
         };
         let simulate_frame = |decode_fn: &mut ProductDecodeFn, frame_idx: usize| {
@@ -949,6 +1004,13 @@ fn print_dry_run(
                     curve.component.map_or("-", ComponentCode::name)
                 );
                 if let Some(t) = &curve.turbo {
+                    #[cfg(not(feature = "hip"))]
+                    if t.requests_gpu() {
+                        eprintln!(
+                            "Curve {} requests gpu_bcjr. Without the hip feature it would use CPU BCJR.",
+                            curve.name
+                        );
+                    }
                     println!(
                         "    turbo:      iters={}, alpha={}, list={}, queries={}, engine={}",
                         t.max_iterations,
@@ -1226,6 +1288,122 @@ max_frames = 1000
         let gldpc = &config.curve[3];
         assert_eq!(gldpc.curve_type, CurveType::Gldpc);
         assert_eq!(gldpc.variant, Some(GldpcVariant::Lentmaier1024));
+    }
+
+    #[test]
+    fn unknown_campaign_keys_name_the_file_key_and_location() {
+        let root = scratch("gf2-unknown-campaign-key");
+        let path = root.join("campaign.toml");
+        let path = path.to_str().unwrap();
+        for (part, replacement) in [
+            ("[campaign]", "typo = true\n[campaign]"),
+            ("[campaign]", "[campaign]\ntypo = true"),
+            ("[[curve]]", "[[curve]]\ntypo = true"),
+            ("snr = {", "snr = { typo = true,"),
+            ("turbo = {", "turbo = { typo = true,"),
+            ("turbo = {", "turbo = { chase_pyndiah = { typo = true },"),
+            ("scale = 0.75", "channel = { kind = 'awgn', typo = true }"),
+            (
+                "min_errors = 10\n",
+                "sogrand = { list_size = 1, max_queries = 2, typo = true }\nmin_errors = 10\n",
+            ),
+        ] {
+            let text = SAMPLE_TOML.replacen(part, replacement, 1);
+            let (before, _) = text.split_once("typo").unwrap();
+            let line = before.split('\n').count();
+            let column = before.rsplit('\n').next().unwrap().len() + 1;
+            std::fs::write(path, &text).unwrap();
+            let error = load_campaign(path).unwrap_err();
+            assert!(error.contains(path) && error.contains("`typo`"), "{error}");
+            assert!(
+                error.contains(&format!("line {line}, column {column}")),
+                "{error}"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "hip"))]
+    #[test]
+    fn gpu_notice_is_shared_only_by_fallback_decoders_of_one_curve() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let count = Arc::new(AtomicUsize::new(0));
+        for expected in [1, 2] {
+            let count_copy = Arc::clone(&count);
+            let notice = once_per_curve(move || {
+                count_copy.fetch_add(1, Ordering::Relaxed);
+            });
+            let mut turbo = toml::from_str::<CampaignConfig>(SAMPLE_TOML)
+                .unwrap()
+                .curve
+                .into_iter()
+                .find_map(|curve| curve.turbo)
+                .unwrap();
+            let component = ExtendedBchComponent::ebch_16_11;
+            for engine in [ComponentEngine::Bcjr, ComponentEngine::Sogrand] {
+                turbo.engine = engine;
+                drop(product_decoder(component(), &turbo, Some(&notice)).unwrap());
+            }
+            turbo.engine = ComponentEngine::GpuBcjr;
+            drop(product_decoder(component(), &turbo, None).unwrap());
+            turbo.chase_pyndiah = Some(ChasePyndiahToml {
+                p: Some(3),
+                max_iterations: None,
+            });
+            drop(product_decoder(component(), &turbo, Some(&notice)).unwrap());
+            assert_eq!(count.load(Ordering::Relaxed), expected - 1);
+
+            turbo.chase_pyndiah = None;
+            std::thread::scope(|scope| {
+                for _ in 0..3 {
+                    scope.spawn(|| {
+                        drop(product_decoder(component(), &turbo, Some(&notice)).unwrap())
+                    });
+                }
+            });
+            assert_eq!(count.load(Ordering::Relaxed), expected);
+        }
+    }
+
+    #[test]
+    fn chase_campaigns_construct_chase_decoders() {
+        use tuning_campaign_support::repository::{locate_live, repository_root};
+
+        fn check<C: gf2_coding::product::ProductComponent + Clone + 'static>(
+            component: C,
+            mut turbo: TurboConfig,
+            p: usize,
+        ) {
+            assert_eq!(turbo.engine, ComponentEngine::Sogrand);
+            assert_eq!(turbo.chase_pyndiah.as_ref().unwrap().p, Some(p));
+            drop(product_decoder(component.clone(), &turbo, None).unwrap());
+            // Only SOGRAND requires a list. Removing the override must restore that check.
+            turbo.list_size = 0;
+            drop(product_decoder(component.clone(), &turbo, None).unwrap());
+            turbo.chase_pyndiah = None;
+            assert!(product_decoder(component, &turbo, None)
+                .err()
+                .unwrap()
+                .contains("list_size"));
+        }
+
+        let root = repository_root().unwrap();
+        for (name, component) in [
+            ("test_cp_ebch.toml", ComponentCode::Ebch16x11),
+            ("test_cp_drm_p5.toml", ComponentCode::Drm32x21),
+        ] {
+            let path = root.join(locate_live(&root, name, |_| true).unwrap());
+            let config = load_campaign(path.to_str().unwrap()).unwrap();
+            let [curve]: [_; 1] = config.curve.try_into().unwrap();
+            assert_eq!(curve.curve_type, CurveType::Product);
+            assert_eq!(curve.component, Some(component));
+            let turbo = curve.turbo.unwrap();
+            match component {
+                ComponentCode::Ebch16x11 => check(ExtendedBchComponent::ebch_16_11(), turbo, 3),
+                ComponentCode::Drm32x21 => check(DrmCode::drm_32_21(), turbo, 5),
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[cfg(feature = "parallel")]
@@ -1731,6 +1909,7 @@ taps = 4
                 ProductCode::new(ExtendedBchComponent::ebch_16_11()),
                 ExtendedBchComponent::ebch_16_11(),
                 &turbo_cfg,
+                None,
                 &BpskAwgnChannel,
                 &config,
             )
@@ -1763,6 +1942,7 @@ taps = 4
                 component.clone(),
                 component.clone(),
                 &turbo_cfg,
+                None,
                 &AnyChannel::Awgn(BpskAwgnChannel),
                 &config,
                 parallel,
@@ -1802,6 +1982,7 @@ taps = 4
                 ProductCode::new(ExtendedBchComponent::ebch_16_11()),
                 ExtendedBchComponent::ebch_16_11(),
                 &turbo_cfg,
+                None,
                 &channel,
                 &config,
             )
