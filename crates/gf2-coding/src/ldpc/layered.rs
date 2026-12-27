@@ -400,14 +400,14 @@ fn indexed_dvb(code: &LdpcCode) -> Option<QuasiCyclicLdpc> {
 fn consecutive_layers(rows: &[Vec<usize>], n: usize) -> Vec<Vec<usize>> {
     let mut layers = Vec::new();
     let mut start = 0;
-    let mut owner = vec![None; n];
+    let mut owner = vec![usize::MAX; n];
     for (check, columns) in rows.iter().enumerate() {
-        if check - start == LAYER_LANES || columns.iter().any(|&v| owner[v] == Some(start)) {
+        if check - start == LAYER_LANES || columns.iter().any(|&v| owner[v] == start) {
             layers.push((start..check).collect());
             start = check;
         }
         for &v in columns {
-            owner[v] = Some(start);
+            owner[v] = start;
         }
     }
     if start < rows.len() {
@@ -537,8 +537,29 @@ fn array_end<T>(start: usize, additional: usize) -> Result<usize, LayerError> {
     Ok(end)
 }
 
+// Once doubling would exceed the slice limit, take half the remaining
+// space at a time rather than reallocating for each additional element.
+fn bounded_growth<T>(capacity: usize, required: usize) -> usize {
+    let limit = isize::MAX as usize / size_of::<T>();
+    required.max(capacity + (limit - capacity).div_ceil(2))
+}
+
+fn reserve_entries<T>(entries: &mut Vec<T>, end: usize) {
+    let capacity = entries.capacity();
+    if end <= capacity {
+        return;
+    }
+    if capacity > isize::MAX as usize / size_of::<T>() / 2 {
+        let target = bounded_growth::<T>(capacity, end);
+        entries.reserve_exact(target - entries.len());
+    } else {
+        entries.reserve(end - entries.len());
+    }
+}
+
 fn append_entry<T>(entries: &mut Vec<T>, entry: T) -> Result<(), LayerError> {
-    array_end::<T>(entries.len(), 1)?;
+    let end = array_end::<T>(entries.len(), 1)?;
+    reserve_entries(entries, end);
     entries.push(entry);
     Ok(())
 }
@@ -616,6 +637,7 @@ impl Schedule {
             .ok_or(LayerError::ScheduleTooLarge)?;
         let end = message_end(self.message_len, degree, stride)?;
         let absent = absent_range(self.absent.len(), degree, lanes)?;
+        reserve_entries(&mut self.absent, absent.end);
         let runs_start = self.runs.len();
         for slot in 0..degree {
             let mut open: Option<Run> = None;
@@ -1076,7 +1098,8 @@ mod schedule_tests {
             let required = array_end::<T>(capacity, 1).unwrap();
             let doubled = capacity * 2;
             assert!(std::alloc::Layout::array::<T>(doubled).is_err());
-            let target = doubled.max(required);
+            let target = bounded_growth::<T>(capacity, required);
+            assert_eq!(bounded_growth::<T>(capacity, max), max);
             assert!((required..=max).contains(&target));
             assert!(target > required);
         }
