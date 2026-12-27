@@ -1069,6 +1069,24 @@ mod schedule_tests {
     }
 
     #[test]
+    fn growth_near_the_slice_limit_still_fits() {
+        fn check<T>() {
+            let max = isize::MAX as usize / size_of::<T>();
+            let capacity = max / 2 + 1;
+            let required = array_end::<T>(capacity, 1).unwrap();
+            let doubled = capacity * 2;
+            assert!(std::alloc::Layout::array::<T>(doubled).is_err());
+            let target = doubled.max(required);
+            assert!((required..=max).contains(&target));
+            assert!(target > required);
+        }
+        check::<usize>();
+        check::<Layer>();
+        check::<Stride>();
+        check::<Run>();
+    }
+
+    #[test]
     fn metadata_limits_use_the_stored_element_size() {
         fn check<T>() {
             let max = isize::MAX as usize / size_of::<T>();
