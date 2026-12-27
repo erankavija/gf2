@@ -259,7 +259,7 @@ fn check_reach<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
 }
 
 /// A fused update `c ← c − a·b` of 512 columns. The `f32` tiles read the
-/// tables of a byte prime once per update and none for a medium prime.
+/// tables once per update for a byte prime whose policy admits them.
 fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     let (m, n) = (8, 512);
     let volume = crate::tuning::active().gemm().axpy_fast_path_min_volume();
@@ -283,7 +283,6 @@ fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
         (out, used)
     });
     let byte = P <= 251;
-    let admitted = !byte || M::POLICY != ResourcePolicy::Prohibit;
     #[cfg(feature = "simd")]
     let available = crate::simd::maybe_fp_small_f32().is_some()
         && if byte {
@@ -293,7 +292,7 @@ fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
         };
     #[cfg(not(feature = "simd"))]
     let available = false;
-    assert_eq!(used, available && admitted, "{:?}", M::POLICY);
+    assert_eq!(used, available, "{:?}", M::POLICY);
     if used {
         let mut expected = c;
         for (i, j) in (0..m).flat_map(|i| (0..n).map(move |j| (i, j))) {
@@ -304,7 +303,7 @@ fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     } else {
         assert_eq!(out, c, "{:?}", M::POLICY);
     }
-    let reads = used && byte;
+    let reads = used && byte && M::POLICY != ResourcePolicy::Prohibit;
     assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, "Schur"));
     assert_eq!(counts[SmallPrime].published, usize::from(reads));
 }
@@ -355,15 +354,14 @@ fn observe_batch<const P: u64, M: ResourceMarker>(
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
         let route = reference::prime_gemm_route::<Fp<P, M>>(Routes::AUTOMATIC, m, k, n);
         let byte = matches!(route, ByteLaneBaseline | ScalarByte);
-        let admitted = P <= 251 && M::POLICY != ResourcePolicy::Prohibit;
-        assert_eq!(byte, admitted, "{:?}", M::POLICY);
+        assert_eq!(byte, P <= 251, "{:?}", M::POLICY);
         let tasks = (byte && schedule == BytePrimeBatch::SplitRows).then_some(2);
         assert_eq!(_gemm.base_row_tasks(), tasks, "{:?}", M::POLICY);
     }
     counts
 }
 
-/// A warm batch reads the conversion tables once per product on both
+/// A warm batch with admitted conversion tables reads them once per product on both
 /// schedules, with and without lent buffers.
 fn product_batch<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     let reads = converts::<P>() && M::POLICY != ResourcePolicy::Prohibit;
