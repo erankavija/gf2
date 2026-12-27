@@ -2256,14 +2256,27 @@ pub(crate) fn gemm_dispatch<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> FieldMatrix<F> {
+    gemm_with_presentation(choice, a, b, || gemm_native(choice, a, b))
+}
+
+/// A converted product uses the flat field's own scratch. Only the native
+/// fallback can borrow a workspace typed for the tower.
+#[inline]
+pub(super) fn gemm_with_presentation<F: FiniteField>(
+    choice: &Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    native: impl FnOnce() -> FieldMatrix<F>,
+) -> FieldMatrix<F> {
     #[cfg(not(verify_lean))]
     if let Some(FlatPresentation(plan)) =
         F::flat_presentation(FlatShape::gemm(*choice, a.rows(), a.cols(), b.cols()))
     {
         return plan.gemm(*choice, a, b);
     }
-
-    gemm_native(choice, a, b)
+    #[cfg(verify_lean)]
+    let _ = (choice, a, b);
+    native()
 }
 
 pub(super) fn gemm_native<F: FiniteField>(

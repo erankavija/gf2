@@ -190,11 +190,13 @@ fn gemm_winograd_inner<F: FiniteField>(
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> (FieldMatrix<F>, WinogradRoute) {
     if route_at(choice, admission, a, b) == WinogradRoute::Classical {
-        let product = if a.is_empty() || b.is_empty() {
-            super::matrix::gemm_native_with_workspace(&choice, a, b, work)
-        } else {
-            super::matrix::gemm_nonempty_resolved(choice, a, b, work)
-        };
+        let product = super::matrix::gemm_with_presentation(&choice, a, b, || {
+            if a.is_empty() || b.is_empty() {
+                super::matrix::gemm_native_with_workspace(&choice, a, b, work)
+            } else {
+                super::matrix::gemm_nonempty_resolved(choice, a, b, work)
+            }
+        });
         return (product, WinogradRoute::Classical);
     }
     let (m, k) = a.shape();
