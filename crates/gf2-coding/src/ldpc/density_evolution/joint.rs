@@ -8,8 +8,6 @@ const MAX_SOCKETS: usize = DE_SAMPLE_BLOCK_SIZE / LANES;
 
 pub(super) struct Plan {
     constant: Vec<Option<f64>>,
-    dormant: Vec<bool>,
-    terminal: usize,
     shift: u32,
     checks: Vec<Inputs>,
     pub(super) variables: Vec<Inputs>,
@@ -60,8 +58,8 @@ impl Plan {
         if constant.iter().all(Option::is_none) {
             return None;
         }
-        // An erased leaf suppresses only the checks to its other neighbours.
-        // Its own incoming message is still sampled for APP.
+        // An erased leaf makes checks to its other neighbours ±0.
+        // Skip neutral gathers in sums, but preserve all check streams.
         let zero: Vec<_> = graph
             .check_routes
             .iter()
@@ -73,11 +71,6 @@ impl Plan {
             })
             .collect();
         let known = |edge: EdgeType| constant[edge.0] == Some(f64::INFINITY);
-        let dormant = zero
-            .iter()
-            .enumerate()
-            .map(|(i, &z)| z || known(EdgeType(i)))
-            .collect();
         let sum = |sockets: &[EdgeType]| Inputs::new(sockets, |edge| zero[edge.0]);
         Some(Self {
             checks: graph
@@ -92,24 +85,12 @@ impl Plan {
                 .collect(),
             app: graph.variables.iter().map(|v| sum(&v.sockets)).collect(),
             constant,
-            dormant,
-            // Every iteration could be the last when stopping at a target.
-            terminal: match config.stopping_rule {
-                DeStoppingRule::IterationCap => config.iteration_cap - 1,
-                DeStoppingRule::TargetOrCap => 0,
-            },
             shift: usize::BITS - width.ilog2(),
             invalid: AtomicBool::new(false),
         })
     }
 
-    pub(super) fn skip(
-        &self,
-        phase: Phase,
-        iteration: usize,
-        edge: usize,
-        output: &mut [f64],
-    ) -> bool {
+    pub(super) fn skip(&self, phase: Phase, edge: usize, output: &mut [f64]) -> bool {
         match phase {
             Phase::Channel | Phase::Variable => {
                 if let Some(value) = self.constant[edge] {
@@ -120,8 +101,7 @@ impl Plan {
                 }
                 false
             }
-            Phase::Check => iteration < self.terminal && self.dormant[edge],
-            Phase::App => false,
+            Phase::Check | Phase::App => false,
         }
     }
 

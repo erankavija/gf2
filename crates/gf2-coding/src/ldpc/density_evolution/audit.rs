@@ -129,22 +129,35 @@ fn same(a: &DeEvolution, b: &DeEvolution) {
 }
 
 #[test]
-fn dormant_streams_and_neutral_gathers() {
+fn constant_streams_and_neutral_gathers() {
     let n = 2048;
     let mut config = DeConfig::nr(n, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
     config.stopping_rule = DeStoppingRule::IterationCap;
     let (control, baseline) = run(graph(), &config, true);
     let (actual, trial) = run(graph(), &config, false);
     same(&actual, &control);
-    assert!(control.check_to_variable[3]
-        .iter()
-        .any(|x| x.to_bits() == (-0.0f64).to_bits()));
+    for zero in [0.0f64, -0.0] {
+        assert!(control.check_to_variable[3]
+            .iter()
+            .any(|x| x.to_bits() == zero.to_bits()));
+    }
     assert_ne!(control.variable_bit_error_probabilities[1], 0.5);
+    for (key @ &(phase, _, edge, _), work) in &baseline {
+        let skipped =
+            (phase == Phase::Channel as usize || phase == Phase::Variable as usize) && edge <= 2;
+        if skipped {
+            assert!(!trial.contains_key(key));
+        } else {
+            assert!(trial.contains_key(key), "missing live stream {key:?}");
+            assert_eq!(trial[key].words, work.words);
+        }
+    }
+    assert!(trial.keys().all(|key| baseline.contains_key(key)));
     let words = |m: &Records| m.values().map(|work| work.words.len()).sum::<usize>();
     let reads = |m: &Records| m.values().map(|work| work.gathers).sum::<usize>();
     // Each omitted variable pass saves three state slots plus two
-    // sockets. Initialization saves three states. The first check
-    // pass saves eleven sockets. Live streams keep all their draws.
+    // sockets. Initialization saves three states. Every check stream
+    // remains live, including checks whose outputs can be signed zero.
     let physical = |m: &Records| {
         m.values()
             .flat_map(|work| &work.words)
@@ -156,22 +169,11 @@ fn dormant_streams_and_neutral_gathers() {
     };
     assert_eq!(
         physical(&baseline) - physical(&trial),
-        (9 * 2 + 15 * (usize::BITS as usize / 32)) * n
+        (9 * 2 + 4 * (usize::BITS as usize / 32)) * n
     );
     assert_eq!(reads(&baseline), 80 * n);
-    assert_eq!(words(&baseline) - words(&trial), 24 * n);
-    assert_eq!(reads(&baseline) - reads(&trial), 33 * n);
-    for (key @ &(phase, iteration, edge, _), work) in &baseline {
-        let skipped = ((phase == Phase::Channel as usize || phase == Phase::Variable as usize)
-            && edge <= 2)
-            || (phase == Phase::Check as usize && iteration == 0 && matches!(edge, 0 | 1 | 3 | 5));
-        if skipped {
-            assert!(!trial.contains_key(key));
-        } else {
-            assert_eq!(trial[key].words, work.words);
-        }
-    }
-    assert!(trial.keys().all(|key| baseline.contains_key(key)));
+    assert_eq!(words(&baseline) - words(&trial), 13 * n);
+    assert_eq!(reads(&baseline) - reads(&trial), 24 * n);
 }
 
 #[test]

@@ -975,7 +975,7 @@ impl SampleStreams {
                 if self
                     .plan
                     .as_ref()
-                    .is_some_and(|p| p.skip(phase, iteration, *edge, population))
+                    .is_some_and(|p| p.skip(phase, *edge, population))
                 {
                     return;
                 }
