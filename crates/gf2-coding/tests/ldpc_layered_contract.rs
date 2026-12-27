@@ -891,3 +891,29 @@ fn raw_empty_and_singleton_checks_only_test_syndrome() {
         assert_eq!(valid, code.n() == 0);
     }
 }
+
+#[test]
+fn raw_standard_schedules_match_under_a_shared_config() {
+    for code in [
+        LdpcCode::nr_5g(NrBaseGraph::Bg1, 40),
+        LdpcCode::dvb_t2_normal(CodeRate::Rate1_2),
+    ] {
+        let edges = code.quasi_cyclic().unwrap().to_edges();
+        let raw = Case {
+            name: "unlabelled standard".into(),
+            code: LdpcCode::from_edges(code.m(), code.n(), &edges),
+            layers: None,
+            sigma: 0.8,
+        };
+        let config = LayeredConfig::for_code(&code);
+        assert_ne!(LayeredConfig::for_code(&raw.code), config);
+        let mut oracle = LayeredDecoder::new(&code).unwrap().with_portable_kernel();
+        let mut decoders = backends(&raw, config);
+        for llrs in frames(code.n(), raw.sigma, 29).iter().take(2) {
+            let expected = observe(&code, &mut oracle, llrs, 3);
+            for decoder in &mut decoders {
+                assert_eq!(observe(&raw.code, decoder, llrs, 3), expected);
+            }
+        }
+    }
+}

@@ -956,3 +956,17 @@ impl LayeredDecoder {
         true
     }
 }
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn run_preserves_variables_above_u32() {
+        let high = u32::MAX as usize + 1;
+        let mut schedule = Schedule::new(0, &[], &[]).unwrap();
+        schedule.push_layer(&[vec![1, high]]);
+        assert_eq!(schedule.runs[1].var as usize, high);
+    }
+}
