@@ -17,7 +17,9 @@ use crate::field::packed_powers::PackedPowers as Table;
 use crate::field::panel_gemm::PanelThreshold;
 use crate::field::ple::EliminationWorkspace;
 use crate::field::sparse_matrix::log_products::{MATMAT_BLOCK, MATMUL_TABLE};
-use crate::field::sparse_matrix::{PackedMatmulRoute, SpFieldMatrix, MATMUL_PACKED};
+use crate::field::sparse_matrix::{
+    PackedMatmulRoute, SpFieldMatrix, SparseProductPacking, MATMUL_PACKED,
+};
 use crate::field::{ConstField, FieldVec, FiniteField, FlatShape, PresentationCoordinates};
 use crate::gf2m::Gf2mField;
 use crate::gfp::Fp;
@@ -463,13 +465,22 @@ enum Served {
     Carrier,
 }
 
-fn forward_served(run: impl FnOnce()) -> Served {
+fn forward_served(policy: ResourcePolicy, route: SparseForward, run: impl FnOnce()) -> Served {
     take_table_observations();
     run();
     let counts = take_table_observations();
+    if policy == ResourcePolicy::Prohibit {
+        assert_eq!(counts, TableObservations::default());
+    }
+    if route == SparseForward::Native {
+        assert_eq!(counts[Convolution], TableCounts::default());
+        assert_eq!(counts[TowerConvolution], TableCounts::default());
+    }
+    // A cold slot can lock to remember that a packing is unavailable.
+    let used = |kind| counts[kind].build + counts[kind].local > 0;
     match (
-        read(counts[MatrixLogs]),
-        read(counts[Convolution]) || read(counts[TowerConvolution]),
+        used(MatrixLogs),
+        used(Convolution) || used(TowerConvolution),
     ) {
         (true, false) => Served::Powers,
         (false, true) => Served::Convolution,
@@ -548,9 +559,11 @@ fn switch_combinations<F: FiniteField>(one: &F, tower: TowerPresentation, is_tow
             } else {
                 without_powers
             };
-            let matmat = forward_served(|| assert_eq!(routes.on(&a).matmat(&b), forward));
+            let matmat = forward_served(policy, route, || {
+                assert_eq!(routes.on(&a).matmat(&b), forward)
+            });
             assert_eq!(matmat, expected, "matmat, {context}");
-            let matvec = forward_served(|| assert_eq!(routes.on(&a).matvec(&x), y));
+            let matvec = forward_served(policy, route, || assert_eq!(routes.on(&a).matvec(&x), y));
             let expected = if flat_tower && powers {
                 Served::Carrier
             } else {
@@ -607,6 +620,37 @@ fn switch_policies<M: ResourceMarker>() {
     let tower = QuadraticExt::<Fourth<M>>::one();
     switch_combinations(&tower, TowerPresentation::Native, true);
     switch_combinations(&tower, TowerPresentation::Flat, true);
+}
+
+/// The native tower has a nonprime base. Its first request caches the
+/// refusal without building or reading any convolution packing.
+fn native_tower_refusal() {
+    let one = QuadraticExt::<Fourth<Ordinary>>::one();
+    let a = sparse(&one, 27);
+    let b = block(&one, 27, 3);
+    let expected = gemm_with_panel_threshold(&a.to_dense(), &b, PanelThreshold::Generic);
+    let routes = Routes::AUTOMATIC
+        .with_tower(TowerPresentation::Native)
+        .with_table_budget(Some(1));
+    let native = (SparseProductPacking::Native, 0);
+    assert_eq!(a.product_packing(), native);
+    for cold in [true, false] {
+        take_table_observations();
+        assert_eq!(routes.on(&a).matmat(&b), expected);
+        let counts = take_table_observations();
+        let lock = counts[Convolution].lock;
+        assert_eq!(lock > 0, cold);
+        assert_eq!(
+            counts[Convolution],
+            TableCounts {
+                lock,
+                ..Default::default()
+            }
+        );
+        assert_eq!(counts[MatrixLogs], TableCounts::default());
+        assert_eq!(counts[TowerConvolution], TableCounts::default());
+        assert_eq!(a.product_packing(), native);
+    }
 }
 
 /// A prepared matrix holds logarithms. A product whose budget excludes them
@@ -750,6 +794,8 @@ support::fresh_tuning_test!(
     { switch_policies::<Ordinary>() },
     routes_switch_combinations_prepare,
     { switch_policies::<Prepare>() },
+    routes_native_tower_refusal,
+    { native_tower_refusal() },
     routes_prepared_matrix_under_a_budget,
     { prepared_matrix_under_a_budget() },
     routes_classical_probe_reads_no_packed_powers,
