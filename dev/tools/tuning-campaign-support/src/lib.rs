@@ -21,7 +21,7 @@ pub mod timing;
 pub mod transport;
 
 #[cfg(feature = "test-support")]
-pub mod scratch;
+pub use gf2_core::test_scratch as scratch;
 
 #[cfg(feature = "test-support")]
 pub mod test_host;

@@ -97,11 +97,12 @@ fn create(parent: &Path, prefix: &str, keep: bool) -> Scratch {
 /// [`Scratch`] does not cover: a directory the caller must name exactly, and a
 /// path a test needs to still be absent.
 ///
-/// [`KEEP_VAR`] suppresses the removal, as it does for [`Scratch`].
+/// [`KEEP_VAR`] controls removal unless [`ScratchPath::create_with`] supplies the choice.
 pub struct ScratchPath {
     path: PathBuf,
     /// Present for [`ScratchPath::reserved`], whose removal it performs.
     root: Option<Scratch>,
+    marker: Option<TempDir>,
     keep: bool,
 }
 
@@ -112,12 +113,25 @@ impl ScratchPath {
     ///
     /// Panics if the directory cannot be created.
     pub fn create(parent: &Path, name: &str) -> Self {
+        Self::create_with(parent, name, keep_scratch(), None)
+    }
+
+    /// Creates `parent/name` with an explicit keep decision. An optional marker
+    /// directory records the tree elsewhere. Drop removes the marker after
+    /// removing the tree or finding it absent, and retains it if `keep` is set
+    /// or removal fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the directory already exists or cannot be created.
+    pub fn create_with(parent: &Path, name: &str, keep: bool, marker: Option<TempDir>) -> Self {
         let path = parent.join(name);
         std::fs::create_dir(&path).expect("create named scratch directory");
         Self {
             path,
             root: None,
-            keep: keep_scratch(),
+            marker,
+            keep,
         }
     }
 
@@ -137,6 +151,7 @@ impl ScratchPath {
         Self {
             path,
             root: Some(root),
+            marker: None,
             keep,
         }
     }
@@ -169,8 +184,14 @@ impl std::fmt::Debug for ScratchPath {
 
 impl Drop for ScratchPath {
     fn drop(&mut self) {
-        if self.root.is_none() && !self.keep {
-            let _ = std::fs::remove_dir_all(&self.path);
+        if self.root.is_some() {
+            return;
+        }
+        let retain = self.keep
+            || std::fs::remove_dir_all(&self.path)
+                .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
+        if let Some(marker) = &mut self.marker {
+            marker.disable_cleanup(retain);
         }
     }
 }
