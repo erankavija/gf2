@@ -15,6 +15,7 @@
 mod byte;
 mod extension;
 mod extension_matrix;
+mod forced_routes;
 mod operations;
 mod prime;
 mod runtime;

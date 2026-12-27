@@ -465,7 +465,7 @@ fn packed_handles<const P: u64, M: ResourceMarker>() {
     bound(binds, "basis");
 
     assert_eq!(Fp::<P, M>::chain_poly_arith_available(), available);
-    let chain = Fp::<P, M>::try_make_chain_poly_arith(2);
+    let chain = Fp::<P, M>::try_make_chain_poly_arith(Routes::AUTOMATIC, 2);
     assert_eq!(chain.is_some(), available);
     if let Some(mut chain) = chain {
         chain.push_one();
@@ -688,7 +688,7 @@ fn tower_sparse<M: ResourceMarker>(pool: &ThreadPool) {
     let flat = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
     let FlatPresentation(plan) =
         Tower::<M>::flat_presentation(FlatShape::sparse(flat, a.nnz(), n)).unwrap();
-    let packed = plan.packed_csr_product(&a, b.as_data_slice(), 2);
+    let packed = plan.packed_csr_product(flat, &a, b.as_data_slice(), 2);
     assert_eq!(packed.is_some(), admitted, "{:?}", M::POLICY);
     if let Some(packed) = packed {
         assert_eq!(packed.as_slice(), expected.as_data_slice());

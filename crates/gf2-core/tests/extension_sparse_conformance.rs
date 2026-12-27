@@ -13,12 +13,12 @@ use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
 };
-use gf2_core::reference::{Routes, SparseProduct};
+use gf2_core::reference::{Routes, SparseForward, SparseProduct};
 use gf2_core::{gfp, gfpn};
 
 #[path = "support/carrier_families.rs"]
 mod carrier_families;
-#[path = "support/core_tuning.rs"]
+#[path = "support/fresh_case.rs"]
 mod support;
 #[path = "support/quotient_fields.rs"]
 #[allow(dead_code)]
@@ -219,7 +219,7 @@ fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
                 }
             }
             assert_eq!(
-                matrix.matmat(&rhs),
+                routes.on(&matrix).matmat(&rhs),
                 expected,
                 "order {order}, width {width}"
             );
@@ -256,22 +256,22 @@ fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
             let matrix = SpFieldMatrix::from_coo(rows, cols, entries);
             if cols == 0 && rows > 0 && F::zero_hint().is_none() {
                 assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    matrix.matvec(&right)
+                    routes.on(&matrix).matvec(&right)
                 }))
                 .is_err());
             } else {
-                assert_forward(&matrix, &right, &forward, &zero);
+                assert_forward(routes, &matrix, &right, &forward, &zero);
                 let all_zero = FieldVec::from(vec![zero.clone(); cols]);
-                assert_forward(&matrix, &all_zero, &vec![zero.clone(); rows], &zero);
+                assert_forward(routes, &matrix, &all_zero, &vec![zero.clone(); rows], &zero);
             }
             if rows == 0 && cols > 0 && F::zero_hint().is_none() {
                 assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    matrix.matvec_transpose(&left)
+                    routes.on(&matrix).matvec_transpose(&left)
                 }))
                 .is_err());
             } else {
                 assert_eq!(
-                    matrix.matvec_transpose(&left).as_slice(),
+                    routes.on(&matrix).matvec_transpose(&left).as_slice(),
                     transpose,
                     "{rows} × {cols}"
                 );
@@ -285,13 +285,13 @@ fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
                 let rhs = FieldMatrix::new(cols, 1, zero.one_like());
                 let mut expected = FieldMatrix::new(rows, 1, zero.clone());
                 expected.set(0, 0, element(&zero, 2));
-                assert_eq!(changed.matmat(&rhs), expected);
+                assert_eq!(routes.on(&changed).matmat(&rhs), expected);
                 let mut forward = vec![zero.clone(); rows];
                 forward[0] = element(&zero, 2) * &right[0];
-                assert_forward(&changed, &right, &forward, &zero);
+                assert_forward(routes, &changed, &right, &forward, &zero);
                 assert_eq!(changed, replacement);
                 assert_eq!(
-                    changed.matvec_transpose(&left),
+                    routes.on(&changed).matvec_transpose(&left),
                     replacement.matvec_transpose(&left)
                 );
                 assert_eq!(changed, replacement);
@@ -301,12 +301,13 @@ fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
 }
 
 fn assert_forward<F: FieldIdentity>(
+    routes: Routes,
     matrix: &SpFieldMatrix<F>,
     rhs: &FieldVec<F>,
     expected: &[F],
     zero: &F,
 ) {
-    let actual = matrix.matvec(rhs);
+    let actual = routes.on(matrix).matvec(rhs);
     assert_eq!(actual.as_slice(), expected, "{:?}", matrix.shape());
     let mut actual_digits = Vec::new();
     let mut expected_digits = Vec::new();
@@ -317,7 +318,7 @@ fn assert_forward<F: FieldIdentity>(
     }
 }
 
-fn exact_weights<F: FieldIdentity>(zero: &F) {
+fn exact_weights<F: FieldIdentity>(routes: Routes, zero: &F) {
     let largest = element(zero, zero.field_id().order().unwrap() as u64 - 1);
     let one = zero.one_like();
     for weight in [8, 32] {
@@ -338,29 +339,29 @@ fn exact_weights<F: FieldIdentity>(zero: &F) {
         );
         assert_eq!(matrix.row_iter(0).count(), weight);
         let rhs = FieldVec::from(vec![one.clone(); 65]);
-        assert_forward(&matrix, &rhs, &[zero.clone(), zero.clone()], zero);
+        assert_forward(routes, &matrix, &rhs, &[zero.clone(), zero.clone()], zero);
         let mut rhs = rhs;
         rhs.set(weight - 1, zero.clone());
-        assert_forward(&matrix, &rhs, &[largest.clone(), zero.clone()], zero);
+        assert_forward(
+            routes,
+            &matrix,
+            &rhs,
+            &[largest.clone(), zero.clone()],
+            zero,
+        );
     }
 }
 
-fn install_selectors(table_budget: usize) {
-    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+/// Every table within memory, whatever the host's private cache.
+const LARGE: Routes = Routes::AUTOMATIC.with_table_budget(Some(usize::MAX));
+/// No table.
+const SMALL: Routes = Routes::AUTOMATIC.with_table_budget(Some(1));
+/// No table and no packed convolution.
+const NATIVE: Routes = SMALL
+    .with_sparse_forward(SparseForward::Native)
+    .with_sparse_product(SparseProduct::Unpacked);
 
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.extension_field = selectors
-        .extension_field
-        .with_log_table_bytes(table_budget)
-        .with_sparse_convolution(table_budget != 1);
-    let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
-    tuning::install(profile).unwrap();
-}
-
-fn sparse_product_routes(table_budget: usize, runtime_first: bool, matmul: SparseProduct) {
-    install_selectors(table_budget);
-    let routes = Routes::AUTOMATIC.with_sparse_product(matmul);
-
+fn sparse_product_routes(routes: Routes, runtime_first: bool) {
     conformance_with(routes, test_fields::Gf9::zero(), false);
 
     // Over GF(25) = GF(5)[u]/(u² − 2), (1 + u)^8 ≠ 1, so 1 + u is a noncube.
@@ -418,57 +419,47 @@ impl ConstQuotientConfig<8> for Binary8 {
 }
 
 fn comparison_field<F: FieldIdentity>(routes: Routes, zero: F) {
-    exact_weights(&zero);
+    exact_weights(routes, &zero);
     conformance_with(routes, zero, true);
 }
 
 support::fresh_tuning_test!(
     sparse_convolution_when_small_power_tables_decline,
     {
-        use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
         // Unequal halves and a modulus with three nonconstant terms.
-        conformance(ConstQuotient::<5, Gf243>::zero(), true);
-        comparison_field(Routes::AUTOMATIC, ConstQuotient::<8, Binary8>::zero());
+        conformance_with(SMALL, ConstQuotient::<5, Gf243>::zero(), true);
+        comparison_field(SMALL, ConstQuotient::<8, Binary8>::zero());
     },
     sparse_products_with_native_convolution_override,
     {
-        install_selectors(1);
         let one = Octic::one();
         let a = SpFieldMatrix::from_coo(1, 1, [(0, 0, one)]);
-        assert_eq!(a.matvec(&vec![one].into()).as_slice(), &[one]);
+        assert_eq!(NATIVE.on(&a).matvec(&vec![one].into()).as_slice(), &[one]);
         assert_eq!(a.product_packing(), (SparseProductPacking::Native, 0));
-        conformance(Octic::zero(), false);
+        conformance_with(NATIVE, Octic::zero(), false);
     },
     sparse_products_with_fixed_coordinates,
     {
-        sparse_product_routes(usize::MAX, false, SparseProduct::Table);
+        sparse_product_routes(LARGE.with_sparse_product(SparseProduct::Table), false);
     },
     sparse_products_with_fixed_coordinates_runtime_first,
     {
-        sparse_product_routes(usize::MAX, true, SparseProduct::Automatic);
-        centred_matmul_general_fold_capacity(Routes::AUTOMATIC);
+        sparse_product_routes(LARGE, true);
+        centred_matmul_general_fold_capacity(LARGE);
     },
     sparse_products_with_general_coordinates,
     {
         force_general_sparse_decode(true);
-        sparse_product_routes(usize::MAX, false, SparseProduct::Carrier);
-        centred_matmul_general_fold_capacity(
-            Routes::AUTOMATIC.with_sparse_product(SparseProduct::Carrier),
-        );
+        let routes = LARGE.with_sparse_product(SparseProduct::Carrier);
+        sparse_product_routes(routes, false);
+        centred_matmul_general_fold_capacity(routes);
     },
     sparse_products_with_generic_arithmetic,
     {
-        sparse_product_routes(1, false, SparseProduct::Table);
+        sparse_product_routes(NATIVE.with_sparse_product(SparseProduct::Table), false);
     },
     sparse_products_at_the_table_order_limit,
     {
-        install_selectors(usize::MAX);
         binary_order_limit();
     }
 );
@@ -610,9 +601,21 @@ fn sums_cross_packed_lane_boundaries_in_both_directions() {
         let expected = a * F::new(std::array::from_fn(|i| {
             Fp::new(if i == 0 { weight as u64 } else { 0 })
         }));
-        assert_forward(&matrix, &x, &[expected, a, F::zero()], &F::zero());
+        assert_forward(
+            Routes::AUTOMATIC,
+            &matrix,
+            &x,
+            &[expected, a, F::zero()],
+            &F::zero(),
+        );
         x.set(weight - 1, F::zero());
-        assert_forward(&matrix, &x, &[expected + a, a, F::zero()], &F::zero());
+        assert_forward(
+            Routes::AUTOMATIC,
+            &matrix,
+            &x,
+            &[expected + a, a, F::zero()],
+            &F::zero(),
+        );
 
         if weight == 1025 {
             let rhs = FieldMatrix::new(weight, 3, F::one());
@@ -651,13 +654,14 @@ fn binary_order_limit() {
     let matrix = SpFieldMatrix::from_coo(3, 2, [(0, 0, largest_coordinate), (1, 1, F::one())]);
     let rhs = FieldVec::from(vec![F::one(), largest_coordinate]);
     assert_forward(
+        LARGE,
         &matrix,
         &rhs,
         &[largest_coordinate, largest_coordinate, zero],
         &zero,
     );
     let rhs = FieldVec::from(vec![zero, F::one()]);
-    assert_forward(&matrix, &rhs, &[zero, F::one(), zero], &zero);
+    assert_forward(LARGE, &matrix, &rhs, &[zero, F::one(), zero], &zero);
     // The log tables take the first generator in encoding order, and x is
     // primitive, so x^(q − 2) has log q − 2. Squaring it gives the log sum
     // 2(q − 2) ≥ q − 1, which the table matmul reduces by one period.
@@ -667,7 +671,7 @@ fn binary_order_limit() {
     }
     let largest_log = F::indeterminate().pow(period - 1);
     let square = SpFieldMatrix::from_coo(1, 1, [(0, 0, largest_log)]);
-    let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
+    let routes = LARGE.with_sparse_product(SparseProduct::Table);
     let product = routes.on(&square).matmul(&square);
     assert_matmul(routes, &square, &square);
     assert_eq!(product.as_raw_parts().2, &[largest_log * largest_log]);

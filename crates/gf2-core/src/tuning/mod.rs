@@ -237,8 +237,6 @@ pub enum ProfileFamily {
     Polynomial,
     /// The prime-route selector family.
     PrimeRoute,
-    /// The extension-field selector family.
-    ExtensionField,
     /// The sparse-matrix selector family.
     Sparse,
 }
@@ -261,7 +259,6 @@ impl ProfileFamily {
             Self::Charpoly => "charpoly",
             Self::Polynomial => "polynomial",
             Self::PrimeRoute => "prime_route",
-            Self::ExtensionField => "extension_field",
             Self::Sparse => "sparse",
         }
     }
@@ -322,8 +319,6 @@ pub enum ProfileField {
     ResidentMinOrder,
     /// The k-axis chunk cap of the F64 route.
     F64KChunkCap,
-    /// The forward sparse polynomial-convolution switch.
-    SparseConvolution,
     /// The maximum extension degree for direct sparse RREF products.
     RrefDirectMaxDegree,
 }
@@ -361,7 +356,6 @@ impl ProfileField {
             Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
             Self::ResidentMinOrder => "resident_min_order",
             Self::F64KChunkCap => "f64_k_chunk_cap",
-            Self::SparseConvolution => "sparse_convolution",
             Self::RrefDirectMaxDegree => "rref_direct_max_degree",
         }
     }
@@ -1506,59 +1500,6 @@ impl PrimeRouteSelectors {
     }
 }
 
-/// Selector values for extension-field arithmetic.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExtensionFieldSelectors {
-    log_table_bytes: usize,
-    sparse_convolution: bool,
-}
-
-impl ExtensionFieldSelectors {
-    /// Enables packed polynomial convolution for eligible CSR rows in forward
-    /// matvec, matmat and automatic sparse matmul. Small-field power tables
-    /// take precedence for matvec and matmat.
-    #[must_use]
-    pub fn with_sparse_convolution(mut self, enabled: bool) -> Self {
-        self.sparse_convolution = enabled;
-        self
-    }
-
-    /// Whether forward sparse products may pack polynomial coefficients.
-    pub(crate) fn sparse_convolution(&self) -> bool {
-        self.sparse_convolution
-    }
-
-    /// Sets the packed log-table budget in bytes. Zero selects structural
-    /// admission: fields under
-    /// [`Ordinary`](crate::field::resources::ResourcePolicy::Ordinary) resources
-    /// use the private L2 cache capacity and fields under
-    /// [`Prepare`](crate::field::resources::ResourcePolicy::Prepare) admit
-    /// every eligible table. A nonzero budget caps both, and one byte disables
-    /// table admission.
-    pub fn with_log_table_bytes(mut self, bytes: usize) -> Self {
-        self.log_table_bytes = bytes;
-        self
-    }
-
-    /// Returns the effective log table budget in bytes for a field under
-    /// [`Ordinary`](crate::field::resources::ResourcePolicy::Ordinary) resources,
-    /// resolving the private L2 capacity through cached host detection for the
-    /// structural default.
-    pub fn log_table_bytes(&self) -> usize {
-        if self.log_table_bytes == 0 {
-            host_caches().l2
-        } else {
-            self.log_table_bytes
-        }
-    }
-
-    /// The log table budget as set. Zero selects structural admission, which
-    /// reads the resource policy.
-    pub(crate) fn raw_log_table_bytes(&self) -> usize {
-        self.log_table_bytes
-    }
-}
-
 /// Selector values for sparse matrices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseSelectors {
@@ -1603,8 +1544,6 @@ pub struct CoreSelectors {
     pub polynomial: PolynomialSelectors,
     /// Prime-field route selectors.
     pub prime_route: PrimeRouteSelectors,
-    /// Extension-field arithmetic selectors.
-    pub extension_field: ExtensionFieldSelectors,
     /// Sparse-matrix selectors.
     pub sparse: SparseSelectors,
 }
@@ -1660,10 +1599,6 @@ impl CoreSelectors {
         prime_route: PrimeRouteSelectors {
             resident_min_order: 4 * gf2_kernels_simd::fp_medium_ple::KC_U16,
             f64_k_chunk_cap: gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP,
-        },
-        extension_field: ExtensionFieldSelectors {
-            log_table_bytes: 0,
-            sparse_convolution: true,
         },
         sparse: SparseSelectors {
             rref_direct_max_degree: 2,
@@ -1764,11 +1699,6 @@ impl CoreTuning {
         &self.selectors.prime_route
     }
 
-    /// Returns the extension-field arithmetic selector family.
-    pub fn extension_field(&self) -> &ExtensionFieldSelectors {
-        &self.selectors.extension_field
-    }
-
     /// Returns the sparse-matrix selector family.
     pub fn sparse(&self) -> &SparseSelectors {
         &self.selectors.sparse
@@ -1834,10 +1764,9 @@ impl CorePresence {
     const PANEL_BASE_MAX_COLS: u128 = 1 << 18;
     const SIMD_MIN_WORDS: u128 = 1 << 0;
     const TRANSPOSE_MACRO_TILE_BLOCKS: u128 = 1 << 3;
-    const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
-        families: ((1 << 14) - 1) & !((1 << 4) | (1 << 5) | (1 << 8)),
+        families: ((1 << 13) - 1) & !((1 << 4) | (1 << 5) | (1 << 8)),
         fields: ((1 << 51) - 1)
             & !(Self::SIMD_MIN_WORDS
                 | Self::PANEL_BASE_MAX_COLS
@@ -1863,13 +1792,9 @@ impl CorePresence {
                 | (1 << 37)
                 | (1 << 39)
                 | (1 << 41)
+                | (1 << 43)
                 | (1 << 45)),
     };
-    const COMPLETE: Self = Self {
-        fields: Self::CONSERVATIVE.fields | Self::SPARSE_CONVOLUTION,
-        ..Self::CONSERVATIVE
-    };
-
     const GF256_GEMM_PADDING_LINES: u128 = 1 << 69;
     const SLICED_KARATSUBA_MIN_ORDER: u128 = 1 << 70;
     const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
@@ -1878,7 +1803,7 @@ impl CorePresence {
 
     const fn programmatic(selectors: &CoreSelectors) -> Self {
         // Preserve canonical bytes for profiles without optional overrides.
-        let mut presence = Self::COMPLETE;
+        let mut presence = Self::CONSERVATIVE;
         let gemm = &selectors.gemm;
         if selectors.ple.panel_base_max_cols.is_some() {
             presence.fields |= Self::PANEL_BASE_MAX_COLS;
@@ -2062,15 +1987,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             Present::Value(Some(prime_route)) => prime_route,
             Present::Value(None) => {
                 return Err(SectionError::InvalidBody("null prime_route family".into()))
-            }
-        };
-        let extension_field = match selectors.extension_field {
-            Present::Missing => JsonExtensionField::default(),
-            Present::Value(Some(family)) => family,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody(
-                    "null extension_field family".into(),
-                ))
             }
         };
         let sparse = match selectors.sparse {
@@ -2274,26 +2190,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
-        let extension_field = ExtensionFieldSelectors {
-            log_table_bytes: section_optional(extension_field.log_table_bytes)?
-                .unwrap_or(CoreSelectors::CONSERVATIVE.extension_field.log_table_bytes),
-            sparse_convolution: match section_optional(extension_field.sparse_convolution)? {
-                None => {
-                    CoreSelectors::CONSERVATIVE
-                        .extension_field
-                        .sparse_convolution
-                }
-                Some(0) => false,
-                Some(1) => true,
-                Some(value) => {
-                    return Err(core_section_error(out_of_range(
-                        ProfileFamily::ExtensionField,
-                        ProfileField::SparseConvolution,
-                        value,
-                    )));
-                }
-            },
-        };
         let defaults = CoreSelectors::CONSERVATIVE.sparse;
         let sparse = SparseSelectors {
             rref_direct_max_degree: section_optional(sparse.rref_direct_max_degree)?
@@ -2309,7 +2205,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             charpoly,
             polynomial,
             prime_route,
-            extension_field,
             sparse,
         };
         Ok(CoreTuning {
@@ -2463,14 +2358,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         ]
     );
     family!(
-        extension_field,
-        1 << 13,
-        [
-            log_table_bytes => 1 << 43,
-            sparse_convolution => CorePresence::SPARSE_CONVOLUTION,
-        ]
-    );
-    family!(
         sparse, 1 << 12, [
             rref_direct_max_degree => 1 << 42,
         ]
@@ -2592,14 +2479,6 @@ fn encode_core_body(
         [
             "resident_min_order" => 1 << 36 => selectors.prime_route.resident_min_order,
             "f64_k_chunk_cap" => 1 << 38 => selectors.prime_route.f64_k_chunk_cap,
-        ]
-    );
-    family!(
-        "extension_field",
-        1 << 13,
-        [
-            "log_table_bytes" => 1 << 43 => selectors.extension_field.log_table_bytes,
-            "sparse_convolution" => CorePresence::SPARSE_CONVOLUTION => usize::from(selectors.extension_field.sparse_convolution),
         ]
     );
     family!(
@@ -2748,7 +2627,6 @@ struct JsonSelectors {
     charpoly: Present<JsonCharpoly>,
     polynomial: Present<JsonPolynomial>,
     prime_route: Present<JsonPrimeRoute>,
-    extension_field: Present<JsonExtensionField>,
     sparse: Present<JsonSparse>,
 }
 
@@ -2846,14 +2724,6 @@ struct JsonPolynomial {
 struct JsonPrimeRoute {
     resident_min_order: Present<usize>,
     f64_k_chunk_cap: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonExtensionField {
-    log_table_bytes: Present<usize>,
-    sparse_convolution: Present<u64>,
 }
 
 #[cfg(feature = "tuning-profile")]

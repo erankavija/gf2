@@ -20,8 +20,7 @@ use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
 
-#[path = "support/core_tuning.rs"]
-mod support;
+use gf2_core::reference::Routes;
 
 #[path = "support/tower_fields.rs"]
 mod tower_fields;
@@ -123,9 +122,9 @@ fn reference_reduce<F: FiniteField>(
 
 /// The packed reducer agrees with [`reference_reduce`] while its basis grows
 /// to full rank, on vectors outside and inside the running span.
-fn basis_reducer_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
+fn basis_reducer_matches<F: PanelCarrier>(routes: Routes, zero: &F, element: &impl Fn(u64) -> F) {
     for n in ORDERS.into_iter().filter(|&n| n > 0) {
-        let mut reducer = F::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, n)
+        let mut reducer = F::try_make_basis_reducer(routes, n)
             .unwrap_or_else(|| panic!("order {n}: the carrier declines the basis reducer"));
         let mut basis: Vec<Vec<F>> = Vec::new();
         let mut pivots: Vec<usize> = Vec::new();
@@ -180,11 +179,11 @@ fn basis_reducer_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F)
 }
 
 /// A designated pivot need not be the first nonzero row.
-fn basis_with_later_pivot<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
+fn basis_with_later_pivot<F: PanelCarrier>(routes: Routes, zero: &F, element: &impl Fn(u64) -> F) {
     let one = zero.one_like();
     let col = vec![one.clone(), nonzero(12, element)];
     let v = vec![zero.clone(), one];
-    let mut reducer = F::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, 2).unwrap();
+    let mut reducer = F::try_make_basis_reducer(routes, 2).unwrap();
     reducer.push_col_with_pivot_row(&col, 1);
     assert_eq!(reducer.reduce(&v, &[1]), reference_reduce(&v, &[col], &[1]));
 }
@@ -193,10 +192,14 @@ fn basis_with_later_pivot<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F
 /// `next = x · chain[last] − Σ α_j chain[j]` over a chain of `n` steps. The
 /// first steps subtract nothing, so the chain starts as monomials; later
 /// steps mix zero and nonzero `α_j`, including at `j = 0` and `j = last`.
-fn chain_poly_arith_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
+fn chain_poly_arith_matches<F: PanelCarrier>(
+    routes: Routes,
+    zero: &F,
+    element: &impl Fn(u64) -> F,
+) {
     assert!(F::chain_poly_arith_available());
     for n in ORDERS.into_iter().filter(|&n| n > 0) {
-        let mut arith = F::try_make_chain_poly_arith(n)
+        let mut arith = F::try_make_chain_poly_arith(routes, n)
             .unwrap_or_else(|| panic!("order {n}: the carrier declines chain-poly arithmetic"));
         let one = FieldPoly::one_like(zero);
         let mut reference: Vec<FieldPoly<F>> = vec![one];
@@ -241,14 +244,18 @@ fn chain_poly_arith_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) ->
 /// started three steps in is finished after later pushes, and a buffer
 /// started at chain length 1 is pushed at chain length 2, before any `α_j`
 /// leaves the chain monomial.
-fn interleaved_chain_buffers_match<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
+fn interleaved_chain_buffers_match<F: PanelCarrier>(
+    routes: Routes,
+    zero: &F,
+    element: &impl Fn(u64) -> F,
+) {
     let shifted = |p: &FieldPoly<F>| {
         let mut coeffs = vec![zero.clone()];
         coeffs.extend(p.iter().cloned());
         FieldPoly::new(coeffs)
     };
     for n in ORDERS.into_iter().filter(|&n| n > 0) {
-        let mut arith = F::try_make_chain_poly_arith(n)
+        let mut arith = F::try_make_chain_poly_arith(routes, n)
             .unwrap_or_else(|| panic!("order {n}: the carrier declines chain-poly arithmetic"));
         let mut reference: Vec<FieldPoly<F>> = vec![FieldPoly::one_like(zero)];
         arith.push_one();
@@ -313,7 +320,8 @@ fn many_open_chain_buffers_match_field_polys() {
     let zero = Fq2Large::zero();
     let one = FieldPoly::one_like(&zero);
     let x = FieldPoly::new(vec![zero, Fq2Large::one()]);
-    let mut arith = Fq2Large::try_make_chain_poly_arith(BUFFER_COUNT + 2).unwrap();
+    let mut arith =
+        Fq2Large::try_make_chain_poly_arith(Routes::AUTOMATIC, BUFFER_COUNT + 2).unwrap();
     arith.push_one();
     let mut buffers: Vec<_> = (0..BUFFER_COUNT)
         .map(|_| {
@@ -360,7 +368,7 @@ fn many_open_chain_buffers_match_field_polys() {
 #[test]
 #[should_panic(expected = "ChainPolyArith: buffer was not started by shift_x_last_into")]
 fn chain_poly_arith_rejects_released_active_buffer() {
-    let mut arith = Fq2Large::try_make_chain_poly_arith(2).unwrap();
+    let mut arith = Fq2Large::try_make_chain_poly_arith(Routes::AUTOMATIC, 2).unwrap();
     arith.push_one();
     let mut buf = arith.alloc_buf(1);
     arith.shift_x_last_into(&mut buf);
@@ -372,7 +380,7 @@ fn chain_poly_arith_rejects_released_active_buffer() {
 #[test]
 #[should_panic(expected = "ChainPolyArith: buffer was not started by shift_x_last_into")]
 fn chain_poly_arith_rejects_released_parked_buffer() {
-    let mut arith = Fq2Large::try_make_chain_poly_arith(2).unwrap();
+    let mut arith = Fq2Large::try_make_chain_poly_arith(Routes::AUTOMATIC, 2).unwrap();
     arith.push_one();
     let mut buf = arith.alloc_buf(1);
     let mut other = arith.alloc_buf(1);
@@ -392,11 +400,21 @@ fn conformance<F: PanelCarrier>(
     orders: &[usize],
     const_empty: bool,
 ) {
+    conformance_with(Routes::AUTOMATIC, zero, element, orders, const_empty);
+}
+
+fn conformance_with<F: PanelCarrier>(
+    routes: Routes,
+    zero: F,
+    element: impl Fn(u64) -> F,
+    orders: &[usize],
+    const_empty: bool,
+) {
     prepacked_matvec_matches(&zero, &element);
-    basis_reducer_matches(&zero, &element);
-    basis_with_later_pivot(&zero, &element);
-    chain_poly_arith_matches(&zero, &element);
-    interleaved_chain_buffers_match(&zero, &element);
+    basis_reducer_matches(routes, &zero, &element);
+    basis_with_later_pivot(routes, &zero, &element);
+    chain_poly_arith_matches(routes, &zero, &element);
+    interleaved_chain_buffers_match(routes, &zero, &element);
     for &n in orders {
         if n == 0 && !const_empty {
             let a = FieldMatrix::new(0, 0, zero.clone());
@@ -407,7 +425,7 @@ fn conformance<F: PanelCarrier>(
         for (family, a) in families(n, &zero, &element) {
             let expected: FieldPoly<F> = a.charpoly_cubic_generic_route();
             assert_eq!(expected.degree(), Some(n), "order {n}, {family}");
-            assert_eq!(a.charpoly(), expected, "order {n}, {family}");
+            assert_eq!(routes.on(&a).charpoly(), expected, "order {n}, {family}");
         }
     }
 }
@@ -571,8 +589,7 @@ fn prepacked_matvec_rejects_another_runtime_field() {
 #[should_panic(expected = "one algebraic field")]
 fn basis_reducer_rejects_another_runtime_field_on_reduce() {
     let (f, g) = two_runtime_fields();
-    let mut reducer =
-        QuotientElement::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, 1).unwrap();
+    let mut reducer = QuotientElement::try_make_basis_reducer(Routes::AUTOMATIC, 1).unwrap();
     reducer.push_col_with_pivot_row(&[t(&f)], 0);
     let _ = reducer.reduce(&[t(&g)], &[0]);
 }
@@ -581,8 +598,7 @@ fn basis_reducer_rejects_another_runtime_field_on_reduce() {
 #[should_panic(expected = "one algebraic field")]
 fn basis_reducer_rejects_another_runtime_field_on_push() {
     let (f, g) = two_runtime_fields();
-    let mut reducer =
-        QuotientElement::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, 2).unwrap();
+    let mut reducer = QuotientElement::try_make_basis_reducer(Routes::AUTOMATIC, 2).unwrap();
     let zero = f.element(vec![]).unwrap();
     reducer.push_col_with_pivot_row(&[t(&f), zero], 0);
     reducer.push_col_with_pivot_row(&[g.element(vec![]).unwrap(), t(&g)], 1);
@@ -592,7 +608,7 @@ fn basis_reducer_rejects_another_runtime_field_on_push() {
 #[should_panic(expected = "one algebraic field")]
 fn chain_poly_arith_rejects_another_runtime_field() {
     let (f, g) = two_runtime_fields();
-    let mut arith = QuotientElement::try_make_chain_poly_arith(2).unwrap();
+    let mut arith = QuotientElement::try_make_chain_poly_arith(Routes::AUTOMATIC, 2).unwrap();
     arith.push_one();
     let mut buf = arith.alloc_buf(1);
     arith.shift_x_last_into(&mut buf);
@@ -625,27 +641,22 @@ fn matvec_with_mixed_entry(position: usize) {
 }
 
 fn reducer_push_with_mixed_entry(position: usize) {
-    let mut reducer = QuotientElement::try_make_basis_reducer(
-        gf2_core::reference::Routes::AUTOMATIC,
-        MIXED_ORDER,
-    )
-    .unwrap();
+    let mut reducer =
+        QuotientElement::try_make_basis_reducer(Routes::AUTOMATIC, MIXED_ORDER).unwrap();
     reducer.push_col_with_pivot_row(&mixed_vector(position), 0);
 }
 
 fn reducer_reduce_with_mixed_entry(position: usize) {
-    let mut reducer = QuotientElement::try_make_basis_reducer(
-        gf2_core::reference::Routes::AUTOMATIC,
-        MIXED_ORDER,
-    )
-    .unwrap();
+    let mut reducer =
+        QuotientElement::try_make_basis_reducer(Routes::AUTOMATIC, MIXED_ORDER).unwrap();
     reducer.push_col_with_pivot_row(&mixed_vector(MIXED_ORDER), 0);
     let _ = reducer.reduce(&mixed_vector(position), &[0]);
 }
 
 fn chain_polys_with_mixed_alpha(position: usize) {
     let (f, g) = two_runtime_fields();
-    let mut arith = QuotientElement::try_make_chain_poly_arith(MIXED_ORDER + 1).unwrap();
+    let mut arith =
+        QuotientElement::try_make_chain_poly_arith(Routes::AUTOMATIC, MIXED_ORDER + 1).unwrap();
     arith.push_one();
     for _ in 1..MIXED_ORDER {
         let mut buf = arith.alloc_buf(1);
@@ -706,21 +717,16 @@ fn chain_poly_arith_rejects_another_runtime_field_in_last_alpha() {
     chain_polys_with_mixed_alpha(MIXED_ORDER - 1);
 }
 
-support::fresh_tuning_test!(cache_decline_matches_generic, {
-    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
-    conformance(
+#[test]
+fn cache_decline_matches_generic() {
+    conformance_with(
+        Routes::AUTOMATIC.with_table_budget(Some(1)),
         ConstQuotient::<5, Gf243>::zero(),
         const_quotient(coordinate::<3>),
         &[8],
         true,
     );
-});
+}
 
 /// Ten binary coordinates occupy six-bit lanes. Sixty-four additions of one
 /// would carry into the next coordinate without a chunk reduction.
@@ -734,8 +740,7 @@ fn chain_and_basis_reduce_before_a_lane_carries() {
     let zero = field.element(vec![]).unwrap();
     let one = zero.one_like();
     let n = 65;
-    let mut basis =
-        QuotientElement::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, n).unwrap();
+    let mut basis = QuotientElement::try_make_basis_reducer(Routes::AUTOMATIC, n).unwrap();
     let mut v = vec![one.clone(); n];
     v[n - 1] = zero.clone();
     for pivot in 0..n - 1 {
@@ -749,7 +754,7 @@ fn chain_and_basis_reduce_before_a_lane_carries() {
     assert_eq!(residual, vec![zero.clone(); n]);
 
     // Store 1 followed by 64 copies of x + 1.
-    let mut chain = QuotientElement::try_make_chain_poly_arith(n).unwrap();
+    let mut chain = QuotientElement::try_make_chain_poly_arith(Routes::AUTOMATIC, n).unwrap();
     chain.push_one();
     let mut held = chain.alloc_buf(1);
     chain.shift_x_last_into(&mut held);

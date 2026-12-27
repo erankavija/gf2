@@ -329,7 +329,6 @@ fn main() {
     };
     // Send the check order through a recursive split with a classical Schur update.
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
     let panel_width = CLASSICAL_CHECK_ORDER / 2;
     selectors.ple = PleSelectors::new(
         Some(panel_width),
@@ -378,10 +377,9 @@ fn main() {
             "the candidate requires a vector byte-product backend"
         );
         println!(
-            "mode=window backend_classical={} panel_rows={panel} fused_min_volume={} packed_log_table_bytes={} ple_panel_width={panel_width} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
+            "mode=window backend_classical={} panel_rows={panel} fused_min_volume={} ple_panel_width={panel_width} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
             element_field(POLY_11B).element(1).gemm_capability_for(Routes::AUTOMATIC,0,0,0).classical,
             active.gemm().axpy_fast_path_min_volume(),
-            active.extension_field().log_table_bytes()
         );
     }
     for (n, cols) in [

@@ -2980,8 +2980,11 @@ fn packed_sub_product_with<F: FiniteField>(
     let local_tables;
     let (tables, logs) = match buffers {
         Some(buffers) if F::zero_hint().is_some() => {
-            if buffers.powers.is_none() {
-                buffers.powers = codec.tables().and_then(PackedTable::fixed);
+            if !buffers.holds_powers(choice) {
+                buffers.powers = codec
+                    .tables(choice.table_budget)
+                    .and_then(PackedTable::fixed);
+                buffers.powers_budget = choice.table_budget;
             } else {
                 #[cfg(test)]
                 TableKind::PackedPowers.record(|counts| counts.local += 1);
@@ -2989,7 +2992,7 @@ fn packed_sub_product_with<F: FiniteField>(
             (buffers.powers?, &mut buffers.logs)
         }
         other => {
-            local_tables = codec.tables()?;
+            local_tables = codec.tables(choice.table_budget)?;
             (
                 &*local_tables,
                 other.map_or(&mut local_logs, |b| &mut b.logs),
@@ -3076,6 +3079,9 @@ pub(super) struct UpdateBuffers<F: FiniteField> {
     /// have several handles, so each reads the table of its own.
     #[cfg(not(verify_lean))]
     pub(super) powers: Option<&'static super::packed_powers::PackedPowers>,
+    /// The raw budget of the running call, which also admitted `powers`.
+    #[cfg(not(verify_lean))]
+    powers_budget: usize,
 }
 
 impl<F: FiniteField> Default for UpdateBuffers<F> {
@@ -3089,28 +3095,52 @@ impl<F: FiniteField> Default for UpdateBuffers<F> {
             logs: Default::default(),
             #[cfg(not(verify_lean))]
             powers: None,
+            #[cfg(not(verify_lean))]
+            powers_budget: 0,
         }
     }
 }
 
 impl<F: FiniteField> UpdateBuffers<F> {
-    /// Obtains the packed powers of a type-fixed field where its policy admits
-    /// them.
+    /// Whether the kept powers of a type-fixed field passed the admission that
+    /// `choice` asks for, so that a budget never outlives its call.
     #[cfg(not(verify_lean))]
-    pub(super) fn bind_powers(&mut self, sample: &F) {
+    #[inline]
+    fn holds_powers(&self, choice: Routes) -> bool {
+        self.powers.is_some() && self.powers_budget == choice.table_budget
+    }
+
+    /// Sets the table budget of the elimination about to run and obtains the
+    /// packed powers of a type-fixed field where its policy and that budget
+    /// admit them.
+    #[cfg(not(verify_lean))]
+    pub(super) fn bind_powers(&mut self, choice: Routes, sample: &F) {
         use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
 
-        if F::zero_hint().is_some() && self.powers.is_none() {
-            self.powers = coordinates(sample).and_then(|choice| {
-                with_coordinates!(choice, |codec| codec.tables().and_then(PackedTable::fixed))
+        if F::zero_hint().is_some() && !self.holds_powers(choice) {
+            self.powers = coordinates(sample).and_then(|codec| {
+                with_coordinates!(codec, |codec| codec
+                    .tables(choice.table_budget)
+                    .and_then(PackedTable::fixed))
             });
+        }
+        self.powers_budget = choice.table_budget;
+    }
+
+    /// Drops the powers that an explicit budget admitted, and the budget.
+    #[cfg(not(verify_lean))]
+    pub(super) fn unbind_powers(&mut self) {
+        if self.powers_budget != 0 {
+            self.powers = None;
+            self.powers_budget = 0;
         }
     }
 
     /// The inverse of `pivot` through the packed powers, or `None` where they
-    /// are not admitted. Admission alone selects this route: a runtime pivot
-    /// whose handle has no table yet builds it. A runtime carrier without a
-    /// slot would build one per pivot and declines.
+    /// are not admitted under the budget of [`Self::bind_powers`]. Admission
+    /// alone selects this route: a runtime pivot whose handle has no table yet
+    /// builds it. A runtime carrier without a slot would build one per pivot
+    /// and declines.
     #[cfg(not(verify_lean))]
     pub(super) fn pivot_inverse(&self, pivot: &F) -> Option<F> {
         use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
@@ -3124,7 +3154,7 @@ impl<F: FiniteField> UpdateBuffers<F> {
                 return powers.pivot_inverse(pivot, &codec);
             }
             codec.presentation().packed_powers_slot()?;
-            let powers = codec.tables()?;
+            let powers = codec.tables(self.powers_budget)?;
             powers.pivot_inverse(pivot, &codec)
         })
     }

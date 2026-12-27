@@ -156,6 +156,8 @@ observation_cells! {
         #[cfg(test)]
         last(None) crate::field::sparse_matrix::log_products::MATMAT_DECODER;
         #[cfg(test)]
+        last(None) crate::field::sparse_matrix::log_products::MATMAT_BLOCK;
+        #[cfg(test)]
         or crate::field::sparse_matrix::log_products::MATMUL_TABLE;
         #[cfg(all(test, not(verify_lean)))]
         last(None) crate::field::sparse_matrix::MATMUL_PACKED;

@@ -732,17 +732,11 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
     let selectors = sections["gf2-core/selectors"]["selectors"]
         .as_object()
         .unwrap();
-    assert_eq!(selectors["extension_field"]["log_table_bytes"], 0);
+    assert!(!selectors.contains_key("extension_field"));
     let owner: serde_json::Value =
         serde_json::from_str(include_str!("../data/tuning-profiles/conservative.json")).unwrap();
-    let mut canonical = selectors.clone();
-    assert_eq!(selectors["extension_field"]["sparse_convolution"], 1);
-    canonical["extension_field"]
-        .as_object_mut()
-        .unwrap()
-        .remove("sparse_convolution");
     assert_eq!(
-        &canonical,
+        selectors,
         owner["sections"]["gf2-core/selectors"]["selectors"]
             .as_object()
             .unwrap()
@@ -757,6 +751,10 @@ fn retired_keys_are_rejected() {
         ("extension_field", "fixed_sparse_matmat_decode"),
         ("extension_field", "fixed_sparse_decode"),
         ("extension_field", "max_panel_base_products"),
+        ("extension_field", "sparse_matmul_route"),
+        ("extension_field", "tower_flat_route"),
+        ("extension_field", "log_table_bytes"),
+        ("extension_field", "sparse_convolution"),
         ("dense_inverse", "m4ri_min_dim"),
         ("dense_inverse", "blocked_min_dim"),
         ("triangular", "base_case_max_dim"),
@@ -780,41 +778,18 @@ fn retired_keys_are_rejected() {
 }
 
 #[test]
-fn log_table_budget_round_trips() {
-    let json = r#"{"extension_field":{"log_table_bytes":4358}}"#;
-    let body: CanonicalValue = serde_json::from_str(json).unwrap();
-    let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-    assert_eq!(section.extension_field().log_table_bytes(), 4358);
-    assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
-}
-
-#[test]
-fn sparse_convolution_presence_round_trips() {
-    for (fields, enabled) in [
-        (serde_json::json!({}), true),
-        (serde_json::json!({"sparse_convolution": 0}), false),
-        (serde_json::json!({"sparse_convolution": 1}), true),
+fn retired_extension_family_is_rejected_even_without_overrides() {
+    for fields in [
+        serde_json::json!({}),
+        serde_json::json!({"sparse_convolution": 0}),
+        serde_json::json!({"log_table_bytes": 0}),
     ] {
-        let body: CanonicalValue =
-            serde_json::from_value(serde_json::json!({"extension_field": fields})).unwrap();
-        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-        assert_eq!(
-            section.extension_field(),
-            &CoreSelectors::CONSERVATIVE
-                .extension_field
-                .with_sparse_convolution(enabled)
-        );
-        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+        let body = serde_json::from_value(serde_json::json!({"extension_field": fields})).unwrap();
+        assert!(matches!(
+            CoreTuningCodec::decode_body(body),
+            Err(SectionError::InvalidBody(message)) if message.contains("unknown field `extension_field`")
+        ));
     }
-    let body = serde_json::from_str(r#"{"extension_field":{"sparse_convolution":2}}"#).unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(body),
-        Err(SectionError::SelectorOutOfRange {
-            family: "extension_field",
-            field: "sparse_convolution",
-            value: 2,
-        })
-    ));
 }
 
 #[test]
@@ -1036,8 +1011,6 @@ fn core_codec_rejects_diagnostic_routes_as_profile_keys() {
         ("charpoly", "keller_gehrig_min_dim", "0"),
         ("gemm", "panel_signed_owned_finish", "true"),
         ("gemm", "byte_prime_register_block", "false"),
-        ("extension_field", "tower_flat_route", "0"),
-        ("extension_field", "sparse_matmul_route", "0"),
         ("sparse", "rref_pivot_lookahead", "0"),
     ]
     .into_iter()

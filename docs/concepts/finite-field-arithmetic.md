@@ -367,10 +367,10 @@ Blocked dense elimination uses a packed log-table dot product for eligible
 small extensions. It prefers a fused panel update when the shape admits
 panels and the number of base products is within the configured limit.
 Without an admitted table, the fused update selects panels or per-cell
-arithmetic. Table admission requires the field order to fit the coordinate
-encoding, a [resource policy](../../crates/gf2-core/src/field/resources.rs)
-other than `Prohibit`, and the tables to fit the byte budget. The default
-budget is private L2 under `Ordinary` and unlimited under `Prepare`.
+arithmetic. The coordinate encoding limits the eligible field orders.
+The [resource policy](../../crates/gf2-core/src/field/resources.rs) admits
+eligible tables that fit private L2 under `Ordinary`, all eligible tables
+under `Prepare` and none under `Prohibit`.
 [`field::matrix`](../../crates/gf2-core/src/field/matrix.rs),
 [`field::packed_powers`](../../crates/gf2-core/src/field/packed_powers.rs)
 
@@ -384,12 +384,14 @@ columns.
 [`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
 
 Sparse matrix-vector and sparse-times-dense products use admitted log tables
-with packed prime-coordinate sums. Sparse-times-dense column blocks are
-sized from the private L1 data cache and the private L2 cache or explicit
-budget that the table leaves. Matrices retain their logs, or the packed
-halves of forward convolution, except under `Prohibit`.
+with packed prime-coordinate sums. A sparse-times-dense column block fits
+the smaller of the private L1 data cache and the space left beside the table
+in L2, with a minimum of one column for a nonempty right-hand side. When
+`Prepare` admits a table larger than L2, the block uses L1d alone.
+Matrices retain their logs or the packed halves of forward convolution,
+except under `Prohibit`.
 
-With automatic selection and convolution enabled, sparse-times-sparse
+With automatic selection, sparse-times-sparse
 products over odd prime-base quotients within the convolution digit and fold
 bounds first try packed powers. This route
 applies when the packed power table is admitted, the pair count covers
@@ -407,7 +409,7 @@ The output traversal scans a bitmap when the row visits at least one pair
 per bitmap word and sorts a list of touched columns for lighter rows.
 
 When neither packed route applies, the product can look up decoded generator
-powers for drop-free elements when the enlarged table fits the budget.
+powers for drop-free elements when the policy admits the enlarged table.
 Automatic selection requires enough pairs to cover the logs of the inputs
 and the $q-1$ decoded powers for field order $q$. `prepare_resources` on a
 matrix, or a field under `Prepare`, removes the logs of that input from the

@@ -77,8 +77,8 @@ impl PackedPowers {
         q * size_of::<u16>() + 2 * (q - 1) * size_of::<u64>()
     }
 
-    /// The table of `witness`'s field when its policy and the raw log-table
-    /// `budget` admit it. Admission precedes every access to stored tables.
+    /// The table of `witness`'s field when its policy and the raw `budget`
+    /// admit it. Admission precedes every access to stored tables.
     pub(super) fn for_field<'a, F: FiniteField>(
         coordinates: &'a impl PresentationCoordinates<F>,
         witness: &F,
@@ -289,12 +289,12 @@ impl PackedPowers {
 
 pub(super) trait PowerCoordinates<F> {
     fn presentation(&self) -> &impl PresentationCoordinates<F>;
-    /// Admits the packed powers beside `extra` derived bytes under the active
-    /// log-table budget. Precedes every read of a table or of its logarithms.
-    fn permit(&self, extra: usize) -> Option<TablePermit>;
+    /// Admits the packed powers beside `extra` derived bytes under the raw
+    /// `budget`. Precedes every read of a table or of its logarithms.
+    fn permit(&self, extra: usize, budget: usize) -> Option<TablePermit>;
     fn permitted_tables(&self, permit: &TablePermit) -> Option<PackedTable<'_>>;
-    fn tables(&self) -> Option<PackedTable<'_>> {
-        self.permitted_tables(&self.permit(0)?)
+    fn tables(&self, budget: usize) -> Option<PackedTable<'_>> {
+        self.permitted_tables(&self.permit(0, budget)?)
     }
     fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32>;
     /// The logarithms of `values`, or `None` when one belongs to another
@@ -370,7 +370,7 @@ pub(super) fn coordinates<F: FiniteField>(
 }
 
 /// Publishes the packed powers of `witness`'s field where later operations
-/// find them, when its policy and the configured budget admit them.
+/// find them, when its policy admits them.
 #[cfg(not(verify_lean))]
 pub(crate) fn prepare<F: FiniteField>(witness: &F) {
     let Some(codec) = witness.presentation_coordinates() else {
@@ -378,9 +378,7 @@ pub(crate) fn prepare<F: FiniteField>(witness: &F) {
     };
     let retained = F::zero_hint().is_some() || codec.packed_powers_slot().is_some();
     if retained && codec.admits_packed_powers() {
-        let tuning = crate::tuning::active();
-        let budget = tuning.extension_field().raw_log_table_bytes();
-        PackedPowers::for_field(&codec, witness, budget);
+        PackedPowers::for_field(&codec, witness, 0);
     }
 }
 
@@ -408,15 +406,8 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
         &self.presentation
     }
 
-    fn permit(&self, extra: usize) -> Option<TablePermit> {
-        powers_permit(
-            &self.presentation,
-            self.witness,
-            extra,
-            crate::tuning::active()
-                .extension_field()
-                .raw_log_table_bytes(),
-        )
+    fn permit(&self, extra: usize, budget: usize) -> Option<TablePermit> {
+        powers_permit(&self.presentation, self.witness, extra, budget)
     }
 
     fn permitted_tables(&self, permit: &TablePermit) -> Option<PackedTable<'_>> {
@@ -617,7 +608,7 @@ mod tests {
     /// The retained table of a runtime field.
     fn retained<F: FiniteField>(witness: &F) -> Arc<PackedPowers> {
         let table = with_coordinates!(coordinates(witness).unwrap(), |codec| codec
-            .tables()
+            .tables(0)
             .map(PackedTable::retain));
         match table {
             Some(PackedTable::Owned(table)) => table,
@@ -657,7 +648,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&first), 2);
         // An operation borrows the table.
         with_coordinates!(coordinates(&other).unwrap(), |codec| {
-            let table = codec.tables().unwrap();
+            let table = codec.tables(0).unwrap();
             assert!(std::ptr::eq(&*table, &*first));
             assert_eq!(Arc::strong_count(&first), 2);
         });
@@ -713,7 +704,7 @@ mod tests {
         drain();
         for build in [1, 0] {
             with_coordinates!(coordinates(&one).unwrap(), |codec| {
-                assert!(codec.tables().is_none())
+                assert!(codec.tables(0).is_none())
             });
             assert_eq!(drain().build, build);
         }
@@ -754,7 +745,8 @@ mod tests {
             Gf9::try_make_basis_reducer(crate::reference::Routes::AUTOMATIC, 2).unwrap();
         basis.push_col(&[one, one]);
         let basis_used = drain().published;
-        let mut chain = Gf9::try_make_chain_poly_arith(2).unwrap();
+        let mut chain =
+            Gf9::try_make_chain_poly_arith(crate::reference::Routes::AUTOMATIC, 2).unwrap();
         chain.push_one();
         let mut buf = chain.alloc_buf(1);
         chain.shift_x_last_into(&mut buf);

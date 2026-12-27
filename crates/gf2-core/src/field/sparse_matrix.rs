@@ -546,6 +546,9 @@ pub(crate) mod log_products {
         pub(crate) static MATMAT_DECODER: std::cell::Cell<Option<MatmatDecoder>> =
             const { std::cell::Cell::new(None) };
         // Restored by field::matrix::observation_cells.
+        pub(crate) static MATMAT_BLOCK: std::cell::Cell<Option<usize>> =
+            const { std::cell::Cell::new(None) };
+        // Restored by field::matrix::observation_cells.
         pub(crate) static MATMUL_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
@@ -636,9 +639,8 @@ pub(crate) mod log_products {
         }
     }
 
-    /// Columns whose packed sums and right-hand-side segment stay in private
-    /// cache beside a table of `table` bytes. A table above `l2`, which only
-    /// Prepare admits, leaves the first-level cache to the block.
+    /// The table and column block share a nonzero reference budget. Under
+    /// structural admission, a table exceeding L2 leaves L1d to the block.
     pub(in crate::field) fn column_block(
         table: usize,
         budget: usize,
@@ -654,11 +656,8 @@ pub(crate) mod log_products {
     }
 
     impl PackedPowers {
-        fn column_block(&self) -> usize {
+        fn column_block(&self, budget: usize) -> usize {
             let caches = crate::tuning::host_caches();
-            let budget = crate::tuning::active()
-                .extension_field()
-                .raw_log_table_bytes();
             column_block(self.table_bytes(), budget, caches.l2, caches.l1d)
         }
 
@@ -800,7 +799,7 @@ pub(crate) mod log_products {
                 .and_then(coordinates)
                 .is_some_and(|choice| {
                     with_coordinates!(choice, |codec| codec
-                        .permit(0)
+                        .permit(0, 0)
                         .is_some_and(|permit| self.matrix_logs(&codec, &permit).is_some()))
                 })
         }
@@ -817,23 +816,25 @@ pub(crate) mod log_products {
 
         pub(super) fn table_product(
             &self,
+            choice: Routes,
             x: &FieldVec<F>,
             transpose: bool,
             shared: bool,
         ) -> Option<FieldVec<F>> {
             let witness = self.log_witness()?;
             with_coordinates!(coordinates(witness)?, |codec| self
-                .table_product_with(x, transpose, shared, codec))
+                .table_product_with(choice, x, transpose, shared, codec))
         }
 
         fn table_product_with(
             &self,
+            choice: Routes,
             x: &FieldVec<F>,
             transpose: bool,
             shared: bool,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldVec<F>> {
-            let matrix = self.matrix_logs(&codec, &codec.permit(0)?)?;
+            let matrix = self.matrix_logs(&codec, &codec.permit(0, choice.table_budget)?)?;
             let tables: &PackedPowers = &matrix.tables;
             let rhs = codec.logs(tables, x.as_slice(), shared)?;
             if !transpose
@@ -928,18 +929,19 @@ pub(crate) mod log_products {
 
         // A fitting power table supplies the polynomial products already
         // folded, leaving a single packed addition per pair.
-        pub(super) fn packed_power_matmul(&self, other: &Self) -> Option<Self> {
+        pub(super) fn packed_power_matmul(&self, other: &Self, budget: usize) -> Option<Self> {
             let witness = self.log_witness()?;
             with_coordinates!(coordinates(witness)?, |codec| self
-                .packed_power_matmul_with(other, codec))
+                .packed_power_matmul_with(other, budget, codec))
         }
 
         fn packed_power_matmul_with(
             &self,
             other: &Self,
+            budget: usize,
             codec: impl PowerCoordinates<F>,
         ) -> Option<Self> {
-            let permit = codec.permit(0)?;
+            let permit = codec.permit(0, budget)?;
             let q = codec.presentation().small_order()? as usize;
             if !self.matmul_pairs_amortise(other, q - 1) {
                 return None;
@@ -966,28 +968,31 @@ pub(crate) mod log_products {
             ))
         }
 
-        pub(super) fn table_matmul(&self, other: &Self, route: SparseProduct) -> Option<Self> {
+        pub(super) fn table_matmul(&self, other: &Self, choice: Routes) -> Option<Self> {
             // Heap-owning carriers would allocate on every cloned product.
-            if route == SparseProduct::Carrier || std::mem::needs_drop::<F>() {
+            if choice.sparse_product == SparseProduct::Carrier || std::mem::needs_drop::<F>() {
                 return None;
             }
             let witness = self.log_witness()?;
             other.values.first()?;
             with_coordinates!(coordinates(witness)?, |codec| self
-                .table_matmul_with(other, codec, route))
+                .table_matmul_with(other, codec, choice))
         }
 
         fn table_matmul_with(
             &self,
             other: &Self,
             codec: impl PowerCoordinates<F>,
-            route: SparseProduct,
+            choice: Routes,
         ) -> Option<Self> {
             let q = codec.presentation().small_order()? as usize;
             let period = q - 1;
             // The decoded period shares the cap of the packed powers.
-            let permit = codec.permit(period.checked_mul(size_of::<F>())?)?;
-            if route == SparseProduct::Automatic && !self.matmul_pairs_amortise(other, period) {
+            let decoded = period.checked_mul(size_of::<F>())?;
+            let permit = codec.permit(decoded, choice.table_budget)?;
+            if choice.sparse_product != SparseProduct::Table
+                && !self.matmul_pairs_amortise(other, period)
+            {
                 return None;
             }
             let (left, right) = self.pair_logs(other, &codec, &permit)?;
@@ -1019,11 +1024,12 @@ pub(crate) mod log_products {
 
         pub(super) fn table_matmat(
             &self,
+            choice: Routes,
             b: &FieldMatrix<F>,
             shared: bool,
         ) -> Option<FieldMatrix<F>> {
             with_coordinates!(coordinates(self.log_witness()?)?, |codec| self
-                .table_matmat_with(b, shared, codec))
+                .table_matmat_with(choice, b, shared, codec))
         }
 
         // Outlined at one call per product, so that the caller of the product does
@@ -1031,14 +1037,18 @@ pub(crate) mod log_products {
         #[inline(never)]
         fn table_matmat_with(
             &self,
+            choice: Routes,
             b: &FieldMatrix<F>,
             shared: bool,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldMatrix<F>> {
-            let matrix = self.matrix_logs(&codec, &codec.permit(0)?)?;
+            let matrix = self.matrix_logs(&codec, &codec.permit(0, choice.table_budget)?)?;
             let tables: &PackedPowers = &matrix.tables;
             let rhs = codec.logs(tables, b.as_data_slice(), shared)?;
             let width = b.cols();
+            let block = width.min(tables.column_block(choice.table_budget));
+            #[cfg(test)]
+            MATMAT_BLOCK.set(Some(block));
             let witness = &self.values[0];
             // A static carrier degree makes packed-lane extraction constant shifts.
             let lanes = PackedLanes::new(witness.extension_degree());
@@ -1048,12 +1058,12 @@ pub(crate) mod log_products {
                 let decode = |sum| codec.fixed_element(sum, lanes);
                 #[cfg(test)]
                 MATMAT_DECODER.set(Some(MatmatDecoder::Fixed));
-                return Some(self.table_matmat_with_decoder(matrix, &rhs, width, decode));
+                return Some(self.table_matmat_with_decoder(matrix, &rhs, (width, block), decode));
             }
             #[cfg(test)]
             MATMAT_DECODER.set(Some(MatmatDecoder::General));
             let decode = |sum| codec.element(tables, sum, lanes);
-            Some(self.table_matmat_with_decoder(matrix, &rhs, width, decode))
+            Some(self.table_matmat_with_decoder(matrix, &rhs, (width, block), decode))
         }
 
         // Inlined so each decoder keeps the caller's constant lane shifts.
@@ -1062,14 +1072,13 @@ pub(crate) mod log_products {
             &self,
             matrix: &MatrixLogs,
             rhs: &[u32],
-            width: usize,
+            (width, block): (usize, usize),
             decode: D,
         ) -> FieldMatrix<F>
         where
             D: Fn(u64) -> F,
         {
             let tables: &PackedPowers = &matrix.tables;
-            let block = width.min(tables.column_block());
             let mut sums = vec![0; block];
             let mut out = Vec::with_capacity(self.rows * width);
             for (cols, logs) in self.log_rows(matrix) {
@@ -1096,7 +1105,12 @@ pub(crate) mod log_products {
         let matrix = SpFieldMatrix::<Fp<3>>::identity(2);
         assert!(Fp::<3>::zero().presentation_coordinates().is_some());
         assert!(matrix
-            .table_product(&FieldVec::from(vec![Fp::<3>::one(); 2]), false, false)
+            .table_product(
+                Routes::AUTOMATIC,
+                &FieldVec::from(vec![Fp::<3>::one(); 2]),
+                false,
+                false
+            )
             .is_none());
     }
 
@@ -1112,7 +1126,7 @@ pub(crate) mod log_products {
             .cached_logs()
             .and_then(Option::as_ref)
             .expect("matmat prepares the CSR logs");
-        let block = logs.tables.column_block();
+        let block = logs.tables.column_block(0);
         let mut wide = FieldMatrix::new(2, block + 1, Gf9::one());
         wide.set(1, block, Gf9::zero());
         assert_eq!(matrix.matmat(&wide), wide);
@@ -1138,23 +1152,21 @@ pub(crate) mod log_products {
             include!("../../tests/support/core_tuning.rs");
         }
 
-        fn assert_route<F: FiniteField>(one: F, coordinates: Option<MatvecCoordinates>) {
+        /// Every table that fits memory, whatever the host's private cache.
+        const LARGE: Routes = Routes::AUTOMATIC.with_table_budget(Some(usize::MAX));
+
+        fn assert_route<F: FiniteField>(
+            routes: Routes,
+            one: F,
+            coordinates: Option<MatvecCoordinates>,
+        ) {
             let matrix = SpFieldMatrix::from_coo(2, 2, [(0, 0, one.clone())]);
             let x = FieldVec::from(vec![one.clone(), one.clone()]);
             let expected = FieldVec::from(vec![one.clone(), one.zero_like()]);
-            assert_eq!(matrix.matvec(&x), expected);
+            assert_eq!(routes.on(&matrix).matvec(&x), expected);
             assert_eq!(MATVEC_COORDINATES.take(), coordinates);
-            assert_eq!(matrix.matvec_transpose(&x), expected);
+            assert_eq!(routes.on(&matrix).matvec_transpose(&x), expected);
             assert_eq!(MATVEC_COORDINATES.take(), None);
-        }
-
-        fn install_table_budget(budget: usize) {
-            let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.extension_field = selectors.extension_field.with_log_table_bytes(budget);
-            tuning::install(support::prepared_core(CoreTuning::from_selectors(
-                selectors,
-            )))
-            .unwrap();
         }
 
         fn matmul_bytes<F>(q: usize) -> usize {
@@ -1175,11 +1187,12 @@ pub(crate) mod log_products {
         }
 
         fn packed_taken<F: FiniteField>(
+            routes: Routes,
             a: &SpFieldMatrix<F>,
             b: &SpFieldMatrix<F>,
         ) -> Option<PackedMatmulRoute> {
             MATMUL_PACKED.take();
-            assert_eq!(a.matmul(b), a.matmul_generic(b));
+            assert_eq!(routes.on(a).matmul(b), a.matmul_generic(b));
             MATMUL_PACKED.take()
         }
 
@@ -1191,7 +1204,7 @@ pub(crate) mod log_products {
             let a = SpFieldMatrix::from_coo(1, overlap, (0..overlap).map(|k| (0, k, x)));
             let b = SpFieldMatrix::from_coo(overlap, 1, (0..overlap).map(|k| (k, 0, x)));
             assert_eq!(
-                packed_taken(&a, &b),
+                packed_taken(LARGE, &a, &b),
                 expected.then_some(PackedMatmulRoute::Convolution),
                 "characteristic {:?}, modulus {:?}, overlap {overlap}",
                 x.characteristic(),
@@ -1274,13 +1287,17 @@ pub(crate) mod log_products {
             [a, b]
         }
 
-        fn assert_matmat_route<F: FiniteField>(one: F, decoder: Option<MatmatDecoder>) {
+        fn assert_matmat_route<F: FiniteField>(
+            routes: Routes,
+            one: F,
+            decoder: Option<MatmatDecoder>,
+        ) {
             let matrix = SpFieldMatrix::from_coo(2, 2, [(0, 0, one.clone())]);
             let rhs = FieldMatrix::new(2, 2, one.clone());
             let mut expected = FieldMatrix::new(2, 2, one.zero_like());
             expected.set(0, 0, one.clone());
             expected.set(0, 1, one.clone());
-            assert_eq!(matrix.matmat(&rhs), expected);
+            assert_eq!(routes.on(&matrix).matmat(&rhs), expected);
             assert_eq!(MATMAT_DECODER.take(), decoder);
         }
 
@@ -1295,7 +1312,21 @@ pub(crate) mod log_products {
             for (rest, bytes) in [(L1D + 1, L1D), (L1D, L1D), (L1D - 12, L1D - 12), (0, 0)] {
                 assert_eq!(block(L2 - rest, 0), columns(bytes), "{rest} bytes left");
             }
-            // Only Prepare admits a table above the private cache.
+            // Up to the private cache the default block equals that of an
+            // explicit L2 budget. Above it, a cap would leave one column.
+            for (l2, l1d) in [(256 << 10, 32 << 10), (512 << 10, 32 << 10), (L2, L1D)] {
+                for table in (0..=l2)
+                    .step_by(997)
+                    .chain([l2 - l1d - 1, l2 - l1d, l2 - 1, l2])
+                {
+                    let capped = columns(l2.saturating_sub(table).min(l1d));
+                    assert_eq!(column_block(table, 0, l2, l1d), capped, "{table} of {l2}");
+                    assert_eq!(column_block(table, l2, l2, l1d), capped, "{table} of {l2}");
+                }
+                assert_eq!(column_block(l2 + 1, 0, l2, l1d), columns(l1d));
+                assert_eq!(column_block(l2 + 1, l2, l2, l1d), 1);
+            }
+            // Only Prepare admits a table above L2 under structural admission.
             assert_eq!(block(L2 + 1, 0), columns(L1D));
             // An explicit budget bounds the block, as an explicit L2 does.
             for (table, budget, bytes) in [
@@ -1316,7 +1347,7 @@ pub(crate) mod log_products {
                 (126, PackedMatmulRoute::Powers),
             ] {
                 let [a, b] = column_times_row(&ConstGf125::one(), rows);
-                assert_eq!(packed_taken(&a, &b), Some(expected));
+                assert_eq!(packed_taken(Routes::AUTOMATIC, &a, &b), Some(expected));
                 let [a, b] = column_times_row(&ConstGf125::one(), rows);
                 assert_eq!(Routes::AUTOMATIC.on(&a).matmul(&b), a.matmul_generic(&b));
                 assert_eq!(MATMUL_PACKED.take(), Some(expected));
@@ -1326,22 +1357,21 @@ pub(crate) mod log_products {
         support::fresh_tuning_test!(
             forward_matvec_fixed_coordinates,
             {
-                install_table_budget(usize::MAX);
-                assert_route(ConstGf125::one(), Some(Fixed));
-                assert_route(ConstGf81::one(), Some(Fixed));
-                assert_route(Gf9::one(), Some(Fixed));
-                assert_route(Fp::<3>::one(), None);
+                assert_route(LARGE, ConstGf125::one(), Some(Fixed));
+                assert_route(LARGE, ConstGf81::one(), Some(Fixed));
+                assert_route(LARGE, Gf9::one(), Some(Fixed));
+                assert_route(LARGE, Fp::<3>::one(), None);
                 let binary = crate::gf2m::Gf2mField::gf256();
-                assert_route(binary.one(), None);
-                assert_matmat_route(binary.one(), None);
-                assert_route(Fp::<7>::one(), None);
-                assert_matmat_route(ConstGf125::one(), Some(FixedMatmat));
-                assert_matmat_route(ConstGf81::one(), Some(GeneralMatmat));
+                assert_route(LARGE, binary.one(), None);
+                assert_matmat_route(LARGE, binary.one(), None);
+                assert_route(LARGE, Fp::<7>::one(), None);
+                assert_matmat_route(LARGE, ConstGf125::one(), Some(FixedMatmat));
+                assert_matmat_route(LARGE, ConstGf81::one(), Some(GeneralMatmat));
 
                 let runtime = ConstGf125::runtime_field().unwrap();
                 let one = runtime.element(vec![Fp::one()]).unwrap();
-                assert_route(one.clone(), Some(General));
-                assert_matmat_route(one, Some(GeneralMatmat));
+                assert_route(LARGE, one.clone(), Some(General));
+                assert_matmat_route(LARGE, one, Some(GeneralMatmat));
 
                 struct Linear;
                 impl ConstQuotientConfig<1> for Linear {
@@ -1353,7 +1383,7 @@ pub(crate) mod log_products {
                     .presentation_coordinates()
                     .unwrap()
                     .admits_packed_powers());
-                assert_route(one, None);
+                assert_route(LARGE, one, None);
 
                 // 2 is a noncube modulo 67, so x³ − 2 is irreducible.
                 struct AboveTableLimit;
@@ -1366,23 +1396,23 @@ pub(crate) mod log_products {
                     .presentation_coordinates()
                     .unwrap()
                     .admits_packed_powers());
-                assert_route(one, None);
+                assert_route(LARGE, one, None);
             },
             forward_table_decoders_can_be_forced_general,
             {
-                install_table_budget(usize::MAX);
                 let one = ConstGf125::one();
                 let z = ConstGf125::indeterminate();
                 let matrix = SpFieldMatrix::from_coo(2, 2, [(0, 0, z), (0, 1, one)]);
                 let x = FieldVec::from(vec![z, one]);
                 let b = FieldMatrix::from_rows(vec![x.clone(), vec![one, z].into()]);
-                let fixed = (matrix.matvec(&x), matrix.matmat(&b));
+                let products = || (LARGE.on(&matrix).matvec(&x), LARGE.on(&matrix).matmat(&b));
+                let fixed = products();
                 assert_eq!(
                     (MATVEC_COORDINATES.take(), MATMAT_DECODER.take()),
                     (Some(Fixed), Some(FixedMatmat))
                 );
                 force_general_sparse_decode(true);
-                assert_eq!((matrix.matvec(&x), matrix.matmat(&b)), fixed);
+                assert_eq!(products(), fixed);
                 assert_eq!(
                     (MATVEC_COORDINATES.take(), MATMAT_DECODER.take()),
                     (Some(General), Some(GeneralMatmat))
@@ -1390,9 +1420,9 @@ pub(crate) mod log_products {
             },
             forward_matvec_without_tables,
             {
-                install_table_budget(1);
-                assert_route(ConstGf125::one(), None);
-                assert_matmat_route(ConstGf125::one(), None);
+                let routes = Routes::AUTOMATIC.with_table_budget(Some(1));
+                assert_route(routes, ConstGf125::one(), None);
+                assert_matmat_route(routes, ConstGf125::one(), None);
             },
             matmul_conservative,
             {
@@ -1404,8 +1434,7 @@ pub(crate) mod log_products {
             },
             matmul_forced_table,
             {
-                let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
-                install_table_budget(usize::MAX);
+                let routes = LARGE.with_sparse_product(SparseProduct::Table);
                 assert_eq!(quotient_routes(routes, 1), [true, true]);
                 let x = ConstGf125::new([Fp::new(0), Fp::new(1), Fp::new(0)]);
                 let [a, b] = mixed_fixture(&x);
@@ -1456,34 +1485,34 @@ pub(crate) mod log_products {
             matmul_table_budget_cutoff,
             {
                 let bytes = matmul_bytes::<ConstGf125>(125);
-                let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
-                install_table_budget(bytes);
+                let routes = Routes::AUTOMATIC
+                    .with_sparse_product(SparseProduct::Table)
+                    .with_table_budget(Some(bytes));
                 let [a, b] = column_times_row(&ConstGf125::one(), 1);
                 assert!(table_taken(routes, &a, &b));
             },
             matmul_table_budget_below_cutoff,
             {
                 let bytes = matmul_bytes::<ConstGf125>(125);
-                let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
-                install_table_budget(bytes - 1);
+                let routes = Routes::AUTOMATIC
+                    .with_sparse_product(SparseProduct::Table)
+                    .with_table_budget(Some(bytes - 1));
                 let [a, b] = column_times_row(&ConstGf125::one(), 1);
                 // Warm CSR logs do not bypass the combined footprint.
                 let x = FieldVec::from(vec![ConstGf125::one()]);
-                assert_eq!(a.matvec(&x).len(), 1);
+                assert_eq!(LARGE.on(&a).matvec(&x).len(), 1);
                 assert!(a.cached_logs().is_some_and(Option::is_some));
                 assert!(!table_taken(routes, &a, &b));
             },
             matmul_auto_prefers_bounded_odd_digits,
             {
-                install_table_budget(usize::MAX);
                 let [a, b] = column_times_row(&ConstQuotient::<5, Gf243>::one(), 257);
-                assert_eq!(packed_taken(&a, &b), Some(PackedMatmulRoute::Powers));
+                assert_eq!(packed_taken(LARGE, &a, &b), Some(PackedMatmulRoute::Powers));
                 assert!(a.cached_logs().is_some_and(Option::is_some));
                 assert!(b.cached_logs().is_some_and(Option::is_some));
             },
             matmul_auto_convolution_bounds,
             {
-                install_table_budget(usize::MAX);
                 struct Gaussian<const P: u64>;
                 impl<const P: u64> ConstQuotientConfig<2> for Gaussian<P> {
                     type BaseField = Fp<P>;
@@ -1512,7 +1541,6 @@ pub(crate) mod log_products {
             },
             matmul_auto_tries_powers_after_convolution_capacity,
             {
-                install_table_budget(usize::MAX);
                 struct Gf251Squared;
                 impl ConstQuotientConfig<2> for Gf251Squared {
                     type BaseField = Fp<251>;
@@ -1538,20 +1566,11 @@ pub(crate) mod log_products {
                         .map(|k| (k, 0, x))
                         .chain((1..251).map(|c| (0, c, x))),
                 );
-                assert_eq!(packed_taken(&a, &b), Some(PackedMatmulRoute::Powers));
+                assert_eq!(packed_taken(LARGE, &a, &b), Some(PackedMatmulRoute::Powers));
             },
             matmul_auto_amortisation,
             {
-                let routes = Routes::AUTOMATIC;
-                let mut selectors = CoreSelectors::CONSERVATIVE;
-                selectors.extension_field = selectors
-                    .extension_field
-                    .with_log_table_bytes(usize::MAX)
-                    .with_sparse_convolution(false);
-                tuning::install(support::prepared_core(CoreTuning::from_selectors(
-                    selectors,
-                )))
-                .unwrap();
+                let routes = LARGE.with_sparse_product(SparseProduct::Unpacked);
                 // Periods 242 and 255 first amortise at 244 and 257 rows.
                 assert_eq!(quotient_routes(routes, 243), [false, false]);
                 assert_eq!(quotient_routes(routes, 244), [true, false]);
@@ -1568,8 +1587,8 @@ pub(crate) mod log_products {
                     let [mut a, mut b] = column_times_row(&one, rows);
                     assert!(!table_taken(routes, &a, &b), "cold logs");
                     let _ = (
-                        a.table_product(&FieldVec::from(vec![one]), false, false),
-                        b.table_product(&FieldVec::from(vec![one, one]), false, false),
+                        a.table_product(LARGE, &FieldVec::from(vec![one]), false, false),
+                        b.table_product(LARGE, &FieldVec::from(vec![one, one]), false, false),
                     );
                     assert!([&a, &b].iter().all(|m| m.cached_logs().is_some()));
                     assert!(!table_taken(routes, &a, &b), "warm logs");
@@ -1597,8 +1616,7 @@ pub(crate) mod log_products {
             },
             matmul_generic_route,
             {
-                let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Carrier);
-                install_table_budget(usize::MAX);
+                let routes = LARGE.with_sparse_product(SparseProduct::Carrier);
                 assert_eq!(quotient_routes(routes, 1000), [false, false]);
                 let [a, b] = column_times_row(&ConstGf125::one(), 1000);
                 assert!(!table_taken(routes, &a, &b));
@@ -1950,8 +1968,10 @@ impl<F: FiniteField> SpFieldMatrix<F> {
 
     /// Returns the forward-product representation this matrix retains and its
     /// CSR value bytes. It inspects the cache, which earlier products and
-    /// [`prepare_resources`](Self::prepare_resources) fill. The route of a
-    /// product can differ from it. Calling this method builds nothing.
+    /// [`prepare_resources`](Self::prepare_resources) fill. If the matrix
+    /// retains both logarithms and a convolution packing, the report covers
+    /// only the logarithms. The route of a product can differ from the
+    /// reported representation. Calling this method builds nothing.
     pub fn product_packing(&self) -> (SparseProductPacking, usize) {
         if self.cached_logs().is_some_and(Option::is_some) {
             return (
@@ -2039,13 +2059,14 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     ///
     /// The field of the entries is prepared first. Where its packed powers
     /// are admitted, the matrix then retains one `u16` logarithm per stored
-    /// entry (2 bytes). Every automatic product reads those logarithms in
-    /// place of a convolution packing, so none is built. Without admitted
-    /// powers, a field whose forward products convolve retains two packed
+    /// entry (2 bytes). Preparation then skips convolution packing. Without
+    /// admitted powers, a field whose forward products convolve retains two packed
     /// halves per stored entry (16 bytes) once any row fits the convolution.
     /// Other fields retain nothing in the matrix. The packing of a tower in
     /// flat coordinates (16 bytes per stored entry) depends on the basis and
-    /// waits for the first product.
+    /// waits for the first product. A product under a
+    /// [table budget](crate::reference::Routes::with_table_budget) that
+    /// excludes the packed powers may build a convolution packing on demand.
     ///
     /// The mark is copied by [`Clone`] and stays with each copy. Results of
     /// products are unmarked. Entries under
@@ -2141,8 +2162,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// entry and folds the polynomial once per output. A shared matrix packs
     /// once on first use (16 bytes per nonzero). Each call packs its own RHS.
     /// Parallel builds distribute packed rows across the active Rayon pool.
-    /// Dense operations retain their panel selection. See
-    /// [the override](crate::tuning::ExtensionFieldSelectors::with_sparse_convolution).
+    /// Dense operations retain their panel selection.
+    /// [`SparseForward::Native`](crate::reference::SparseForward::Native)
+    /// skips the packing for tests and comparisons.
     pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
         self.matvec_dispatch(Routes::AUTOMATIC, x)
     }
@@ -2163,7 +2185,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             self.nnz(),
             self.nnz().saturating_add(self.rows).saturating_add(x.len()),
         )) {
-            if let Some(product) = plan.packed_csr_product(self, x.as_slice(), 1) {
+            if let Some(product) = plan.packed_csr_product(choice, self, x.as_slice(), 1) {
                 return product;
             }
             let x = plan.enter(x.as_slice());
@@ -2193,8 +2215,8 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         #[cfg(not(verify_lean))]
         if winner.is_none() {
             let product = self
-                .table_product(x, false, shared)
-                .or_else(|| self.convolution_product(rhs, 1, shared));
+                .table_product(choice, x, false, shared)
+                .or_else(|| self.convolution_product(choice, rhs, 1, shared));
             if let Some(product) = product {
                 return product;
             }
@@ -2252,6 +2274,12 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// per field of order q, a `u16` log table and a doubled `u64` power
     /// table, about 18q bytes.
     pub fn matvec_transpose(&self, x: &FieldVec<F>) -> FieldVec<F> {
+        self.matvec_transpose_dispatch(Routes::AUTOMATIC, x)
+    }
+
+    pub(crate) fn matvec_transpose_dispatch(&self, choice: Routes, x: &FieldVec<F>) -> FieldVec<F> {
+        #[cfg(verify_lean)]
+        let _ = choice;
         assert_eq!(
             x.len(),
             self.rows,
@@ -2273,7 +2301,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             return self.transpose_product(x, winner, |v| v.rebind_like(winner));
         }
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.table_product(x, true, resolved.shared) {
+        if let Some(product) = self.table_product(choice, x, true, resolved.shared) {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
@@ -2348,18 +2376,22 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             self.nnz()
                 .saturating_add(b.rows().saturating_add(self.rows).saturating_mul(b.cols())),
         )) {
-            if let Some(product) = plan.packed_csr_product(self, b.as_data_slice(), b.cols()) {
+            if let Some(product) =
+                plan.packed_csr_product(choice, self, b.as_data_slice(), b.cols())
+            {
                 return FieldMatrix::from_raw_parts(self.rows, b.cols(), product);
             }
             let b = b.map_entries(|v| plan.enter(v));
-            return plan.leave_matrix(self.map_values(|v| plan.enter(v)).matmat_native(&b));
+            return plan.leave_matrix(self.map_values(|v| plan.enter(v)).matmat_native(choice, &b));
         }
 
-        self.matmat_native(b)
+        self.matmat_native(choice, b)
     }
 
     #[inline(always)]
-    fn matmat_native(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+    fn matmat_native(&self, choice: Routes, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        #[cfg(verify_lean)]
+        let _ = choice;
         #[cfg(all(test, not(verify_lean)))]
         record_sparse_carrier::<F>();
         let out_cols = b.cols();
@@ -2382,10 +2414,10 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         let _ = shared;
         #[cfg(not(verify_lean))]
         if winner.is_none() {
-            if let Some(product) = self.table_matmat(b, shared) {
+            if let Some(product) = self.table_matmat(choice, b, shared) {
                 return product;
             }
-            if let Some(product) = self.convolution_product(rhs, out_cols, shared) {
+            if let Some(product) = self.convolution_product(choice, rhs, out_cols, shared) {
                 return FieldMatrix::from_raw_parts(self.rows, out_cols, product);
             }
         }
@@ -2588,21 +2620,19 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// the accumulator capacity.
     ///
     /// By default odd prime-base quotients within the digit and fold bounds
-    /// try packed powers first. This
-    /// route requires a table within the budget, enough pairs to cover its
-    /// setup, and left rows that fit the packed lanes. Bounded convolution
-    /// packs centred coefficients into one signed word per nonzero. Each
-    /// digit must fit its share of the word and each column's sums through
-    /// polynomial reduction must fit signed 32-bit slots. Convolution can
-    /// partition rows across the active Rayon pool.
+    /// try packed powers first. This route requires an admitted table, enough
+    /// pairs to cover its setup, and left rows that fit the packed lanes.
+    /// Bounded convolution packs centred coefficients into one signed word
+    /// per nonzero. Each digit must fit its share of the word and each
+    /// column's sums through polynomial reduction must fit signed 32-bit
+    /// slots. Convolution can partition rows across the active Rayon pool.
     ///
     /// When neither packed route applies, small extensions of order q with
     /// drop-free elements can use one lookup in q − 1 decoded generator
     /// powers per multiplication. The CSR logs and field tables described
     /// by [`Self::matvec`] have a footprint of about q·(18 + `size_of::<F>()`) bytes, which
-    /// the [resource policy](ResourcePolicy) and
-    /// [the log-table budget](crate::tuning::ExtensionFieldSelectors::log_table_bytes)
-    /// must admit. This route also requires at least as many visited pairs as
+    /// the [resource policy](ResourcePolicy) must admit. This route also
+    /// requires at least as many visited pairs as
     /// stored entries of the distinct operands plus q − 1, disregarding
     /// [prepared](Self::prepare_resources) operands. Carrier arithmetic is
     /// the final fallback.
@@ -2661,15 +2691,12 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         let _ = choice.sparse_product;
         #[cfg(not(verify_lean))]
         {
-            let tuning = crate::tuning::active();
-            let selectors = tuning.extension_field();
-            let route = choice.sparse_product;
-            if route == SparseProduct::Automatic && selectors.sparse_convolution() {
-                if let Some(product) = self.packed_matmul(other) {
+            if choice.sparse_product == SparseProduct::Automatic {
+                if let Some(product) = self.packed_matmul(other, choice.table_budget) {
                     return product;
                 }
             }
-            if let Some(product) = self.table_matmul(other, route) {
+            if let Some(product) = self.table_matmul(other, choice) {
                 return product;
             }
         }

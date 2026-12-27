@@ -7,6 +7,7 @@ use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf256, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
+use gf2_core::reference::Routes;
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 use thread_allocations::{count, CountingAllocator};
 
@@ -302,7 +303,7 @@ fn full_rank<const D: usize, C: ConstQuotientConfig<D>>(n: usize) {
     let a = FieldMatrix::<F<D, C>>::identity(n);
     let rhs = gf2_core::field::FieldVec::zeros(n);
     let matrix = n * n * size_of::<F<D, C>>();
-    check_warm_consuming_ple(&a, matrix / 4);
+    check_warm_consuming_ple(Routes::AUTOMATIC, &a, matrix / 4);
     check_warm_allocations(
         || a.solve(&rhs).unwrap(),
         matrix + matrix / n,
@@ -329,7 +330,7 @@ fn elimination_cells() {
             a.set(i, n - 1, F::one());
         }
         let matrix = n * n * size_of::<F>();
-        check_warm_consuming_ple(&a, matrix / 2);
+        check_warm_consuming_ple(Routes::AUTOMATIC, &a, matrix / 2);
         let rhs = gf2_core::field::FieldVec::zeros(n);
         check_warm_allocation_budget(
             || {
@@ -358,7 +359,11 @@ fn octic_on_worker() {
             // temporaries separately from those field-arithmetic allocations.
             let (_, inverse) = count(|| std::hint::black_box(F::one()).inv().unwrap());
             let half_matrix = n * n * size_of::<F>() / 2;
-            check_warm_consuming_ple(&a, n * inverse.bytes as usize + half_matrix - 1);
+            check_warm_consuming_ple(
+                Routes::AUTOMATIC,
+                &a,
+                n * inverse.bytes as usize + half_matrix - 1,
+            );
         });
 }
 
@@ -431,23 +436,17 @@ fn tower_product() {
     });
 }
 
+/// Exercise the coefficient panels in the Schur update.
+const PANELS: Routes = Routes::AUTOMATIC.with_table_budget(Some(1));
+
 fn tower_ple() {
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    // Exercise the coefficient panels in the Schur update.
-    selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
-    selectors.gemm = selectors
-        .gemm
-        .with_panel_workspace_retention_bytes(Some(usize::MAX));
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
+    install_bound(usize::MAX);
     on_serial_worker(|| {
         let n = 128;
         let a = FieldMatrix::<tower_fields::Fq6Small>::identity(n);
         // The top-level Schur update is an order-n/2 tower product.
         let prime_plane = (n / 2) * (n / 2) * size_of::<Fp<7>>();
-        check_warm_consuming_ple(&a, prime_plane);
+        check_warm_consuming_ple(PANELS, &a, prime_plane);
         // The elimination's panel part over GF(7^2) holds the prime planes
         // of its base products.
         assert_retained_plane::<tower_fields::Fq2Small>(prime_plane);
@@ -565,12 +564,16 @@ fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
 }
 
 // Every consuming PLE requests its permutation and pivot vectors.
-fn check_warm_consuming_ple<F: FiniteField>(a: &FieldMatrix<F>, other_bytes: usize) -> usize {
+fn check_warm_consuming_ple<F: FiniteField>(
+    routes: Routes,
+    a: &FieldMatrix<F>,
+    other_bytes: usize,
+) -> usize {
     release_thread_scratch();
     let input = a.clone();
-    let (cold, cold_requests) = count(|| input.ple());
+    let (cold, cold_requests) = count(|| routes.own(input).ple());
     let input = a.clone();
-    let (warm, requests) = count(|| input.ple());
+    let (warm, requests) = count(|| routes.own(input).ple());
     assert_eq!(cold, warm);
     let (m, n) = a.shape();
     let output_bytes = (m + m.min(n)) * size_of::<usize>();
@@ -604,7 +607,7 @@ fn warm_dense_ple_requests_outputs<F: ConstField>(entry: impl Fn(usize, usize) -
             a.set(i, j, entry(i, j));
         }
     }
-    let rank = check_warm_consuming_ple(&a, 0);
+    let rank = check_warm_consuming_ple(Routes::AUTOMATIC, &a, 0);
     assert!(rank >= n - 2, "rank {rank}");
 }
 
@@ -1125,7 +1128,10 @@ mod elimination_loans {
     /// `a`, and every public triangular entry on the unit triangles of `a`.
     fn eliminate<F: FiniteField>(a: &FieldMatrix<F>) -> Outcome<F> {
         use gf2_core::field::matrix::{MatView, MatViewMut};
-        use gf2_core::field::triangular::*;
+        use gf2_core::reference::{
+            trmm_lower, trmm_upper, trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked,
+            trtri_lower, trtri_upper, trtrm,
+        };
 
         let n = a.rows();
         let zero = a.get(0, 0).zero_like();
@@ -1144,26 +1150,33 @@ mod elimination_loans {
             b
         };
         let mut derived = vec![
-            apply(&upper, &|t, b| trsm_upper(t, b)),
-            apply(&lower, &|t, b| trsm_lower(t, b)),
-            apply(&upper, &|t, b| trsm_upper_blocked(t, b, n / 4)),
-            apply(&lower, &|t, b| trsm_lower_blocked(t, b, n / 4)),
-            apply(&upper, &|t, b| trmm_upper(t, b)),
-            apply(&lower, &|t, b| trmm_lower(t, b)),
+            apply(&upper, &|t, b| trsm_upper(PANELS, t, b)),
+            apply(&lower, &|t, b| trsm_lower(PANELS, t, b)),
+            apply(&upper, &|t, b| trsm_upper_blocked(PANELS, t, b, n / 4)),
+            apply(&lower, &|t, b| trsm_lower_blocked(PANELS, t, b, n / 4)),
+            apply(&upper, &|t, b| trmm_upper(PANELS, t, b)),
+            apply(&lower, &|t, b| trmm_lower(PANELS, t, b)),
         ];
         let mut inverse = upper.clone();
-        trtri_upper(inverse.submat_mut(.., ..));
+        trtri_upper(PANELS, inverse.submat_mut(.., ..));
         derived.push(inverse);
         let mut inverse = lower.clone();
-        trtri_lower(inverse.submat_mut(.., ..));
+        trtri_lower(PANELS, inverse.submat_mut(.., ..));
         derived.push(inverse);
-        trtrm(lower.submat_mut(.., ..), upper.submat(.., ..));
+        trtrm(PANELS, lower.submat_mut(.., ..), upper.submat(.., ..));
         derived.push(lower);
-        let (rref, transform) = a.rref_with_transform();
+        let forced = PANELS.on(a);
+        let (rref, transform) = forced.rref_with_transform();
         derived.extend([rref, transform]);
-        derived.extend(a.solve_batch(a));
+        derived.extend(forced.solve_batch(a));
         let rhs = gf2_core::field::FieldVec::zeros_from(n, &zero);
-        (a.clone().ple(), a.rref(), a.inv(), a.solve(&rhs), derived)
+        (
+            forced.ple(),
+            forced.rref(),
+            forced.inv(),
+            forced.solve(&rhs),
+            derived,
+        )
     }
 
     /// The unlent prime products of a cold and a warm elimination of `a` on
@@ -1239,16 +1252,7 @@ mod elimination_loans {
     }
 
     pub(super) fn lends_every_prime_product() {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        // Route the Schur updates through coefficient panels.
-        selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
-        selectors.gemm = selectors
-            .gemm
-            .with_panel_workspace_retention_bytes(Some(usize::MAX));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
+        install_bound(usize::MAX);
         let n = 128;
         let fp = |x: u64| Fp::<7>::new(x % 7);
         check("F_251", &dense(n, |x| Fp::<251>::new(x % 251)));

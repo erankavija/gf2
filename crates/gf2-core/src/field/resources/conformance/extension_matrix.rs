@@ -24,7 +24,7 @@ use crate::gfp::Fp;
 use crate::gfpn::quotient::{HANDLE_COMPARISONS, POLICY_READS};
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement};
 use crate::reference::{self, Routes, SparseProduct, TowerPresentation};
-use crate::tuning::{self, CoreSelectors, CoreTuning};
+use crate::tuning;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::any::type_name;
 use std::marker::PhantomData;
@@ -48,13 +48,13 @@ fn digits<F: FiniteField>(values: &[F]) -> Vec<u64> {
 }
 
 /// Four entries per row, which repay a table of a small field.
-fn sparse<F: FiniteField>(one: &F, n: usize) -> SpFieldMatrix<F> {
+pub(super) fn sparse<F: FiniteField>(one: &F, n: usize) -> SpFieldMatrix<F> {
     let entry = |k: usize| element(one, (37 * k as u64 + 11) % 26 + 1);
     let triplets = (0..4 * n).map(|k| (k / 4, (k / 4 + 5 * k) % n, entry(k)));
     SpFieldMatrix::from_coo(n, n, triplets.collect::<Vec<_>>())
 }
 
-fn block<F: FiniteField>(one: &F, n: usize, width: usize) -> FieldMatrix<F> {
+pub(super) fn block<F: FiniteField>(one: &F, n: usize, width: usize) -> FieldMatrix<F> {
     let entries: Vec<_> = (0..n * width)
         .map(|i| element(one, (7 * i as u64 + 3) % 27))
         .collect();
@@ -433,7 +433,7 @@ fn reducers<C: Carrier>() {
         basis.push_col(&[5, 7, 0].map(value));
         basis.push_col(&[0, 11, 2].map(value));
         let (residual, coefficients) = basis.reduce(&[1, 13, 4].map(value), &[0, 1]);
-        let mut chain = F::try_make_chain_poly_arith(3).unwrap();
+        let mut chain = F::try_make_chain_poly_arith(Routes::AUTOMATIC, 3).unwrap();
         chain.push_one();
         let mut buf = chain.alloc_buf(2);
         chain.shift_x_last_into(&mut buf);
@@ -747,7 +747,7 @@ fn idle_entries() {
 }
 
 /// GF(3⁵) by x⁵ + 2x + 1, which has packed powers and rows that convolve.
-struct Quintic<M>(PhantomData<M>);
+pub(super) struct Quintic<M>(PhantomData<M>);
 impl<M: ResourceMarker> ConstQuotientConfig<5> for Quintic<M> {
     type BaseField = Fp<3, M>;
     const MODULUS: [Fp<3, M>; 5] = {
@@ -762,17 +762,17 @@ fn monic<const P: u64, M: ResourceMarker>(modulus: &[u64]) -> QuotientElement<Fp
     runtime(Fp::zero(), modulus.iter().map(|&c| Fp::new(c)).collect())
 }
 
-fn runtime_quintic<M: ResourceMarker>() -> QuotientElement<Fp<3, M>> {
+pub(super) fn runtime_quintic<M: ResourceMarker>() -> QuotientElement<Fp<3, M>> {
     monic(&[1, 2, 0, 0, 0, 1])
 }
 
 /// GF(5⁴) by i² = 2 and z² = i, with the compiled flat carrier z⁴ = 2.
-struct Square<M>(PhantomData<M>);
+pub(super) struct Square<M>(PhantomData<M>);
 impl<M: ResourceMarker> ExtConfig for Square<M> {
     type BaseField = Fp<5, M>;
     const NON_RESIDUE: Fp<5, M> = Fp::new(2);
 }
-struct Fourth<M>(PhantomData<M>);
+pub(super) struct Fourth<M>(PhantomData<M>);
 impl<M: ResourceMarker> ExtConfig for Fourth<M> {
     type BaseField = QuadraticExt<Square<M>>;
     const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(0), Fp::new(1));
@@ -925,10 +925,9 @@ fn flat_presentations() {
 /// order `q`, from the formula and the host caches that the product uses.
 fn block_widths(q: usize) -> [usize; 3] {
     let caches = tuning::host_caches();
-    let budget = tuning::active().extension_field().raw_log_table_bytes();
     let block = column_block(
         crate::field::packed_powers::PackedPowers::bytes(q),
-        budget,
+        0,
         caches.l2,
         caches.l1d,
     );
@@ -1086,22 +1085,6 @@ fn prepared_logs_runtime<M: ResourceMarker>() {
 fn prepared_logs_tower<M: ResourceMarker>() {
     let chosen = prepared_logs_suffice(&QuadraticExt::<Fourth<M>>::one());
     assert_eq!(chosen, [[true; 2]; 2], "both presentations");
-}
-
-/// Without admitted powers, preparation builds the packing that the first
-/// forward products then read.
-fn prepared_convolution() {
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
-    let tuning = support::prepared_core(CoreTuning::from_selectors(selectors));
-    tuning::install(tuning).unwrap();
-    fn run<M: ResourceMarker>() -> [Vec<u64>; 2] {
-        let compiled = forward(&ConstQuotient::<5, Quintic<M>>::one(), Convolution);
-        [compiled, forward(&runtime_quintic::<M>(), Convolution)]
-    }
-    let expected = run::<Prohibit>();
-    assert_eq!(run::<Ordinary>(), expected);
-    assert_eq!(run::<Prepare>(), expected);
 }
 
 /// A right-hand side holding an entry of another field. Rows that the matrix
@@ -1312,8 +1295,6 @@ support::fresh_tuning_test!(
     { prepared_logs_tower::<Ordinary>() },
     matrix_prepared_logs_tower_prepare,
     { prepared_logs_tower::<Prepare>() },
-    matrix_prepared_convolution,
-    { prepared_convolution() },
     matrix_foreign_operands,
     { foreign_operands() }
 );

@@ -258,14 +258,17 @@ impl<F: FiniteField> EliminationWorkspace<F> {
         fields: &mut WorkspacePart,
         f: impl FnOnce(&mut PleWorkspace<F>, &mut UpdateWorkspace<'_, F>) -> R,
     ) -> R {
-        f(
+        let result = f(
             &mut self.ple,
             &mut UpdateWorkspace {
                 buffers: &mut self.updates,
                 panels,
                 fields,
             },
-        )
+        );
+        #[cfg(not(verify_lean))]
+        self.updates.unbind_powers();
+        result
     }
 }
 
@@ -646,7 +649,7 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     let first = working.as_data_slice().first();
     #[cfg(not(verify_lean))]
     if let Some(sample) = first {
-        updates.buffers.bind_powers(sample);
+        updates.buffers.bind_powers(choice, sample);
     }
     let lane = F::simd_ple_panel_lane(first);
     // Binary extensions share the byte lane but update with split tables.
@@ -4189,20 +4192,7 @@ mod tests {
             assert_eq!(a.nullspace(), nullspace_oracle(&reduced.1, &zero));
         }
 
-        mod support {
-            use crate as gf2_core;
-            include!("../../tests/support/core_tuning.rs");
-        }
-
-        fn install_log_table_bytes(budget: usize) {
-            use crate::tuning::{self, CoreSelectors, CoreTuning};
-            let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.extension_field = selectors.extension_field.with_log_table_bytes(budget);
-            tuning::install(support::prepared_core(CoreTuning::from_selectors(
-                selectors,
-            )))
-            .unwrap();
-        }
+        use crate::core_tuning as support;
 
         fn admits_cube<F: PanelCarrier>(sample: &F, side: usize) -> bool {
             matches!(
@@ -4243,9 +4233,10 @@ mod tests {
             update: EliminationUpdate,
             expected: GemmAxpyRoute,
         ) {
-            install_log_table_bytes(usize::MAX);
             let zero = zero();
-            let choice = Routes::AUTOMATIC.with_elimination_update(update);
+            let choice = Routes::AUTOMATIC
+                .with_table_budget(Some(usize::MAX))
+                .with_elimination_update(update);
             let side = admitted_side(|s| admits_cube(&zero, s));
             check_update(choice, &zero, side, expected);
             for &m in BOUNDARIES {
@@ -4344,7 +4335,6 @@ mod tests {
                     }
                 }
 
-                install_log_table_bytes(usize::MAX);
                 let zero = CubicExt::<Beta3>::zero();
                 // Evaluation spends five base products, Karatsuba six.
                 let side = |products| {
@@ -4371,6 +4361,7 @@ mod tests {
                 // Updates by panels and by the table dot under a limit.
                 let run = |limit| {
                     let choice = Routes::AUTOMATIC
+                        .with_table_budget(Some(usize::MAX))
                         .with_elimination_update(EliminationUpdate::MaxBaseProducts(limit));
                     PANELS.store(0, Relaxed);
                     take_table_observations();
@@ -4398,8 +4389,8 @@ mod tests {
             },
             table_exceeds_private_cache,
             {
-                install_log_table_bytes(1);
                 let table = Routes::AUTOMATIC
+                    .with_table_budget(Some(1))
                     .with_elimination_update(EliminationUpdate::MaxBaseProducts(0));
                 fn check<F: FieldIdentity>(choice: Routes, zero: F) {
                     use crate::field::resources::take_table_observations;

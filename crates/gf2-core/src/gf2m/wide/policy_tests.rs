@@ -112,24 +112,15 @@ fn opt_out_winograd_recurses_on_odd_rectangles_without_byte_tables() {
     assert_no_tables();
 }
 
-mod support {
-    use crate as gf2_core;
-    include!("../../../tests/support/core_tuning.rs");
-}
-
-support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
+#[test]
+fn forced_sparse_tables_respect_opt_out() {
     use crate::field::ConstField;
     use crate::gfpn::quotient::ConstGf125;
     use crate::reference::SparseProduct;
-    use crate::tuning::{self, CoreSelectors, CoreTuning};
 
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.extension_field = selectors.extension_field.with_log_table_bytes(usize::MAX);
-    let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
+    let routes = Routes::AUTOMATIC
+        .with_sparse_product(SparseProduct::Table)
+        .with_table_budget(Some(usize::MAX));
 
     // One product is below automatic table amortization, even for an eligible field.
     let control = SpFieldMatrix::from_coo(1, 1, [(0, 0, ConstGf125::one())]);
@@ -144,7 +135,7 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
     let a = SpFieldMatrix::from_coo(1, 1, [(0, 0, x)]);
     assert_eq!(routes.on(&a).matmul(&a).get(0, 0), x * x);
     assert_no_tables();
-});
+}
 
 #[test]
 fn declined_byte_hooks_leave_output_untouched() {

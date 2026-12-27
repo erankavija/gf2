@@ -6,6 +6,7 @@ use crate::field::resources::TableKind;
 use crate::field::resources::{Resolution, TablePermit};
 use crate::field::{CoordinateLayout, PresentationCoordinates};
 use crate::gfp::Fp;
+use crate::reference::{Routes, SparseForward};
 
 type Halves = [u64; 2];
 const WORD_BITS: usize = u64::BITS as usize;
@@ -141,10 +142,14 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// The caller states in `shared` that all of `rhs` shares a handle.
     pub(super) fn convolution_product(
         &self,
+        choice: Routes,
         rhs: &[F],
         width: usize,
         shared: bool,
     ) -> Option<FieldVec<F>> {
+        if choice.sparse_forward == SparseForward::Native {
+            return None;
+        }
         let (codec, permit) = self.convolution_permit()?;
         crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| self
             .convolve(codec, permit, rhs, width, shared))
@@ -169,10 +174,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             && matches!(
                 codec.layout(),
                 CoordinateLayout::FixedPrimeQuotient | CoordinateLayout::Extension
-            )
-            && crate::tuning::active()
-                .extension_field()
-                .sparse_convolution();
+            );
         let permit = Resolution::of(witness.resource_policy()).admit(eligible)?;
         Some((codec, permit))
     }
@@ -257,10 +259,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     ) -> Option<FieldVec<F>> {
         let geometry = Geometry::new(P, D)?;
         let witness = self.values.first()?;
-        let convolves = crate::tuning::active()
-            .extension_field()
-            .sparse_convolution();
-        Resolution::of(witness.resource_policy()).admit(width != 0 && convolves)?;
+        Resolution::of(witness.resource_policy()).admit(width != 0)?;
         let codec = witness.presentation_coordinates()?;
         let coordinates = |v: &F| {
             let mut digits = [Fp::new(0); D];
