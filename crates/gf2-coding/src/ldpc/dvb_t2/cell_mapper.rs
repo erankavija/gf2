@@ -142,10 +142,18 @@ impl DvbT2CellDemux {
     pub fn demux(&self, v: &BitVec) -> BitVec {
         self.assert_frame(v.len(), "demux");
         let mut y = BitVec::zeros(self.frame_bits);
-        for di in 0..self.frame_bits {
-            if v.get(di) {
-                y.set(self.cell_word_index(di), true);
+        // A window holds complete Table 13 rows. Move matching bit
+        // positions in all of them together, including five 12-bit rows.
+        let width = self.row.len();
+        let span = 64 / width * width;
+        let lanes = (0..span).step_by(width).fold(0u64, |m, i| m | (1 << i));
+        for base in (0..self.frame_bits).step_by(span) {
+            let block = gf2_core::packed_window(v.words(), base);
+            let mut word = 0;
+            for (i, &dst) in self.row.iter().enumerate() {
+                word |= ((block >> i) & lanes) << dst;
             }
+            y.write_bits(base, &[word], span.min(self.frame_bits - base));
         }
         y
     }

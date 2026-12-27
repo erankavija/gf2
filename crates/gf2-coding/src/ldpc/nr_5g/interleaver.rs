@@ -7,6 +7,16 @@
 use crate::llr::Llr;
 use gf2_core::BitVec;
 
+fn interleaver_positions(e_len: usize, q_m: usize) -> impl Iterator<Item = (usize, usize)> {
+    assert!(q_m != 0, "modulation order Q_m must be non-zero");
+    assert!(
+        e_len.is_multiple_of(q_m),
+        "rate-matched length E = {e_len} must be a multiple of Q_m = {q_m}"
+    );
+    let cols = e_len / q_m;
+    (0..cols).flat_map(move |j| (0..q_m).map(move |i| (j * q_m + i, i * cols + j)))
+}
+
 /// Builds the `@/citation/ThreeGpp2020` §5.4.2.2 output-interleaver gather permutation for a
 /// length-`e_len` sequence at modulation order `q_m`.
 ///
@@ -23,18 +33,9 @@ use gf2_core::BitVec;
 /// requires a rectangular `Q_m × (E/Q_m)` interleaver matrix).
 #[must_use]
 pub fn output_interleaver(e_len: usize, q_m: usize) -> Vec<usize> {
-    assert!(q_m != 0, "modulation order Q_m must be non-zero");
-    assert!(
-        e_len.is_multiple_of(q_m),
-        "rate-matched length E = {e_len} must be a multiple of Q_m = {q_m}"
-    );
-    let cols = e_len / q_m;
+    let positions = interleaver_positions(e_len, q_m);
     let mut perm = vec![0usize; e_len];
-    for j in 0..cols {
-        for i in 0..q_m {
-            perm[i + j * q_m] = i * cols + j;
-        }
-    }
+    positions.for_each(|(dst, src)| perm[dst] = src);
     perm
 }
 
@@ -61,19 +62,28 @@ pub fn inverse_interleaver(e_len: usize, q_m: usize) -> Vec<usize> {
 /// Interleaves a rate-matched bit sequence per `@/citation/ThreeGpp2020` §5.4.2.2.
 ///
 /// Returns `f` where `f[p] = e[perm[p]]` and `perm = output_interleaver(E, q_m)`
-/// with `E = e.len()`.
+/// with `E = e.len()`. Runs in O(E) time and allocates only the result.
 ///
 /// # Panics
 ///
 /// Panics if `e.len()` is not a multiple of `q_m`, or `q_m == 0`.
 #[must_use]
 pub fn interleave_bits(e: &BitVec, q_m: usize) -> BitVec {
-    let perm = output_interleaver(e.len(), q_m);
-    let mut f = BitVec::with_capacity(e.len());
-    for &src in &perm {
-        f.push_bit(e.get(src));
+    let positions = interleaver_positions(e.len(), q_m);
+    let mut words = Vec::with_capacity(e.len().div_ceil(64));
+    let mut word = 0;
+    positions.for_each(|(dst, src)| {
+        let bit = dst % 64;
+        word |= u64::from(e.get(src)) << bit;
+        if bit == 63 {
+            words.push(word);
+            word = 0;
+        }
+    });
+    if !e.len().is_multiple_of(64) {
+        words.push(word);
     }
-    f
+    BitVec::from_words(words, e.len())
 }
 
 /// Deinterleaves an LLR sequence per the inverse of `@/citation/ThreeGpp2020` §5.4.2.2.
