@@ -321,6 +321,8 @@ impl LayeredConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayerError {
+    /// The padded messages exceed the addressable size of a byte slice.
+    ScheduleTooLarge,
     /// A layer names a check index at or beyond the code's `m`.
     CheckOutOfRange {
         /// The offending check.
@@ -348,6 +350,9 @@ pub enum LayerError {
 impl std::fmt::Display for LayerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ScheduleTooLarge => {
+                write!(f, "padded messages exceed the addressable slice size")
+            }
             Self::CheckOutOfRange { check } => write!(f, "check {check} is out of range"),
             Self::DuplicateCheck { check } => write!(f, "check {check} appears twice"),
             Self::MissingCheck { check } => write!(f, "check {check} is in no layer"),
@@ -441,42 +446,45 @@ fn split_conflicts(rows: &[Vec<usize>], n: usize, groups: &[Vec<usize>]) -> Vec<
 /// A contiguous copy between the posterior and a layer buffer.
 #[derive(Debug, Clone, Copy)]
 struct Run {
-    offset: u32,
-    var: u32,
-    len: u32,
+    offset: usize,
+    var: usize,
+    len: usize,
 }
 
 /// Schedule positions `schedule..schedule + len` hold the code variables
 /// `code + i * step`.
 #[derive(Debug, Clone, Copy)]
 struct Stride {
-    schedule: u32,
-    code: u32,
-    step: u32,
-    len: u32,
+    schedule: usize,
+    code: usize,
+    step: usize,
+    len: usize,
 }
 
 /// Splits a variable order into maximal arithmetic runs of positive step;
 /// the column orders of DVB-T2 parity are transposes, a few hundred runs.
-fn strides(order: &[u32]) -> Vec<Stride> {
+fn strides(order: &[usize]) -> Vec<Stride> {
     let mut strides = Vec::new();
     let mut start = 0;
     while start < order.len() {
         let code = order[start];
-        let step = match order.get(start + 1) {
-            Some(&next) if next > code => next - code,
-            _ => 1,
-        };
-        let len = order[start..]
-            .iter()
-            .zip(0u32..)
-            .take_while(|&(&v, i)| u64::from(v) == u64::from(code) + u64::from(i) * u64::from(step))
-            .count();
+        let mut len = 1;
+        let mut step = 1;
+        for pair in order[start..].windows(2) {
+            let Some(delta) = pair[1].checked_sub(pair[0]) else {
+                break;
+            };
+            if delta == 0 || (len > 1 && delta != step) {
+                break;
+            }
+            step = delta;
+            len += 1;
+        }
         strides.push(Stride {
-            schedule: start as u32,
+            schedule: start,
             code,
             step,
-            len: len as u32,
+            len,
         });
         start += len;
     }
@@ -507,11 +515,20 @@ struct Schedule {
     n: usize,
     layers: Vec<Layer>,
     runs: Vec<Run>,
-    absent: Vec<u32>,
-    singletons: Vec<u32>,
+    absent: Vec<usize>,
+    singletons: Vec<usize>,
     message_len: usize,
     buffer_len: usize,
     max_stride: usize,
+}
+
+// This bound also proves that every slot × stride + lane offset fits.
+fn message_end(start: usize, degree: usize, stride: usize) -> Result<usize, LayerError> {
+    degree
+        .checked_mul(stride)
+        .and_then(|len| start.checked_add(len))
+        .filter(|&end| end <= isize::MAX as usize)
+        .ok_or(LayerError::ScheduleTooLarge)
 }
 
 impl Schedule {
@@ -548,12 +565,12 @@ impl Schedule {
                 }
                 match columns.len() {
                     0 => {}
-                    1 => schedule.singletons.push(columns[0] as u32),
+                    1 => schedule.singletons.push(columns[0]),
                     _ => lanes.push(columns.clone()),
                 }
             }
             if !lanes.is_empty() {
-                schedule.push_layer(&lanes);
+                schedule.push_layer(&lanes)?;
             }
         }
         if let Some(check) = seen.iter().position(|&s| !s) {
@@ -562,22 +579,28 @@ impl Schedule {
         Ok(schedule)
     }
 
-    fn push_layer(&mut self, lanes: &[Vec<usize>]) {
+    fn push_layer(&mut self, lanes: &[Vec<usize>]) -> Result<(), LayerError> {
         let degree = lanes.iter().map(Vec::len).max().unwrap_or(0);
-        let stride = lanes.len().div_ceil(LAYER_LANES) * LAYER_LANES;
+        let stride = lanes
+            .len()
+            .checked_next_multiple_of(LAYER_LANES)
+            .ok_or(LayerError::ScheduleTooLarge)?;
+        let end = message_end(self.message_len, degree, stride)?;
         let (runs_start, absent_start) = (self.runs.len(), self.absent.len());
         for slot in 0..degree {
             let mut open: Option<Run> = None;
             for (lane, columns) in lanes.iter().enumerate() {
-                let offset = (slot * stride + lane) as u32;
+                let offset = slot * stride + lane;
                 let Some(&var) = columns.get(slot) else {
                     self.absent.push(offset);
                     self.runs.extend(open.take());
                     continue;
                 };
-                let var = var as u32;
                 match &mut open {
-                    Some(run) if run.offset + run.len == offset && run.var + run.len == var => {
+                    Some(run)
+                        if offset.checked_sub(run.offset) == Some(run.len)
+                            && var.checked_sub(run.var) == Some(run.len) =>
+                    {
                         run.len += 1;
                     }
                     _ => {
@@ -599,9 +622,10 @@ impl Schedule {
             runs: runs_start..self.runs.len(),
             absent: absent_start..self.absent.len(),
         });
-        self.message_len += degree * stride;
+        self.message_len = end;
         self.buffer_len = self.buffer_len.max(degree * stride);
         self.max_stride = self.max_stride.max(stride);
+        Ok(())
     }
 }
 
@@ -674,7 +698,8 @@ impl LayeredDecoder {
     ///
     /// # Errors
     ///
-    /// Returns a [`LayerError`] if the derived partition fails validation.
+    /// Returns a [`LayerError`] if the derived partition fails validation or
+    /// its padded messages exceed the addressable slice size.
     pub fn with_config(code: &LdpcCode, config: LayeredConfig) -> Result<Self, LayerError> {
         let recovered;
         let qc = if let Some(qc) = code.quasi_cyclic() {
@@ -706,9 +731,7 @@ impl LayeredDecoder {
             .collect();
         let partition = split_conflicts(&rows, n, &blocks);
         let schedule = Schedule::new(n, &rows, &partition)?;
-        let variables = qc
-            .col_order()
-            .map(|order| order.iter().map(|&v| v as u32).collect());
+        let variables = qc.col_order();
         Ok(Self::from_schedule(schedule, variables, config))
     }
 
@@ -717,8 +740,9 @@ impl LayeredDecoder {
     ///
     /// # Errors
     ///
-    /// Returns a [`LayerError`] unless every check appears exactly once and
-    /// no two checks of one layer share a variable.
+    /// Returns a [`LayerError`] unless every check appears exactly once,
+    /// no two checks of one layer share a variable, and the padded messages
+    /// fit in an addressable slice.
     pub fn with_layers(
         code: &LdpcCode,
         partition: &[Vec<usize>],
@@ -730,7 +754,7 @@ impl LayeredDecoder {
 
     fn from_schedule(
         schedule: Schedule,
-        variables: Option<Vec<u32>>,
+        variables: Option<&[usize]>,
         config: LayeredConfig,
     ) -> Self {
         let (kernel, pack_signs, backend) = (
@@ -751,7 +775,7 @@ impl LayeredDecoder {
             } else {
                 Vec::new()
             },
-            strides: variables.as_deref().map(strides),
+            strides: variables.map(strides),
             messages: vec![0; schedule.message_len],
             words: Vec::with_capacity(schedule.n.div_ceil(64)),
             buffer: vec![0; schedule.buffer_len],
@@ -833,8 +857,8 @@ impl LayeredDecoder {
         }
         if let Some(strides) = &self.strides {
             for run in strides {
-                let (schedule, len) = (run.schedule as usize, run.len as usize);
-                let (code, step) = (run.code as usize, run.step as usize);
+                let (schedule, len) = (run.schedule, run.len);
+                let (code, step) = (run.code, run.step);
                 let to = &mut self.posterior[schedule..schedule + len];
                 let from = &self.output[code..=code + (len - 1) * step];
                 for (slot, &value) in to.iter_mut().zip(from.iter().step_by(step)) {
@@ -859,7 +883,7 @@ impl LayeredDecoder {
                 .schedule
                 .singletons
                 .iter()
-                .all(|&v| self.posterior[v as usize] >= 0);
+                .all(|&v| self.posterior[v] >= 0);
             if self.config.early_termination && settled {
                 break;
             }
@@ -870,8 +894,8 @@ impl LayeredDecoder {
         let beliefs = match &self.strides {
             Some(strides) => {
                 for run in strides {
-                    let (schedule, len) = (run.schedule as usize, run.len as usize);
-                    let (code, step) = (run.code as usize, run.step as usize);
+                    let (schedule, len) = (run.schedule, run.len);
+                    let (code, step) = (run.code, run.step);
                     let from = &self.posterior[schedule..schedule + len];
                     let to = &mut self.output[code..=code + (len - 1) * step];
                     for (slot, &value) in to.iter_mut().step_by(step).zip(from) {
@@ -902,12 +926,12 @@ impl LayeredDecoder {
         let messages = &mut self.messages[layer.messages..layer.messages + length];
         let runs = &self.schedule.runs[layer.runs.clone()];
         for run in runs {
-            let (offset, var, len) = (run.offset as usize, run.var as usize, run.len as usize);
+            let (offset, var, len) = (run.offset, run.var, run.len);
             buffer[offset..offset + len].copy_from_slice(&self.posterior[var..var + len]);
         }
         for &offset in &self.schedule.absent[layer.absent.clone()] {
-            buffer[offset as usize] = LAYER_SATURATION;
-            messages[offset as usize] = 0;
+            buffer[offset] = LAYER_SATURATION;
+            messages[offset] = 0;
         }
         let settled = self.kernel.update_layer(
             self.config.params,
@@ -918,7 +942,7 @@ impl LayeredDecoder {
             layer.width,
         );
         for run in runs {
-            let (offset, var, len) = (run.offset as usize, run.var as usize, run.len as usize);
+            let (offset, var, len) = (run.offset, run.var, run.len);
             self.posterior[var..var + len].copy_from_slice(&buffer[offset..offset + len]);
         }
         settled
@@ -928,20 +952,15 @@ impl LayeredDecoder {
         for (bit, &value) in self.hard.iter_mut().zip(&self.posterior) {
             *bit = u8::from(value < 0);
         }
-        if self
-            .schedule
-            .singletons
-            .iter()
-            .any(|&v| self.hard[v as usize] != 0)
-        {
+        if self.schedule.singletons.iter().any(|&v| self.hard[v] != 0) {
             return false;
         }
         for layer in &self.schedule.layers {
             let parity = &mut self.parity[..layer.stride];
             parity.fill(0);
             for run in &self.schedule.runs[layer.runs.clone()] {
-                let lane = run.offset as usize % layer.stride;
-                let (var, len) = (run.var as usize, run.len as usize);
+                let lane = run.offset % layer.stride;
+                let (var, len) = (run.var, run.len);
                 for (p, &h) in parity[lane..lane + len]
                     .iter_mut()
                     .zip(&self.hard[var..var + len])
@@ -966,7 +985,47 @@ mod schedule_tests {
     fn run_preserves_variables_above_u32() {
         let high = u32::MAX as usize + 1;
         let mut schedule = Schedule::new(0, &[], &[]).unwrap();
-        schedule.push_layer(&[vec![1, high]]);
-        assert_eq!(schedule.runs[1].var as usize, high);
+        schedule.push_layer(&[vec![1, high]]).unwrap();
+        assert_eq!(schedule.runs[1].var, high);
+        let mut schedule = Schedule::new(0, &[], &[]).unwrap();
+        schedule
+            .push_layer(&[vec![1, high - 1], vec![2, high]])
+            .unwrap();
+        assert_eq!(schedule.runs[1].var, high - 1);
+        assert_eq!(schedule.runs[1].len, 2);
+    }
+
+    #[test]
+    fn padded_message_limits_are_checked_before_allocation() {
+        let max = isize::MAX as usize;
+        assert_eq!(message_end(max - LAYER_LANES, 1, LAYER_LANES), Ok(max));
+        for (start, degree) in [(max, 1), (usize::MAX - LAYER_LANES + 1, 1), (0, usize::MAX)] {
+            assert_eq!(
+                message_end(start, degree, LAYER_LANES),
+                Err(LayerError::ScheduleTooLarge)
+            );
+        }
+        #[cfg(target_pointer_width = "64")]
+        {
+            let high = u32::MAX as usize + 1;
+            assert_eq!(
+                message_end(0, high / LAYER_LANES + 1, LAYER_LANES),
+                Ok(high + LAYER_LANES)
+            );
+        }
+    }
+
+    #[test]
+    fn strides_use_unsigned_differences_even_across_the_signed_limit() {
+        let high = isize::MAX as usize + 1;
+        let runs = strides(&[1, high + 1, 0, high, high + 2, high + 4]);
+        let pieces: Vec<_> = runs
+            .iter()
+            .map(|r| (r.schedule, r.code, r.step, r.len))
+            .collect();
+        assert_eq!(
+            pieces,
+            [(0, 1, high, 2), (2, 0, high, 2), (4, high + 2, 2, 2)]
+        );
     }
 }
