@@ -4012,30 +4012,6 @@ pub(crate) fn fp_try_make_basis_reducer<const P: u64, M: ResourceMarker>(
 }
 
 #[cfg(not(feature = "simd"))]
-#[allow(dead_code)] // No-simd stub; constructed only from feature-gated code paths.
-pub(crate) struct PackedFpBasis<const P: u64>;
-
-#[cfg(not(feature = "simd"))]
-#[allow(dead_code)] // No-simd stubs; called only from feature-gated code paths.
-impl<const P: u64> PackedFpBasis<P> {
-    #[allow(clippy::extra_unused_type_parameters)] // The marker of the `simd` signature.
-    pub(crate) fn try_new<M: ResourceMarker>(_n: usize) -> Option<Self> {
-        None
-    }
-    pub(crate) fn push<M: ResourceMarker>(&mut self, _col: &[Fp<P, M>]) {}
-}
-
-#[cfg(not(feature = "simd"))]
-#[allow(dead_code)] // No-simd stub; called only from feature-gated code paths.
-pub(crate) fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
-    _v: &[Fp<P, M>],
-    _basis: &PackedFpBasis<P>,
-    _pivot_row_of_col: &[usize],
-) -> (Vec<Fp<P, M>>, Vec<Fp<P, M>>) {
-    unreachable!()
-}
-
-#[cfg(not(feature = "simd"))]
 pub(crate) fn fp_try_make_basis_reducer<const P: u64, M: ResourceMarker>(
     _n: usize,
 ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Fp<P, M>>>> {
@@ -4596,10 +4572,6 @@ fn apply_perm_indices(perm: &mut [usize], row_perm: &[usize], perm_old: &mut Vec
         *slot = perm_old[row_perm[k]];
     }
 }
-
-#[cfg(not(feature = "simd"))]
-#[allow(dead_code)] // No-simd stub; constructed only from feature-gated code paths.
-pub(crate) struct PackedFpChainPolys<const P: u64>;
 
 #[cfg(not(feature = "simd"))]
 #[inline]
