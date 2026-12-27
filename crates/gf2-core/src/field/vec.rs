@@ -45,7 +45,14 @@ pub fn max_effective_dot_chunk_len() -> usize {
 
 /// A dense vector of finite field elements.
 ///
-/// Over a runtime field, results carry the handle described at
+/// # Runtime fields
+///
+/// Storage does not check field membership. All elements an operation reads
+/// must belong to one field. Mixing fields is caller error and can cause a
+/// panic or a fast path to decline. Distinct handles for the same field are
+/// valid, though a fast path may require a shared handle.
+///
+/// Result handles follow the rules in
 /// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
 #[derive(PartialEq, Eq, Debug)]
 pub struct FieldVec<F: FiniteField> {

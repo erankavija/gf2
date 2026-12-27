@@ -191,7 +191,14 @@ impl<F: FiniteField> Transposed<&FieldMatrix<F>> {
 /// Entries are stored row-major in a single [`FieldVec<F>`] of length
 /// `rows * cols`. Element `(r, c)` lives at linear index `r * cols + c`.
 ///
-/// Over a runtime field, results carry the handle described at
+/// # Runtime fields
+///
+/// Matrix storage inherits the [one-field rule](FieldVec#runtime-fields)
+/// of [`FieldVec`]. It leaves field membership unchecked. The rule applies
+/// to every entry and scalar an operation reads, including its treatment
+/// of distinct handles for the same field.
+///
+/// Result handles follow the rules in
 /// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldMatrix<F: FiniteField> {
@@ -2817,8 +2824,9 @@ pub(super) fn gemm_into_view_with_workspace<
 ///
 /// Panics on incompatible matrix shapes.
 ///
-/// Panics if operands it reads belong to different runtime fields, leaving the
-/// destination's contents unspecified.
+/// Panics if the operands read violate the
+/// [one-field rule](FieldMatrix#runtime-fields), leaving the destination's
+/// contents unspecified.
 pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     a: &A,
     b: &B,
@@ -3354,8 +3362,9 @@ pub(super) fn gemm_axpy_with_workspace<F: FiniteField, O: ObservationPolicy>(
 ///
 /// Panics on incompatible matrix shapes.
 ///
-/// Panics if operands it reads belong to different runtime fields, leaving the
-/// destination's contents unspecified.
+/// Panics if the operands read violate the
+/// [one-field rule](FieldMatrix#runtime-fields), leaving the destination's
+/// contents unspecified.
 pub fn gemm_axpy_into_view_with_panel_threshold<F>(
     alpha: F,
     a: &MatView<'_, F>,
@@ -3762,8 +3771,9 @@ pub(super) fn gemm_axpy_into_view_diag<F, A, B>(
 ///
 /// Panics on incompatible matrix shapes.
 ///
-/// Panics if operands it reads belong to different runtime fields, leaving the
-/// destination's contents unspecified.
+/// Panics if the operands read violate the
+/// [one-field rule](FieldMatrix#runtime-fields), leaving the destination's
+/// contents unspecified.
 #[allow(clippy::too_many_arguments)]
 pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
     diag_a: UnitDiag,
