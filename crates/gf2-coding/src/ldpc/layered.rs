@@ -23,6 +23,36 @@ pub struct LayeredConfig {
     guard_multiple: f32,
 }
 
+// Per-lane sums and counts over fixed 16-value blocks vectorize; the
+// tail is padded with zeros, which do not count.
+fn add_magnitudes(sums: &mut [f32; 16], counts: &mut [u32; 16], block: &[Llr; 16]) {
+    for lane in 0..16 {
+        // A magnitude counts when its bits lie in 1..=f32::MAX: finite
+        // and nonzero. Masking in integers keeps the loop branch-free;
+        // adding zero leaves a sum of magnitudes unchanged.
+        let bits = block[lane].value().to_bits() & 0x7fff_ffff;
+        let counted = bits.wrapping_sub(1) < f32::MAX.to_bits();
+        sums[lane] += f32::from_bits(bits & 0u32.wrapping_sub(u32::from(counted)));
+        counts[lane] += u32::from(counted);
+    }
+}
+
+fn magnitude_count(counts: [u32; 16]) -> usize {
+    counts.into_iter().map(|c| c as usize).sum()
+}
+
+fn finish_magnitudes(sums: &mut [f32; 16], counts: [u32; 16], remainder: &[Llr]) -> usize {
+    let count = magnitude_count(counts);
+    if remainder.is_empty() {
+        return count;
+    }
+    let mut tail = [Llr::zero(); 16];
+    tail[..remainder.len()].copy_from_slice(remainder);
+    let mut tail_counts = [0; 16];
+    add_magnitudes(sums, &mut tail_counts, &tail);
+    count + magnitude_count(tail_counts)
+}
+
 impl LayeredConfig {
     /// The default multiple of the frame's mean channel magnitude `m`, the
     /// sample mean of `|L|` over finite nonzero LLRs, that the cap guard of
@@ -238,29 +268,19 @@ impl LayeredConfig {
         if !self.cap_guard {
             return base;
         }
-        // Per-lane sums and counts over fixed 16-value blocks vectorize; the
-        // tail is padded with zeros, which do not count.
-        fn add(sums: &mut [f32; 16], counts: &mut [u32; 16], block: &[Llr; 16]) {
-            for lane in 0..16 {
-                // A magnitude counts when its bits lie in 1..=f32::MAX: finite
-                // and nonzero. Masking in integers keeps the loop branch-free;
-                // adding zero leaves a sum of magnitudes unchanged.
-                let bits = block[lane].value().to_bits() & 0x7fff_ffff;
-                let counted = bits.wrapping_sub(1) < f32::MAX.to_bits();
-                sums[lane] += f32::from_bits(bits & 0u32.wrapping_sub(u32::from(counted)));
-                counts[lane] += u32::from(counted);
-            }
-        }
         let mut sums = [0.0f32; 16];
         let mut counts = [0u32; 16];
         let (blocks, remainder) = llrs.as_chunks::<16>();
-        for block in blocks {
-            add(&mut sums, &mut counts, block);
+        // A lane gains at most one per block. Flush only the integer
+        // counters between chunks to preserve the f32 addition order.
+        let mut count = 0;
+        for chunk in blocks.chunks(u32::MAX as usize) {
+            count += magnitude_count(std::mem::take(&mut counts));
+            for block in chunk {
+                add_magnitudes(&mut sums, &mut counts, block);
+            }
         }
-        let mut tail = [Llr::zero(); 16];
-        tail[..remainder.len()].copy_from_slice(remainder);
-        add(&mut sums, &mut counts, &tail);
-        let count: usize = counts.iter().map(|&c| c as usize).sum();
+        count += finish_magnitudes(&mut sums, counts, remainder);
         if count == 0 {
             return base;
         }
@@ -1152,6 +1172,22 @@ mod schedule_tests {
         assert_eq!(
             pieces,
             [(0, 1, high, 2), (2, 0, high, 2), (4, high + 2, 2, 2)]
+        );
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn frame_scale_counts_the_tail_after_full_lanes() {
+    let full = 16 * u32::MAX as usize;
+    for len in 0..16 {
+        let mut sums = [0.0; 16];
+        let tail = [Llr::new(-1.0); 15];
+        let count = finish_magnitudes(&mut sums, [u32::MAX; 16], &tail[..len]);
+        assert_eq!(count, full + len);
+        assert_eq!(
+            sums,
+            std::array::from_fn(|i| if i < len { 1.0 } else { 0.0 })
         );
     }
 }
