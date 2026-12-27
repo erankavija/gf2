@@ -414,8 +414,9 @@ fn consecutive_layers(rows: &[Vec<usize>], n: usize) -> Vec<Vec<usize>> {
 }
 
 /// Splits each group of checks into layers: in group order, each check joins
-/// the first of its group's layers it shares no variable with. Takes O(E * s)
-/// time for E edges and at most s layers per group.
+/// the first of its group's layers it shares no variable with. Takes
+/// O(m + n s + E s) time for m checks, n variables, E edges and at most
+/// s layers per nonempty group.
 fn split_conflicts(rows: &[Vec<usize>], n: usize, groups: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut layers: Vec<Vec<usize>> = Vec::new();
     // stamps[s][v] == group + 1 when variable v is in the group's layer s.
@@ -691,10 +692,16 @@ impl LayeredDecoder {
     ///
     /// For m checks, n variables, E edges and maximum degree d, consecutive
     /// scheduling takes O(m + n + E log(d + 1)) time and O(m + n + E) space.
-    /// Probing a DVB-T2 matrix of matching dimensions additionally expands and
-    /// compares its edges, sorting in O(E' log E') time for E' candidate edges.
-    /// QC scheduling with at most s layers per block takes O(m + n s +
-    /// E (log(d + 1) + s)) time and O(m + n s + E) space.
+    /// A DVB-T2 probe of matching dimensions additionally expands and compares
+    /// the candidate with E' edges, taking O(m + n + E log(d + 1) + E' log(E' + 1))
+    /// time and O(m + n + E + E') space.
+    ///
+    /// For C circulants of lift z and at most s layers per row block, QC
+    /// scheduling takes O(m + n(s + 1) + C z + E (log(d + 1) + s) + P) time
+    /// and O(m + n(s + 1) + C z + P + E) space. Expansion visits masked rows
+    /// too. P is the sum of maximum degree times padded lane count over layers.
+    /// Consecutive scheduling bounds each layer to one vector, so P is O(E)
+    /// there. In a wide layer with unequal degrees P can greatly exceed E.
     ///
     /// # Errors
     ///
@@ -736,7 +743,10 @@ impl LayeredDecoder {
     }
 
     /// Layers a code by an explicit partition of its checks, updated in the
-    /// given order; within a layer, lanes follow the listed check order.
+    /// given order. Within a layer, lanes follow the listed check order.
+    /// For a valid partition with k layers, construction takes
+    /// O(k + m + n + E log(d + 1) + P) time and O(m + n + E + P) space
+    /// with the notation of [`Self::with_config`].
     ///
     /// # Errors
     ///
@@ -833,8 +843,9 @@ impl LayeredDecoder {
     /// One iteration updates every layer in order; each layer reads the
     /// beliefs its predecessors wrote. Early termination stops after the
     /// first iteration in which no decision changed and every check was
-    /// satisfied at its update. Each iteration takes O(E) time. Reuses
-    /// all workspace; only `codeword` may grow.
+    /// satisfied at its update. Each iteration takes O(E + P) time for E edges
+    /// and P padded message slots as in [`Self::with_config`]. The decoder
+    /// reuses its workspace. Only `codeword` may grow.
     ///
     /// # Panics
     ///
