@@ -9,15 +9,16 @@ use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedCode, Nr5gRateMatchedDecoder};
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
 use gf2_coding::simulation::{
-    BpskAwgnChannel, SimulationConfig, SimulationResult, SimulationResults, SimulationRunner,
+    BpskAwgnChannel, SimulationConfig, SimulationError, SimulationResult, SimulationResults,
+    SimulationRunner,
 };
 use gf2_coding::EbN0Db;
 use rand::Rng;
 
 /// The sweep of one code with each runner that takes it.
-type Sweep = fn(&SimulationConfig) -> SimulationResults;
+type Sweep = fn(&SimulationConfig) -> Result<SimulationResults, SimulationError>;
 
-fn product(config: &SimulationConfig) -> SimulationResults {
+fn product(config: &SimulationConfig) -> Result<SimulationResults, SimulationError> {
     let decoder = TurboDecoder::with_config(
         ExtendedBchComponent::ebch_16_11(),
         TurboDecoderConfig {
@@ -30,7 +31,7 @@ fn product(config: &SimulationConfig) -> SimulationResults {
     .unwrap();
     let code = ProductCode::new(ExtendedBchComponent::ebch_16_11());
     let decode = |llrs: &[_]| decoder.decode(llrs).into();
-    SimulationRunner::run_with_decoder(&code, decode, &BpskAwgnChannel, config).unwrap()
+    SimulationRunner::run_with_decoder(&code, decode, &BpskAwgnChannel, config)
 }
 
 fn ldpc_decoder() -> (Nr5gRateMatchedCode, Nr5gRateMatchedDecoder) {
@@ -38,15 +39,15 @@ fn ldpc_decoder() -> (Nr5gRateMatchedCode, Nr5gRateMatchedDecoder) {
     (code.clone(), Nr5gRateMatchedDecoder::new(code))
 }
 
-fn ldpc(config: &SimulationConfig) -> SimulationResults {
+fn ldpc(config: &SimulationConfig) -> Result<SimulationResults, SimulationError> {
     let (code, mut decoder) = ldpc_decoder();
-    SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, config).unwrap()
+    SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, config)
 }
 
-fn ldpc_parallel(config: &SimulationConfig) -> SimulationResults {
+fn ldpc_parallel(config: &SimulationConfig) -> Result<SimulationResults, SimulationError> {
     let (code, _) = ldpc_decoder();
     let make = || ldpc_decoder().1;
-    SimulationRunner::run_coded_iterative_parallel(&code, make, &BpskAwgnChannel, config).unwrap()
+    SimulationRunner::run_coded_iterative_parallel(&code, make, &BpskAwgnChannel, config)
 }
 
 fn gldpc_decoder(code: &QcGldpcCode) -> GldpcDecoder {
@@ -61,16 +62,16 @@ fn gldpc_decoder(code: &QcGldpcCode) -> GldpcDecoder {
     GldpcDecoder::with_config(code.clone(), config)
 }
 
-fn gldpc(config: &SimulationConfig) -> SimulationResults {
+fn gldpc(config: &SimulationConfig) -> Result<SimulationResults, SimulationError> {
     let code = QcGldpcCode::lentmaier_1024();
     let mut decoder = gldpc_decoder(&code);
-    SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, config).unwrap()
+    SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, config)
 }
 
-fn gldpc_parallel(config: &SimulationConfig) -> SimulationResults {
+fn gldpc_parallel(config: &SimulationConfig) -> Result<SimulationResults, SimulationError> {
     let code = QcGldpcCode::lentmaier_1024();
     let make = || gldpc_decoder(&code);
-    SimulationRunner::run_coded_iterative_parallel(&code, make, &BpskAwgnChannel, config).unwrap()
+    SimulationRunner::run_coded_iterative_parallel(&code, make, &BpskAwgnChannel, config)
 }
 
 const POINTS: [f64; 4] = [-2.0, 0.0, 1.3, 2.5];
@@ -95,7 +96,7 @@ fn select(full: &[String], list: &[f64]) -> Vec<String> {
 }
 
 fn assert_points_stand_alone(name: &str, sweep: Sweep) -> Vec<String> {
-    let full = rows(&sweep(&config(&POINTS)).points);
+    let full = rows(&sweep(&config(&POINTS)).unwrap().points);
     let lists: [&[f64]; 6] = [
         &[2.5, 1.3, 0.0, -2.0],
         &[1.3, -2.0, 2.5, 0.0],
@@ -105,7 +106,7 @@ fn assert_points_stand_alone(name: &str, sweep: Sweep) -> Vec<String> {
         &[1.3, 1.3],
     ];
     for list in lists {
-        let points = sweep(&config(list)).points;
+        let points = sweep(&config(list)).unwrap().points;
         assert_eq!(rows(&points), select(&full, list), "{name}, list {list:?}");
     }
 
@@ -119,7 +120,7 @@ fn assert_points_stand_alone(name: &str, sweep: Sweep) -> Vec<String> {
         std::fs::write(&path, format!("{header}{partial}\n")).unwrap();
         let mut config = config(&POINTS);
         config.output_path = Some(path.clone());
-        let points = sweep(&config).points;
+        let points = sweep(&config).unwrap().points;
         assert_eq!(rows(&points), full, "{name}, stored {stored:?}");
         let written = std::fs::read_to_string(&path).unwrap();
         assert_eq!(written, format!("{header}{}\n", full.join("\n")));
@@ -133,10 +134,18 @@ fn assert_checkpoints_change_nothing(name: &str, sweep: Sweep, full: &[String]) 
     let dir = tempfile::tempdir().unwrap();
     let mut config = config(&POINTS);
     config.checkpoint_dir = Some(dir.path().to_owned());
-    assert_eq!(rows(&sweep(&config).points), full, "{name}, checkpoints");
+    assert_eq!(
+        rows(&sweep(&config).unwrap().points),
+        full,
+        "{name}, checkpoints"
+    );
     for lost in [0, 2] {
         std::fs::remove_file(dir.path().join(format!("snr_{lost:04}.json"))).unwrap();
-        assert_eq!(rows(&sweep(&config).points), full, "{name}, lost {lost}");
+        assert_eq!(
+            rows(&sweep(&config).unwrap().points),
+            full,
+            "{name}, lost {lost}"
+        );
     }
 }
 
@@ -164,19 +173,20 @@ fn gldpc_points_stand_alone_in_both_runners() {
     assert_eq!(assert_curve("gldpc parallel", gldpc_parallel), sequential);
 }
 
-fn run_points(config: &SimulationConfig) -> SimulationResults {
+fn run_points(config: &SimulationConfig) -> Result<SimulationResults, SimulationError> {
     SimulationRunner::run_points(config, |_, eb_n0_db, stream| {
         let errors = usize::from(stream.frame_rng(0).gen::<u8>()) + 1;
         SimulationResult::from_coded_counts(eb_n0_db, 1000, errors, 3, 3, 3, 3)
     })
-    .unwrap()
 }
 
-const RESUMABLE: [(&str, Sweep); 3] = [
-    ("sequential", ldpc),
-    ("parallel", ldpc_parallel),
-    ("run_points", run_points),
-];
+const CODED: [(&str, Sweep); 2] = [("sequential", ldpc), ("parallel", ldpc_parallel)];
+
+fn resumable() -> impl Iterator<Item = (&'static str, Sweep)> {
+    CODED
+        .into_iter()
+        .chain([("run_points", run_points as Sweep)])
+}
 
 /// A sweep over [`POINTS`] that finds `stored` as its CSV: the CSV it leaves,
 /// or the message of its refusal, which leaves the file as it was.
@@ -191,6 +201,7 @@ fn resume(sweep: Sweep, stored: &str, seed: Option<u64>) -> Result<String, Strin
     let left = std::fs::read_to_string(&path).unwrap();
     match outcome {
         Ok(results) => {
+            let results = results.unwrap();
             assert_eq!(results.to_csv(true), left);
             Ok(left)
         }
@@ -205,7 +216,7 @@ fn resume(sweep: Sweep, stored: &str, seed: Option<u64>) -> Result<String, Strin
 fn full_and_prefix(sweep: Sweep, seed: u64, rows: usize) -> (String, String) {
     let mut config = config(&POINTS);
     config.rng_seed = Some(seed);
-    let full = sweep(&config).to_csv(true);
+    let full = sweep(&config).unwrap().to_csv(true);
     let prefix = full.lines().take(rows + 1).map(|l| format!("{l}\n"));
     let prefix = prefix.collect();
     (full, prefix)
@@ -213,7 +224,7 @@ fn full_and_prefix(sweep: Sweep, seed: u64, rows: usize) -> (String, String) {
 
 #[test]
 fn a_csv_resumes_only_with_the_seed_it_records() {
-    for (name, sweep) in RESUMABLE {
+    for (name, sweep) in resumable() {
         let (full, stored) = full_and_prefix(sweep, 42, 2);
         assert_eq!(resume(sweep, &stored, Some(42)), Ok(full.clone()), "{name}");
         assert_eq!(resume(sweep, &stored, None), Ok(full), "{name}");
@@ -232,7 +243,7 @@ fn a_csv_resumes_only_with_the_seed_it_records() {
 
 #[test]
 fn a_csv_without_one_recorded_seed_is_refused() {
-    for (name, sweep) in RESUMABLE {
+    for (name, sweep) in resumable() {
         let (_, stored) = full_and_prefix(sweep, 42, 2);
         // The layout without the seed column, and an empty seed field.
         let cut = |line: &str| line.rsplit_once(',').unwrap().0.to_owned();
@@ -257,27 +268,49 @@ fn a_csv_without_one_recorded_seed_is_refused() {
 
 /// Without a configured seed the CSV's seed also has to match the checkpoints.
 #[cfg(feature = "sim-observability")]
-#[test]
-fn csv_and_checkpoints_agree_on_the_seed() {
-    for (name, sweep) in RESUMABLE {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("curve.csv");
-        let mut config = config(&POINTS);
-        config.rng_seed = Some(42);
-        config.output_path = Some(path.clone());
-        config.checkpoint_dir = Some(dir.path().join("checkpoints"));
-        let full = sweep(&config).to_csv(true);
-        config.rng_seed = None;
-        assert_eq!(sweep(&config).to_csv(true), full, "{name}");
+fn assert_csv_and_checkpoint_seeds(name: &str, sweep: Sweep) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("curve.csv");
+    let mut config = config(&POINTS);
+    config.rng_seed = Some(42);
+    config.output_path = Some(path.clone());
+    config.checkpoint_dir = Some(dir.path().join("checkpoints"));
+    let full = sweep(&config).unwrap().to_csv(true);
+    config.rng_seed = None;
+    assert_eq!(sweep(&config).unwrap().to_csv(true), full, "{name}");
 
-        let (_, other) = full_and_prefix(sweep, 43, 2);
-        std::fs::write(&path, &other).unwrap();
-        for seed in [None, Some(42), Some(43)] {
-            config.rng_seed = seed;
+    let (_, other) = full_and_prefix(sweep, 43, 2);
+    std::fs::write(&path, &other).unwrap();
+    for seed in [None, Some(42), Some(43)] {
+        config.rng_seed = seed;
+        if seed == Some(42) {
+            // The configured seed disagrees with the CSV before checkpoint preflight.
             let refused = std::panic::catch_unwind(|| sweep(&config)).unwrap_err();
             let message = refused.downcast::<String>().unwrap();
-            assert!(message.contains("mismatch"), "{name}: {message}");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+            assert!(message.contains("seed mismatch"), "{name}: {message}");
+        } else {
+            assert!(
+                matches!(
+                    sweep(&config),
+                    Err(SimulationError::ConfigHashMismatch { .. })
+                ),
+                "{name}"
+            );
         }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
     }
+}
+
+#[cfg(feature = "sim-observability")]
+#[test]
+fn csv_and_checkpoints_agree_on_the_seed() {
+    for (name, sweep) in CODED {
+        assert_csv_and_checkpoint_seeds(name, sweep);
+    }
+}
+
+#[cfg(feature = "sim-observability")]
+#[test]
+fn csv_and_checkpoints_agree_on_the_seed_synthetic() {
+    assert_csv_and_checkpoint_seeds("run_points", run_points);
 }
