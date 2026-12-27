@@ -377,14 +377,19 @@ pub enum GmiMethod {
 /// where `p(i|b)` is the empirical bin-`i` probability of `L_k` given
 /// `B_k = b` (bin counts normalised by the **in-range** sample total,
 /// i.e. [`Histogram::total`] minus [`Histogram::underflow`] and
-/// [`Histogram::overflow`]). Bins with `p(i|0) = 0` or `p(i|1) = 0`
-/// contribute zero under the standard `0 * log 0 = 0` convention. The
-/// result is clipped into `[0, 1]`.
+/// [`Histogram::overflow`]). Each zero conditional probability contributes
+/// zero to the sum. The other probability in that bin can still contribute.
+/// The result is clipped into `[0, 1]`.
+///
+/// # Arguments
+///
+/// `stats` describes one bit position. Use the same bin edges for both
+/// conditional histograms. Only the lengths of the bin arrays are compared.
 ///
 /// # Returns
 ///
 /// `Some(mi_bits)` with `mi_bits` in `[0, 1]`, or `None` if either
-/// histogram is absent, if the shared bin grid disagrees, or if either
+/// histogram is absent, if the numbers of bins differ, or if either
 /// conditional stream has no in-range samples.
 ///
 /// # Examples

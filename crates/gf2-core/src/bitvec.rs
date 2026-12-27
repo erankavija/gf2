@@ -783,6 +783,10 @@ impl BitVec {
     }
 
     /// Returns the index of the last set bit, or `None` if all bits are zero.
+    ///
+    /// # Complexity
+    ///
+    /// Worst-case time is linear in the word count. Uses constant extra space.
     pub fn find_last_set(&self) -> Option<usize> {
         for (i, &word) in self.data.iter().enumerate().rev() {
             if word != 0 {
@@ -800,6 +804,10 @@ impl BitVec {
     /// Finds the index of the first set bit (1).
     ///
     /// Returns `None` if the bit vector is empty or contains only zeros.
+    ///
+    /// # Complexity
+    ///
+    /// Worst-case time is linear in the word count. Uses constant extra space.
     pub fn find_first_one(&self) -> Option<usize> {
         if let Some(&word) = self.data.first().filter(|&&word| word != 0) {
             return Some(word.trailing_zeros() as usize);
