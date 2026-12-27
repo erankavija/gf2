@@ -362,6 +362,7 @@ run_step tuning-coding-codec-only cargo check -p gf2-coding --no-default-feature
 # build, which has a kernel route to select. The same target runs without
 # `simd` in `scalar-lane-nextest`, whose selection includes it.
 run_step default-features-core-check cargo check -p gf2-core --all-targets --profile ci-test
+run_step i686-core-check cargo check -p gf2-core --lib --target i686-unknown-linux-gnu
 
 # The diagnostic probes of `gfpn-compare` need a feature that the workspace set
 # of a host without hipcc leaves out.
