@@ -44,8 +44,7 @@ results. Optimization never relaxes mathematical or standards conformance.
   `cargo build --manifest-path crates/gf2-kernels-hip/Cargo.toml` on a suitable
   host. It is intentionally outside the default Cargo workspace.
 
-Tests, examples, simulations, and benchmarks that do substantial work must use
-release mode.
+Tests, examples, simulations, and benchmarks that do substantial work must use release mode.
 
 - The repository takes no host lock and manages no host resource. A command
   runs directly; admitting heavy work, serializing device use and keeping the
@@ -181,6 +180,7 @@ mechanical documentation check resolves.
 - **document-placement** — Every permanent page under `docs/` other than `docs/index.md` lives in exactly one of `tutorials/`, `how-to/`, `concepts/`, or `reference/`. An issue's development documents live in its document directory under `.jit/docs/`, named by its short id and the slug given when the issue is created. Every `AGENTS.md` governs its directory subtree and stays at or below 200 lines.
 - **no-dev-path-coupling** — Code that locates development artifacts at run time resolves them through one configured repository root or by content identity; a hard-coded `dev/` location, a historical-path allow-list, or a path that depends on the caller's directory depth is a defect. Paths a build system requires literally, such as Cargo manifest dependencies and workspace members, are outside this rule.
 - **no-clock-assertions** — Tests assert observable events, states, exit statuses and orderings and never a real-clock duration: no upper or lower bound on elapsed time and no deadline whose expiry fails the test. The test runner's limits end a hang. Benchmark gates that run only under `GF2_BENCH=1` measure throughput and are outside this rule.
+- **caller-owned-scratch** — The caller or the operation owns scratch storage. A per-thread or process-wide scratch buffer may remain only when a measurement shows the caller-owned alternative is slower. Cite that measurement at the buffer’s declaration.
 <!-- jit:invariants:end -->
 
 ## JIT workflow
