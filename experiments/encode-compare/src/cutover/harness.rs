@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::Write;
 use std::str::FromStr;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 /// Least wall time of one timed repetition.
 pub const MIN_REP_SECONDS: f64 = 0.2;
@@ -329,10 +329,20 @@ fn budget_seconds() -> f64 {
         .unwrap_or(DEFAULT_CALL_BUDGET_SECONDS)
 }
 
+fn start_utc_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("UTC clock predates the Unix epoch")
+        .as_millis()
+}
+
 /// Runs round `round` of every cell of [`cells`] on `arm`, writing one
 /// tab-separated line per configuration to `out`:
-/// `round role arm config workload row batch work calls seconds digest status`,
+/// `round role arm config workload row batch work calls seconds digest status start_utc_ms`,
 /// where `status` is `timed`, `projected:<seconds>` or `skipped:<reason>`.
+///
+/// The final field gives the start of the reported repetition in Unix
+/// milliseconds. It is empty for projected and skipped configurations.
 ///
 /// A configuration's projected call is its fastest per-unit time so far on
 /// the row, or without one the arm's fastest on the row, times the cell's
@@ -355,10 +365,15 @@ pub fn run_round(arm: &dyn Arm, round: usize, out: &mut dyn Write) {
             Workload::W1 => &all[..cell.batch],
             Workload::W2 => &all[..0],
         };
-        let mut print = |config: &str, calls: u64, seconds: f64, digest: u64, status: &str| {
+        let mut print = |config: &str,
+                         calls: u64,
+                         seconds: f64,
+                         digest: u64,
+                         status: &str,
+                         stamp: &str| {
             writeln!(
                 out,
-                "{round}\t{}\t{}\t{config}\t{:?}\t{}\t{}\t{}\t{calls}\t{seconds:.6}\t{digest:016x}\t{status}",
+                "{round}\t{}\t{}\t{config}\t{:?}\t{}\t{}\t{}\t{calls}\t{seconds:.6}\t{digest:016x}\t{status}\t{stamp}",
                 arm.role(),
                 arm.name(),
                 cell.workload,
@@ -372,7 +387,7 @@ pub fn run_round(arm: &dyn Arm, round: usize, out: &mut dyn Write) {
             let mut config = match prepared {
                 Ok(config) => config,
                 Err((label, reason)) => {
-                    print(label.as_ref(), 0, 0.0, 0, &format!("skipped:{reason}"));
+                    print(label.as_ref(), 0, 0.0, 0, &format!("skipped:{reason}"), "");
                     continue;
                 }
             };
@@ -394,19 +409,21 @@ pub fn run_round(arm: &dyn Arm, round: usize, out: &mut dyn Write) {
                         0.0,
                         0,
                         &format!("projected:{projected:.1}"),
+                        "",
                     );
                     continue;
                 }
             }
+            let first_stamp = start_utc_ms();
             let start = Instant::now();
             config.call();
             let first = start.elapsed().as_secs_f64();
             let output = config.output_digest();
             // A first call that fills a repetition is the repetition.
-            let (mut calls, mut seconds) = if first >= MIN_REP_SECONDS {
-                (1u64, first)
+            let (mut calls, mut seconds, stamp) = if first >= MIN_REP_SECONDS {
+                (1u64, first, first_stamp)
             } else {
-                (0, 0.0)
+                (0, 0.0, start_utc_ms())
             };
             let start = Instant::now();
             while seconds < MIN_REP_SECONDS {
@@ -419,7 +436,14 @@ pub fn run_round(arm: &dyn Arm, round: usize, out: &mut dyn Write) {
                 .entry(key)
                 .and_modify(|best| *best = best.min(unit))
                 .or_insert(unit);
-            print(label.as_ref(), calls, seconds, output, "timed");
+            print(
+                label.as_ref(),
+                calls,
+                seconds,
+                output,
+                "timed",
+                &stamp.to_string(),
+            );
         }
     }
 }

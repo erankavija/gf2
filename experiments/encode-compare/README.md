@@ -91,6 +91,11 @@ match the current gf2 digest when one is available. A row gives the median and r
 over rounds. Calls projected to exceed `CUTOVER_CALL_BUDGET_S` are reported
 as projections.
 
+The final column of `rounds.tsv`, `start_utc_ms`, records the UTC start
+of the reported repetition in milliseconds since the Unix epoch. If the
+first call serves only as a probe, the timestamp belongs to the first
+call of the subsequent batch. Projected and skipped rows leave it empty.
+
 [`selection.sh`](selection.sh) runs the pinned external-baseline selection
 campaign (@/issue/9b8ba003). Its contract is @/issue/4e732b56's
 `workload-selection` §§ 1–8 and `findings` §§ 3–5 and 7. It reuses the cutover

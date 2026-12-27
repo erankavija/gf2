@@ -17,7 +17,7 @@ import statistics
 import sys
 
 FIELDS = (
-    "round role arm config workload row batch work calls seconds digest status"
+    "round role arm config workload row batch work calls seconds digest status start_utc_ms"
 ).split()
 
 
@@ -25,13 +25,15 @@ def load(path):
     configs = {}
     with open(path) as rounds:
         for line in rounds:
-            record = dict(zip(FIELDS, line.rstrip("\n").split("\t")))
+            record = dict(zip(FIELDS, line.rstrip("\n").split("\t"), strict=True))
             cell = (record["workload"], record["row"], int(record["batch"]))
             key = (cell, record["role"], record["arm"], record["config"])
             entry = configs.setdefault(
                 key, {"rates": [], "digests": set(), "statuses": set()}
             )
             if record["status"] == "timed":
+                if not record["start_utc_ms"].isdecimal():
+                    raise ValueError("timed row requires start_utc_ms")
                 work, calls = float(record["work"]), int(record["calls"])
                 entry["rates"].append(work * calls / float(record["seconds"]) / 1e6)
                 entry["digests"].add(record["digest"])

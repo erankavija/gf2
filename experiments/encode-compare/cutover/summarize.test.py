@@ -12,7 +12,7 @@ COUNTED = "encode_batch_into (D-7 counted cell)"
 OWNING = "encode_batch (allocating, unlike comparison)"
 
 
-def run_summary(*configs):
+def run_summary(*configs, started_ms="1798891234567"):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "rounds.tsv"
         with path.open("w") as rounds:
@@ -20,7 +20,8 @@ def run_summary(*configs):
                 for index, (seconds, digest, status) in enumerate(samples, 1):
                     print(
                         index, role, arm, config, "W1", "B1", 1, 5, 1000000,
-                        seconds, digest, status, sep="\t", file=rounds,
+                        seconds, digest, status,
+                        started_ms if status == "timed" else "", sep="\t", file=rounds,
                     )
         return subprocess.run(
             [sys.executable, "-B", str(SUMMARY), str(path)],
@@ -33,6 +34,25 @@ def samples(*seconds, digest="123"):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_start_time_does_not_change_the_table(self):
+        rows = [
+            ("pre", "gf2 pre", COUNTED, samples(2, 4)),
+            ("current", "gf2", COUNTED, samples(1, 2)),
+            ("external", "bchlib", "fast", samples(2, 3)),
+        ]
+        first = run_summary(*rows)
+        second = run_summary(*rows, started_ms="1798891234999")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(first.stdout, second.stdout)
+        self.assertNotIn("1798891234567", first.stdout)
+
+    def test_timed_rows_need_a_start_time(self):
+        for stamp in ("", "unknown"):
+            result = run_summary(("current", "gf2", COUNTED, samples(1)), started_ms=stamp)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("start_utc_ms", result.stderr)
+
     def test_each_current_configuration_compares_to_each_fastest_external(self):
         result = run_summary(
             ("current", "gf2", COUNTED, samples(1, 2)),
