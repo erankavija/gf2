@@ -524,6 +524,11 @@ signal.pause()"
     }
 
     #[test]
+    fn timeout_kills_descendant_holding_pipes() {
+        assert_descendant_reaped("pass");
+    }
+
+    #[test]
     fn stderr_callback_failure_still_drains_and_reaps() {
         let mut command = Command::new("python3");
         command.args([
