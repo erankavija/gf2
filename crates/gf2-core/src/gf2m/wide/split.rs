@@ -332,6 +332,7 @@ pub(super) fn clmul_array_into<const N: usize>(
 }
 
 std::thread_local! {
+    // Caller-owned split scratch was slower (CORE-09, @/issue/7556f4cf).
     static SCRATCH: RefCell<ThreadBuffers<[Vec<u64>; 1]>> =
         const { RefCell::new(ThreadBuffers::new([Vec::new()])) };
 }

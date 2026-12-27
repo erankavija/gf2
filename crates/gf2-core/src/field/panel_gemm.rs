@@ -788,6 +788,7 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 #[cfg(not(verify_lean))]
 thread_local! {
     static RETENTION_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Retention across callers is tracked by @/issue/7faf5f78.
     static RETAINED_WORKSPACE: std::cell::RefCell<Option<Box<StoredPart>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -797,6 +798,9 @@ thread_local! {
 // the prime field's scratch type and no other.
 #[cfg(not(verify_lean))]
 thread_local! {
+    // Caller-owned prime packing and output buffers were slower
+    // (CORE-11, @/issue/7556f4cf). Integer panels and compact evaluation
+    // are separate roles covered by @/issue/a272ba22.
     static PRIME_GEMM_SCRATCH: std::cell::Cell<Option<WorkspacePart>> =
         const { std::cell::Cell::new(Some(WorkspacePart { storage: None })) };
 }

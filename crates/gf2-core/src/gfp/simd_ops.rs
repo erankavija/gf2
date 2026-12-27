@@ -3198,10 +3198,12 @@ type WordBuffers = ([Vec<f64>; 2], [Vec<u32>; 2]);
 #[cfg(feature = "simd")]
 thread_local! {
     /// The byte-prime matvec's packed input and output.
+    /// Caller-owned buffers were slower (CORE-11, @/issue/7556f4cf).
     static SMALL_SCRATCH: std::cell::RefCell<ThreadBuffers<[Vec<u8>; 2]>> =
         const { std::cell::RefCell::new(ThreadBuffers::new([Vec::new(), Vec::new()])) };
     /// The word-prime matvec's `x` and `w` planes, then its `A · x` and
     /// `Aᵀ · w` residues.
+    /// Word-prime scratch ownership is tracked by @/issue/917386af.
     static WORD_SCRATCH: std::cell::RefCell<ThreadBuffers<WordBuffers>> = const {
         std::cell::RefCell::new(ThreadBuffers::new((
             [Vec::new(), Vec::new()],
