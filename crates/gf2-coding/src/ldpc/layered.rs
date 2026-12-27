@@ -37,11 +37,20 @@ fn add_magnitudes(sums: &mut [f32; 16], counts: &mut [u32; 16], block: &[Llr; 16
     }
 }
 
-fn finish_magnitudes(sums: &mut [f32; 16], mut counts: [u32; 16], remainder: &[Llr]) -> usize {
+fn magnitude_count(counts: [u32; 16]) -> usize {
+    counts.into_iter().map(|c| c as usize).sum()
+}
+
+fn finish_magnitudes(sums: &mut [f32; 16], counts: [u32; 16], remainder: &[Llr]) -> usize {
+    let count = magnitude_count(counts);
+    if remainder.is_empty() {
+        return count;
+    }
     let mut tail = [Llr::zero(); 16];
     tail[..remainder.len()].copy_from_slice(remainder);
-    add_magnitudes(sums, &mut counts, &tail);
-    counts.iter().map(|&c| c as usize).sum()
+    let mut tail_counts = [0; 16];
+    add_magnitudes(sums, &mut tail_counts, &tail);
+    count + magnitude_count(tail_counts)
 }
 
 impl LayeredConfig {
@@ -262,10 +271,16 @@ impl LayeredConfig {
         let mut sums = [0.0f32; 16];
         let mut counts = [0u32; 16];
         let (blocks, remainder) = llrs.as_chunks::<16>();
-        for block in blocks {
-            add_magnitudes(&mut sums, &mut counts, block);
+        // A lane gains at most one per block. Flush only the integer
+        // counters between chunks to preserve the f32 addition order.
+        let mut count = 0;
+        for chunk in blocks.chunks(u32::MAX as usize) {
+            count += magnitude_count(std::mem::take(&mut counts));
+            for block in chunk {
+                add_magnitudes(&mut sums, &mut counts, block);
+            }
         }
-        let count = finish_magnitudes(&mut sums, counts, remainder);
+        count += finish_magnitudes(&mut sums, counts, remainder);
         if count == 0 {
             return base;
         }
