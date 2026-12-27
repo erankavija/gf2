@@ -17,8 +17,7 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn compile(graph: &Ensemble, config: &DeConfig) -> Option<Self> {
-        #[cfg(test)]
-        if graph.reference {
+        if graph.kernel == Kernel::Reference {
             return None;
         }
         let width = config.sample_count;

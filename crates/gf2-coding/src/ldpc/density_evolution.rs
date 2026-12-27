@@ -472,6 +472,12 @@ impl Routes {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kernel {
+    Automatic,
+    Reference,
+}
+
 /// An edge-typed, locally cycle-free ensemble with independent socket inputs.
 ///
 /// Variable and check node weights are normalized separately. Their induced
@@ -485,8 +491,7 @@ pub struct Ensemble {
     variables: Vec<VariableType>,
     variable_routes: Vec<Routes>,
     check_routes: Vec<Routes>,
-    #[cfg(test)]
-    reference: bool,
+    kernel: Kernel,
     #[cfg(test)]
     guard_probe: Option<f64>,
     #[cfg(test)]
@@ -599,8 +604,7 @@ impl Ensemble {
             variables,
             variable_routes,
             check_routes,
-            #[cfg(test)]
-            reference: false,
+            kernel: Kernel::Automatic,
             #[cfg(test)]
             guard_probe: None,
             #[cfg(test)]
@@ -639,6 +643,20 @@ impl Ensemble {
             })
             .collect();
         Self::new(rate, 1, variables, checks)
+    }
+
+    /// Selects the unpruned reference kernel for every call to
+    /// [`evolve`](Self::evolve), including those made by [`threshold`](Self::threshold)
+    /// and [`optimal_factor`](Self::optimal_factor).
+    ///
+    /// The default may skip independent constant populations and neutral
+    /// gathers. Both paths use the same seeded streams for live samples
+    /// and return bit-identical results. The selection takes constant time
+    /// and leaves the worker pool and stopping rule unchanged.
+    #[must_use]
+    pub fn with_reference_kernel(mut self) -> Self {
+        self.kernel = Kernel::Reference;
+        self
     }
 
     /// Evolves channel-initialized populations at `eb_n0_db` and NMS `factor`.

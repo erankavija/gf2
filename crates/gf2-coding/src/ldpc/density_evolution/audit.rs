@@ -93,10 +93,9 @@ fn with_channels(a: ChannelMix, b: ChannelMix) -> Ensemble {
     Ensemble::new(0.5, 10, variables, checks).unwrap()
 }
 
-fn run(mut graph: Ensemble, config: &DeConfig, reference: bool) -> (DeEvolution, Records) {
+fn run(mut graph: Ensemble, config: &DeConfig) -> (DeEvolution, Records) {
     let audit = Audit::default();
     graph.audit = Some(audit.clone());
-    graph.reference = reference;
     let evolution = graph.evolve(config, 0.75, EbN0Db(-2.0)).unwrap();
     drop(graph);
     (
@@ -133,8 +132,8 @@ fn constant_streams_and_neutral_gathers() {
     let n = 2048;
     let mut config = DeConfig::nr(n, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
     config.stopping_rule = DeStoppingRule::IterationCap;
-    let (control, baseline) = run(graph(), &config, true);
-    let (actual, trial) = run(graph(), &config, false);
+    let (control, baseline) = run(graph().with_reference_kernel(), &config);
+    let (actual, trial) = run(graph(), &config);
     same(&actual, &control);
     for zero in [0.0f64, -0.0] {
         assert!(control.check_to_variable[3]
@@ -199,8 +198,8 @@ fn short_blocks_fallback_and_mixed_routes() {
     for (g, n) in [(graph(), 1), (graph(), 8), (graph(), 1025), (mixed, 64)] {
         let config = DeConfig::nr(n, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
         assert!(joint::Plan::compile(&g, &config).is_none());
-        let (control, baseline) = run(g.clone(), &config, true);
-        let (actual, trial) = run(g, &config, false);
+        let (control, baseline) = run(g.clone().with_reference_kernel(), &config);
+        let (actual, trial) = run(g, &config);
         same(&actual, &control);
         assert_eq!(baseline, trial);
     }
@@ -210,13 +209,13 @@ fn short_blocks_fallback_and_mixed_routes() {
 fn exceptional_messages_discard_partial_evaluation() {
     let mut config = DeConfig::nr(16, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
     config.stopping_rule = DeStoppingRule::IterationCap;
-    let (original, baseline) = run(graph(), &config, true);
+    let (original, baseline) = run(graph().with_reference_kernel(), &config);
     for probe in [0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -0.0] {
         // Exercise the guard after the first pruned iteration without
         // changing channel draws or manufacturing an invalid ensemble.
         let mut g = graph();
         g.guard_probe = Some(probe);
-        let (output, trace) = run(g, &config, false);
+        let (output, trace) = run(g, &config);
         same(&original, &output);
         if probe == f64::NEG_INFINITY || probe.is_nan() || probe.to_bits() == (-0.0f64).to_bits() {
             assert_eq!(baseline, trace);
@@ -228,8 +227,7 @@ fn exceptional_messages_discard_partial_evaluation() {
 
 fn compare_stops_and_grid() {
     let graph = graph();
-    let mut reference = graph.clone();
-    reference.reference = true;
+    let reference = graph.clone().with_reference_kernel();
     let mut config = DeConfig::nr(256, 4, 0.1, [EbN0Db(-20.0), EbN0Db(20.0)]);
     config.factor_grid = vec![1.0, 0.75, 0.5];
     for (rule, cap, snr, expected) in [
@@ -243,6 +241,7 @@ fn compare_stops_and_grid() {
         for n in [16, 256, 1024, 2048] {
             config.sample_count = n;
             assert!(joint::Plan::compile(&graph, &config).is_some());
+            assert!(joint::Plan::compile(&reference, &config).is_none());
             let control = reference.evolve(&config, 0.75, EbN0Db(snr)).unwrap();
             let actual = graph.evolve(&config, 0.75, EbN0Db(snr)).unwrap();
             same(&actual, &control);
@@ -263,6 +262,11 @@ fn compare_stops_and_grid() {
             ]
         };
         assert_eq!(bits(&actual.optimal), bits(&control.optimal));
+        let factor = control.optimal.factor;
+        assert_eq!(
+            bits(&reference.threshold(&config, factor).unwrap()),
+            bits(&graph.threshold(&config, factor).unwrap())
+        );
         for (x, y) in actual.per_factor.iter().zip(&control.per_factor) {
             assert_eq!(bits(x), bits(y));
         }
@@ -301,8 +305,8 @@ fn live_mixed_channels_preserve_conditional_app_draws() {
         },
     );
     let config = DeConfig::nr(256, 3, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
-    let (a, original) = run(graph.clone(), &config, true);
-    let (b, optimized) = run(graph, &config, false);
+    let (a, original) = run(graph.clone().with_reference_kernel(), &config);
+    let (b, optimized) = run(graph, &config);
     same(&a, &b);
     assert!(optimized.len() < original.len());
     for (key, work) in &optimized {
@@ -330,8 +334,8 @@ fn check_dispatch(g: Ensemble, eligible: bool) {
     let mut config = DeConfig::nr(16, 2, 0.01, [EbN0Db(-8.0), EbN0Db(8.0)]);
     config.stopping_rule = DeStoppingRule::IterationCap;
     assert_eq!(joint::Plan::compile(&g, &config).is_some(), eligible);
-    let (a, control) = run(g.clone(), &config, true);
-    let (b, trial) = run(g, &config, false);
+    let (a, control) = run(g.clone().with_reference_kernel(), &config);
+    let (b, trial) = run(g, &config);
     same(&a, &b);
     if eligible {
         assert!(trial.len() < control.len());
@@ -422,7 +426,7 @@ fn trial_streams_and_outputs_match_across_worker_counts() {
             .num_threads(count)
             .build()
             .unwrap()
-            .install(|| run(graph(), &config, false))
+            .install(|| run(graph(), &config))
     };
     let (one, streams) = trial(1);
     for workers in [2, 4] {
