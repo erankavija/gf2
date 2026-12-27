@@ -814,11 +814,13 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
         }
         let mersenne = simd_ops::fp_m31_gemm_classical_available::<P>();
         let classical = mersenne || simd_ops::fp_small_gemm_classical_available::<P, M>(choice);
+        let register_block = m > 0 && k > 0 && n > 0 && block_gemm::serves::<P, M>(choice);
         crate::field::panel_gemm::GemmCapability {
             classical,
+            overwrite_transposed: register_block,
             row_major: mersenne || (classical && simd_ops::fp_small_enabled::<P>()),
             panels: false,
-            lane_width: if m > 0 && k > 0 && n > 0 && block_gemm::serves::<P, M>(choice) {
+            lane_width: if register_block {
                 block_gemm::BLOCK_COLS
             } else {
                 simd_ops::fp_gemm_lane_width::<P, M>(choice, m, k, n)

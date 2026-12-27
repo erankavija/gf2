@@ -426,7 +426,15 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
             );
         crate::field::panel_gemm::GemmCapability {
             row_major: subcubic
-                || (accelerated && (Self::DEGREE < 8 || Self::BYTE_PERMIT.is_some())),
+                || (accelerated
+                    && (Self::BYTE_PERMIT.is_some()
+                        || (Self::DEGREE < 8
+                            && super::newton_john::admitted(
+                                Cfg::M,
+                                Cfg::MODULUS[0],
+                                GemmShape { m, k, n },
+                                true,
+                            )))),
             subcubic,
             ..crate::field::panel_gemm::GemmCapability::PER_CELL
         }

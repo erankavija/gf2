@@ -976,7 +976,7 @@ fn nonpanel_routes<F: FiniteField>(zero: F) {
             };
             assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
             assert_eq!(last_panel_observation(), None);
-            let expected = if capability.row_major {
+            let expected = if capability.row_major || capability.overwrite_transposed {
                 gemm_axpy_route(size, size, size)
             } else {
                 expected
@@ -1168,3 +1168,64 @@ support::fresh_tuning_test!(
         wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::Integer);
     }
 );
+
+fn check_view_hook<F: ConstField>(expected: GemmAxpyRoute) {
+    let a = FieldMatrix::<F>::identity(16);
+    let mut out = FieldMatrix::new(16, 16, F::one());
+    reset_last_gemm_axpy_dispatch_route();
+    gemm_into_view_with_panel_threshold(&a, &a, out.submat_mut(.., ..), PanelThreshold::Structural);
+    assert_eq!(out, a);
+    assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
+}
+
+#[test]
+fn view_hook_portable_prime() {
+    check_view_hook::<Fp<65521>>(GemmAxpyRoute::WholeGemm);
+}
+
+#[test]
+fn view_hook_portable_binary() {
+    use gf2_core::gf2m::{DvbT2Degree16, Gf2mWide};
+    check_view_hook::<Gf2mWide<1, DvbT2Degree16>>(GemmAxpyRoute::WholeGemm);
+}
+
+#[test]
+fn view_hook_declined_padding_respects_classical_override() {
+    use gf2_core::gf2m::{with_gf256_classical_for_test, Gf2mWide, Poly11d};
+    for (enabled, expected) in [
+        (false, GemmAxpyRoute::PerCell),
+        (true, GemmAxpyRoute::WholeGemm),
+    ] {
+        with_gf256_classical_for_test(enabled, || {
+            check_view_hook::<Gf2mWide<1, Poly11d>>(expected)
+        });
+    }
+}
+
+#[test]
+fn view_hook_default_byte_tables() {
+    use gf2_core::gf2m::{Gf2mWide, Poly11d};
+    check_view_hook::<Gf2mWide<1, Poly11d>>(GemmAxpyRoute::WholeGemm);
+}
+
+#[test]
+fn view_hook_runtime_byte_tables() {
+    use gf2_core::gf2m::{with_gf256_classical_for_test, Gf2mField};
+    let field = Gf2mField::gf256();
+    let a = FieldMatrix::new(16, 16, field.one());
+    let mut out = FieldMatrix::new(16, 16, field.one());
+    let mut check = |expected| {
+        reset_last_gemm_axpy_dispatch_route();
+        gemm_into_view_with_panel_threshold(
+            &a,
+            &a,
+            out.submat_mut(.., ..),
+            PanelThreshold::Structural,
+        );
+        assert_eq!(out, FieldMatrix::new(16, 16, field.zero()));
+        assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
+    };
+    with_gf256_classical_for_test(false, || check(GemmAxpyRoute::PerCell));
+    with_gf256_classical_for_test(true, || check(GemmAxpyRoute::WholeGemm));
+    check(GemmAxpyRoute::WholeGemm);
+}

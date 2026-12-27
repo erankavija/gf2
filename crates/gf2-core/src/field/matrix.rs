@@ -2183,7 +2183,7 @@ pub fn reset_last_gemm_axpy_dispatch_route() {
 }
 
 /// Returns the route that completed the calling thread's last fused update
-/// or panel view product. [`GemmAxpyRoute::WholeGemm`] includes coefficient panels.
+/// or view product. [`GemmAxpyRoute::WholeGemm`] includes coefficient panels.
 ///
 /// [`GemmAxpyRoute::WholeGemm`] is reported only after the whole-GEMM kernel
 /// returns successfully. A declined whole-GEMM attempt reports
@@ -3476,8 +3476,8 @@ fn view_product<
     let a_flat = &mut buffers.left;
     let right = &mut buffers.transpose;
     let row_major = factors.is_none() && capability.row_major;
-    let offer =
-        (row_major || capability.classical) && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm;
+    let transposed = capability.classical || (factors.is_none() && capability.overwrite_transposed);
+    let offer = (row_major || transposed) && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm;
     if offer {
         gather_rows(a, a_flat);
         let scratch = &mut buffers.product;
@@ -3506,20 +3506,21 @@ fn view_product<
         };
         let ran = direct || {
             right.transpose_from(b);
-            with_lent_fields::<F, _>(fields, |fields| {
-                #[cfg(test)]
-                let fields = fields.filter(|_| !gemm_loan_is_omitted());
-                F::try_simd_gemm_classical(
-                    choice,
-                    a_flat,
-                    right.as_data_slice(),
-                    m,
-                    k,
-                    n,
-                    scratch,
-                    fields,
-                )
-            })
+            transposed
+                && with_lent_fields::<F, _>(fields, |fields| {
+                    #[cfg(test)]
+                    let fields = fields.filter(|_| !gemm_loan_is_omitted());
+                    F::try_simd_gemm_classical(
+                        choice,
+                        a_flat,
+                        right.as_data_slice(),
+                        m,
+                        k,
+                        n,
+                        scratch,
+                        fields,
+                    )
+                })
         };
         if ran {
             if let Some((alpha, beta)) = factors {

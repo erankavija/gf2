@@ -29,6 +29,19 @@ pub use split::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, ClmulSplit,
 };
 
+fn admits_padded_product(m: usize, k: usize, n: usize, strip: usize) -> bool {
+    use crate::tuning;
+    m > 0
+        && k > 0
+        && n > 0
+        && n < strip
+        && tuning::admit_skinny_output(
+            (m, k, n),
+            tuning::active().gemm().skinny_output(),
+            gf256_skinny_output_params(strip, k, m.saturating_mul(k)),
+        )
+}
+
 fn gf256_skinny_output_params(
     strip: usize,
     inner: usize,
@@ -998,7 +1011,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
     ) -> bool {
         let _ = scratch;
         use crate::gf2m::byte_table::{gemm_region_padded, gf256_table_dispatch, GemmShape};
-        use crate::tuning;
 
         if N != 1 {
             return false;
@@ -1028,7 +1040,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
             }
         }
         let strip = crate::gf256_region(false).gemm_strip;
-        if m == 0 || k == 0 || n == 0 || n >= strip {
+        if !admits_padded_product(m, k, n, strip) {
             return false;
         }
         let Some(tables) = gf256_table_dispatch(
@@ -1040,13 +1052,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
         ) else {
             return false;
         };
-        if !tuning::admit_skinny_output(
-            (m, k, n),
-            tuning::active().gemm().skinny_output(),
-            gf256_skinny_output_params(strip, k, a.len()),
-        ) {
-            return false;
-        }
         gemm_region_padded(
             a,
             b,
@@ -1085,10 +1090,28 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
             }
             _ => GemmCapability::PER_CELL,
         };
-        capability.row_major = N == 1
+        capability.overwrite_transposed = N == 1
             && match Cfg::M {
                 2..=7 => Self::BYTE_TABLES,
-                8 => Self::BYTE_TABLES && n < crate::gf256_region(false).gemm_strip,
+                8 if Self::BYTE_TABLES => capability.overwrite_transposed,
+                8 | 16 | 32 => !scalar_dispatch::<N, Cfg>(),
+                _ => false,
+            };
+        capability.row_major = N == 1
+            && match Cfg::M {
+                2..=7 => {
+                    Self::BYTE_TABLES
+                        && super::newton_john::admitted(
+                            Cfg::M,
+                            Cfg::MODULUS[0],
+                            super::byte_table::GemmShape { m, k, n },
+                            false,
+                        )
+                }
+                8 => {
+                    Self::BYTE_TABLES
+                        && admits_padded_product(m, k, n, crate::gf256_region(false).gemm_strip)
+                }
                 _ => {
                     !scalar_dispatch::<N, Cfg>()
                         && super::sliced::admitted(
