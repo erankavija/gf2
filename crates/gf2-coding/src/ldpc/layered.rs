@@ -532,6 +532,15 @@ fn message_end(start: usize, degree: usize, stride: usize) -> Result<usize, Laye
         .ok_or(LayerError::ScheduleTooLarge)
 }
 
+fn absent_range(
+    start: usize,
+    degree: usize,
+    lanes: &[Vec<usize>],
+) -> Result<std::ops::Range<usize>, LayerError> {
+    let absent = lanes.iter().map(|lane| degree - lane.len()).sum();
+    Ok(start..message_end(start, absent, 1)?)
+}
+
 impl Schedule {
     fn new(n: usize, rows: &[Vec<usize>], partition: &[Vec<usize>]) -> Result<Self, LayerError> {
         let mut seen = vec![false; rows.len()];
@@ -587,7 +596,8 @@ impl Schedule {
             .checked_next_multiple_of(LAYER_LANES)
             .ok_or(LayerError::ScheduleTooLarge)?;
         let end = message_end(self.message_len, degree, stride)?;
-        let (runs_start, absent_start) = (self.runs.len(), self.absent.len());
+        let absent = absent_range(self.absent.len(), degree, lanes)?;
+        let runs_start = self.runs.len();
         for slot in 0..degree {
             let mut open: Option<Run> = None;
             for (lane, columns) in lanes.iter().enumerate() {
@@ -621,7 +631,7 @@ impl Schedule {
             stride,
             messages: self.message_len,
             runs: runs_start..self.runs.len(),
-            absent: absent_start..self.absent.len(),
+            absent,
         });
         self.message_len = end;
         self.buffer_len = self.buffer_len.max(degree * stride);
@@ -1004,6 +1014,29 @@ mod schedule_tests {
             .unwrap();
         assert_eq!(schedule.runs[1].var, high - 1);
         assert_eq!(schedule.runs[1].len, 2);
+    }
+
+    #[test]
+    fn absent_metadata_needs_more_than_one_byte_per_slot() {
+        let lanes = [vec![0, 1], vec![2, 3, 4]];
+        let max = isize::MAX as usize / size_of::<usize>();
+        assert_eq!(absent_range(max - 1, 3, &lanes), Ok(max - 1..max));
+        assert_eq!(
+            absent_range(max, 3, &lanes),
+            Err(LayerError::ScheduleTooLarge)
+        );
+        #[cfg(target_pointer_width = "32")]
+        {
+            let mut wide: Vec<_> = (0..32768)
+                .map(|i| vec![16387 + 2 * i, 16388 + 2 * i])
+                .collect();
+            wide[0] = (0..16387).collect();
+            assert!(message_end(0, 16387, wide.len()).is_ok());
+            assert_eq!(
+                absent_range(0, 16387, &wide),
+                Err(LayerError::ScheduleTooLarge)
+            );
+        }
     }
 
     #[test]
