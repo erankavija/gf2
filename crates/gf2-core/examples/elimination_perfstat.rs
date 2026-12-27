@@ -172,5 +172,33 @@ fn main() {
     }
     let mean = total / calls.max(1) as f64;
     let result_checksum = checksum(execute(op, schedule, &a, &b));
-    println!("{op},{n},{seed},{calls},{mean:.4} ms/call mean,{fastest:.4} ms/call min,checksum={result_checksum:016x}");
+    let times = CallTimes { mean, fastest };
+    println!("{op},{n},{seed},{calls},{times},checksum={result_checksum:016x}");
+}
+
+struct CallTimes {
+    mean: f64,
+    fastest: f64,
+}
+
+impl std::fmt::Display for CallTimes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { mean, fastest } = self;
+        write!(f, "{mean:.6} ms/call mean,{fastest:.6} ms/call min")
+    }
+}
+
+#[test]
+fn distinguishes_nanoseconds_in_milliseconds() {
+    for (ns, expected) in [(5000, "0.005000"), (5001, "0.005001"), (5050, "0.005050")] {
+        let ms = std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
+        let times = CallTimes {
+            mean: ms,
+            fastest: ms,
+        };
+        assert_eq!(
+            times.to_string(),
+            format!("{expected} ms/call mean,{expected} ms/call min")
+        );
+    }
 }

@@ -236,8 +236,7 @@ class EliminationPerfstat(NamedTuple):
         return dict(calls=size, inputs=inputs)
 
     def timed(self, run, out):
-        # The example rounds wall time to 0.0001 ms. Subtract the short
-        # task-clock reading to cancel startup, warm-up and checksum.
+        # Subtract the short task-clock reading to cancel startup, warm-up and checksum.
         stats = out / "clock.csv"
         event = self.timed_config["event"]
 
