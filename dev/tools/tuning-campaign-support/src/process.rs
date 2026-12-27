@@ -239,6 +239,30 @@ impl Drop for ChildGuard<'_> {
 /// `Duration::MAX` sets no deadline.
 #[allow(clippy::too_many_arguments)]
 pub fn run_process(
+    command: Command,
+    input: &[u8],
+    timeout: Duration,
+    grace: Duration,
+    budget: impl FnMut() -> io::Result<()>,
+    all_reaped: &AtomicBool,
+    started: impl FnMut(u32) -> io::Result<()>,
+    stderr_callback: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<ProcessResult> {
+    run_process_with_clock(
+        command,
+        input,
+        timeout,
+        grace,
+        budget,
+        all_reaped,
+        started,
+        stderr_callback,
+        Instant::now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_process_with_clock(
     mut command: Command,
     input: &[u8],
     timeout: Duration,
@@ -247,6 +271,7 @@ pub fn run_process(
     all_reaped: &AtomicBool,
     mut started: impl FnMut(u32) -> io::Result<()>,
     mut stderr_callback: impl FnMut(&[u8]) -> io::Result<()>,
+    now: impl Fn() -> Instant,
 ) -> io::Result<ProcessResult> {
     let _runner = RUNNER_LOCK
         .lock()
@@ -257,7 +282,7 @@ pub fn run_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let begin = Instant::now();
+    let begin = now();
     budget()?;
     let child = command.spawn()?;
     let mut child = ChildGuard {
@@ -330,17 +355,17 @@ pub fn run_process(
             status = child.try_wait()?;
         }
         if stopped.is_none()
-            && (begin.elapsed() >= timeout
+            && (now().duration_since(begin) >= timeout
                 || callback_error.is_some()
                 || write_error.is_some()
                 || (status.is_some() && (live_group(pid)? || !reap_adopted()?)))
         {
-            timed_out = begin.elapsed() >= timeout;
+            timed_out = now().duration_since(begin) >= timeout;
             signal_group(pid, rustix::process::Signal::TERM)?;
             signal_descendants(rustix::process::Signal::TERM)?;
-            stopped = Some(Instant::now());
+            stopped = Some(now());
         }
-        if stopped.is_some_and(|s| s.elapsed() >= grace) && !killed {
+        if stopped.is_some_and(|s| now().duration_since(s) >= grace) && !killed {
             signal_group(pid, rustix::process::Signal::KILL)?;
             signal_descendants(rustix::process::Signal::KILL)?;
             killed = true;
@@ -355,7 +380,7 @@ pub fn run_process(
         if status.is_some() && ends == 2 && !live_group(pid)? && reap_adopted()? {
             break;
         }
-        if stopped.is_some_and(|s| s.elapsed() > grace + Duration::from_secs(1)) {
+        if stopped.is_some_and(|s| now().duration_since(s) > grace + Duration::from_secs(1)) {
             return Err(invalid(
                 "child process tree did not terminate/drain within kill grace",
             ));
@@ -386,7 +411,7 @@ pub fn run_process(
     let callback_error = callback_error.or(write_error);
     child.done = true;
     all_reaped.store(true, Ordering::SeqCst);
-    let elapsed_ns = u64::try_from(begin.elapsed().as_nanos())
+    let elapsed_ns = u64::try_from(now().duration_since(begin).as_nanos())
         .unwrap_or(u64::MAX)
         .max(1);
     let outcome = if timed_out {
@@ -419,4 +444,115 @@ pub fn run_process(
         outcome,
         callback_error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustix::process::{waitpid, Pid, WaitOptions};
+    use std::cell::Cell;
+
+    fn timeout_after_ready(script: &str) -> (u32, Vec<u8>) {
+        let mut command = Command::new("python3");
+        command.args(["-c", script]);
+        let reaped = AtomicBool::new(false);
+        // Only the ready byte advances time. Reaping and draining have no deadline.
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let timeout = Duration::from_secs(1);
+        let result = run_process_with_clock(
+            command,
+            b"",
+            timeout,
+            Duration::ZERO,
+            || Ok(()),
+            &reaped,
+            |_| Ok(()),
+            |bytes| {
+                if bytes != b"R" {
+                    return Err(io::Error::other("unexpected child diagnostic"));
+                }
+                clock.set(start + timeout);
+                Ok(())
+            },
+            || clock.get(),
+        )
+        .unwrap();
+        assert_eq!(result.stderr, b"R");
+        assert!(result.callback_error.is_none());
+        assert!(reaped.load(Ordering::SeqCst));
+        let ProcessOutcome::TimedOut {
+            pid,
+            kill_grace_exhausted: true,
+            all_descendants_reaped: true,
+            ..
+        } = result.outcome
+        else {
+            panic!("unexpected outcome: {:?}", result.outcome);
+        };
+        (pid, result.stdout)
+    }
+
+    #[test]
+    fn kill_grace_handles_a_child_ignoring_term() {
+        timeout_after_ready(
+            "import os, signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); os.write(2, b'R'); signal.pause()",
+        );
+    }
+
+    fn assert_descendant_reaped(setup: &str) {
+        let (parent, stdout) = timeout_after_ready(&format!(
+            "import os, signal
+if os.fork() == 0:
+    {setup}
+    os.write(1, str(os.getpid()).encode())
+    os.write(2, b'R')
+signal.pause()"
+        ));
+        let descendant: u32 = std::str::from_utf8(&stdout).unwrap().parse().unwrap();
+        assert_ne!(parent, descendant);
+        let pid = Pid::from_raw(descendant as i32).unwrap();
+        assert!(matches!(
+            waitpid(Some(pid), WaitOptions::NOHANG),
+            Err(rustix::io::Errno::CHILD)
+        ));
+    }
+
+    #[test]
+    fn timeout_reaps_an_escaped_descendant() {
+        assert_descendant_reaped("os.setsid()");
+    }
+
+    #[test]
+    fn stderr_callback_failure_still_drains_and_reaps() {
+        let mut command = Command::new("python3");
+        command.args([
+            "-c",
+            "import os, signal; os.write(2, b'bad'); signal.pause()",
+        ]);
+        let reaped = AtomicBool::new(false);
+        let now = Instant::now();
+        let result = run_process_with_clock(
+            command,
+            b"",
+            Duration::MAX,
+            Duration::ZERO,
+            || Ok(()),
+            &reaped,
+            |_| Ok(()),
+            |_| Err(io::Error::other("bad progress")),
+            || now,
+        )
+        .unwrap();
+        assert_eq!(result.stderr, b"bad");
+        assert_eq!(result.callback_error.unwrap().to_string(), "bad progress");
+        assert!(reaped.load(Ordering::SeqCst));
+        assert!(matches!(
+            result.outcome,
+            ProcessOutcome::Signaled {
+                all_descendants_reaped: true,
+                ..
+            }
+        ));
+    }
 }
