@@ -42,6 +42,8 @@ pub(crate) use prime::SmallPrimeTables;
 /// When all entries and scalars of a matrix or vector operation carry equal
 /// policies, each result entry carries the handle of one of them. Which one
 /// is unspecified, and it depends only on the expression and its inputs.
+/// These include explicit dispatch choices. Warming a table or scheduling
+/// the same operation on another worker does not change the tie result.
 ///
 /// At degree eight with `u64` storage, Ordinary and Prepare also admit the
 /// shared split product record described below. Explicit preparation or
