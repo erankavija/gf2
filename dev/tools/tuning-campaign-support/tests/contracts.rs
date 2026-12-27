@@ -1,3 +1,4 @@
+use gf2_core::test_scratch::ScratchPath;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -7,7 +8,6 @@ use tuning_campaign_support::journal::{
     atomic_replace, atomic_write_new, CheckpointStore, ExecutionLog, JournalEvent, ResumeIdentity,
     TerminalState,
 };
-use tuning_campaign_support::scratch::ScratchPath;
 use tuning_campaign_support::seed::{bank_role, fixture_seed, EXTENT_SEED_ROOT};
 use tuning_campaign_support::statistics::{
     analyze_extent, analyze_joint_vector, classify_curve, empirical_summary, select_threshold,

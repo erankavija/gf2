@@ -2362,7 +2362,7 @@ mod active_repair_tests {
         SessionState, SessionStore, SessionTransition, Token, FEATURE_CONTRACT, LIFECYCLE_SCHEMA,
         THREAD_CONTRACT,
     };
-    use crate::scratch::scratch;
+    use gf2_core::test_scratch::scratch;
 
     fn descriptor(stage: &Path) -> SessionDescriptor {
         let hash = sha256_bytes(b"fixed");

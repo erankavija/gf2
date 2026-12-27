@@ -2,6 +2,7 @@
 
 mod support;
 
+use gf2_core::test_scratch::Scratch;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -34,10 +35,9 @@ use tuning_campaign_support::receipt::{
     WindowRecord, LOG_FILE, RECEIPT_FILE,
 };
 use tuning_campaign_support::repository::{repository_root, CONFIGURATION_DIRECTORY};
-use tuning_campaign_support::scratch::Scratch;
 
 fn scratch(name: &str) -> Scratch {
-    tuning_campaign_support::scratch::scratch(&format!("gf2-f547c394-{name}"))
+    gf2_core::test_scratch::scratch(&format!("gf2-f547c394-{name}"))
 }
 
 /// Scratch-repository locations of the shared documents and family addenda.
@@ -2171,13 +2171,13 @@ mod arm_smoke {
         addendum, cell, git, scratch, write_addendum, CellObjective, CellRole, CoreArm,
         ADDENDUM_SCHEMA_ID, PROTOCOL_VERSION,
     };
+    use gf2_core::test_scratch::Scratch;
     use serde_json::{json, Value};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
     use tuning_campaign_support::arm::{PairPosition, SmokeRecord, SMOKE_RECORD_SCHEMA};
     use tuning_campaign_support::protocol::{sha256_hex, CacheState};
-    use tuning_campaign_support::scratch::Scratch;
 
     const ADDENDUM: &str = super::ADDENDUM_DOC;
     const CELLS: [&str; 2] = ["first", "second"];

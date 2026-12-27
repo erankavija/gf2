@@ -1,9 +1,9 @@
+use gf2_core::test_scratch::scratch;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use tuning_campaign_support::journal::{atomic_write_new, CheckpointStore, ResumeIdentity};
-use tuning_campaign_support::scratch::scratch;
 
 fn digest(byte: u8) -> String {
     format!("{byte:02x}").repeat(32)

@@ -127,13 +127,13 @@ fn clean_lifecycle_cannot_publish_before_observed_release() {
     assert!(state.terminal(SessionOutcome::Complete).is_err());
 }
 
+use gf2_core::test_scratch::scratch;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use tuning_campaign_support::journal::{
     CheckpointStore, ExecutionLog, JournalEvent, ResumeIdentity,
 };
-use tuning_campaign_support::scratch::scratch;
 use tuning_campaign_support::timing::{
     execution_windows_configured, TimingProgress, TimingSample, WINDOWS,
 };

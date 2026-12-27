@@ -4,6 +4,7 @@
 //! these tests stage under the real `/tmp` rather than `std::env::temp_dir()`.
 //! [`ScratchPath`] removes the stage on drop unless the caller keeps it.
 //! Everything else the tests write lives under `temp_dir()`.
+use gf2_core::test_scratch::{keep_scratch, scratch, scratch_with, ScratchPath};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,6 @@ use tuning_campaign_support::campaign::{
     DECLARATION_FILE,
 };
 use tuning_campaign_support::repository::repository_root;
-use tuning_campaign_support::scratch::{keep_scratch, scratch, scratch_with, ScratchPath};
 
 fn executable(path: &Path, content: &str) {
     fs::write(path, content).unwrap();

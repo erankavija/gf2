@@ -2853,8 +2853,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gf2_core::test_scratch::{scratch, Scratch};
     use tuning_campaign_support::repository::repository_root;
-    use tuning_campaign_support::scratch::{scratch, Scratch};
 
     /// The child timeout of a run whose child exits by itself: no deadline.
     const NO_DEADLINE: Duration = Duration::MAX;
