@@ -13,9 +13,9 @@ The order-2 series is the reproduction target; the order-1 series is the
 published control described under
 [Order-1 control status](#order-1-control-status).
 
-**The published metric is bit error rate, not block error rate.** The epic's
-reproduction comparison metric is BER (owner decision D-21 in the epic plan),
-matching what the source publishes; this dataset stores BER unconverted. Read
+**The simulations report bit error rate (BER).** The dataset stores BER
+unconverted. Exclude the [starred bounds](#interpreting-the-starred-entries)
+from comparisons of simulation results. Read
 [Channel, modulation, metric, and abscissa](#channel-modulation-metric-and-abscissa)
 before comparing anything against these values.
 
@@ -130,10 +130,41 @@ normalization as $E_b/N_0$:
    reproduce $10\log_{10}(2/N_0)$ exactly, to every printed digit, for
    $N_0 \in \{1.2, 1.0, 0.9, 0.8, 0.7, 0.6\}$ with $E_s = 1$ and $R = 1/2$.
 
-**The metric is BER, not BLER.** The dataset stores what the source publishes
+**The simulation metric is BER.** The dataset stores what the source publishes
 and applies no conversion. A BLER comparison against this dataset requires the
 campaign to supply its own bit-error accounting; the ratio between the two
 metrics is not published here and is not inferable from these values.
+
+## Interpreting the starred entries
+
+The seven rows marked `union_bound` carry **no expected ordering relative to
+a measured BER**. A simulation above a starred value does not by itself
+contradict the source. The CSV's `BER` label identifies the series. It cannot
+establish which error probability the starred calculation bounds or which
+decoder the bound assumes.
+
+Fossorier (p. 67) assigns Tables 4.7–4.9 to orders 2–4 respectively. On p. 71
+the captions identify the stars in the $P_e$ column as union bounds. These
+are the corresponding CSV values by $E_b/N_0$ in dB. A dash means the
+table entry has no star.
+
+| Order | Table | 3.98 | 4.56 | 5.23 |
+| --- | --- | ---: | ---: | ---: |
+| 2 | 4.7 | — | — | 2.5119e-07 |
+| 3 | 4.8 | 1.5849e-06 | 7.9433e-08 | 1.2589e-09 |
+| 4 | 4.9 | 6.3096e-08 | 7.9433e-10 | 5.0119e-12 |
+
+At 5.23 dB the three orders have different values. They cannot all represent
+one common maximum-likelihood bound at that point. The order labels alone
+do not establish a bound for the corresponding order of reprocessing.
+
+Section 4.2.4 (p. 50) defines the codeword error probability $P_s(i)$ after
+phase $i$ in Eq. 4.46 and bounds the associated bit error probability
+$P_b(i)$ in Eq. 4.47. Section 4.3.1 (pp. 51–52) describes comparisons with
+Eq. 4.47 and the approximations used to evaluate it. Figure 4.14 (p. 60)
+labels its order-specific theoretical curves with Eq. 4.46 and shows a
+separate soft-decision union bound. Neither the captions nor the surrounding
+discussion links the starred entries to a specific equation or curve.
 
 ## Reprocessing list order and tie policy
 
@@ -407,12 +438,10 @@ Constraints on how that series may be used:
   read is 0.0035 decade, so no re-extraction differs beyond the stated
   $\pm 0.1$ precision and no new discrepancy is present. This does not resolve
   the independent table-versus-figure contradiction above.
-- **Unresolved figure/text equation reference.** The theoretical curves in
-  Figure 4.14 are labelled "Eq. 4.46", which defines the codeword error
-  probability $P_s(i)$, while §4.3.1 (pp. 51–52) says the simulated results are
-  compared against Equation 4.47, the bit error bound $P_b(i)$. The plotted
-  simulation markers are BER by the p. 63–64 statements; the theoretical curves
-  are not part of this dataset and their label is left as the source has it.
+- **Unresolved figure/text equation reference.** The dataset excludes the
+  theoretical curves in Figure 4.14. See
+  [Interpreting the starred entries](#interpreting-the-starred-entries)
+  for the conflicting equation references and limits on comparisons.
 - **Unpublished simulation provenance.** No per-point sample count, confidence
   interval, seed, RNG identity, hardware, toolchain, invocation, or producing
   revision is published for the simulations. The CSV records that source
