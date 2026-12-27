@@ -4395,6 +4395,47 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&point).unwrap(), stored);
         }
 
+        #[test]
+        fn partial_resume_preserves_query_availability() {
+            let db = EbN0Db(3.0);
+            let dir = tempfile::tempdir().unwrap();
+            let config = SimulationConfig {
+                eb_n0_points_db: vec![db],
+                checkpoint_dir: Some(dir.path().to_owned()),
+                ..SimulationConfig::quick_test()
+            };
+            let hash = compute_config_hash(&config, QUICK_TEST_SEED);
+            let ctx = SnrPointContext {
+                eb_n0_db: db,
+                rate: 0.5,
+                config: &config,
+                stream: PointStream::new(QUICK_TEST_SEED, db),
+                progress_path: None,
+                snr_index: 0,
+                config_hash: &hash,
+                heartbeat_every_frames: Some(1),
+                partial: None,
+            };
+            for (first, next, expected) in [
+                (None, None, None),
+                (Some(0), Some(0), Some(0.0)),
+                (Some(4), Some(8), Some(3.0)),
+                (None, Some(8), None),
+                (Some(4), None, None),
+            ] {
+                let mut acc = SnrAccumulator::new(db, 2);
+                acc.record_frame(1, 5, first);
+                acc.write_partial_checkpoint(dir.path(), &ctx).unwrap();
+                let (_, saved) = config.checkpoints(QUICK_TEST_SEED).unwrap();
+                let mut resumed = SnrAccumulator::new(db, 2);
+                resumed.restore(&saved[&0]);
+                resumed.record_frame(0, 7, next);
+                let result = resumed.into_result();
+                assert_eq!(result.avg_queries_per_bit, expected);
+                assert_eq!(result.avg_iterations, Some(6.0));
+            }
+        }
+
         /// A partial checkpoint at any frame continues to the counts of an
         /// uninterrupted point, and -0 dB resumes a point stored as 0 dB.
         #[test]
