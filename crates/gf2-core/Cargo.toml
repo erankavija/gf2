@@ -81,6 +81,11 @@ test-scratch = ["dep:tempfile", "dep:rustix"]
 name = "compare_elimination"
 required-features = ["rand"]
 
+[[example]]
+name = "elimination_perfstat"
+required-features = ["rand"]
+test = true
+
 [[bench]]
 name = "bitvec"
 harness = false
