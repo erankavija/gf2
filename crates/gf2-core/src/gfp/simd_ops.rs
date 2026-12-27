@@ -3890,20 +3890,24 @@ fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
             conversion,
             ..
         } => {
-            let tables = conversion.tables();
             let fns = crate::simd::maybe_fp_small().expect("PackedFpBasis::Small requires AVX2");
             let p_u8 = P as u8;
-            let mut residual: Vec<u8> = match tables {
+            let (mut residual, to_mont, barrett_mu) = match conversion.tables() {
                 Some(tables) => {
                     let from_mont = tables.from_mont.as_slice();
-                    v.iter()
+                    let to_mont = tables.to_mont.as_slice();
+                    let residual: Vec<u8> = v
+                        .iter()
                         .map(|x| from_mont[x.raw_storage() as usize])
-                        .collect()
+                        .collect();
+                    (residual, Some(to_mont), tables.barrett_mu)
                 }
-                None => fp_small_pack(v),
+                None => (
+                    fp_small_pack(v),
+                    None,
+                    gf2_kernels_simd::fp_small::barrett_mu_u16(p_u8),
+                ),
             };
-            let barrett_mu = gf2_kernels_simd::fp_small::barrett_mu_u16(p_u8);
-            let to_mont = tables.map(|t| t.to_mont.as_slice());
             let decode = |byte: u8| match to_mont {
                 Some(table) => Fp::<P, M>::from_raw_storage(table[byte as usize]),
                 None => Fp::<P, M>::new(u64::from(byte)),
