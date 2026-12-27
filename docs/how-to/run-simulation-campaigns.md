@@ -92,9 +92,8 @@ or worker count preserves seeded results.
 For Chase–Pyndiah, replace `<name>` in these filenames and the checkpoint
 subdirectory with `<name>.chase-p<p>-i<iterations>`. The search depth defaults
 to the decoder's `p`. The iteration limit is `turbo.chase_pyndiah.max_iterations`
-when present and `turbo.max_iterations` otherwise. For example, a curve named
-`trial` with depth 3 and limit 20 writes `trial.chase-p3-i20.csv`. The runner
-leaves unsuffixed files alone. Each curve must have a distinct output stem.
+when present and `turbo.max_iterations` otherwise. The runner leaves unsuffixed files
+alone. Each curve must have a distinct output stem.
 
 ## Stop and resume
 
