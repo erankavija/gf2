@@ -145,6 +145,7 @@ fn worker<const P: u64>() {
 enum Reach {
     /// 512 output columns select the `f64` cascade for a medium prime.
     WideProduct,
+    SkinnyProduct,
     /// One product packs the matrix and the vector.
     Matvec,
     /// Repeated products by a packed matrix, and basis reduction.
@@ -168,6 +169,8 @@ fn reach<F: FiniteField>(
     let all = |values: &[F]| values.iter().map(encode).collect::<Vec<_>>();
     let (a, b) = (matrix(2, 3), matrix(3, 512));
     run(Reach::WideProduct, &|| all(gemm(&a, &b).as_data_slice()));
+    let (a, b) = (matrix(17, 129), matrix(129, 19));
+    run(Reach::SkinnyProduct, &|| all(gemm(&a, &b).as_data_slice()));
     let (a, x) = (
         matrix(2, 65),
         FieldVec::from(matrix(65, 1).as_data_slice().to_vec()),
@@ -235,7 +238,7 @@ fn check_reach<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
                 M::POLICY
             );
             let reads = match route {
-                Reach::WideProduct => converts::<P>(),
+                Reach::WideProduct | Reach::SkinnyProduct => converts::<P>(),
                 Reach::Matvec | Reach::Frobenius => kernel && converts::<P>(),
                 Reach::Minpoly | Reach::Charpoly => kernel,
             };
@@ -692,25 +695,57 @@ fn tower_sparse<M: ResourceMarker>(pool: &ThreadPool) {
     }
 }
 
+/// Force compact interpolation independently of the automatic crossover.
+fn compact_product<M: ResourceMarker>(pool: &ThreadPool) {
+    use crate::field::panel_gemm::{panel_route, PanelRoute};
+    let n = 17;
+    let matrix = |seed: usize| {
+        let digit = |i: usize| Fp::new((i * i + i / 7) as u64);
+        let entries: Vec<_> = (seed..seed + n * n)
+            .map(|i| CubicExt::<Cubic<M>>::new(digit(i), digit(i + 1), digit(i + 2)))
+            .collect();
+        FieldMatrix::from_row_major(n, n, entries.into())
+    };
+    let (a, b) = (matrix(1), matrix(5));
+    let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    let threshold = PanelThreshold::EvaluationInterpolation;
+    let (product, counts) = operations::observe(pool, || {
+        assert!(matches!(
+            panel_route(&a.get(0, 0), n, n, n, threshold),
+            PanelRoute::Panels { compact: true, .. }
+        ));
+        gemm_with_panel_threshold(&a, &b, threshold)
+    });
+    assert_eq!(product, expected);
+    let reads = M::POLICY != ResourcePolicy::Prohibit;
+    assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, "compact"));
+}
+
 /// Every policy of a prime under two extension levels selects the flat
 /// carrier, which reads the tables of the prime only when admitted.
 fn nested_tower() {
-    composite_policy::<Prohibit>();
-    composite_policy::<Ordinary>();
-    composite_policy::<Prepare>();
-    std::thread::spawn(|| Fp::<7>::one().prepare_resources())
-        .join()
-        .unwrap();
     let pools = [1, 2, 4].map(|threads| {
         ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap()
     });
+    for pool in &pools {
+        compact_product::<Prohibit>(pool);
+    }
+    composite_policy::<Prohibit>();
+    composite_policy::<Ordinary>();
+    composite_policy::<Prepare>();
+    std::thread::spawn(|| Fp::<7>::one().prepare_resources())
+        .join()
+        .unwrap();
     let expected = tower_product::<Prohibit>(&pools);
     assert_eq!(tower_product::<Ordinary>(&pools), expected);
     assert_eq!(tower_product::<Prepare>(&pools), expected);
     for pool in &pools {
+        compact_product::<Prohibit>(pool);
+        compact_product::<Ordinary>(pool);
+        compact_product::<Prepare>(pool);
         tower_sparse::<Prohibit>(pool);
         tower_sparse::<Ordinary>(pool);
         tower_sparse::<Prepare>(pool);
