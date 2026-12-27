@@ -2143,6 +2143,67 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
         Self::new(wide.reduce(&C::MODULUS, C::BaseField::reduce_product_sum_wide))
     }
 
+    /// For a quadratic, fold the sparse entry times x once per dense row.
+    /// Each output then accumulates two coordinates instead of a convolution.
+    #[cfg(not(verify_lean))]
+    fn try_simd_spmm(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        b: &[Self],
+        _b_rows: usize,
+        n: usize,
+        out: &mut [Self],
+    ) -> bool {
+        // Reuse the second column of the multiplication map across outputs.
+        if R != 2 || n < 2 || C::BaseField::max_unreduced_additions() < R {
+            return false;
+        }
+        let limit = Self::max_unreduced_additions();
+        let zero = <C::BaseField as ConstField>::zero();
+        let blank = std::array::from_fn::<_, R, _>(|_| zero.mul_product_sum_wide(&zero));
+        let mut sums = vec![blank.clone(); n];
+        for (bounds, row) in a_row_ptr.windows(2).zip(out.chunks_exact_mut(n)) {
+            let range = bounds[0]..bounds[1];
+            if range.is_empty() {
+                row.fill(Self::new([zero; R]));
+                continue;
+            }
+            let chunks = a_col_idx[range.clone()]
+                .chunks(limit)
+                .zip(a_values[range].chunks(limit));
+            for (chunk, (cols, values)) in chunks.enumerate() {
+                sums.fill(blank.clone());
+                for (&k, a) in cols.iter().zip(values) {
+                    let left = a.coefficients;
+                    let mut shifted = left;
+                    shifted.rotate_right(1);
+                    shifted[0] = zero;
+                    for (slot, coefficient) in shifted.iter_mut().zip(C::MODULUS) {
+                        subtract_modulus_term(slot, left[1], coefficient);
+                    }
+                    for (sum, right) in sums.iter_mut().zip(&b[k * n..][..n]) {
+                        for i in 0..R {
+                            sum[i] += left[i].mul_product_sum_wide(&right.coefficients[0])
+                                + shifted[i].mul_product_sum_wide(&right.coefficients[1]);
+                        }
+                    }
+                }
+                for (cell, sum) in row.iter_mut().zip(&sums) {
+                    let part = Self::new(std::array::from_fn(|i| {
+                        C::BaseField::reduce_product_sum_wide(&sum[i])
+                    }));
+                    if chunk == 0 {
+                        *cell = part;
+                    } else {
+                        *cell += part;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Adds each base product to its coefficient of the row sum at once: the
     /// loop holds one base product beside the sum, not a whole unreduced element.
     /// Declines when the base field reduces every product.
