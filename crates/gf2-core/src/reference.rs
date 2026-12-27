@@ -431,7 +431,7 @@ pub fn gemm<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> FieldMatrix<F> {
-    matrix::gemm_dispatch(routes, a, b)
+    matrix::gemm_dispatch(&routes, a, b)
 }
 
 impl<F: FiniteField> std::ops::Mul<&FieldMatrix<F>> for Reference<'_, FieldMatrix<F>> {

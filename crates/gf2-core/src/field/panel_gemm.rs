@@ -3454,7 +3454,7 @@ fn multiply_base<B: FiniteField>(
 ) -> FieldMatrix<B> {
     assert_eq!(x.cols(), y.rows());
     if x.is_empty() || y.is_empty() {
-        return crate::field::matrix::gemm_native(choice, x, y);
+        return crate::field::matrix::gemm_native(&choice, x, y);
     }
     let zero = x.as_data_slice()[0].zero_like();
     let mut out = if let Some(mut out) = out {
@@ -3473,7 +3473,7 @@ fn multiply_base<B: FiniteField>(
     });
     if record_observations {
         gemm_nonempty_into::<B, RecordObservations>(
-            choice,
+            &choice,
             (x, y),
             &zero,
             &mut out,
@@ -3483,7 +3483,7 @@ fn multiply_base<B: FiniteField>(
         );
     } else {
         gemm_nonempty_into::<B, QuietObservations>(
-            choice,
+            &choice,
             (x, y),
             &zero,
             &mut out,

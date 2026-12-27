@@ -433,7 +433,7 @@ where
         }
         let enter = |v: &[T]| <Self as BasisConversion<T, ConstQuotient<D, C>>>::enter(self, v);
         let product =
-            super::matrix::gemm_native(choice, &a.map_entries(enter), &b.map_entries(enter));
+            super::matrix::gemm_native(&choice, &a.map_entries(enter), &b.map_entries(enter));
         <Self as BasisConversion<T, ConstQuotient<D, C>>>::leave_matrix(self, product)
     }
 

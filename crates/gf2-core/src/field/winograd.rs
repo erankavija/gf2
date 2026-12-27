@@ -191,7 +191,7 @@ fn gemm_winograd_inner<F: FiniteField>(
 ) -> (FieldMatrix<F>, WinogradRoute) {
     if route_at(choice, admission, a, b) == WinogradRoute::Classical {
         let product = if a.is_empty() || b.is_empty() {
-            super::matrix::gemm_native_with_workspace(choice, a, b, work)
+            super::matrix::gemm_native_with_workspace(&choice, a, b, work)
         } else {
             super::matrix::gemm_nonempty_resolved(choice, a, b, work)
         };
