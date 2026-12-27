@@ -15,8 +15,9 @@ decoder's under these rules.
 - **Update rules.** The contract covers `DecoderAlgorithm::MinSum`,
   `DecoderAlgorithm::NormalizedMinSum` and `DecoderAlgorithm::OffsetMinSum`.
 - **Sum-product.** A frame decoded under `DecoderAlgorithm::SumProduct` takes
-  the single-frame decoder, whose check update is the `tanh`/`atanh` box-plus
-  of `Llr::boxplus_n`. The check-update rules below do not describe it.
+  the single-frame decoder. The [`LdpcDecoder` rustdoc](../../crates/gf2-coding/src/ldpc/core.rs)
+  specifies its product order and clamping. The check-update rules below
+  apply only to min-sum.
 - **Schedule.** The schedule is flooding: one iteration updates every check
   from the variable-to-check messages of the preceding iteration, then every
   variable from the resulting check-to-variable messages.
