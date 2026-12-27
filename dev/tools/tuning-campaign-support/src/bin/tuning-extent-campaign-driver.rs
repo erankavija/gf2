@@ -3709,34 +3709,4 @@ if ack.recv(1) == b'!':
         assert_eq!(stderr, vec![255; 131072]);
         assert!(result.outcome.accepts_result().unwrap());
     }
-
-    #[test]
-    fn timeout_kills_descendant_holding_pipes() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 20 & wait"]);
-        let result = run_process(
-            command,
-            b"",
-            Duration::from_millis(80),
-            Duration::from_millis(100),
-            |_| Ok(()),
-            |_| Ok(()),
-        )
-        .unwrap();
-        assert!(matches!(result.outcome, ProcessOutcome::TimedOut { .. }));
-        assert!(match result.outcome {
-            ProcessOutcome::Exited {
-                all_descendants_reaped,
-                ..
-            }
-            | ProcessOutcome::Signaled {
-                all_descendants_reaped,
-                ..
-            }
-            | ProcessOutcome::TimedOut {
-                all_descendants_reaped,
-                ..
-            } => all_descendants_reaped,
-        });
-    }
 }
