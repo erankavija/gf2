@@ -23,10 +23,18 @@
 //! # Ok::<(), gf2_coding::ldpc::density_evolution::DeError>(())
 //! ```
 
+#[cfg(test)]
+mod audit;
+mod joint;
+
 use crate::EbN0Db;
+#[cfg(test)]
+use audit::BlockRng;
 use gf2_core::rng::splitmix64;
 use rand::distributions::{Distribution, Uniform};
-use rand::{rngs::StdRng, Rng, SeedableRng};
+#[cfg(not(test))]
+use rand::rngs::StdRng as BlockRng;
+use rand::{Rng, SeedableRng};
 use rand_distr::StandardNormal;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -87,7 +95,7 @@ impl ChannelMix {
         self.gaussian + self.erased
     }
 
-    fn sample(self, rng: &mut StdRng, mean: f64, sigma: f64) -> f64 {
+    fn sample(self, rng: &mut BlockRng, mean: f64, sigma: f64) -> f64 {
         let state = if self.gaussian == 1.0 {
             0.0
         } else {
@@ -377,7 +385,7 @@ impl Routes {
         Self(routes)
     }
 
-    fn sample(&self, rng: &mut StdRng) -> &Route {
+    fn sample(&self, rng: &mut BlockRng) -> &Route {
         if self.0.len() == 1 {
             return &self.0[0];
         }
@@ -389,7 +397,7 @@ impl Routes {
         &self,
         block: &mut [f64],
         inputs: &[Vec<f64>],
-        rng: &mut StdRng,
+        rng: &mut BlockRng,
         factor: f64,
     ) {
         self.messages(
@@ -414,8 +422,8 @@ impl Routes {
         &self,
         block: &mut [f64],
         inputs: &[Vec<f64>],
-        rng: &mut StdRng,
-        init: impl Fn(&Route, &mut StdRng) -> f64,
+        rng: &mut BlockRng,
+        init: impl Fn(&Route, &mut BlockRng) -> f64,
         reduce: impl Fn(f64, f64) -> f64,
     ) {
         let width = inputs[0].len();
@@ -439,6 +447,8 @@ impl Routes {
                         }
                     }
                     for (edge, indices) in route.sockets.iter().zip(&*draws) {
+                        #[cfg(test)]
+                        rng.gathered(group.len());
                         let input = &inputs[edge.0];
                         for (out, &index) in group.iter_mut().zip(indices) {
                             *out = reduce(*out, input[index]);
@@ -453,6 +463,8 @@ impl Routes {
             let route = self.sample(rng);
             let mut llr = init(route, rng);
             for edge in &route.sockets {
+                #[cfg(test)]
+                rng.gathered(1);
                 llr = reduce(llr, inputs[edge.0][index.sample(rng)]);
             }
             *out = llr;
@@ -473,6 +485,10 @@ pub struct Ensemble {
     variables: Vec<VariableType>,
     variable_routes: Vec<Routes>,
     check_routes: Vec<Routes>,
+    #[cfg(test)]
+    reference: bool,
+    #[cfg(test)]
+    audit: Option<audit::Audit>,
 }
 
 impl std::fmt::Debug for Ensemble {
@@ -581,6 +597,10 @@ impl Ensemble {
             variables,
             variable_routes,
             check_routes,
+            #[cfg(test)]
+            reference: false,
+            #[cfg(test)]
+            audit: None,
         })
     }
 
@@ -631,7 +651,9 @@ impl Ensemble {
     /// and T node types, each iteration costs O(N (E (D + log T) + V (D + 1)));
     /// message storage is O(N E), with two populations of 8-byte `f64` messages
     /// per edge type, plus an N-element APP scratch buffer, an edge ordering,
-    /// compiled routes and at most one sample block of indices per active worker.
+    /// compiled routes, at most O((E + V) D) live socket indices and at most
+    /// one sample block of indices per active worker. A non-finite negative
+    /// message, NaN or negative zero can require one unpruned replay.
     pub fn evolve(
         &self,
         config: &DeConfig,
@@ -649,11 +671,34 @@ impl Ensemble {
                 "SNR must yield finite positive channel mean and variance",
             ));
         }
-        let sigma = (2.0 * mean).sqrt();
-        let streams = SampleStreams {
+        let mut streams = SampleStreams {
+            plan: joint::Plan::compile(self, config),
             seed: config.seed,
             snr_bits: eb_n0_db.0.to_bits(),
+            #[cfg(test)]
+            audit: self.audit.clone(),
         };
+        loop {
+            if let Some(evolution) = self.evaluate(config, factor, mean, &streams) {
+                return Ok(evolution);
+            }
+            // Discard all work if an exceptional input invalidates an elision.
+            streams.plan = None;
+            #[cfg(test)]
+            if let Some(audit) = &streams.audit {
+                audit.lock().unwrap().clear();
+            }
+        }
+    }
+
+    fn evaluate(
+        &self,
+        config: &DeConfig,
+        factor: f64,
+        mean: f64,
+        streams: &SampleStreams,
+    ) -> Option<DeEvolution> {
+        let sigma = (2.0 * mean).sqrt();
         let index = Uniform::new(0, config.sample_count);
         let mut variable_to_check =
             vec![vec![0.0; config.sample_count]; self.variable_routes.len()];
@@ -662,12 +707,15 @@ impl Ensemble {
             &self.variable_routes,
             0,
             Phase::Channel,
-            |routes, rng, block| {
+            |_, routes, rng, block| {
                 for out in block {
                     *out = routes.sample(rng).channel.sample(rng, mean, sigma);
                 }
             },
         );
+        if streams.plan.as_ref().is_some_and(joint::Plan::invalid) {
+            return None;
+        }
         let mut check_to_variable = vec![vec![0.0; config.sample_count]; self.check_routes.len()];
         let mut app_errors = vec![0.0; config.sample_count];
         let mut result = DeEvolution {
@@ -684,8 +732,12 @@ impl Ensemble {
                 &self.check_routes,
                 iteration,
                 Phase::Check,
-                |routes, rng, block| {
-                    routes.check_messages(block, &variable_to_check, rng, factor);
+                |edge, routes, rng, block| {
+                    if let Some(plan) = &streams.plan {
+                        plan.check(edge, block, &variable_to_check, rng, factor);
+                    } else {
+                        routes.check_messages(block, &variable_to_check, rng, factor);
+                    }
                 },
             );
             streams.fill_edges(
@@ -693,7 +745,16 @@ impl Ensemble {
                 &self.variable_routes,
                 iteration,
                 Phase::Variable,
-                |routes, rng, block| {
+                |edge, routes, rng, block| {
+                    if let Some(plan) = &streams.plan {
+                        return plan.sum(
+                            &plan.variables[edge],
+                            block,
+                            &check_to_variable,
+                            rng,
+                            |rng| routes.0[0].channel.sample(rng, mean, sigma),
+                        );
+                    }
                     routes.messages(
                         block,
                         &check_to_variable,
@@ -703,6 +764,9 @@ impl Ensemble {
                     );
                 },
             );
+            if streams.plan.as_ref().is_some_and(joint::Plan::invalid) {
+                return None;
+            }
             let mut probability = 0.0;
             for (variable_type, (variable, error)) in self
                 .variables
@@ -726,18 +790,27 @@ impl Ensemble {
                     variable_type,
                     Phase::App,
                     |rng, block| {
-                        for output in block {
-                            let mut llr = conditional.sample(rng, mean, sigma);
-                            for edge in &variable.sockets {
-                                llr += check_to_variable[edge.0][index.sample(rng)];
+                        if let Some(plan) = &streams.plan {
+                            plan.sum(
+                                &plan.app[variable_type],
+                                block,
+                                &check_to_variable,
+                                rng,
+                                |rng| conditional.sample(rng, mean, sigma),
+                            );
+                            for output in block {
+                                *output = app_error(*output);
                             }
-                            *output = if llr < 0.0 {
-                                1.0
-                            } else if llr == 0.0 {
-                                0.5
-                            } else {
-                                0.0
-                            };
+                        } else {
+                            for output in block {
+                                let mut llr = conditional.sample(rng, mean, sigma);
+                                for edge in &variable.sockets {
+                                    #[cfg(test)]
+                                    rng.gathered(1);
+                                    llr += check_to_variable[edge.0][index.sample(rng)];
+                                }
+                                *output = app_error(llr);
+                            }
                         }
                     },
                 );
@@ -745,6 +818,9 @@ impl Ensemble {
                 *error = non_known * conditional_error;
                 let mass_fraction = (variable.weight * non_known) / self.non_known_mass;
                 probability += mass_fraction * conditional_error;
+            }
+            if streams.plan.as_ref().is_some_and(joint::Plan::invalid) {
+                return None;
             }
             result.bit_error_probability = probability;
             result.error_history.push(probability);
@@ -755,7 +831,7 @@ impl Ensemble {
         }
         result.variable_to_check = variable_to_check;
         result.check_to_variable = check_to_variable;
-        Ok(result)
+        Some(result)
     }
 
     /// Bisects the declared SNR bracket, returning its passing endpoint as the
@@ -860,8 +936,11 @@ enum Phase {
 }
 
 struct SampleStreams {
+    plan: Option<joint::Plan>,
     seed: u64,
     snr_bits: u64,
+    #[cfg(test)]
+    audit: Option<audit::Audit>,
 }
 
 impl SampleStreams {
@@ -871,7 +950,7 @@ impl SampleStreams {
         routes: &[Routes],
         iteration: usize,
         phase: Phase,
-        sample: impl Fn(&Routes, &mut StdRng, &mut [f64]) + Sync,
+        sample: impl Fn(usize, &Routes, &mut BlockRng, &mut [f64]) + Sync,
     ) {
         // A node's outgoing populations draw from the same incoming populations.
         // Work on these together without renumbering any streams.
@@ -885,8 +964,20 @@ impl SampleStreams {
             #[cfg(not(feature = "parallel"))]
             let edges = group.iter_mut();
             edges.for_each(|(edge, population)| {
+                if self
+                    .plan
+                    .as_ref()
+                    .is_some_and(|p| p.skip(phase, iteration, *edge, population))
+                {
+                    return;
+                }
                 self.fill(population, iteration, *edge, phase, |rng, block| {
-                    sample(&routes[*edge], rng, block)
+                    sample(*edge, &routes[*edge], rng, block);
+                    if let Some(plan) = &self.plan {
+                        if matches!(phase, Phase::Channel | Phase::Variable) {
+                            plan.guard(block);
+                        }
+                    }
                 });
             });
         }
@@ -898,7 +989,7 @@ impl SampleStreams {
         iteration: usize,
         type_index: usize,
         phase: Phase,
-        sample: impl Fn(&mut StdRng, &mut [f64]) + Sync,
+        sample: impl Fn(&mut BlockRng, &mut [f64]) + Sync,
     ) {
         let fill_block = |(block_index, block): (usize, &mut [f64])| {
             // A specified mix keeps block streams stable across toolchains and targets.
@@ -912,8 +1003,21 @@ impl SampleStreams {
             ] {
                 key = splitmix64(&mut key) ^ word;
             }
-            let mut rng = StdRng::seed_from_u64(splitmix64(&mut key));
+            let mut rng = BlockRng::seed_from_u64(splitmix64(&mut key));
+            #[cfg(test)]
+            if self.audit.is_some() {
+                rng.work = Some(audit::Work::default());
+            }
             sample(&mut rng, block);
+            #[cfg(test)]
+            if let Some(audit) = &self.audit {
+                let key = (phase as usize, iteration, type_index, block_index);
+                assert!(audit
+                    .lock()
+                    .unwrap()
+                    .insert(key, rng.work.unwrap())
+                    .is_none());
+            }
         };
         #[cfg(feature = "parallel")]
         population
@@ -996,6 +1100,16 @@ fn degree_weights(distribution: &[(usize, f64)]) -> Result<Vec<f64>, DeError> {
         .collect()
 }
 
+fn app_error(llr: f64) -> f64 {
+    if llr < 0.0 {
+        1.0
+    } else if llr == 0.0 {
+        0.5
+    } else {
+        0.0
+    }
+}
+
 fn check_update(llr: f64, input: f64) -> f64 {
     // The accumulator retains the sign even at zero. A negative zero input
     // does not change it, matching the decoder's strict comparison.
@@ -1030,7 +1144,7 @@ mod tests {
                 (0..width).map(|i| [-0.0, 0.0, -3.0, 3.0][i % 4]).collect(),
             ];
             let index = Uniform::new(0, width);
-            let mut rng = StdRng::seed_from_u64(3461);
+            let mut rng = BlockRng::seed_from_u64(3461);
             let mut reference = rng.clone();
             let mut block = [0.0; 31];
             routes.messages(
@@ -1073,7 +1187,7 @@ mod tests {
 
     #[test]
     fn population_check_update_matches_flooding_decoder() {
-        let mut rng = StdRng::seed_from_u64(3461);
+        let mut rng = BlockRng::seed_from_u64(3461);
         for degree in 0..=12 {
             for _ in 0..32 {
                 let inputs: Vec<_> = (0..degree)
