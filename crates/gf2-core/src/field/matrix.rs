@@ -3341,6 +3341,11 @@ pub(super) fn gemm_axpy_with_workspace<F: FiniteField, O: ObservationPolicy>(
 /// kernel, which amortises gather, Karatsuba recombination and fold;
 /// `MinVolume` and `Generic` remain caller overrides.
 ///
+/// Runtime binary fields follow the matrix handle rule in
+/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy). On a tie,
+/// the result need not carry `alpha`’s handle. For zero inner dimension
+/// only `beta` and the old output participate.
+///
 /// Operands may be strided.
 /// Non-panel fields retain their ordinary routes. Panel work uses base-field
 /// products plus coefficient gather and scatter; other routes take `O(m · k · n)`.
