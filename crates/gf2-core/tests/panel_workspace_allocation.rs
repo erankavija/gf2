@@ -1430,3 +1430,43 @@ fn horner_returns_the_borrowed_panel_workspace() {
         assert_retained_plane::<Fp<251>>(plane);
     });
 }
+
+#[test]
+fn contiguous_overwrite_avoids_a_product_buffer() {
+    use gf2_core::field::matrix::gemm_into_view_with_panel_threshold;
+    type F = Fp<7>;
+    install_bound(usize::MAX);
+    on_serial_worker(|| {
+        let (m, k, n) = (16, 16, 64);
+        let a = FieldMatrix::new(m, k, F::one());
+        let b = FieldMatrix::new(k, n, F::one());
+        let measure = |pad: usize| {
+            let mut out = FieldMatrix::new(m + 4, n + 2 * pad, F::new(5));
+            let mut product = || {
+                let mut outer = out.submat_mut(1..m + 3, ..);
+                gemm_into_view_with_panel_threshold(
+                    &a,
+                    &b,
+                    outer.submat_mut(1..m + 1, pad..pad + n),
+                    PanelThreshold::Structural,
+                );
+            };
+            product();
+            let (_, requests) = count(product);
+            for i in 0..m + 4 {
+                for j in 0..n + 2 * pad {
+                    let inside = (2..m + 2).contains(&i) && (pad..pad + n).contains(&j);
+                    assert_eq!(out.get(i, j), F::new(if inside { k as u64 } else { 5 }));
+                }
+            }
+            requests
+        };
+        let compact = measure(0);
+        let padded = measure(1);
+        assert_eq!(
+            compact.bytes + (m * n * size_of::<F>()) as u64,
+            padded.bytes
+        );
+        assert_eq!(compact.allocations + 1, padded.allocations);
+    });
+}

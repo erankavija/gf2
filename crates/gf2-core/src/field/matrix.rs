@@ -2817,8 +2817,9 @@ pub(super) fn gemm_into_view_with_workspace<
 /// For a non-empty inner dimension, the previous contents of `out` are
 /// ignored, including their runtime field.
 /// After panel refusal, [`gemm_axpy_route`] gates whole-product kernels.
-/// These gather into contiguous scratch and scatter the result. If no
-/// kernel accepts, each cell uses a dot product of length `k`.
+/// These gather operands into scratch and write contiguous outputs
+/// directly. Strided outputs receive a scattered product. If no kernel
+/// accepts, each cell uses a dot product of length `k`.
 ///
 /// # Panics
 ///
@@ -3480,9 +3481,20 @@ fn view_product<
     let offer = (row_major || transposed) && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm;
     if offer {
         gather_rows(a, a_flat);
-        let scratch = &mut buffers.product;
-        scratch.clear();
-        scratch.resize(m * n, zero.clone());
+        let contiguous = factors.is_none() && (m == 1 || out.parent_cols == n);
+        let scratch = if contiguous {
+            let start = out.row_offset * out.parent_cols + out.col_offset;
+            let cells = &mut out.data[start..start + m * n];
+            // Runtime kernels may inspect the destination's field handle.
+            if F::zero_hint().is_none() {
+                cells.fill(zero.clone());
+            }
+            cells
+        } else {
+            buffers.product.clear();
+            buffers.product.resize(m * n, zero.clone());
+            &mut buffers.product[..]
+        };
         let mut fields = fields;
         let direct = if row_major {
             // Both orientations have the same size and never coexist.
@@ -3523,6 +3535,11 @@ fn view_product<
                 })
         };
         if ran {
+            if contiguous {
+                O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
+                return;
+            }
+            let scratch = &buffers.product;
             if let Some((alpha, beta)) = factors {
                 let one = zero.one_like();
                 let subtract = *beta == one && *alpha == -one;
