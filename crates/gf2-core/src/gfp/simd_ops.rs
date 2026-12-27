@@ -1155,6 +1155,13 @@ fn canonical_byte<const P: u64, M: ResourceMarker>(x: Fp<P, M>) -> u8 {
     }
 }
 
+#[inline]
+fn pack_canonical_bytes<const P: u64, M: ResourceMarker>(bytes: &mut [u8], values: &[Fp<P, M>]) {
+    for (dst, x) in bytes.iter_mut().zip(values) {
+        *dst = canonical_byte(*x);
+    }
+}
+
 impl<const P: u64, M: ResourceMarker> RightOperand<'_, Fp<P, M>> {
     fn pack(
         self,
@@ -1167,11 +1174,7 @@ impl<const P: u64, M: ResourceMarker> RightOperand<'_, Fp<P, M>> {
         match self {
             Self::Transposed(values) => match from_mont {
                 Some(table) => pack_small_prime_canonical(dest, values, table),
-                None => {
-                    for (dst, x) in dest.iter_mut().zip(values) {
-                        *dst = canonical_byte(*x);
-                    }
-                }
+                None => pack_canonical_bytes(dest, values),
             },
             Self::RowMajor(values) => {
                 let tile = match crate::tuning::active().gemm().transpose_tile_bytes() {
@@ -2039,9 +2042,7 @@ fn compact_encode_right<const P: u64, const LANES: usize, M: ResourceMarker>(
     n: usize,
     bytes: &mut [u8],
 ) {
-    let from_mont = small_prime_byte_conversion::<P, M>()
-        .flatten()
-        .map(|t| &*t.from_mont);
+    let from_mont = small_prime_byte_conversion::<P, M>().map(|t| &*t.from_mont);
     RightOperand::RowMajor(values).pack(bytes, k, n, from_mont, LANES);
 }
 
@@ -2092,7 +2093,7 @@ fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool, M: ResourceMarker>(
 ) {
     with_gemm_buffers::<P, M, _>(scratch, |scratch| {
         let [a_u8, bt_u8, out_u8] = scratch.byte_panels(m, k, n, 1);
-        let tables = small_prime_byte_conversion::<P, M>().flatten();
+        let tables = small_prime_byte_conversion::<P, M>();
         let canonical = tables.filter(|_| CANONICAL);
 
         // For a'_i = a_i R mod P and canonical b_i, Σ a'_i b_i ≡
@@ -3256,18 +3257,15 @@ fn small_prime_tables<const P: u64, M: ResourceMarker>() -> Option<&'static Smal
     Fp::<P, M>::TABLES.map(|permit| permit.small_prime::<P>())
 }
 
-/// Conversion lookup for a byte route. The outer `None` prohibits lookup.
-/// The inner `None` marks storage words that are
-/// already canonical bytes.
+/// No conversion lookup is needed when the storage scale is one.
 #[inline]
 fn small_prime_byte_conversion<const P: u64, M: ResourceMarker>(
-) -> Option<Option<&'static SmallPrimeTables>> {
-    let permit = Fp::<P, M>::TABLES?;
-    Some(if const { MontConsts::<P>::R_MOD_P == 1 } {
+) -> Option<&'static SmallPrimeTables> {
+    if const { MontConsts::<P>::R_MOD_P == 1 } {
         None
     } else {
-        Some(permit.small_prime::<P>())
-    })
+        small_prime_tables::<P, M>()
+    }
 }
 
 /// Builds the tables of `P` that `Fp<P, M>` admits, for
@@ -3435,7 +3433,7 @@ impl<const P: u64> PackedFpMatrix<P> {
         debug_assert_eq!(rows.len(), m * k);
         if fp_small_enabled::<P>() {
             let fns = *crate::simd::maybe_fp_small()?;
-            let tables = small_prime_byte_conversion::<P, M>()?;
+            let tables = small_prime_byte_conversion::<P, M>();
             let data = rows.iter().map(|x| x.raw_storage() as u8).collect();
             return Some(PackedFpMatrix::Small {
                 data,
@@ -3482,7 +3480,7 @@ impl<const P: u64> PackedFpMatrix<P> {
                     if let Some(tables) = tables {
                         pack_small_prime_canonical(x_u8, x, &tables.from_mont);
                     } else {
-                        pack_small_prime_storage(x_u8, x);
+                        pack_canonical_bytes(x_u8, x);
                     }
                     out_u8.resize(*m, 0u8);
                     // Canonical x is the kernel's left row. Packed A supplies
@@ -3791,7 +3789,7 @@ pub(crate) enum PackedFpBasis<const P: u64> {
         /// canonical byte form.
         pivot_inv: Vec<u8>,
         n: usize,
-        tables: &'static SmallPrimeTables,
+        tables: Option<&'static SmallPrimeTables>,
     },
     Medium {
         cols: Vec<Vec<u16>>,
@@ -3809,7 +3807,7 @@ impl<const P: u64> PackedFpBasis<P> {
     pub(crate) fn try_new<M: ResourceMarker>(n: usize) -> Option<Self> {
         if fp_small_enabled::<P>() {
             crate::simd::maybe_fp_small()?;
-            let tables = small_prime_tables::<P, M>()?;
+            let tables = small_prime_tables::<P, M>();
             return Some(Self::Small {
                 cols: Vec::new(),
                 pivot_inv: Vec::new(),
@@ -3885,13 +3883,21 @@ pub(crate) fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
         } => {
             let fns = crate::simd::maybe_fp_small().expect("PackedFpBasis::Small requires AVX2");
             let p_u8 = P as u8;
-            let from_mont = tables.from_mont.as_slice();
-            let to_mont = tables.to_mont.as_slice();
-            let barrett_mu = tables.barrett_mu;
-            let mut residual: Vec<u8> = v
-                .iter()
-                .map(|x| from_mont[x.raw_storage() as usize])
-                .collect();
+            let mut residual: Vec<u8> = match tables {
+                Some(tables) => {
+                    let from_mont = tables.from_mont.as_slice();
+                    v.iter()
+                        .map(|x| from_mont[x.raw_storage() as usize])
+                        .collect()
+                }
+                None => fp_small_pack(v),
+            };
+            let barrett_mu = gf2_kernels_simd::fp_small::barrett_mu_u16(p_u8);
+            let to_mont = tables.map(|t| t.to_mont.as_slice());
+            let decode = |byte: u8| match to_mont {
+                Some(table) => Fp::<P, M>::from_raw_storage(table[byte as usize]),
+                None => Fp::<P, M>::new(u64::from(byte)),
+            };
             let mut coeffs: Vec<Fp<P, M>> = vec![Fp::<P, M>::new(0); basis_len];
             for (j, col) in cols.iter().enumerate() {
                 let r = pivot_row_of_col[j];
@@ -3902,12 +3908,9 @@ pub(crate) fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
                 let factor = ((v_at_r as u32 * pivot_inv[j] as u32) % P as u32) as u8;
                 // In place: residual := (residual − factor · col) mod p.
                 (fns.sub_scaled_fn)(&mut residual, col, factor, p_u8, barrett_mu);
-                coeffs[j] = Fp::<P, M>::from_raw_storage(to_mont[factor as usize]);
+                coeffs[j] = decode(factor);
             }
-            let unpacked: Vec<Fp<P, M>> = residual
-                .iter()
-                .map(|&b| Fp::<P, M>::from_raw_storage(to_mont[b as usize]))
-                .collect();
+            let unpacked: Vec<Fp<P, M>> = residual.iter().map(|&b| decode(b)).collect();
             (unpacked, coeffs)
         }
         PackedFpBasis::Medium {
@@ -4070,9 +4073,8 @@ pub(crate) struct PackedFpChainPolys<const P: u64> {
     /// Stored coefficients for each chain polynomial, in canonical bytes,
     /// ascending-degree order.  `polys[j]` has length `j + 1` (degree `j`).
     polys: Vec<Vec<u8>>,
-    /// Per-prime conversion tables; `sub_scaled_into` reads `alpha`'s
-    /// canonical byte from `from_mont` and the Barrett constant.
-    tables: &'static SmallPrimeTables,
+    /// Bound once when the policy admits lookup of the canonical multiplier.
+    tables: Option<&'static SmallPrimeTables>,
 }
 
 #[cfg(feature = "simd")]
@@ -4084,7 +4086,7 @@ impl<const P: u64> PackedFpChainPolys<P> {
             return None;
         }
         crate::simd::maybe_fp_small()?;
-        let tables = small_prime_tables::<P, M>()?;
+        let tables = small_prime_tables::<P, M>();
         Some(Self {
             polys: Vec::new(),
             tables,
@@ -4110,7 +4112,13 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::ChainPolyArith<Fp<P,
     }
 
     fn sub_scaled_into(&mut self, buf: &mut Vec<u8>, alpha: &Fp<P, M>, j: usize) {
-        let alpha_val = self.tables.from_mont[alpha.raw_storage() as usize];
+        let (alpha_val, mu) = match self.tables {
+            Some(t) => (t.from_mont[alpha.raw_storage() as usize], t.barrett_mu),
+            None => (
+                canonical_byte(*alpha),
+                gf2_kernels_simd::fp_small::barrett_mu_u16(P as u8),
+            ),
+        };
         if alpha_val == 0 {
             return;
         }
@@ -4124,13 +4132,7 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::ChainPolyArith<Fp<P,
             chain_j.len()
         );
         // In place: buf[..cj_len] := (buf − α · chain_j) mod p.
-        (fns.sub_scaled_fn)(
-            &mut buf[..],
-            chain_j,
-            alpha_val,
-            P as u8,
-            self.tables.barrett_mu,
-        );
+        (fns.sub_scaled_fn)(&mut buf[..], chain_j, alpha_val, P as u8, mu);
     }
 
     fn push_buf(&mut self, buf: &[u8]) {
@@ -4165,10 +4167,8 @@ pub(crate) fn fp_try_make_chain_poly_arith<const P: u64, M: ResourceMarker>(
 /// Non-allocating availability probe for [`fp_try_make_chain_poly_arith`].
 #[cfg(feature = "simd")]
 #[inline]
-pub(crate) fn fp_chain_poly_arith_available<const P: u64, M: ResourceMarker>() -> bool {
-    fp_small_enabled::<P>()
-        && Fp::<P, M>::TABLES.is_some()
-        && crate::simd::maybe_fp_small().is_some()
+pub(crate) fn fp_chain_poly_arith_available<const P: u64>() -> bool {
+    fp_small_enabled::<P>() && crate::simd::maybe_fp_small().is_some()
 }
 
 /// Non-allocating availability probe for
@@ -4592,8 +4592,7 @@ pub(crate) fn fp_try_make_chain_poly_arith<const P: u64, M: ResourceMarker>(
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-#[allow(clippy::extra_unused_type_parameters)] // The marker of the `simd` signature.
-pub(crate) fn fp_chain_poly_arith_available<const P: u64, M: ResourceMarker>() -> bool {
+pub(crate) fn fp_chain_poly_arith_available<const P: u64>() -> bool {
     false
 }
 

@@ -856,9 +856,8 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
 
     /// Constructs a packed chain-polynomial arithmetic handle for the
     /// `cyclic_decomposition` Krylov-step polynomial bookkeeping.
-    /// Returns `None` when `P > 251`, when AVX2 is unavailable or when `M`
-    /// prohibits the prime's tables; the caller falls back to the scalar
-    /// `FieldPoly` path.
+    /// Outside the byte-prime range or without AVX2 the caller uses
+    /// the scalar `FieldPoly` path.
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_make_chain_poly_arith<'a>(
@@ -874,7 +873,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn chain_poly_arith_available() -> bool {
-        simd_ops::fp_chain_poly_arith_available::<P, M>()
+        simd_ops::fp_chain_poly_arith_available::<P>()
     }
 
     /// SIMD-accelerated `axpy` (`y[i] += a · x[i]`) for `Fp<P>` with
