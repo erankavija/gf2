@@ -90,7 +90,7 @@
       "rationale": "Both leaves use the same cubic field and inputs. The SoA measurement excludes transposition. The AoS baseline calls CubicExt::mul once per element."
     },
     "D1": {
-      "title": "SpBitMatrix::matvec block-CSR + prefetch",
+      "title": "SpBitMatrix::matvec (CSR)",
       "bench_target": "sparse_matvec/density_0.05",
       "baseline_name": "ppc-v0-2026-04-27",
       "commit_hash": "b2fe425",
