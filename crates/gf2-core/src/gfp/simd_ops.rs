@@ -3776,12 +3776,36 @@ pub(crate) fn fp_try_axpy<const P: u64, M: ResourceMarker>(
     false
 }
 
+/// Bind conversion when boxing a handle, so reducing a column or updating
+/// a chain never tests the policy inside the loop.
+#[cfg(feature = "simd")]
+trait ByteConversion {
+    fn tables(&self) -> Option<&SmallPrimeTables>;
+}
+
+#[cfg(feature = "simd")]
+impl ByteConversion for &SmallPrimeTables {
+    fn tables(&self) -> Option<&SmallPrimeTables> {
+        Some(self)
+    }
+}
+
+#[cfg(feature = "simd")]
+struct ArithmeticBytes;
+
+#[cfg(feature = "simd")]
+impl ByteConversion for ArithmeticBytes {
+    fn tables(&self) -> Option<&SmallPrimeTables> {
+        None
+    }
+}
+
 /// Cached canonical-form basis used by the cyclic-decomposition
 /// reduce loop. Each pivot column is stored once in canonical form
 /// (`P ≤ 251`: bytes; `252 ≤ P < 65536`: u16) and reused across all
 /// reduce calls.
 #[cfg(feature = "simd")]
-pub(crate) enum PackedFpBasis<const P: u64> {
+enum PackedFpBasis<const P: u64, C> {
     Small {
         cols: Vec<Vec<u8>>,
         /// Pre-computed pivot inverses, one per column, indexed in lockstep
@@ -3789,7 +3813,7 @@ pub(crate) enum PackedFpBasis<const P: u64> {
         /// canonical byte form.
         pivot_inv: Vec<u8>,
         n: usize,
-        tables: Option<&'static SmallPrimeTables>,
+        conversion: C,
     },
     Medium {
         cols: Vec<Vec<u16>>,
@@ -3801,29 +3825,14 @@ pub(crate) enum PackedFpBasis<const P: u64> {
 }
 
 #[cfg(feature = "simd")]
-impl<const P: u64> PackedFpBasis<P> {
-    /// Constructs an empty packed basis appropriate for the field.
-    /// Returns `None` for fields without a small or medium SIMD path.
-    pub(crate) fn try_new<M: ResourceMarker>(n: usize) -> Option<Self> {
-        if fp_small_enabled::<P>() {
-            crate::simd::maybe_fp_small()?;
-            let tables = small_prime_tables::<P, M>();
-            return Some(Self::Small {
-                cols: Vec::new(),
-                pivot_inv: Vec::new(),
-                n,
-                tables,
-            });
+impl<const P: u64, C> PackedFpBasis<P, C> {
+    fn small(n: usize, conversion: C) -> Self {
+        Self::Small {
+            cols: Vec::new(),
+            pivot_inv: Vec::new(),
+            n,
+            conversion,
         }
-        if fp_medium_eligible::<P>() {
-            crate::simd::maybe_fp_medium()?;
-            return Some(Self::Medium {
-                cols: Vec::new(),
-                pivot_inv: Vec::new(),
-                n,
-            });
-        }
-        None
     }
 
     /// Appends a column (as `Fp<P>`) by packing into canonical form and
@@ -3867,9 +3876,9 @@ impl<const P: u64> PackedFpBasis<P> {
 /// Returns the residual (re-packed to `Fp<P>` storage) and the coefficient
 /// vector.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
+fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
     v: &[Fp<P, M>],
-    basis: &PackedFpBasis<P>,
+    basis: &PackedFpBasis<P, impl ByteConversion>,
     pivot_row_of_col: &[usize],
 ) -> (Vec<Fp<P, M>>, Vec<Fp<P, M>>) {
     let n = v.len();
@@ -3878,9 +3887,10 @@ pub(crate) fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
         PackedFpBasis::Small {
             cols,
             pivot_inv,
-            tables,
+            conversion,
             ..
         } => {
+            let tables = conversion.tables();
             let fns = crate::simd::maybe_fp_small().expect("PackedFpBasis::Small requires AVX2");
             let p_u8 = P as u8;
             let mut residual: Vec<u8> = match tables {
@@ -3947,8 +3957,8 @@ pub(crate) fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
 }
 
 #[cfg(feature = "simd")]
-impl<const P: u64, M: ResourceMarker> crate::field::matrix::BasisReducer<Fp<P, M>>
-    for PackedFpBasis<P>
+impl<const P: u64, M: ResourceMarker, C: ByteConversion>
+    crate::field::matrix::BasisReducer<Fp<P, M>> for PackedFpBasis<P, C>
 {
     fn push_col(&mut self, col: &[Fp<P, M>]) {
         let pivot_row = col
@@ -3979,8 +3989,22 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::BasisReducer<Fp<P, M
 pub(crate) fn fp_try_make_basis_reducer<const P: u64, M: ResourceMarker>(
     n: usize,
 ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Fp<P, M>>>> {
-    let basis = PackedFpBasis::<P>::try_new::<M>(n)?;
-    Some(Box::new(basis))
+    if fp_small_enabled::<P>() {
+        crate::simd::maybe_fp_small()?;
+        return Some(match small_prime_tables::<P, M>() {
+            Some(tables) => Box::new(PackedFpBasis::<P, _>::small(n, tables)),
+            None => Box::new(PackedFpBasis::<P, _>::small(n, ArithmeticBytes)),
+        });
+    }
+    if fp_medium_eligible::<P>() {
+        crate::simd::maybe_fp_medium()?;
+        return Some(Box::new(PackedFpBasis::<P, ArithmeticBytes>::Medium {
+            cols: Vec::new(),
+            pivot_inv: Vec::new(),
+            n,
+        }));
+    }
+    None
 }
 
 #[cfg(not(feature = "simd"))]
@@ -4069,34 +4093,16 @@ pub(crate) fn fp_try_matvec<const P: u64, M: ResourceMarker>(
 /// in the current chain length `d`; the polynomial bookkeeping for one
 /// Krylov block of length `d` is `O(d²)`.
 #[cfg(feature = "simd")]
-pub(crate) struct PackedFpChainPolys<const P: u64> {
+struct PackedFpChainPolys<C> {
     /// Stored coefficients for each chain polynomial, in canonical bytes,
     /// ascending-degree order.  `polys[j]` has length `j + 1` (degree `j`).
     polys: Vec<Vec<u8>>,
-    /// Bound once when the policy admits lookup of the canonical multiplier.
-    tables: Option<&'static SmallPrimeTables>,
+    conversion: C,
 }
 
 #[cfg(feature = "simd")]
-impl<const P: u64> PackedFpChainPolys<P> {
-    /// Constructs an empty store.  Returns `None` for primes outside the
-    /// supported range (`P < 3` or `P > 251`) or when AVX2 is unavailable.
-    pub(crate) fn try_new<M: ResourceMarker>() -> Option<Self> {
-        if !fp_small_enabled::<P>() {
-            return None;
-        }
-        crate::simd::maybe_fp_small()?;
-        let tables = small_prime_tables::<P, M>();
-        Some(Self {
-            polys: Vec::new(),
-            tables,
-        })
-    }
-}
-
-#[cfg(feature = "simd")]
-impl<const P: u64, M: ResourceMarker> crate::field::matrix::ChainPolyArith<Fp<P, M>>
-    for PackedFpChainPolys<P>
+impl<const P: u64, M: ResourceMarker, C: ByteConversion>
+    crate::field::matrix::ChainPolyArith<Fp<P, M>> for PackedFpChainPolys<C>
 {
     fn push_one(&mut self) {
         self.polys.push(vec![1u8]);
@@ -4112,7 +4118,7 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::ChainPolyArith<Fp<P,
     }
 
     fn sub_scaled_into(&mut self, buf: &mut Vec<u8>, alpha: &Fp<P, M>, j: usize) {
-        let (alpha_val, mu) = match self.tables {
+        let (alpha_val, mu) = match self.conversion.tables() {
             Some(t) => (t.from_mont[alpha.raw_storage() as usize], t.barrett_mu),
             None => (
                 canonical_byte(*alpha),
@@ -4160,8 +4166,17 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::ChainPolyArith<Fp<P,
 pub(crate) fn fp_try_make_chain_poly_arith<const P: u64, M: ResourceMarker>(
     _n: usize,
 ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Fp<P, M>>>> {
-    let cpa = PackedFpChainPolys::<P>::try_new::<M>()?;
-    Some(Box::new(cpa))
+    if !fp_chain_poly_arith_available::<P>() {
+        return None;
+    }
+    let polys = Vec::new();
+    Some(match small_prime_tables::<P, M>() {
+        Some(conversion) => Box::new(PackedFpChainPolys { polys, conversion }),
+        None => Box::new(PackedFpChainPolys {
+            polys,
+            conversion: ArithmeticBytes,
+        }),
+    })
 }
 
 /// Non-allocating availability probe for [`fp_try_make_chain_poly_arith`].
