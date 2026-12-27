@@ -134,6 +134,15 @@ mod tests {
     }
 
     #[test]
+    fn interleave_bits_rejects_non_rectangular_input() {
+        for (len, q_m) in [(0, 0), (1, 4), (63, 4), (64, 0), (65, 4)] {
+            assert!(
+                std::panic::catch_unwind(|| interleave_bits(&BitVec::zeros(len), q_m)).is_err()
+            );
+        }
+    }
+
+    #[test]
     fn test_inverse_is_argsort() {
         let perm = output_interleaver(12, 4);
         let inv = inverse_interleaver(12, 4);

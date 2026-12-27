@@ -561,13 +561,19 @@ mod tests {
             let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
 
-            let original: Vec<Llr> = (0..n).map(|i| Llr::new((i % 127) as f32 - 63.0)).collect();
-
-            let mut interleaved = vec![Llr::zero(); n];
-            for (i, &dst) in il.forward.iter().enumerate() {
-                interleaved[dst] = original[i];
+            // Transmit one bit of each source index at a time to recover
+            // the entire permutation without looking inside the interleaver.
+            let mut indices = vec![0usize; n];
+            for bit in 0..=n.ilog2() {
+                let input = bitvec_from_bools((0..n).map(|i| (i >> bit) & 1 != 0));
+                let sent = il.interleave(&input);
+                for (j, index) in indices.iter_mut().enumerate() {
+                    *index |= usize::from(sent.get(j)) << bit;
+                }
             }
 
+            let original: Vec<_> = (0..n).map(|i| Llr::new(i as f32 - n as f32 / 2.0)).collect();
+            let interleaved: Vec<_> = indices.iter().map(|&i| original[i]).collect();
             let recovered = il.deinterleave_llrs(&interleaved);
             for (i, (&exp, &got)) in original.iter().zip(recovered.iter()).enumerate() {
                 assert_eq!(

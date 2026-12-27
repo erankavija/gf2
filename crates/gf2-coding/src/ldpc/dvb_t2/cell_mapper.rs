@@ -346,6 +346,15 @@ mod tests {
             })
     }
 
+    #[test]
+    fn demux_rejects_partial_and_overlong_frames() {
+        let demux = DvbT2CellDemux::new(all_modcods().next().unwrap());
+        let n = demux.frame_bits();
+        for len in [0, 1, 63, 64, 65, n - 1, n + 1] {
+            assert!(std::panic::catch_unwind(|| demux.demux(&BitVec::zeros(len))).is_err());
+        }
+    }
+
     /// Table 12: `Nsubstreams` is `2 η_mod`, except `η_mod` for QPSK and
     /// short-frame 256-QAM; every Table 13 row is a permutation of it.
     #[test]
@@ -378,6 +387,11 @@ mod tests {
 
             let y = mapper.demux().demux(&v);
             assert_eq!(mapper.demux().mux(&y), v, "{modcod:?}");
+            let mut expected = BitVec::zeros(n);
+            for di in 0..n {
+                expected.set(mapper.demux().cell_word_index(di), v.get(di));
+            }
+            assert_eq!(y.words(), expected.words(), "{modcod:?}");
 
             let cells = mapper.num_cells();
             let (mut i, mut q) = (vec![0.0; cells], vec![0.0; cells]);

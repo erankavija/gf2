@@ -457,6 +457,72 @@ fn rref_batches_dispatch_one_product_on_the_configured_backend() {
 }
 
 #[test]
+fn nr_interleaving_only_allocates_the_output() {
+    use gf2_coding::ldpc::nr_5g::interleaver::interleave_bits;
+
+    for q in [1, 2, 4, 6, 8, 63, 64, 65] {
+        for cols in [0, 1, 63, 64, 65] {
+            let input = message(q * cols, q);
+            let mut expected = BitVec::zeros(input.len());
+            for i in 0..input.len() {
+                expected.set((i % cols) * q + i / cols, input.get(i));
+            }
+            let (output, counts) = count(|| interleave_bits(&input, q));
+            assert_eq!(output.len(), input.len());
+            assert_eq!(output.words(), expected.words(), "Qm={q}, columns={cols}");
+            assert!(counts.allocations <= 1, "Qm={q}, columns={cols}");
+            assert_eq!(counts.reallocations, 0);
+        }
+    }
+}
+
+#[test]
+fn ira_writes_the_full_parity_across_word_boundaries() {
+    use gf2_coding::traits::block::BlockEncoder;
+
+    for k in [0, 1, 63, 64, 65] {
+        for m in [1, 63, 64, 65, 129] {
+            // Each check consumes one information bit (if any) and the staircase.
+            let mut edges = Vec::new();
+            for p in 0..m {
+                if k > 0 {
+                    edges.push((p, p % k));
+                }
+                if p > 0 {
+                    edges.push((p, k + p - 1));
+                }
+                edges.push((p, k + p));
+            }
+            let code = LdpcCode::from_edges(m, k + m, &edges);
+            let encoder = LdpcEncoder::new(code.clone()).unwrap();
+            assert!(encoder.is_ira());
+            let mut workspace = encoder.encode_workspace().unwrap();
+            let mut inputs = [BitVec::ones(k), BitVec::zeros(k), message(k, m)];
+            let mut outputs = vec![BitVec::ones(k + m); inputs.len()];
+            let mut scalar = BitVec::ones(k + m);
+            for _ in 0..2 {
+                encoder
+                    .encode_batch_into(&inputs, &mut workspace, &mut outputs)
+                    .unwrap();
+                for (input, output) in inputs.iter().zip(&outputs) {
+                    encoder.encode_into(input, &mut scalar).unwrap();
+                    let mut expected = input.clone();
+                    let mut parity = false;
+                    for p in 0..m {
+                        parity ^= k > 0 && input.get(p % k);
+                        expected.push_bit(parity);
+                    }
+                    assert_eq!(output.words(), expected.words());
+                    assert_eq!(scalar.words(), expected.words());
+                    assert!(code.is_valid_codeword(output));
+                }
+                inputs.rotate_left(1);
+            }
+        }
+    }
+}
+
+#[test]
 fn ira_batch_into_reuse_allocates_nothing() {
     use gf2_coding::bch::CodeRate;
     for code in [
