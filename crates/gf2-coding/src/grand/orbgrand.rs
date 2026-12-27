@@ -560,6 +560,20 @@ impl SoftDecoder for OrbGrand {
 }
 
 /// Compute `ln(1 + exp(x))` numerically stably.
+///
+/// # Arguments
+///
+/// `x` is a log ratio. The tails below −30 and above 30 use zero and `x`,
+/// respectively, avoiding overflow for large positive inputs.
+///
+/// # Examples
+///
+/// For a bit with log odds `L = ln(P(0) / P(1))`, the log probability
+/// of zero is `-ln_1_plus_exp(-L)`. Equal odds give `-ln(2)`.
+///
+/// # Complexity
+///
+/// Constant time and space.
 pub fn ln_1_plus_exp(x: f64) -> f64 {
     if x > 30.0 {
         x // For large x, ln(1+exp(x)) ≈ x
@@ -571,6 +585,22 @@ pub fn ln_1_plus_exp(x: f64) -> f64 {
 }
 
 /// Compute `ln(exp(a) + exp(b))` numerically stably.
+///
+/// # Arguments
+///
+/// `a` and `b` are log weights, with negative infinity representing zero
+/// weight.
+///
+/// # Examples
+///
+/// To accumulate candidate probabilities in log space, start at negative
+/// infinity and combine each candidate's log probability with the running
+/// total. Two candidates with log probability `-ln(2)` each give a total
+/// log probability of zero.
+///
+/// # Complexity
+///
+/// Constant time and space.
 pub fn log_sum_exp(a: f64, b: f64) -> f64 {
     if a == f64::NEG_INFINITY {
         return b;

@@ -660,6 +660,28 @@ impl SpBitMatrix {
     }
 
     /// Constructs a CSR matrix by scanning a dense BitMatrix.
+    ///
+    /// # Complexity
+    ///
+    /// Visits every row and bit, using O(rows + nnz) space for the result.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the row offsets or column indices exceed vector capacity.
+    ///
+    /// # Examples
+    ///
+    /// Recover the support of a parity check across a word boundary.
+    ///
+    /// ```
+    /// use gf2_core::{BitMatrix, SpBitMatrix};
+    ///
+    /// let mut checks = BitMatrix::zeros(2, 65);
+    /// checks.set(1, 1, true);
+    /// checks.set(1, 64, true);
+    /// let sparse = SpBitMatrix::from_dense(&checks);
+    /// assert_eq!(sparse.row_iter(1).collect::<Vec<_>>(), [1, 64]);
+    /// ```
     pub fn from_dense(m: &BitMatrix) -> Self {
         let rows = m.rows();
         let cols = m.cols();
@@ -683,6 +705,28 @@ impl SpBitMatrix {
     }
 
     /// Converts this sparse matrix to a dense bit-packed BitMatrix.
+    ///
+    /// # Complexity
+    ///
+    /// Zeroes `rows * cols.div_ceil(64)` words, then visits each row
+    /// and sets one bit per nonzero entry.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the dense word count overflows or exceeds vector capacity.
+    ///
+    /// # Examples
+    ///
+    /// Combine two parity checks by cancelling a shared column.
+    ///
+    /// ```
+    /// use gf2_core::SpBitMatrix;
+    ///
+    /// let checks = SpBitMatrix::from_coo(2, 3, &[(0, 0), (0, 2), (1, 1), (1, 2)]);
+    /// let mut dense = checks.to_dense();
+    /// dense.row_xor(1, 0);
+    /// assert_eq!(dense.to_sparse().row_iter(1).collect::<Vec<_>>(), [0, 1]);
+    /// ```
     pub fn to_dense(&self) -> BitMatrix {
         let mut m = BitMatrix::zeros(self.rows, self.cols);
         for r in 0..self.rows {

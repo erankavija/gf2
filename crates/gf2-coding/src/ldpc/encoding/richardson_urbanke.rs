@@ -217,8 +217,30 @@ impl RuEncodingMatrices {
         self.r
     }
 
-    /// Returns the full generator matrix G = [I_k | P], constructed and
-    /// allocated on each call.
+    /// Constructs the full generator matrix in the original codeword order.
+    /// Its identity columns occupy [`Self::systematic_cols`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the sparse representation exceeds vector capacity.
+    ///
+    /// # Examples
+    ///
+    /// Build a single parity check and verify that each generator row
+    /// satisfies it.
+    ///
+    /// ```
+    /// use gf2_coding::ldpc::encoding::RuEncodingMatrices;
+    /// use gf2_core::SpBitMatrixDual;
+    ///
+    /// let h = SpBitMatrixDual::from_coo(1, 3, &[(0, 0), (0, 1), (0, 2)]);
+    /// let encoder = RuEncodingMatrices::preprocess(&h).unwrap();
+    /// let g = encoder.generator();
+    /// assert_eq!(g.rows(), 2);
+    /// for row in 0..g.rows() {
+    ///     assert_eq!(g.row_iter(row).count() % 2, 0);
+    /// }
+    /// ```
     pub fn generator(&self) -> SpBitMatrixDual {
         let mut edges = Vec::new();
 
