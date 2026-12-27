@@ -2,8 +2,9 @@
 //! `dev/scripts/tuning-extent-campaign.sh` resolves a campaign's stage as
 //! literally `/tmp/<campaign-id>` and the driver refuses any other path, so
 //! these tests stage under the real `/tmp` rather than `std::env::temp_dir()`.
-//! [`ScratchPath`] removes the stage when the test ends, whichever way it ends.
+//! [`ScratchPath`] removes the stage on drop unless the caller keeps it.
 //! Everything else the tests write lives under `temp_dir()`.
+use gf2_core::test_scratch::{keep_scratch, scratch, scratch_with, ScratchPath};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,6 @@ use tuning_campaign_support::campaign::{
     DECLARATION_FILE,
 };
 use tuning_campaign_support::repository::repository_root;
-use tuning_campaign_support::scratch::{scratch, ScratchPath};
 
 fn executable(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
@@ -111,8 +111,24 @@ fn with_external_parent(test: &str, body: impl FnOnce(&Path)) {
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
 
+fn marker_prefix(name: &str) -> String {
+    format!("tuning-campaign-support-stage-{name}-")
+}
+
+// The CI fixture check sees external stages through markers in the temporary directory.
+fn create_stage(parent: &Path, name: &str, keep: bool) -> ScratchPath {
+    let temp_dir = std::env::temp_dir();
+    let marker = (!parent.join(name).starts_with(&temp_dir)).then(|| {
+        tempfile::Builder::new()
+            .prefix(&marker_prefix(name))
+            .tempdir_in(temp_dir)
+            .expect("create stage marker")
+    });
+    ScratchPath::create_with(parent, name, keep, marker)
+}
+
 fn stage_markers(name: &str) -> Vec<PathBuf> {
-    let prefix = format!("tuning-campaign-support-stage-{name}-");
+    let prefix = marker_prefix(name);
     fs::read_dir(std::env::temp_dir())
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -129,6 +145,48 @@ const STAND_IN_DECLARATION: &str =
     "{\"schema\":\"tuning-campaign-declaration-v1\",\"issue\":\"0badbeef\"}";
 
 #[test]
+fn a_named_scratch_tree_is_removed_when_the_test_panics() {
+    let parent = scratch_with("tuning-campaign-support-named-panic", false);
+    let expected = parent.join("fixed-name");
+    let handle = ScratchPath::create_with(&parent, "fixed-name", false, None);
+    assert_eq!(handle.path(), expected);
+    let result = std::panic::catch_unwind(move || {
+        let _handle = handle;
+        panic!("named scratch test panic");
+    });
+    assert!(result.is_err());
+    assert!(!expected.try_exists().unwrap());
+}
+
+#[test]
+fn external_scratch_marker_tracks_stage_cleanup() {
+    with_external_parent("external_scratch_marker_tracks_stage_cleanup", |root| {
+        let kept = create_stage(root, "kept", true);
+        let markers = stage_markers("kept");
+        assert_eq!(markers.len(), 1);
+        drop(kept);
+        assert!(root.join("kept").is_dir());
+        assert_eq!(stage_markers("kept"), markers);
+
+        let missing = create_stage(root, "missing", false);
+        assert_eq!(stage_markers("missing").len(), 1);
+        fs::remove_dir(missing.path()).unwrap();
+        drop(missing);
+        assert!(stage_markers("missing").is_empty());
+
+        // Replacing the directory with a file makes remove_dir_all fail even as root.
+        let failed = create_stage(root, "failed", false);
+        let markers = stage_markers("failed");
+        assert_eq!(markers.len(), 1);
+        fs::remove_dir(failed.path()).unwrap();
+        fs::write(failed.path(), b"x").unwrap();
+        drop(failed);
+        assert!(root.join("failed").is_file());
+        assert_eq!(stage_markers("failed"), markers);
+    });
+}
+
+#[test]
 fn external_scratch_stage_keeps_its_marker_until_drop() {
     with_external_parent(
         "external_scratch_stage_keeps_its_marker_until_drop",
@@ -136,7 +194,7 @@ fn external_scratch_stage_keeps_its_marker_until_drop() {
             let parent = tempfile::tempdir_in(root).unwrap();
             let name = parent.path().file_name().unwrap().to_str().unwrap();
 
-            let stage = ScratchPath::create(parent.path(), name);
+            let stage = create_stage(parent.path(), name, false);
             let path = stage.to_path_buf();
             assert!(path.is_dir());
             let markers = stage_markers(name);
@@ -158,8 +216,8 @@ fn same_named_external_scratch_stages_have_distinct_markers() {
             let first_parent = tempfile::tempdir_in(root).unwrap();
             let second_parent = tempfile::tempdir_in(root).unwrap();
             let name = "same-basename";
-            let first = ScratchPath::create(first_parent.path(), name);
-            let second = ScratchPath::create(second_parent.path(), name);
+            let first = create_stage(first_parent.path(), name, false);
+            let second = create_stage(second_parent.path(), name, false);
             assert!(first.is_dir());
             assert!(second.is_dir());
             assert_ne!(first.path(), second.path());
@@ -209,7 +267,7 @@ fn launcher_replays_preparation(complete_temporary: bool) {
         std::process::id(),
         u8::from(complete_temporary)
     );
-    let stage = ScratchPath::create(Path::new("/tmp"), &campaign);
+    let stage = create_stage(Path::new("/tmp"), &campaign, keep_scratch());
     let session = "original-session";
     drop(
         PreparationStore::begin(

@@ -4871,7 +4871,7 @@ impl RetirementRecord {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
-    use crate::scratch::scratch;
+    use gf2_core::test_scratch::scratch;
 
     fn descriptor(stage: &Path) -> SessionDescriptor {
         let hash = Sha256Digest::of(b"fixed").as_str().to_string();

@@ -21,9 +21,6 @@ pub mod timing;
 pub mod transport;
 
 #[cfg(feature = "test-support")]
-pub mod scratch;
-
-#[cfg(feature = "test-support")]
 pub mod test_host;
 
 pub mod trial_ledger;
