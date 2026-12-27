@@ -14,7 +14,7 @@ fn main() {
         use gf2_coding::grand::OrbGrand;
         use gf2_coding::linear::LinearBlockCode;
         use gf2_coding::simulation::{
-            BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner,
+            BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationError, SimulationRunner,
         };
         use gf2_coding::{EbN0Db, Llr};
         use gf2_core::BitVec;
@@ -127,10 +127,14 @@ fn main() {
         ctrlc::set_handler(move || interrupt.store(true, Ordering::SeqCst))
             .expect("install the SIGINT handler");
 
-        SimulationRunner::run_coded(&code, &decoder, &channel, &config).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(2)
-        });
+        match SimulationRunner::run_coded(&code, &decoder, &channel, &config) {
+            Ok(_) => {}
+            Err(SimulationError::Interrupted) => std::process::exit(1),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+        }
     }
 
     #[cfg(not(feature = "sim-observability"))]
