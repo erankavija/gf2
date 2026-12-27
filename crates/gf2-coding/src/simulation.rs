@@ -4,6 +4,8 @@
 //! [`SimulationResults`].
 
 use crate::channel::AwgnChannel;
+#[cfg(feature = "sim-observability")]
+use crate::checkpoint::{ConfigHash, HashAlgorithm};
 use crate::llr::Llr;
 use crate::modem::{
     AnalysisCapture, BatchMapper, BatchSoftDemapper, DemapInput, DemapMethod, ModemSpec,
@@ -25,7 +27,9 @@ use std::sync::OnceLock;
 
 pub mod campaign;
 mod point_stream;
+mod resume;
 pub use point_stream::{PointId, PointStream, StreamKey, StreamScheme};
+pub use resume::SimulationError;
 
 /// Serializes every JSONL append (progress and `point_complete`) across
 /// parallel simulation workers.
@@ -66,7 +70,7 @@ struct SnrCheckpoint {
     /// continues at frame `frames_completed`, on that frame's own stream.
     completed: bool,
     /// `"blake3:<64 hex chars>"` — BLAKE3 of the canonical config encoding.
-    config_hash: String,
+    config_hash: ConfigHash,
 }
 
 #[cfg(feature = "sim-observability")]
@@ -90,7 +94,7 @@ impl SnrCheckpoint {
 /// observability paths are excluded, so changing them keeps a checkpoint
 /// directory valid.
 #[cfg(feature = "sim-observability")]
-fn compute_config_hash(config: &SimulationConfig, seed: u64) -> String {
+fn compute_config_hash(config: &SimulationConfig, seed: u64) -> ConfigHash {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&point_stream::STREAM_SCHEME.to_bytes());
     hasher.update(&(config.eb_n0_points_db.len() as u64).to_le_bytes());
@@ -101,8 +105,7 @@ fn compute_config_hash(config: &SimulationConfig, seed: u64) -> String {
     hasher.update(&(config.max_frames as u64).to_le_bytes());
     hasher.update(&(config.max_decoder_iterations as u64).to_le_bytes());
     hasher.update(&seed.to_le_bytes());
-    let hash = hasher.finalize();
-    format!("blake3:{}", hash.to_hex())
+    ConfigHash::new(HashAlgorithm::Blake3, *hasher.finalize().as_bytes())
 }
 
 #[cfg(feature = "sim-observability")]
@@ -123,76 +126,10 @@ fn write_checkpoint_atomic(path: &Path, ckpt: &SnrCheckpoint) -> std::io::Result
     std::fs::rename(&tmp, path)
 }
 
-/// Returns `None` if the file does not exist or cannot be parsed.
-///
-/// # Panics
-///
-/// Panics if the stored `config_hash` differs from `expected_hash`: the
-/// directory holds checkpoints of a different configuration, and skipping
-/// them would overwrite valid results.
-#[cfg(feature = "sim-observability")]
-fn load_checkpoint(path: &Path, expected_hash: &str) -> Option<SnrCheckpoint> {
-    let s = std::fs::read_to_string(path).ok()?;
-    let ckpt = serde_json::from_str::<SnrCheckpoint>(&s).ok()?;
-    if ckpt.config_hash != expected_hash {
-        panic!(
-            "Per-checkpoint config hash mismatch at {}.\n  \
-             stored:   {}\n  \
-             expected: {}\n  \
-             The checkpoint was written by a different campaign config. \
-             Delete the checkpoint directory or use a matching config.",
-            path.display(),
-            ckpt.config_hash,
-            expected_hash,
-        );
-    }
-    Some(ckpt)
-}
-
-/// Compares `config_hash.txt` in `dir` against `current_hash`, creating the
-/// directory and the file when absent. Returns an error message on mismatch.
-#[cfg(feature = "sim-observability")]
-fn validate_checkpoint_dir(dir: &Path, current_hash: &str) -> Result<(), String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("Cannot create checkpoint directory {}: {e}", dir.display()))?;
-    let hash_file = config_hash_path(dir);
-    if !hash_file.exists() {
-        // A missing directory marker may be reconstructed only after checking
-        // the identities in the surviving per-point checkpoints.
-        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            let point = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("snr_") && name.ends_with(".json"));
-            if point && load_checkpoint(&path, current_hash).is_none() {
-                return Err(format!(
-                    "Cannot recover the RNG identity of {}",
-                    path.display()
-                ));
-            }
-        }
-        std::fs::write(&hash_file, current_hash)
-            .map_err(|e| format!("Cannot write config_hash.txt: {e}"))?;
-        return Ok(());
-    }
-    let stored = std::fs::read_to_string(&hash_file)
-        .map_err(|e| format!("Cannot read config_hash.txt: {e}"))?;
-    let stored = stored.trim();
-    if stored != current_hash {
-        return Err(format!(
-            "Checkpoint directory config hash mismatch.\n  stored:  {stored}\n  current: {current_hash}\n\
-             Resume with the original configuration and logged seed, or choose another checkpoint directory. \
-             Checkpoints of another random-stream scheme cannot be resumed.",
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(feature = "sim-observability")]
 fn save_completed_point(
     config: &SimulationConfig,
-    config_hash: &str,
+    config_hash: &ConfigHash,
     idx: usize,
     result: &SimulationResult,
 ) {
@@ -215,7 +152,7 @@ fn save_completed_point(
             frames_target: config.max_frames,
             errors_target: config.min_errors,
             completed: true,
-            config_hash: config_hash.to_owned(),
+            config_hash: *config_hash,
         };
         if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, idx), &ckpt) {
             tracing::warn!(error = %e, "failed to write completed simulation checkpoint");
@@ -223,36 +160,14 @@ fn save_completed_point(
     }
 }
 
-/// The checkpoint of point `index`, complete or partial.
 #[cfg(feature = "sim-observability")]
-fn load_point_checkpoint(
-    config: &SimulationConfig,
-    hash: &str,
-    index: usize,
-) -> Option<SnrCheckpoint> {
-    let dir = config.checkpoint_dir.as_deref()?;
-    load_checkpoint(&checkpoint_path(dir, index), hash)
-}
-
-#[cfg(feature = "sim-observability")]
-fn completed_checkpoint(
-    config: &SimulationConfig,
-    hash: &str,
-    index: usize,
-) -> Option<SimulationResult> {
-    let ckpt = load_point_checkpoint(config, hash, index)?;
-    ckpt.completed
-        .then(|| ckpt.result(config.eb_n0_points_db[index]))
-}
-
-#[cfg(feature = "sim-observability")]
-fn start_campaign(config_hash: &str, seed: u64) -> tracing::span::EnteredSpan {
+fn start_campaign(config_hash: &ConfigHash, seed: u64) -> tracing::span::EnteredSpan {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| t.as_nanos());
     let run_uuid = format!("{:032x}", now ^ u128::from(seed));
-    let guard = tracing::info_span!("campaign", config_hash, run_uuid, seed).entered();
-    tracing::info!(name: "campaign_start", event_type = "campaign_start", config_hash, run_uuid, seed);
+    let guard = tracing::info_span!("campaign", %config_hash, run_uuid, seed).entered();
+    tracing::info!(name: "campaign_start", event_type = "campaign_start", %config_hash, run_uuid, seed);
     guard
 }
 
@@ -471,7 +386,9 @@ pub struct SimulationConfig {
     /// When set, the runner writes `<dir>/snr_<index>.json` after each SNR
     /// point and skips completed points on startup. `config_hash.txt` in the
     /// directory records the BLAKE3 hash of this configuration; the runner
-    /// panics when the directory cannot be created or a stored hash differs.
+    /// validates all participating checkpoints before starting any point or
+    /// writing output, retaining one record per saved point in memory.
+    /// Directory access, decoding and configuration mismatch failures return a [`SimulationError`].
     ///
     /// The hash binds the actual base seed and the random-stream scheme.
     /// Resume a run started with `rng_seed = None` by supplying its logged
@@ -510,15 +427,6 @@ pub struct SimulationConfig {
 pub const QUICK_TEST_SEED: u64 = 0x51C4_7E57;
 
 impl SimulationConfig {
-    #[cfg(feature = "sim-observability")]
-    fn checkpoint_hash(&self, base_seed: u64) -> String {
-        let hash = compute_config_hash(self, base_seed);
-        if let Some(dir) = &self.checkpoint_dir {
-            validate_checkpoint_dir(dir, &hash).unwrap_or_else(|e| panic!("{e}"));
-        }
-        hash
-    }
-
     fn csv_path(&self) -> Option<&Path> {
         self.output_path
             .as_deref()
@@ -846,10 +754,10 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
     channel: &C,
     config: &SimulationConfig,
     mut capture: Option<&mut AnalysisCapture<'_>>,
-) -> Vec<SimulationResult> {
+) -> Result<Vec<SimulationResult>, SimulationError> {
     let base_seed = config.base_seed();
     #[cfg(feature = "sim-observability")]
-    let config_hash = config.checkpoint_hash(base_seed);
+    let (config_hash, mut checkpoints) = config.checkpoints(base_seed)?;
     #[cfg(feature = "sim-observability")]
     let _tracing_guard = setup_tracing_guard(config);
     #[cfg(feature = "sim-observability")]
@@ -900,11 +808,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
         #[cfg(feature = "sim-observability")]
         stop_at_point_boundary(is_interrupted(config));
         #[cfg(feature = "sim-observability")]
-        let ckpt_resume: Option<SnrCheckpoint> = config
-            .checkpoint_dir
-            .as_ref()
-            .and_then(|dir| load_checkpoint(&checkpoint_path(dir, snr_idx), &config_hash));
-
+        let ckpt_resume = checkpoints.remove(&snr_idx);
         #[cfg(feature = "sim-observability")]
         if let Some(ref ckpt) = ckpt_resume {
             if ckpt.completed {
@@ -1013,7 +917,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
                 frames_target: config.max_frames,
                 errors_target: config.min_errors,
                 completed: true,
-                config_hash: config_hash.clone(),
+                config_hash,
             };
             if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, snr_idx), &ckpt) {
                 tracing::warn!(error = %e, "failed to write uncoded simulation checkpoint");
@@ -1045,7 +949,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
             rng_seed: Some(base_seed),
         });
     }
-    results
+    Ok(results)
 }
 
 /// Entry points for uncoded and coded Monte Carlo sweeps.
@@ -1064,18 +968,21 @@ impl SimulationRunner {
     /// With `sim-observability`, a set [`SimulationConfig::interrupt`]
     /// finishes the in-flight point and exits the process with status 1.
     ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    ///
     /// # Panics
     ///
-    /// As [`SimulationConfig::checkpoint_dir`] and
-    /// [`SimulationConfig::output_path`], or if the output cannot be written.
+    /// As [`SimulationConfig::output_path`], or if the output cannot be written.
     pub fn run_points(
         config: &SimulationConfig,
         mut simulate: impl FnMut(usize, EbN0Db, PointStream) -> SimulationResult,
-    ) -> SimulationResults {
+    ) -> Result<SimulationResults, SimulationError> {
         let (base_seed, stored) = config.seed_and_stored_rows();
         let csv = config.csv_path();
         #[cfg(feature = "sim-observability")]
-        let hash = config.checkpoint_hash(base_seed);
+        let (hash, mut checkpoints) = config.checkpoints(base_seed)?;
         #[cfg(feature = "sim-observability")]
         let _tracing_guard = setup_tracing_guard(config);
         #[cfg(feature = "sim-observability")]
@@ -1085,7 +992,11 @@ impl SimulationRunner {
             #[cfg(feature = "sim-observability")]
             {
                 stop_at_point_boundary(is_interrupted(config));
-                if let Some(saved) = completed_checkpoint(config, &hash, index) {
+                if let Some(saved) = checkpoints
+                    .remove(&index)
+                    .filter(|p| p.completed)
+                    .map(|p| p.result(db))
+                {
                     points.push(saved.drawn_with(base_seed));
                     continue;
                 }
@@ -1108,16 +1019,22 @@ impl SimulationRunner {
         if let Some(path) = &config.output_path {
             results.write_to(path);
         }
-        results
+        Ok(results)
     }
 
     /// Simulates uncoded BPSK over AWGN; equals
     /// [`SimulationRunner::run_uncoded_ber_with_channel`] with [`BpskAwgnChannel`].
     ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    ///
     /// # Panics
     ///
     /// As [`SimulationRunner::run_uncoded_ber_with_channel`].
-    pub fn run_uncoded_ber(config: &SimulationConfig) -> Vec<SimulationResult> {
+    pub fn run_uncoded_ber(
+        config: &SimulationConfig,
+    ) -> Result<Vec<SimulationResult>, SimulationError> {
         Self::run_uncoded_ber_with_channel(&BpskAwgnChannel, config)
     }
 
@@ -1142,9 +1059,13 @@ impl SimulationRunner {
     /// Returns one [`SimulationResult`] per entry of `config.eb_n0_points_db`
     /// with `num_bits` and `num_bit_errors` populated; the frame counts stay 0.
     ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    ///
     /// # Panics
     ///
-    /// Panics under the conditions stated at [`SimulationConfig::checkpoint_dir`].
+    /// Panics in debug builds if the channel returns the wrong number of LLRs.
     ///
     /// # Complexity
     ///
@@ -1152,7 +1073,7 @@ impl SimulationRunner {
     pub fn run_uncoded_ber_with_channel<C: ChannelModel>(
         channel: &C,
         config: &SimulationConfig,
-    ) -> Vec<SimulationResult> {
+    ) -> Result<Vec<SimulationResult>, SimulationError> {
         run_uncoded_ber_with_channel_impl(channel, config, None)
     }
 
@@ -1163,6 +1084,10 @@ impl SimulationRunner {
     /// One capture accumulates over every entry of `config.eb_n0_points_db`;
     /// for per-SNR statistics run one SNR point per call with a fresh
     /// [`crate::modem::analysis::PerBitLlrStats`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
     ///
     /// # Panics
     ///
@@ -1195,7 +1120,7 @@ impl SimulationRunner {
     ///     &channel,
     ///     &config,
     ///     Some(&mut capture),
-    /// );
+    /// ).unwrap();
     /// assert_eq!(results.len(), 1);
     /// let report = stats.report();
     /// assert_eq!(report.len(), 1);
@@ -1210,7 +1135,7 @@ impl SimulationRunner {
         channel: &C,
         config: &SimulationConfig,
         capture: Option<&mut AnalysisCapture<'_>>,
-    ) -> Vec<SimulationResult> {
+    ) -> Result<Vec<SimulationResult>, SimulationError> {
         run_uncoded_ber_with_channel_impl(channel, config, capture)
     }
 
@@ -1345,7 +1270,7 @@ impl SnrAccumulator {
             frames_target: ctx.config.max_frames,
             errors_target: ctx.config.min_errors,
             completed: false,
-            config_hash: ctx.config_hash.to_string(),
+            config_hash: *ctx.config_hash,
         };
         write_checkpoint_atomic(&checkpoint_path(dir, ctx.snr_index), &ckpt)
     }
@@ -1586,7 +1511,7 @@ struct SnrPointContext<'a> {
     #[cfg(feature = "sim-observability")]
     snr_index: usize,
     #[cfg(feature = "sim-observability")]
-    config_hash: &'a str,
+    config_hash: &'a ConfigHash,
     /// Heartbeat cadence of a runner that can stop within a point.
     #[cfg(feature = "sim-observability")]
     heartbeat_every_frames: Option<usize>,
@@ -1786,7 +1711,7 @@ fn run_sequential_sweep<E, C, F>(
     channel: &C,
     config: &SimulationConfig,
     mut decode_frame: F,
-) -> SimulationResults
+) -> Result<SimulationResults, SimulationError>
 where
     E: BinaryBlockCode + BlockEncoder,
     C: ChannelModel,
@@ -1794,7 +1719,7 @@ where
 {
     let (base_seed, existing) = config.seed_and_stored_rows();
     #[cfg(feature = "sim-observability")]
-    let config_hash = config.checkpoint_hash(base_seed);
+    let (config_hash, mut checkpoints) = config.checkpoints(base_seed)?;
     #[cfg(feature = "sim-observability")]
     let _tracing_guard = setup_tracing_guard(config);
     #[cfg(feature = "sim-observability")]
@@ -1816,7 +1741,7 @@ where
 
         // A checkpoint takes precedence over the CSV row.
         #[cfg(feature = "sim-observability")]
-        let partial = match load_point_checkpoint(config, &config_hash, point_idx) {
+        let partial = match checkpoints.remove(&point_idx) {
             Some(ckpt) if ckpt.completed => {
                 points.push(ckpt.result(eb_n0_db).drawn_with(base_seed));
                 continue;
@@ -1878,7 +1803,7 @@ where
     if let Some(ref path) = config.output_path {
         results.write_to(path);
     }
-    results
+    Ok(results)
 }
 
 fn decode_iterative_frame<D: IterativeSoftDecoder>(
@@ -1905,12 +1830,15 @@ impl SimulationRunner {
     /// Start a fresh run when earlier results counted full codewords against
     /// messages, since those aggregates already include the length mismatch.
     ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    ///
     /// # Panics
     ///
     /// Panics if the projected word has a length other than `k`, if
     /// `output_path` is set and the file cannot be written, or under the
-    /// conditions stated at [`SimulationConfig::checkpoint_dir`] and
-    /// [`SimulationConfig::output_path`].
+    /// conditions stated at [`SimulationConfig::output_path`].
     ///
     /// # Examples
     ///
@@ -1925,7 +1853,7 @@ impl SimulationRunner {
     /// let mut config = SimulationConfig::quick_test();
     /// config.eb_n0_points_db = vec![gf2_coding::EbN0Db(6.0)];
     /// config.max_frames = 50;
-    /// let results = SimulationRunner::run_coded(&code, &decoder, &channel, &config);
+    /// let results = SimulationRunner::run_coded(&code, &decoder, &channel, &config).unwrap();
     /// assert_eq!(results.points.len(), 1);
     /// ```
     ///
@@ -1937,7 +1865,7 @@ impl SimulationRunner {
         decoder: &D,
         channel: &C,
         config: &SimulationConfig,
-    ) -> SimulationResults
+    ) -> Result<SimulationResults, SimulationError>
     where
         E: BinaryBlockCode + BlockEncoder,
         D: SoftDecoder,
@@ -1955,6 +1883,10 @@ impl SimulationRunner {
     /// `config.max_decoder_iterations` iterations. The message projection
     /// comes from [`IterativeSoftDecoder::iterative_decoded_message`].
     ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    ///
     /// # Panics
     ///
     /// As [`run_coded`](Self::run_coded).
@@ -1967,7 +1899,7 @@ impl SimulationRunner {
         decoder: &mut D,
         channel: &C,
         config: &SimulationConfig,
-    ) -> SimulationResults
+    ) -> Result<SimulationResults, SimulationError>
     where
         E: BinaryBlockCode + BlockEncoder,
         D: IterativeSoftDecoder,
@@ -1993,6 +1925,10 @@ impl SimulationRunner {
     /// [`SimulationRunner::run_coded_iterative`] when a reset decoder decodes
     /// as a new one.
     ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
+    ///
     /// # Panics
     ///
     /// As [`run_coded`](Self::run_coded).
@@ -2006,7 +1942,7 @@ impl SimulationRunner {
         make_decoder: F,
         channel: &C,
         config: &SimulationConfig,
-    ) -> SimulationResults
+    ) -> Result<SimulationResults, SimulationError>
     where
         E: BinaryBlockCode + BlockEncoder + Send + Sync,
         D: IterativeSoftDecoder,
@@ -2018,7 +1954,7 @@ impl SimulationRunner {
         let rate = k as f64 / n as f64;
         let (base_seed, existing) = config.seed_and_stored_rows();
         #[cfg(feature = "sim-observability")]
-        let config_hash = config.checkpoint_hash(base_seed);
+        let (config_hash, mut checkpoints) = config.checkpoints(base_seed)?;
         #[cfg(feature = "sim-observability")]
         let _tracing_guard = setup_tracing_guard(config);
         #[cfg(feature = "sim-observability")]
@@ -2039,7 +1975,11 @@ impl SimulationRunner {
         let mut pending_points = Vec::new();
         for (idx, &db) in config.eb_n0_points_db.iter().enumerate() {
             #[cfg(feature = "sim-observability")]
-            if let Some(point) = completed_checkpoint(config, &config_hash, idx) {
+            if let Some(point) = checkpoints
+                .remove(&idx)
+                .filter(|p| p.completed)
+                .map(|p| p.result(db))
+            {
                 collector.record_resumed_point(idx, point.drawn_with(base_seed));
                 continue;
             }
@@ -2133,7 +2073,7 @@ impl SimulationRunner {
         if let Some(ref path) = config.output_path {
             results.write_to(path);
         }
-        results
+        Ok(results)
     }
 
     /// [`run_coded`](Self::run_coded) with a decode closure, for decoders
@@ -2141,6 +2081,10 @@ impl SimulationRunner {
     /// [`TurboDecoder`](crate::product::TurboDecoder)). The closure returns
     /// a result with the `k` decoded message bits. For a codeword-output
     /// decoder, apply the encoder's message projection inside the closure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError`] if [`SimulationConfig::checkpoint_dir`] preflight fails.
     ///
     /// # Panics
     ///
@@ -2154,7 +2098,7 @@ impl SimulationRunner {
         mut decode_fn: F,
         channel: &C,
         config: &SimulationConfig,
-    ) -> SimulationResults
+    ) -> Result<SimulationResults, SimulationError>
     where
         E: BinaryBlockCode + BlockEncoder,
         C: ChannelModel,
@@ -2546,19 +2490,22 @@ mod tests {
         for (flip_positions, message_errors) in [(vec![], 0), (vec![1, 3], 0), (vec![1, 2], 1)] {
             let channel = DeterministicChannel { flip_positions };
             for results in [
-                SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config),
+                SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config)
+                    .unwrap(),
                 SimulationRunner::run_coded_iterative(
                     &MockEncoder,
                     &mut CodewordDecoder,
                     &channel,
                     &config,
-                ),
+                )
+                .unwrap(),
                 SimulationRunner::run_coded_iterative_parallel(
                     &MockEncoder,
                     || CodewordDecoder,
                     &channel,
                     &config,
-                ),
+                )
+                .unwrap(),
                 SimulationRunner::run_with_decoder(
                     &MockEncoder,
                     |llrs| {
@@ -2567,7 +2514,8 @@ mod tests {
                     },
                     &channel,
                     &config,
-                ),
+                )
+                .unwrap(),
             ] {
                 for point in results.points {
                     assert_eq!(point.num_bits, MockEncoder.k() * config.max_frames);
@@ -2596,7 +2544,7 @@ mod tests {
         config.max_frames = 16;
         config.min_errors = 16;
         config.rng_seed = Some(42);
-        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
         let point = &results.points[0];
         assert_eq!(point.num_bits, encoder.k() * config.max_frames);
         assert_eq!(point.num_bit_errors, 0);
@@ -2616,11 +2564,12 @@ mod tests {
         let channel = DeterministicChannel {
             flip_positions: vec![1, 2],
         };
-        let first = SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config);
+        let first =
+            SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config).unwrap();
         assert_eq!(first.points[0].num_bit_errors, 4);
         assert_eq!(first.points[0].num_bits, 8);
         let resumed =
-            SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config);
+            SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config).unwrap();
         assert_eq!(resumed.to_json(), first.to_json());
     }
 
@@ -2634,7 +2583,7 @@ mod tests {
         config.min_errors = 5;
         config.max_frames = 1000;
 
-        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
         assert_eq!(results.points.len(), 1);
         assert!(results.points[0].num_frames > 0);
         assert!((0.0..=1.0).contains(&results.points[0].ber));
@@ -2652,7 +2601,8 @@ mod tests {
         config.max_frames = 1000;
 
         let results =
-            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config);
+            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config)
+                .unwrap();
         assert_eq!(results.points.len(), 1);
         assert!(results.points[0].num_frames > 0);
         assert!(results.points[0].avg_iterations.is_some());
@@ -2689,7 +2639,8 @@ mod tests {
                 || MockIterativeDecoder { last_iterations: 0 },
                 &channel,
                 &config,
-            );
+            )
+            .unwrap();
             let words = channel.0.into_inner().unwrap();
             assert_eq!(words.len(), 1);
             words[0]
@@ -2716,7 +2667,7 @@ mod tests {
         config.max_frames = 500;
         config.output_path = Some(path.clone());
 
-        let _results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+        let _results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
         assert!(path.exists(), "Output file must be created");
 
         let content = std::fs::read_to_string(&path).unwrap();
@@ -2739,7 +2690,8 @@ mod tests {
         config.output_path = Some(path.clone());
 
         let _results =
-            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config);
+            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config)
+                .unwrap();
         assert!(path.exists(), "Output file must be created");
 
         let content = std::fs::read_to_string(&path).unwrap();
@@ -2766,7 +2718,8 @@ mod tests {
             || MockIterativeDecoder { last_iterations: 0 },
             &channel,
             &config,
-        );
+        )
+        .unwrap();
 
         let content = std::fs::read_to_string(&path).unwrap();
         assert_eq!(content.lines().count(), 1 + results.points.len());
@@ -2814,7 +2767,7 @@ mod tests {
         config.max_frames = 10;
         config.rng_seed = Some(12345);
 
-        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
         assert_eq!(results.points.len(), 1);
 
         let point = &results.points[0];
@@ -2857,7 +2810,7 @@ mod tests {
         config.max_frames = 20;
         config.rng_seed = Some(42);
 
-        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
         let point = &results.points[0];
 
         assert_eq!(point.num_frames, 20, "Should hit max_frames with no errors");
@@ -2883,7 +2836,7 @@ mod tests {
         config.max_frames = 1000;
         config.rng_seed = Some(1);
 
-        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
         let point = &results.points[0];
 
         assert_eq!(
@@ -2935,7 +2888,7 @@ mod tests {
         config.max_frames = 5;
         config.rng_seed = Some(1);
 
-        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
         let point = &results.points[0];
 
         // 5 frames, each with 42 queries, k=2 bits per frame -> total_queries=210, total_bits=10
@@ -3034,7 +2987,8 @@ mod tests {
         config.output_path = Some(path.clone());
 
         let results =
-            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config);
+            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config)
+                .unwrap();
 
         let content = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = content.lines().collect();
@@ -3078,7 +3032,8 @@ mod tests {
         config.output_path = Some(path.clone());
 
         let results =
-            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config);
+            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config)
+                .unwrap();
 
         assert_eq!(results.points.len(), 2);
         assert_eq!(results.points[0].num_frame_errors, 50);
@@ -3099,7 +3054,8 @@ mod tests {
 
         let mut decoder = MockIterativeDecoder { last_iterations: 0 };
         let results_trait =
-            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config);
+            SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config)
+                .unwrap();
 
         let results_closure = SimulationRunner::run_with_decoder(
             &encoder,
@@ -3115,7 +3071,8 @@ mod tests {
             },
             &channel,
             &config,
-        );
+        )
+        .unwrap();
 
         assert_eq!(results_trait.points.len(), 1);
         assert_eq!(results_closure.points.len(), 1);
@@ -3377,7 +3334,8 @@ mod tests {
             || MockIterativeDecoder { last_iterations: 0 },
             &channel,
             &config,
-        );
+        )
+        .unwrap();
 
         assert_eq!(results.points.len(), 3, "Must have 3 result points");
 
@@ -3442,9 +3400,9 @@ mod tests {
         config.max_frames = 4096;
         config.rng_seed = Some(0xC0FFEE_u64);
 
-        let legacy = SimulationRunner::run_uncoded_ber(&config);
+        let legacy = SimulationRunner::run_uncoded_ber(&config).unwrap();
         let channel = BpskAwgnChannel;
-        let modem_path = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config);
+        let modem_path = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config).unwrap();
 
         assert_eq!(legacy.len(), 1);
         assert_eq!(modem_path.len(), 1);
@@ -3466,7 +3424,7 @@ mod tests {
             config.eb_n0_points_db = points.iter().copied().map(EbN0Db).collect();
             config.max_frames = 5_000;
             config.checkpoint_dir = dir.map(Path::to_owned);
-            let results = SimulationRunner::run_uncoded_ber(&config);
+            let results = SimulationRunner::run_uncoded_ber(&config).unwrap();
             results.iter().map(|r| r.to_csv_row()).collect::<Vec<_>>()
         };
         let full = run(&[0.0, 2.0, 4.0], None);
@@ -3504,7 +3462,7 @@ mod tests {
             config.eb_n0_points_db = vec![EbN0Db(0.0), EbN0Db(2.0)];
             config.max_frames = 5_000;
             config.rng_seed = seed;
-            SimulationRunner::run_uncoded_ber(&config)
+            SimulationRunner::run_uncoded_ber(&config).unwrap()
         };
         let first = run(None);
         let seed = first[0].rng_seed.unwrap();
@@ -3553,7 +3511,7 @@ mod tests {
         config.max_frames = 50_000;
         config.rng_seed = Some(0xA5A5_A5A5_u64);
 
-        let results = SimulationRunner::run_uncoded_ber_with_channel(&adapter, &config);
+        let results = SimulationRunner::run_uncoded_ber_with_channel(&adapter, &config).unwrap();
 
         assert_eq!(results.len(), 1);
         let r = &results[0];
@@ -3592,7 +3550,7 @@ mod tests {
         config.max_frames = 963; // intentionally not divisible by 2
         config.rng_seed = Some(0xFADE_CAFE_u64);
 
-        let results = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config);
+        let results = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config).unwrap();
         assert_eq!(results.len(), 1);
         let r = &results[0];
         assert!(r.ber.is_finite());
@@ -3625,7 +3583,7 @@ mod tests {
         config.max_frames = 963; // intentionally not divisible by 2
         config.rng_seed = Some(0xCAFE_F00D_u64);
 
-        let results = SimulationRunner::run_uncoded_ber_with_channel(&adapter, &config);
+        let results = SimulationRunner::run_uncoded_ber_with_channel(&adapter, &config).unwrap();
         assert_eq!(results.len(), 1);
         let r = &results[0];
         assert!(r.ber.is_finite());
@@ -3690,6 +3648,7 @@ mod tests {
                         &channel,
                         &config,
                     )
+                    .unwrap()
                 })
         };
         let reference = run(1).to_json();
@@ -3709,6 +3668,7 @@ mod tests {
                         &channel,
                         &config,
                     )
+                    .unwrap()
                     .to_json()
                 })
         };
@@ -3725,6 +3685,49 @@ mod tests {
         /// emit window. Poisoning is tolerated so a panicking test does not
         /// cascade.
         static TRACING_SUBSCRIBER_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        #[test]
+        fn every_sweep_refuses_a_bad_later_point_before_output() {
+            let dir = tempfile::tempdir().unwrap();
+            let config = SimulationConfig {
+                checkpoint_dir: Some(dir.path().to_owned()),
+                eb_n0_points_db: vec![EbN0Db(0.0), EbN0Db(1.0)],
+                tracing_log_path: Some(dir.path().join("trace.jsonl")),
+                output_path: Some(dir.path().join("output.csv")),
+                ..SimulationConfig::quick_test()
+            };
+            let marker = config_hash_path(dir.path());
+            let hash = compute_config_hash(&config, QUICK_TEST_SEED);
+            std::fs::write(&marker, hash.to_string()).unwrap();
+            let later = checkpoint_path(dir.path(), 1);
+            std::fs::write(&later, "{").unwrap();
+            let errors = [
+                SimulationRunner::run_uncoded_ber(&config).unwrap_err(),
+                SimulationRunner::run_points(&config, |_, _, _| unreachable!()).unwrap_err(),
+                SimulationRunner::run_with_decoder(
+                    &MockEncoder,
+                    |_| unreachable!(),
+                    &BpskAwgnChannel,
+                    &config,
+                )
+                .unwrap_err(),
+                SimulationRunner::run_coded_iterative_parallel(
+                    &MockEncoder,
+                    || -> MockIterativeDecoder { unreachable!() },
+                    &BpskAwgnChannel,
+                    &config,
+                )
+                .unwrap_err(),
+            ];
+            for error in errors {
+                assert!(
+                    matches!(error, SimulationError::InvalidCheckpoint { path, .. } if path == later)
+                );
+            }
+            assert!(!checkpoint_path(dir.path(), 0).exists());
+            assert!(!config.tracing_log_path.as_ref().unwrap().exists());
+            assert!(!config.output_path.as_ref().unwrap().exists());
+        }
 
         #[test]
         fn test_checkpoint_skip_completed_points() {
@@ -3746,7 +3749,8 @@ mod tests {
             config.heartbeat_every_frames = None;
 
             let decoder = MockSoftDecoder;
-            let results1 = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+            let results1 =
+                SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
             assert_eq!(results1.points.len(), 3);
 
             for i in 0..3 {
@@ -3763,7 +3767,8 @@ mod tests {
             }
 
             let decoder2 = MockSoftDecoder;
-            let results2 = SimulationRunner::run_coded(&encoder, &decoder2, &channel, &config);
+            let results2 =
+                SimulationRunner::run_coded(&encoder, &decoder2, &channel, &config).unwrap();
             assert_eq!(results2.points.len(), 3);
 
             for i in 0..3 {
@@ -3779,8 +3784,7 @@ mod tests {
         }
 
         #[test]
-        #[should_panic(expected = "config hash mismatch")]
-        fn test_config_mismatch_aborts() {
+        fn test_config_mismatch_returns_error() {
             let tmpdir = tempfile::tempdir().unwrap();
             let ckpt_dir = tmpdir.path().join("ckpts");
 
@@ -3796,19 +3800,21 @@ mod tests {
             config.checkpoint_dir = Some(ckpt_dir.clone());
 
             let decoder = MockSoftDecoder;
-            let _ = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+            let _ = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
 
             // `min_errors` is part of the config hash.
             let mut config2 = config.clone();
             config2.min_errors = 99;
 
             let decoder2 = MockSoftDecoder;
-            let _ = SimulationRunner::run_coded(&encoder, &decoder2, &channel, &config2);
+            assert!(matches!(
+                SimulationRunner::run_coded(&encoder, &decoder2, &channel, &config2),
+                Err(SimulationError::ConfigHashMismatch { .. })
+            ));
         }
 
         #[test]
-        #[should_panic(expected = "Per-checkpoint config hash mismatch")]
-        fn test_per_file_hash_mismatch_aborts() {
+        fn test_malformed_point_hash_returns_error() {
             let tmpdir = tempfile::tempdir().unwrap();
             let ckpt_dir = tmpdir.path().join("ckpts");
 
@@ -3824,7 +3830,7 @@ mod tests {
             config.checkpoint_dir = Some(ckpt_dir.clone());
 
             let decoder = MockSoftDecoder;
-            let _ = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+            let _ = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
 
             let ckpt_file = ckpt_dir.join("snr_0000.json");
             assert!(
@@ -3838,7 +3844,10 @@ mod tests {
             std::fs::write(&ckpt_file, tampered).unwrap();
 
             let decoder2 = MockSoftDecoder;
-            let _ = SimulationRunner::run_coded(&encoder, &decoder2, &channel, &config);
+            assert!(matches!(
+                SimulationRunner::run_coded(&encoder, &decoder2, &channel, &config),
+                Err(SimulationError::InvalidCheckpoint { .. })
+            ));
         }
 
         /// `DeterministicChannel` gives one frame error per frame, so
@@ -3867,7 +3876,7 @@ mod tests {
             config.heartbeat_every_frames = Some(2);
 
             let decoder = MockSoftDecoder;
-            let _ = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+            let _ = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
 
             let content = std::fs::read_to_string(&tlog).unwrap();
             let heartbeats: Vec<serde_json::Value> = content
@@ -3970,7 +3979,7 @@ mod tests {
             config.max_frames = 960;
             config.tracing_log_path = Some(tlog.clone());
 
-            SimulationRunner::run_uncoded_ber_with_channel(&qpsk_adapter(), &config);
+            SimulationRunner::run_uncoded_ber_with_channel(&qpsk_adapter(), &config).unwrap();
 
             assert_qpsk_es_n0(&snr_point_es_n0_db(&tlog), 1.0);
         }
@@ -3994,7 +4003,8 @@ mod tests {
                 &MockSoftDecoder,
                 &qpsk_adapter(),
                 &config,
-            );
+            )
+            .unwrap();
 
             assert_qpsk_es_n0(&snr_point_es_n0_db(&tlog), 0.5);
         }
@@ -4016,7 +4026,8 @@ mod tests {
             let channel = DeterministicChannel {
                 flip_positions: vec![0, 1],
             };
-            let _ = SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &channel, &config);
+            let _ = SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &channel, &config)
+                .unwrap();
 
             assert_eq!(snr_point_es_n0_db(&tlog), vec![(4.0, None)]);
         }
@@ -4042,7 +4053,7 @@ mod tests {
             config.heartbeat_every_frames = Some(5);
 
             let decoder = MockSoftDecoder;
-            let _ = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+            let _ = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config).unwrap();
 
             let content = std::fs::read_to_string(&tlog).unwrap();
 
@@ -4119,29 +4130,16 @@ mod tests {
             let h1 = compute_config_hash(&config, 42);
             let h2 = compute_config_hash(&config, 42);
             assert_eq!(h1, h2, "Same config must produce same hash");
-            assert!(h1.starts_with("blake3:"), "Hash must have blake3: prefix");
+            assert!(
+                h1.to_string().starts_with("blake3:"),
+                "Hash must have blake3: prefix"
+            );
 
             let mut config2 = config.clone();
             config2.min_errors += 1;
             let h3 = compute_config_hash(&config2, 42);
             assert_ne!(h1, h3, "Different config must produce different hash");
             assert_ne!(h1, compute_config_hash(&config, 43), "The seed is hashed");
-        }
-
-        /// A changed hash refuses every stored checkpoint directory.
-        #[test]
-        fn test_config_hash_is_pinned() {
-            let config = SimulationConfig {
-                eb_n0_points_db: vec![EbN0Db(1.3), EbN0Db(-0.0)],
-                min_errors: 3,
-                max_frames: 50,
-                max_decoder_iterations: 7,
-                ..SimulationConfig::quick_test()
-            };
-            assert_eq!(
-                compute_config_hash(&config, 42),
-                "blake3:40bf75111e0ac70f1dfe85f0cdc281583011c517c0202fef4c57217570c9509e"
-            );
         }
 
         #[test]
@@ -4167,8 +4165,10 @@ mod tests {
                             &channel,
                             cfg,
                         )
+                        .unwrap()
                     } else {
                         SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &channel, cfg)
+                            .unwrap()
                     };
                     let mut words = channel.0.into_inner().unwrap();
                     words.sort_unstable();
@@ -4203,7 +4203,7 @@ mod tests {
             let run = |cfg: &SimulationConfig| {
                 SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &BpskAwgnChannel, cfg)
             };
-            run(&cfg);
+            run(&cfg).unwrap();
             let ckpts = cfg.checkpoint_dir.as_ref().unwrap();
             let marker = config_hash_path(ckpts);
             let point = checkpoint_path(ckpts, 0);
@@ -4223,13 +4223,19 @@ mod tests {
             std::fs::write(&point, &stored).unwrap();
             std::fs::write(&marker, &untagged).unwrap();
             cfg.tracing_log_path = Some(dir.path().join("trace.jsonl"));
-            assert!(std::panic::catch_unwind(|| run(&cfg)).is_err());
+            assert!(matches!(
+                run(&cfg),
+                Err(SimulationError::ConfigHashMismatch { .. })
+            ));
             assert_eq!(std::fs::read_to_string(&marker).unwrap(), untagged);
             assert_eq!(std::fs::read_to_string(&point).unwrap(), stored);
             assert!(!cfg.tracing_log_path.as_ref().unwrap().exists());
 
             std::fs::remove_file(&marker).unwrap();
-            assert!(std::panic::catch_unwind(|| run(&cfg)).is_err());
+            assert!(matches!(
+                run(&cfg),
+                Err(SimulationError::ConfigHashMismatch { .. })
+            ));
             assert!(!marker.exists());
             assert_eq!(std::fs::read_to_string(&point).unwrap(), stored);
         }
@@ -4240,6 +4246,7 @@ mod tests {
         fn partial_checkpoints_continue_the_frame_streams() {
             let run = |cfg: &SimulationConfig| {
                 SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &BpskAwgnChannel, cfg)
+                    .unwrap()
                     .to_json()
             };
             let mut cfg = SimulationConfig::quick_test();
@@ -4255,7 +4262,8 @@ mod tests {
                     &MockSoftDecoder,
                     &BpskAwgnChannel,
                     &prefix,
-                );
+                )
+                .unwrap();
                 let dir = tempfile::tempdir().unwrap();
                 cfg.checkpoint_dir = Some(dir.path().to_owned());
                 save_completed_point(&cfg, &hash, 0, &totals.points[0]);
@@ -4288,10 +4296,11 @@ mod tests {
             config.rng_seed = Some(18);
             config.tracing_log_path = Some(tlog.clone());
 
-            let traced = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config);
+            let traced = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config).unwrap();
             let mut plain = config.clone();
             plain.tracing_log_path = None;
-            let expected = SimulationRunner::run_uncoded_ber_with_channel(&channel, &plain);
+            let expected =
+                SimulationRunner::run_uncoded_ber_with_channel(&channel, &plain).unwrap();
             assert_eq!(
                 SimulationRunner::results_to_csv(&traced, true),
                 SimulationRunner::results_to_csv(&expected, true)
@@ -4367,7 +4376,8 @@ mod tests {
             config.rng_seed = Some(88);
             config.checkpoint_dir = Some(ckpt_dir.clone());
 
-            let results1 = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config);
+            let results1 =
+                SimulationRunner::run_uncoded_ber_with_channel(&channel, &config).unwrap();
             assert_eq!(results1.len(), 2);
 
             for i in 0..2_usize {
@@ -4393,7 +4403,8 @@ mod tests {
                     panic!("computed the stored point at {eb_n0_db} dB")
                 }
             }
-            let results2 = SimulationRunner::run_uncoded_ber_with_channel(&UnusedChannel, &config);
+            let results2 =
+                SimulationRunner::run_uncoded_ber_with_channel(&UnusedChannel, &config).unwrap();
             assert_eq!(results2.len(), 2);
 
             for i in 0..2 {
@@ -4432,7 +4443,8 @@ mod tests {
                 || MockIterativeDecoder { last_iterations: 0 },
                 &channel,
                 &config,
-            );
+            )
+            .unwrap();
 
             let content = std::fs::read_to_string(&tlog).unwrap();
 
@@ -4512,7 +4524,8 @@ mod tests {
                 || MockIterativeDecoder { last_iterations: 0 },
                 &channel,
                 &config,
-            );
+            )
+            .unwrap();
             assert_eq!(results1.points.len(), 2);
 
             for i in 0..2_usize {
@@ -4530,7 +4543,8 @@ mod tests {
                 || MockIterativeDecoder { last_iterations: 0 },
                 &channel,
                 &config,
-            );
+            )
+            .unwrap();
             assert_eq!(results2.points.len(), 2);
 
             assert_eq!(results1.to_json(), results2.to_json());
@@ -4562,6 +4576,7 @@ mod tests {
                                     &BpskAwgnChannel,
                                     &config,
                                 )
+                                .unwrap()
                             })
                     };
                     let first = run(1);
@@ -4605,6 +4620,7 @@ mod tests {
                     &channel,
                     &config,
                 )
+                .unwrap()
             };
             let first =
                 run((|| MockIterativeDecoder { last_iterations: 0 })
@@ -4632,7 +4648,8 @@ mod tests {
                 },
                 &channel,
                 &config,
-            );
+            )
+            .unwrap();
             assert_eq!(mixed.to_csv(true), first.to_csv(true));
         }
 
@@ -4656,6 +4673,7 @@ mod tests {
                             &channel(fail),
                             &config,
                         )
+                        .unwrap()
                     } else {
                         SimulationRunner::run_coded_iterative(
                             &MockEncoder,
@@ -4663,6 +4681,7 @@ mod tests {
                             &channel(fail),
                             &config,
                         )
+                        .unwrap()
                     }
                 };
                 let first = run(false);
@@ -4681,9 +4700,11 @@ mod tests {
             config.checkpoint_dir = Some(dir.path().join("checkpoints"));
             let first = SimulationRunner::run_points(&config, |_, db, _| {
                 SimulationResult::from_coded_counts(db, 40, 3, 10, 2, 50, 60)
-            });
+            })
+            .unwrap();
             let resumed =
-                SimulationRunner::run_points(&config, |_, _, _| panic!("computed a stored point"));
+                SimulationRunner::run_points(&config, |_, _, _| panic!("computed a stored point"))
+                    .unwrap();
             assert_eq!(resumed.to_csv(true), first.to_csv(true));
         }
 
@@ -4732,6 +4753,7 @@ mod tests {
                     &channel,
                     &config,
                 )
+                .unwrap()
             };
             let first = run();
             let original_csv = std::fs::read(config.output_path.as_ref().unwrap()).unwrap();

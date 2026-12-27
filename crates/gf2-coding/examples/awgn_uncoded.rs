@@ -5,7 +5,7 @@ use gf2_coding::info_theory::{bi_awgn_capacity, shannon_limit_eb_n0_db};
 use gf2_coding::simulation::{SimulationConfig, SimulationRunner};
 use gf2_coding::EbN0Db;
 
-fn main() {
+fn main() -> Result<(), gf2_coding::simulation::SimulationError> {
     println!("=== Uncoded BPSK Transmission over AWGN ===\n");
 
     let config = SimulationConfig {
@@ -39,7 +39,7 @@ fn main() {
     );
     println!("Maximum {} frames per point\n", config.max_frames);
 
-    let results = SimulationRunner::run_uncoded_ber(&config);
+    let results = SimulationRunner::run_uncoded_ber(&config)?;
 
     let code_rate = 1.0; // uncoded: Es/N0 = Eb/N0
 
@@ -73,4 +73,5 @@ fn main() {
         );
     }
     println!("- Coded systems trade rate for operation closer to these limits");
+    Ok(())
 }

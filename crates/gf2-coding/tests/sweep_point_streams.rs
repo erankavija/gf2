@@ -30,7 +30,7 @@ fn product(config: &SimulationConfig) -> SimulationResults {
     .unwrap();
     let code = ProductCode::new(ExtendedBchComponent::ebch_16_11());
     let decode = |llrs: &[_]| decoder.decode(llrs).into();
-    SimulationRunner::run_with_decoder(&code, decode, &BpskAwgnChannel, config)
+    SimulationRunner::run_with_decoder(&code, decode, &BpskAwgnChannel, config).unwrap()
 }
 
 fn ldpc_decoder() -> (Nr5gRateMatchedCode, Nr5gRateMatchedDecoder) {
@@ -40,13 +40,13 @@ fn ldpc_decoder() -> (Nr5gRateMatchedCode, Nr5gRateMatchedDecoder) {
 
 fn ldpc(config: &SimulationConfig) -> SimulationResults {
     let (code, mut decoder) = ldpc_decoder();
-    SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, config)
+    SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, config).unwrap()
 }
 
 fn ldpc_parallel(config: &SimulationConfig) -> SimulationResults {
     let (code, _) = ldpc_decoder();
     let make = || ldpc_decoder().1;
-    SimulationRunner::run_coded_iterative_parallel(&code, make, &BpskAwgnChannel, config)
+    SimulationRunner::run_coded_iterative_parallel(&code, make, &BpskAwgnChannel, config).unwrap()
 }
 
 fn gldpc_decoder(code: &QcGldpcCode) -> GldpcDecoder {
@@ -64,13 +64,13 @@ fn gldpc_decoder(code: &QcGldpcCode) -> GldpcDecoder {
 fn gldpc(config: &SimulationConfig) -> SimulationResults {
     let code = QcGldpcCode::lentmaier_1024();
     let mut decoder = gldpc_decoder(&code);
-    SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, config)
+    SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, config).unwrap()
 }
 
 fn gldpc_parallel(config: &SimulationConfig) -> SimulationResults {
     let code = QcGldpcCode::lentmaier_1024();
     let make = || gldpc_decoder(&code);
-    SimulationRunner::run_coded_iterative_parallel(&code, make, &BpskAwgnChannel, config)
+    SimulationRunner::run_coded_iterative_parallel(&code, make, &BpskAwgnChannel, config).unwrap()
 }
 
 const POINTS: [f64; 4] = [-2.0, 0.0, 1.3, 2.5];
@@ -169,6 +169,7 @@ fn run_points(config: &SimulationConfig) -> SimulationResults {
         let errors = usize::from(stream.frame_rng(0).gen::<u8>()) + 1;
         SimulationResult::from_coded_counts(eb_n0_db, 1000, errors, 3, 3, 3, 3)
     })
+    .unwrap()
 }
 
 const RESUMABLE: [(&str, Sweep); 3] = [

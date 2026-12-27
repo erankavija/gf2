@@ -4,8 +4,8 @@
 //! given as its first argument. SIGINT sets the sweep's interrupt token;
 //! `--interrupt-in-point <i>` sets it from another thread during the third
 //! frame of point `i`. `--no-heartbeat` drops the within-point heartbeat. It
-//! exits 0 after a complete run, 1 when interrupted, and 2 on a usage error or
-//! without the `sim-observability` feature; a rerun with the same directory
+//! exits 0 after a complete run, 1 when interrupted, and 2 on a usage or checkpoint
+//! error or without the `sim-observability` feature; a rerun with the same directory
 //! resumes.
 
 fn main() {
@@ -127,7 +127,10 @@ fn main() {
         ctrlc::set_handler(move || interrupt.store(true, Ordering::SeqCst))
             .expect("install the SIGINT handler");
 
-        SimulationRunner::run_coded(&code, &decoder, &channel, &config);
+        SimulationRunner::run_coded(&code, &decoder, &channel, &config).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2)
+        });
     }
 
     #[cfg(not(feature = "sim-observability"))]

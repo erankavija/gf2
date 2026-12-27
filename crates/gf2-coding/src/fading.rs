@@ -754,7 +754,7 @@ mod channel_model_tests {
         config.rng_seed = Some(1);
 
         let run = |config: &SimulationConfig| {
-            SimulationRunner::run_coded(&ebch, &decoder, &channel, config)
+            SimulationRunner::run_coded(&ebch, &decoder, &channel, config).unwrap()
         };
         let results = run(&config);
         assert_eq!(results.points.len(), 1);
@@ -862,7 +862,7 @@ mod modem_framework_calibration_tests {
         config.min_errors = 1;
         config.rng_seed = Some(1);
 
-        let results = SimulationRunner::run_coded(&ebch, &decoder, &channel, &config);
+        let results = SimulationRunner::run_coded(&ebch, &decoder, &channel, &config).unwrap();
         assert_eq!(results.points.len(), 1);
         assert!(results.points[0].num_frames > 0);
         assert!(

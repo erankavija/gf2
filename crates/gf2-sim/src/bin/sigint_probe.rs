@@ -99,6 +99,10 @@ fn main() {
             done_rx.recv().expect("the gf2-sim campaign returns");
         }
         SimulationResult::from_coded_counts(eb_n0_db, 1, 0, 1, 0, 1, 0)
+    })
+    .unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
     });
     say("gf2-coding finished");
 }

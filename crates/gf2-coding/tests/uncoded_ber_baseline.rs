@@ -10,7 +10,7 @@ fn uncoded_bpsk_ber_matches_the_awgn_error_probability() {
     config.eb_n0_points_db = vec![EbN0Db(3.0), EbN0Db(6.0)];
     config.max_frames = 32_768; // In the uncoded runner, each frame is one bit.
     config.min_errors = config.max_frames; // Fixed sample size at each SNR.
-    for point in SimulationRunner::run_uncoded_ber(&config) {
+    for point in SimulationRunner::run_uncoded_ber(&config).unwrap() {
         let n = point.num_bits as f64;
         assert_eq!(point.num_bits, config.max_frames);
         // Q(sqrt(2 Eb/N0)) = erfc(sqrt(Eb/N0))/2 for antipodal signaling.
@@ -32,7 +32,7 @@ fn test_csv_export_format() {
     config.eb_n0_points_db = vec![EbN0Db(3.0)];
     config.min_errors = 50;
 
-    let results = SimulationRunner::run_uncoded_ber(&config);
+    let results = SimulationRunner::run_uncoded_ber(&config).unwrap();
 
     let csv = SimulationRunner::results_to_csv(&results, true);
 

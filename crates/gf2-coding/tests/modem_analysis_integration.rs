@@ -53,6 +53,7 @@ fn test_analysis_capture_integrates_with_uncoded_runner_bpsk() {
     let results = {
         let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::ExactLogMap);
         SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture))
+            .unwrap()
     };
     assert_eq!(results.len(), 1);
     let total_bits = results[0].num_bits;
@@ -83,6 +84,7 @@ fn test_analysis_capture_integrates_with_qam16_runner() {
     let results = {
         let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::ExactLogMap);
         SimulationRunner::run_uncoded_ber_with_analysis(&adapter, &config, Some(&mut capture))
+            .unwrap()
     };
     assert_eq!(results.len(), 1);
     let total_bits = results[0].num_bits;
@@ -185,9 +187,10 @@ fn test_analysis_capture_disabled_matches_unaugmented_path() {
     let channel = BpskAwgnChannel;
     let config = bpsk_config();
 
-    let baseline = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config);
+    let baseline = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config).unwrap();
 
-    let analysed = SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, None);
+    let analysed =
+        SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, None).unwrap();
 
     assert_eq!(baseline.len(), analysed.len());
     for (a, b) in baseline.iter().zip(analysed.iter()) {
@@ -206,7 +209,8 @@ fn test_analysis_capture_mismatched_demap_method_panics() {
     let mut stats = PerBitLlrStats::new(1);
     let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::MaxLog);
     let config = bpsk_config();
-    let _ = SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture));
+    let _ = SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture))
+        .unwrap();
 }
 
 #[test]
@@ -217,7 +221,8 @@ fn test_analysis_report_carries_demap_method_provenance() {
     {
         let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::ExactLogMap);
         let _ =
-            SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture));
+            SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture))
+                .unwrap();
     }
     let report = stats.report();
     assert_eq!(report.len(), 1);
@@ -267,7 +272,8 @@ fn test_analysis_capture_mismatched_bits_per_symbol_panics() {
     let mut wrong = PerBitLlrStats::new(1);
     let mut capture = AnalysisCapture::new(&mut wrong);
     let config = bpsk_config();
-    let _ = SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture));
+    let _ = SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture))
+        .unwrap();
 }
 
 #[test]
@@ -293,7 +299,8 @@ fn test_analysis_capture_multi_snr_aggregation_matches_sum_of_single_point_sweep
             &channel,
             &make_config(vec![3.0, 7.0]),
             Some(&mut cap),
-        );
+        )
+        .unwrap();
     }
     let swept_report = swept_stats.report();
     let swept_total = swept_report[0].bit0.count() + swept_report[0].bit1.count();
@@ -305,7 +312,8 @@ fn test_analysis_capture_multi_snr_aggregation_matches_sum_of_single_point_sweep
             &channel,
             &make_config(vec![3.0]),
             Some(&mut cap),
-        );
+        )
+        .unwrap();
     }
     let total_3db = {
         let r = stats_3db.report();
@@ -319,7 +327,8 @@ fn test_analysis_capture_multi_snr_aggregation_matches_sum_of_single_point_sweep
             &channel,
             &make_config(vec![7.0]),
             Some(&mut cap),
-        );
+        )
+        .unwrap();
     }
     let total_7db = {
         let r = stats_7db.report();

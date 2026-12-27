@@ -6,7 +6,7 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner};
 use gf2_coding::EbN0Db;
 
-fn main() {
+fn main() -> Result<(), gf2_coding::simulation::SimulationError> {
     let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
     println!("Code: n={}, k={}", rm_code.n(), rm_code.k());
 
@@ -30,7 +30,7 @@ fn main() {
         interrupt: Default::default(),
     };
 
-    let nms = SimulationRunner::run_coded_iterative(&rm_code, &mut decoder_nms, &channel, &config);
+    let nms = SimulationRunner::run_coded_iterative(&rm_code, &mut decoder_nms, &channel, &config)?;
     println!(
         "NMS @3dB: BLER={:.4e}, BER={:.4e}, frames={}, errors={}",
         nms.points[0].bler,
@@ -40,7 +40,7 @@ fn main() {
     );
 
     let min_sum =
-        SimulationRunner::run_coded_iterative(&rm_code, &mut decoder_min_sum, &channel, &config);
+        SimulationRunner::run_coded_iterative(&rm_code, &mut decoder_min_sum, &channel, &config)?;
     println!(
         "Min-sum @3dB: BLER={:.4e}, BER={:.4e}, frames={}, errors={}",
         min_sum.points[0].bler,
@@ -48,4 +48,5 @@ fn main() {
         min_sum.points[0].num_frames,
         min_sum.points[0].num_frame_errors
     );
+    Ok(())
 }

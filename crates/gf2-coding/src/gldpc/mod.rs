@@ -1639,7 +1639,8 @@ mod simulation_integration {
         config.max_frames = 5;
         config.min_errors = 1;
 
-        let results = SimulationRunner::run_coded_iterative(&code, &mut decoder, &channel, &config);
+        let results =
+            SimulationRunner::run_coded_iterative(&code, &mut decoder, &channel, &config).unwrap();
         assert_eq!(results.points.len(), 1);
         assert!(results.points[0].num_frames > 0);
     }

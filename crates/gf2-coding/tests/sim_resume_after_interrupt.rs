@@ -98,7 +98,7 @@ fn set_token_admits_no_uncoded_point() {
         config
             .interrupt
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        SimulationRunner::run_uncoded_ber_with_channel(&UnusedChannel, &config);
+        SimulationRunner::run_uncoded_ber_with_channel(&UnusedChannel, &config).unwrap();
         return;
     }
     let status = Command::new(std::env::current_exe().unwrap())
