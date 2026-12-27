@@ -3894,13 +3894,14 @@ fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
             let p_u8 = P as u8;
             let (mut residual, to_mont, barrett_mu) = match conversion.tables() {
                 Some(tables) => {
-                    let from_mont = tables.from_mont.as_slice();
+                    let from_mont = &*tables.from_mont;
                     let to_mont = tables.to_mont.as_slice();
+                    let barrett_mu = tables.barrett_mu;
                     let residual: Vec<u8> = v
                         .iter()
-                        .map(|x| from_mont[x.raw_storage() as usize])
+                        .map(|x| from_mont[usize::from(x.raw_storage() as u8)])
                         .collect();
-                    (residual, Some(to_mont), tables.barrett_mu)
+                    (residual, Some(to_mont), barrett_mu)
                 }
                 None => (
                     fp_small_pack(v),
