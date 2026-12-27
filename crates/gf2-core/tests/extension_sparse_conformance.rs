@@ -552,18 +552,21 @@ fn large_const_quotient_sparse_products() {
         let b: Vec<_> = (0..inner * width).map(value).collect();
         let mut out = vec![Q::one(); weights.len() * width];
         let ran = Q::try_simd_spmm(ptr, cols, values, &b, inner, width, &mut out);
-        if width >= 2 {
-            assert!(ran);
-        }
-        if ran {
-            for (r, w) in weights.into_iter().enumerate() {
-                for j in 0..width {
-                    let expected =
-                        (0..w).fold(Q::zero(), |sum, k| sum + value(k) * b[k * width + j]);
-                    assert_eq!(out[r * width + j], expected);
-                }
+        assert_eq!(ran, width >= 2);
+        let mut expected = vec![Q::zero(); out.len()];
+        for (r, w) in weights.into_iter().enumerate() {
+            for j in 0..width {
+                expected[r * width + j] =
+                    (0..w).fold(Q::zero(), |sum, k| sum + value(k) * b[k * width + j]);
             }
         }
+        if ran {
+            assert_eq!(out, expected);
+        } else {
+            assert!(out.iter().all(FiniteField::is_one));
+        }
+        let rhs = FieldMatrix::from_row_major(inner, width, b.into());
+        assert_eq!(a.matmat(&rhs).into_row_major().as_slice(), expected);
     }
     conformance(ConstQuotient::<2, Quadratic>::zero(), false);
     conformance(ConstQuotient::<3, Cubic>::zero(), false);
