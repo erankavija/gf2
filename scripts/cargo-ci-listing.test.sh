@@ -29,6 +29,9 @@ for tier in "" --all; do
   run '^$' ${tier:+"$tier"}
   [ "$status" = 0 ] || fail "listing ${tier:-light} exited $status: $out"
   grep -qF 'fmt: skipped by CARGO_CI_STEPS' <<<"$out" || fail "listing ${tier:-light} lacks fmt: $out"
+  expected='runs under --all'
+  if [ "$tier" = --all ]; then expected='skipped by CARGO_CI_STEPS'; fi
+  grep -qF "i686-core-check: $expected" <<<"$out" || fail "missing i686 check in ${tier:-light}"
   [ ! -e "$TMP/preflight-calls" ] || fail "listing ${tier:-light} ran the preflight"
 done
 run '^$' --all
@@ -42,6 +45,9 @@ for filter in '' '^fmt$'; do
   grep -qE '✓ ' <<<"$out" && fail "a step ran before the refusal: $out"
   [ "$(wc -l <"$TMP/preflight-calls")" = 1 ] || fail "preflight must run once"
 done
+
+run '^i686-core-check$' --all
+[ "$status" = 1 ] && grep -qF 'REFUSED' <<<"$out" || fail "i686 check bypassed the preflight"
 
 # A selected step the host skips is still guarded. The copy has no ROCm
 # crate, so the HIP clippy step is always host-skipped there.

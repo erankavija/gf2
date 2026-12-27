@@ -206,6 +206,13 @@ names a file its branch adds takes the same order, with the store edit and
 exists; run from the primary checkout before the merge, the snapshot refuses
 it. The stale window is the same, from the store edit to the merge.
 
+## Portable x86 check
+
+The epic CI step `i686-core-check` checks the default features of `gf2-core`
+on 32-bit x86, where the SIMD kernel crate uses portable dispatch. Before
+running this tier, install the target for the repository toolchain with
+`rustup target add i686-unknown-linux-gnu` from the checkout.
+
 ## Test budgets
 
 Task-level `scripts/cargo-ci.sh` runs nextest's `ci` profile, which reports slow
