@@ -89,6 +89,13 @@ or worker count preserves seeded results.
 | `<name>.json` | The same rows as a JSON array, written when the curve ends. |
 | `<name>.progress.jsonl` | Progress and `point_complete` records, one JSON object per line. Absent for product-code curves run with `--parallel`. |
 
+For Chase–Pyndiah, replace `<name>` in these filenames and the checkpoint
+subdirectory with `<name>.chase-p<p>-i<iterations>`. The search depth defaults
+to the decoder's `p`. The iteration limit is `turbo.chase_pyndiah.max_iterations`
+when present and `turbo.max_iterations` otherwise. For example, a curve named
+`trial` with depth 3 and limit 20 writes `trial.chase-p3-i20.csv`. The runner
+leaves unsuffixed files alone. Each curve must have a distinct output stem.
+
 ## Stop and resume
 
 With the default `sim-observability` feature, SIGINT stops the campaign
@@ -107,7 +114,7 @@ points start from their first frame.
 For per-point JSON checkpoints, set `checkpoint_dir = "checkpoints"` in a
 `[[curve]]` table. Like `output_dir`, this path resolves against the working
 directory. The runner stores checkpoints beneath it in a subdirectory named
-for the curve. A completed checkpoint takes precedence over its CSV row,
+for the curve using the same output stem. A completed checkpoint takes precedence over its CSV row,
 including when the point stopped at `max_frames`.
 
 A point's counts depend on the seed, the configuration and the point's Eb/N0

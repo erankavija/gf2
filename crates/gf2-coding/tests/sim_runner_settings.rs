@@ -9,7 +9,10 @@ fn gpu_notice_respects_curve_selection_and_chase_override() {
         ("gpu-visible", "engine = 'gpu_bcjr'"),
         ("gpu-filtered", "engine = 'gpu_bcjr'"),
         ("cpu", "engine = 'bcjr'"),
-        ("override", "engine = 'gpu_bcjr', chase_pyndiah = { p = 3 }"),
+        (
+            "override",
+            "engine = 'gpu_bcjr', chase_pyndiah = { p = 3, max_iterations = 7 }",
+        ),
     ] {
         campaign.push_str(&format!(
             "
@@ -25,31 +28,40 @@ max_frames = 1
         ));
     }
     std::fs::write(dir.join("campaign.toml"), campaign).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_sim_runner"))
-        .current_dir(dir.path())
-        .args([
-            "campaign.toml",
-            "--dry-run",
-            "--curve",
-            "gpu-visible",
-            "--curve",
-            "cpu",
-            "--curve",
-            "override",
-        ])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(output.status.success(), "{stderr}");
-    assert!(String::from_utf8(output.stdout)
-        .unwrap()
-        .contains("engine=chase_pyndiah"));
-    if cfg!(feature = "hip") {
-        assert!(stderr.is_empty(), "{stderr}");
-    } else {
-        assert_eq!(stderr.lines().count(), 1, "{stderr}");
-        for word in ["gpu-visible", "gpu_bcjr", "CPU", "hip", "would"] {
-            assert!(stderr.contains(word), "{stderr}");
+    for flags in [&[][..], &["--parallel"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sim_runner"))
+            .current_dir(dir.path())
+            .args(flags)
+            .args([
+                "campaign.toml",
+                "--dry-run",
+                "--curve",
+                "gpu-visible",
+                "--curve",
+                "cpu",
+                "--curve",
+                "override",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.contains("iters=7,") && line.contains("engine=chase_pyndiah")),
+            "{stdout}"
+        );
+        assert!(stdout.contains("unused/override.chase-p3-i7.csv"));
+        assert!(stdout.contains("unused/cpu.csv"));
+        if cfg!(feature = "hip") {
+            assert!(stderr.is_empty(), "{stderr}");
+        } else {
+            assert_eq!(stderr.lines().count(), 1, "{stderr}");
+            for word in ["gpu-visible", "gpu_bcjr", "CPU", "hip", "would"] {
+                assert!(stderr.contains(word), "{stderr}");
+            }
         }
     }
 }

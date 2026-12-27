@@ -300,6 +300,18 @@ struct TurboConfig {
 }
 
 impl TurboConfig {
+    fn chase_config(&self) -> Option<ChasePyndiahConfig> {
+        let options = self.chase_pyndiah.as_ref()?;
+        let mut config = ChasePyndiahConfig {
+            max_iterations: options.max_iterations.unwrap_or(self.max_iterations),
+            ..ChasePyndiahConfig::default()
+        };
+        if let Some(p) = options.p {
+            config.p = p;
+        }
+        Some(config)
+    }
+
     fn requests_gpu(&self) -> bool {
         self.chase_pyndiah.is_none() && self.engine == ComponentEngine::GpuBcjr
     }
@@ -427,6 +439,13 @@ fn load_campaign(path: &str) -> Result<CampaignConfig, String> {
     {
         return Err("frames_per_worker_chunk requires the parallel feature".into());
     }
+    let mut stems = std::collections::HashSet::new();
+    for curve in &campaign.curve {
+        let stem = curve.output_settings().0;
+        if !stems.insert(PathBuf::from(&stem)) {
+            return Err(format!("{path}: duplicate curve output {stem}"));
+        }
+    }
     Ok(campaign)
 }
 
@@ -480,24 +499,39 @@ fn check_bound(name: &str, value: f32) -> Result<(), String> {
     Ok(())
 }
 
+impl CurveConfig {
+    // The CSV path selects rows for resume before either execution mode starts.
+    fn output_settings(&self) -> (String, usize) {
+        let cp = match (self.curve_type, &self.turbo) {
+            (CurveType::Product, Some(turbo)) => turbo.chase_config(),
+            _ => None,
+        };
+        match cp {
+            Some(cp) => (
+                format!("{}.chase-p{}-i{}", self.name, cp.p, cp.max_iterations),
+                cp.max_iterations,
+            ),
+            None => (self.name.clone(), 50),
+        }
+    }
+}
+
 fn build_sim_config(
     curve: &CurveConfig,
     output_dir: &str,
     seed: u64,
 ) -> Result<SimulationConfig, String> {
     let snr_points = curve.snr.to_points()?;
-    let output_csv = format!("{}/{}.csv", output_dir, curve.name);
+    let (stem, max_decoder_iterations) = curve.output_settings();
+    let output_csv = format!("{output_dir}/{stem}.csv");
     Ok(SimulationConfig {
         eb_n0_points_db: snr_points,
         min_errors: curve.min_errors,
         max_frames: curve.max_frames,
-        max_decoder_iterations: 50,
+        max_decoder_iterations,
         rng_seed: Some(seed),
         output_path: Some(PathBuf::from(output_csv)),
-        checkpoint_dir: curve
-            .checkpoint_dir
-            .as_ref()
-            .map(|root| root.join(&curve.name)),
+        checkpoint_dir: curve.checkpoint_dir.as_ref().map(|root| root.join(&stem)),
         tracing_log_path: None,
         heartbeat_every_frames: None,
         interrupt: Default::default(),
@@ -703,17 +737,6 @@ fn build_turbo_decoder_config(turbo_cfg: &TurboConfig) -> TurboDecoderConfig {
     }
 }
 
-fn build_chase_pyndiah_config(cp_toml: &ChasePyndiahToml) -> ChasePyndiahConfig {
-    let mut cp_config = ChasePyndiahConfig::default();
-    if let Some(p) = cp_toml.p {
-        cp_config.p = p;
-    }
-    if let Some(iters) = cp_toml.max_iterations {
-        cp_config.max_iterations = iters;
-    }
-    cp_config
-}
-
 type GpuNotice = Arc<dyn Fn() + Send + Sync + std::panic::RefUnwindSafe>;
 
 // Parallel workers can construct a decoder more than once for the same curve.
@@ -781,10 +804,8 @@ fn product_decoder<C>(
 where
     C: gf2_coding::product::ProductComponent + Clone + 'static,
 {
-    if let Some(cp_toml) = &turbo_cfg.chase_pyndiah {
-        let decoder =
-            ChasePyndiahDecoder::with_config(component, build_chase_pyndiah_config(cp_toml))
-                .map_err(|e| e.to_string())?;
+    if let Some(cp) = turbo_cfg.chase_config() {
+        let decoder = ChasePyndiahDecoder::with_config(component, cp).map_err(|e| e.to_string())?;
         Ok(Box::new(move |llrs| product_report(decoder.decode(llrs))))
     } else {
         check_factor("alpha", turbo_cfg.alpha)?;
@@ -1013,7 +1034,8 @@ fn print_dry_run(
                     }
                     println!(
                         "    turbo:      iters={}, alpha={}, list={}, queries={}, engine={}",
-                        t.max_iterations,
+                        t.chase_config()
+                            .map_or(t.max_iterations, |cp| cp.max_iterations),
                         t.alpha,
                         t.list_size,
                         t.max_queries,
@@ -1051,7 +1073,8 @@ fn print_dry_run(
         println!("    max_frames: {}", curve.max_frames);
         println!(
             "    output:     {}/{}.csv",
-            campaign.campaign.output_dir, curve.name
+            campaign.campaign.output_dir,
+            curve.output_settings().0
         );
         println!();
     }
@@ -1167,7 +1190,11 @@ fn main() {
             }
         };
 
-        let json_path = format!("{}/{}.json", campaign.campaign.output_dir, curve.name);
+        let json_path = format!(
+            "{}/{}.json",
+            campaign.campaign.output_dir,
+            curve.output_settings().0
+        );
         results.write_to(Path::new(&json_path));
 
         let curve_elapsed = curve_start.elapsed();
@@ -1191,7 +1218,7 @@ fn main() {
             curve.name,
             elapsed_str,
             campaign.campaign.output_dir,
-            curve.name,
+            curve.output_settings().0,
         );
     }
 
@@ -1366,6 +1393,56 @@ max_frames = 1000
     }
 
     #[test]
+    fn chase_output_uses_the_effective_decoder_settings() {
+        let dir = scratch("gf2-cp-resume");
+        let mut campaign: CampaignConfig = toml::from_str(SAMPLE_TOML).unwrap();
+        let curve = &mut campaign.curve[2];
+        curve.checkpoint_dir = Some(dir.path().into());
+        let ordinary = curve.output_settings().0;
+        let old = dir.path().join(format!("{ordinary}.csv"));
+        std::fs::write(&old, "prior data").unwrap();
+        let turbo = curve.turbo.as_mut().unwrap();
+        assert_eq!(build_turbo_decoder_config(turbo).max_iterations, 20);
+        turbo.chase_pyndiah = Some(ChasePyndiahToml {
+            p: None,
+            max_iterations: None,
+        });
+        let default = curve.output_settings().0;
+        assert_ne!(default, ordinary);
+        let p = ChasePyndiahConfig::default().p;
+        for (positions, iterations) in [(p, 20), (p + 1, 20), (p, 7), (p, 0)] {
+            curve.turbo.as_mut().unwrap().chase_pyndiah = Some(ChasePyndiahToml {
+                p: Some(positions),
+                max_iterations: Some(iterations),
+            });
+            let expected = format!("{ordinary}.chase-p{positions}-i{iterations}");
+            assert_eq!(curve.output_settings().0, expected);
+            assert_eq!(expected == default, positions == p && iterations == 20);
+            let config = build_sim_config(curve, dir.path().to_str().unwrap(), 42).unwrap();
+            assert_eq!(config.max_decoder_iterations, iterations);
+            assert_eq!(
+                config.output_path.unwrap(),
+                dir.path().join(format!("{expected}.csv"))
+            );
+            assert_eq!(config.checkpoint_dir.unwrap(), dir.path().join(expected));
+        }
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "prior data");
+    }
+
+    #[test]
+    fn chase_output_collision_is_rejected_before_execution() {
+        let dir = scratch("gf2-cp-collision");
+        let file = dir.path().join("campaign.toml");
+        let input = SAMPLE_TOML
+            .replace("test_ldpc_sp", "test_product.chase-p3-i20")
+            .replace("turbo = {", "turbo = { chase_pyndiah = { p = 3 },");
+        std::fs::write(&file, input).unwrap();
+        assert!(load_campaign(file.to_str().unwrap())
+            .unwrap_err()
+            .contains("duplicate curve output"));
+    }
+
+    #[test]
     fn chase_campaigns_construct_chase_decoders() {
         use tuning_campaign_support::repository::{locate_live, repository_root};
 
@@ -1398,6 +1475,7 @@ max_frames = 1000
             assert_eq!(curve.curve_type, CurveType::Product);
             assert_eq!(curve.component, Some(component));
             let turbo = curve.turbo.unwrap();
+            assert_eq!(turbo.chase_config().unwrap().max_iterations, 20);
             match component {
                 ComponentCode::Ebch16x11 => check(ExtendedBchComponent::ebch_16_11(), turbo, 3),
                 ComponentCode::Drm32x21 => check(DrmCode::drm_32_21(), turbo, 5),
