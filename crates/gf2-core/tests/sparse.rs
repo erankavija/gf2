@@ -143,6 +143,31 @@ fn test_block_csr_matvec_matches_csr_word_boundaries() {
 }
 
 #[test]
+fn block_csr_prefetch_stays_within_each_row() {
+    for rows in [0, 1, 63, 64, 65] {
+        let entries: Vec<_> = (0..rows)
+            .filter(|r| r % 8 == 0)
+            .flat_map(|r| [0, 1, 63, 64].map(|c| (r, c)))
+            .collect();
+        let csr = SpBitMatrix::from_coo(rows, 65, &entries);
+        let blocked = csr.to_block_csr(4);
+        let mut x = BitVec::ones(65);
+        x.set(1, false);
+        let expected = csr.matvec(&x);
+        assert_eq!(blocked.matvec(&x), expected);
+        for distance in [0, 1, 3, 4, usize::MAX - 1, usize::MAX] {
+            let actual = blocked.matvec_with_prefetch_distance(&x, distance);
+            assert_eq!(actual.len(), rows);
+            assert_eq!(
+                actual.words(),
+                expected.words(),
+                "rows={rows}, d={distance}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_block_csr_transformer_handles_empty_rows_and_tail_block() {
     let csr = SpBitMatrix::from_coo(6, 130, &[(0, 0), (0, 64), (3, 129), (5, 63)]);
     let blocked = csr.to_block_csr(4);
