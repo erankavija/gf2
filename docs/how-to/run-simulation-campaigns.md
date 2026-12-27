@@ -85,7 +85,7 @@ or worker count preserves seeded results.
 
 | File | Content |
 |---|---|
-| `<name>.csv` | One row per finished point: `eb_n0_db`, `ber`, `bler`, bit and frame counts, `avg_iterations`, `avg_queries_per_bit`, `rng_seed`. Appended as each point finishes and rewritten in configured point order when the curve ends. `avg_queries_per_bit` counts decoder iterations for LDPC and GLDPC curves, and is 0 for the BCJR and Chase-Pyndiah decoders of product curves, which issue no queries. |
+| `<name>.csv` | One row per finished point, appended as each point finishes and rewritten in configured point order when the curve ends. |
 | `<name>.json` | The same rows as a JSON array, written when the curve ends. |
 | `<name>.progress.jsonl` | Progress and `point_complete` records, one JSON object per line. Absent for product-code curves run with `--parallel`. |
 
@@ -94,6 +94,12 @@ subdirectory with `<name>.chase-p<p>-i<iterations>`. The search depth defaults
 to the decoder's `p`. The iteration limit is `turbo.chase_pyndiah.max_iterations`
 when present and `turbo.max_iterations` otherwise. The runner leaves unsuffixed files
 alone. Each curve must have a distinct output stem.
+
+`avg_queries_per_bit` is the number of decoder queries divided by the number
+of decoded message bits. It is empty in CSV and null in JSON when there are
+no decoded bits or any frame lacks a count. An explicit count of zero contributes
+zero. Iterations per frame are reported separately as `avg_iterations_per_frame`
+in CSV and `avg_iterations` in JSON.
 
 ## Stop and resume
 
@@ -134,6 +140,12 @@ valid as counts over their own frames. To continue the file, pass the seed it
 records. To start a fresh file, choose another `output_dir` or move the CSV
 away. In a library sweep, `rng_seed: None` continues with the seed recorded in
 the CSV, and draws and records a fresh seed when there is no file.
+
+Resume requires the CSV header identifying `avg_iterations_per_frame` and
+the `decoder_queries` field in each point checkpoint. A JSON null in that
+field records an unavailable count. A missing field or an incompatible header
+leaves the query units ambiguous. Choose fresh output and checkpoint
+directories in that case.
 
 The CSV does not record the code, the decoder, the channel or the stopping
 rule. Use fresh output and checkpoint directories after changing one of them.

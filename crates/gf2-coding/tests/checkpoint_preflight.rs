@@ -24,7 +24,7 @@ fn config(dir: &Path) -> SimulationConfig {
 }
 
 fn point(db: EbN0Db) -> SimulationResult {
-    SimulationResult::from_coded_counts(db, 100, 2, 50, 1, 150, 200)
+    SimulationResult::from_coded_counts(db, 100, 2, 50, 1, 150, Some(200))
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn point_file() -> String {
   "frames_completed": 50,
   "errors_accumulated": 1,
   "total_iterations": 150,
-  "total_queries": 200,
+  "decoder_queries": 200,
   "total_bits": 100,
   "total_bit_errors": 2,
   "frames_target": 50,
@@ -254,10 +254,11 @@ fn query_presence_survives_checkpoint_and_csv_resume() {
         }
         for p in &fresh.points {
             let json: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
-            assert_eq!(
-                json.get("avg_queries_per_bit"),
-                Some(&serde_json::json!(expected))
-            );
+            let value = json.get("avg_queries_per_bit").unwrap();
+            match expected {
+                Some(q) => assert_eq!(value.as_f64(), Some(q)),
+                None => assert!(value.is_null()),
+            }
             assert_eq!(
                 p.to_csv_row().split(',').nth(8).unwrap(),
                 expected.map_or_else(String::new, |q| q.to_string())
@@ -277,7 +278,11 @@ fn matching_seed_does_not_make_an_ambiguous_query_column_resumable() {
         "1.3,0.02,0.02,100,2,50,1,3,1.5,42\n",
     );
     fs::write(&path, old).unwrap();
+    let (header, row) = old.trim_end().split_once('\n').unwrap();
+    assert!(SimulationResult::from_csv_row(header, row).is_none());
+    assert!(std::panic::catch_unwind(|| point(EbN0Db(1.3)).append_csv_row_to(&path)).is_err());
     let err = SimulationRunner::run_points(&cfg, |_, db, _| point(db)).unwrap_err();
+    assert!(matches!(err, SimulationError::IncompatibleCsv { path: ref p } if p == &path));
     assert!(err.to_string().contains(&path.display().to_string()));
     assert!(err.to_string().contains("avg_queries_per_bit"));
     assert_eq!(fs::read_to_string(&path).unwrap(), old);

@@ -9,6 +9,11 @@ use std::{io, path::Path};
 pub enum SimulationError {
     /// The caller requested a stop. Configured checkpoints were flushed.
     Interrupted,
+    /// The CSV header does not identify the query statistic unambiguously.
+    IncompatibleCsv {
+        /// CSV that cannot be reused.
+        path: PathBuf,
+    },
     /// A checkpoint directory or file could not be accessed.
     Io {
         /// Directory or file being accessed.
@@ -38,6 +43,12 @@ impl std::fmt::Display for SimulationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Interrupted => f.write_str("simulation interrupted"),
+            Self::IncompatibleCsv { path } => write!(
+                f,
+                "incompatible CSV header at {}: avg_queries_per_bit needs unambiguous \
+                 decoder query counts. Choose a fresh output path or move the file away.",
+                path.display()
+            ),
             Self::Io { path, source } => {
                 write!(f, "checkpoint I/O at {}: {source}", path.display())
             }
@@ -62,7 +73,9 @@ impl std::error::Error for SimulationError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::InvalidCheckpoint { source, .. } => Some(source.as_ref()),
-            Self::Interrupted | Self::ConfigHashMismatch { .. } => None,
+            Self::Interrupted | Self::IncompatibleCsv { .. } | Self::ConfigHashMismatch { .. } => {
+                None
+            }
         }
     }
 }

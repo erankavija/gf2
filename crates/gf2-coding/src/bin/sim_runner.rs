@@ -18,7 +18,7 @@ use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedDecoder, NrBaseGraph};
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
 use gf2_coding::product::{
     ChasePyndiahConfig, ChasePyndiahDecoder, ComponentEngine, ExtendedBchComponent, ProductCode,
-    TurboDecoder, TurboDecoderConfig, TurboDecoderResult,
+    TurboDecoder, TurboDecoderConfig,
 };
 use gf2_coding::simulation::campaign::{
     ChannelKind, ComponentCode, CurveType, GldpcVariant, LdpcAlgorithm,
@@ -783,16 +783,6 @@ where
 /// Boxed decode closure used by per-thread decoder instances.
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
 
-/// The report of a product decode, whose `queries` is 0 for a decoder that
-/// issues none: the simulation counts iterations in place of a `None`.
-fn product_report(result: TurboDecoderResult) -> gf2_coding::traits::DecoderResult {
-    let queries = Some(result.total_queries.unwrap_or(0));
-    gf2_coding::traits::DecoderResult {
-        queries,
-        ..result.into()
-    }
-}
-
 /// Builds the decoder `turbo_cfg` selects for the product code of `component`.
 fn product_decoder<C>(
     component: C,
@@ -804,7 +794,7 @@ where
 {
     if let Some(cp) = turbo_cfg.chase_config() {
         let decoder = ChasePyndiahDecoder::with_config(component, cp).map_err(|e| e.to_string())?;
-        Ok(Box::new(move |llrs| product_report(decoder.decode(llrs))))
+        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
     } else {
         check_factor("alpha", turbo_cfg.alpha)?;
         if let Some(alpha_final) = turbo_cfg.alpha_final {
@@ -823,7 +813,7 @@ where
             let notify = Arc::clone(notice);
             decoder = decoder.on_gpu_fallback(move || notify());
         }
-        Ok(Box::new(move |llrs| product_report(decoder.decode(llrs))))
+        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
     }
 }
 
@@ -831,7 +821,7 @@ where
 struct FrameOutcome {
     bit_errors: usize,
     iterations: usize,
-    queries: usize,
+    queries: Option<usize>,
 }
 
 /// Frame-parallel product-code simulation: SNR points run sequentially and the
@@ -870,7 +860,7 @@ where
         let mut frame_errors = 0usize;
         let mut bit_errors = 0usize;
         let mut iterations = 0usize;
-        let mut queries = 0usize;
+        let mut queries = Some(0usize);
 
         #[cfg(feature = "parallel")]
         let workers = rayon::current_num_threads();
@@ -889,7 +879,7 @@ where
             FrameOutcome {
                 bit_errors: count_bit_errors(&message, &result.decoded_bits),
                 iterations: result.iterations,
-                queries: result.queries.expect("`product_report` sets the count"),
+                queries: result.queries,
             }
         };
 
@@ -927,7 +917,9 @@ where
                 frames += 1;
                 bit_errors += outcome.bit_errors;
                 iterations += outcome.iterations;
-                queries += outcome.queries;
+                queries = queries
+                    .zip(outcome.queries)
+                    .map(|(total, frame)| total + frame);
                 if outcome.bit_errors > 0 {
                     frame_errors += 1;
                     if frame_errors >= config.min_errors {
@@ -1821,7 +1813,7 @@ max_frames = 1
     }
 
     #[test]
-    fn a_component_decoder_without_queries_reports_zero_queries() {
+    fn product_reports_queries_only_when_the_decoder_counts_them() {
         let turbo = "turbo = { max_iterations = 2, alpha = 0.5, list_size = 2, max_queries = 200";
         for (extra, counts_queries) in [
             ("", true),
@@ -1848,9 +1840,11 @@ max_frames = 1
                 .unwrap();
                 let point = &results.points[0];
                 assert!(point.avg_iterations.unwrap() >= 1.0);
-                let reported = point.avg_queries_per_bit.unwrap();
-                assert_eq!(reported > 0.0, counts_queries, "{extra}: {reported}");
-                assert_eq!(reported == 0.0, !counts_queries, "{extra}: {reported}");
+                if counts_queries {
+                    assert!(point.avg_queries_per_bit.unwrap() > 0.0);
+                } else {
+                    assert_eq!(point.avg_queries_per_bit, None, "{extra}");
+                }
             }
         }
     }
