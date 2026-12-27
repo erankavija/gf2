@@ -805,7 +805,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
         n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
         #[cfg(feature = "simd")]
-        if let Some(plan) = block_gemm::digit_plan::<P, M>(choice, m, k, n) {
+        if let Some(plan) = block_gemm::digit_plan::<P>(choice, m, k, n) {
             return crate::field::panel_gemm::GemmCapability {
                 classical: true,
                 lane_width: plan.route().lane_width(),
@@ -813,8 +813,8 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
             };
         }
         let mersenne = simd_ops::fp_m31_gemm_classical_available::<P>();
-        let classical = mersenne || simd_ops::fp_small_gemm_classical_available::<P, M>(choice);
-        let register_block = m > 0 && k > 0 && n > 0 && block_gemm::serves::<P, M>(choice);
+        let classical = mersenne || simd_ops::fp_small_gemm_classical_available::<P>(choice);
+        let register_block = m > 0 && k > 0 && n > 0 && block_gemm::serves::<P>(choice);
         crate::field::panel_gemm::GemmCapability {
             classical,
             overwrite_transposed: register_block,
@@ -823,7 +823,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
             lane_width: if register_block {
                 block_gemm::BLOCK_COLS
             } else {
-                simd_ops::fp_gemm_lane_width::<P, M>(choice, m, k, n)
+                simd_ops::fp_gemm_lane_width::<P>(choice, m, k, n)
             },
             ..crate::field::panel_gemm::GemmCapability::PER_CELL
         }

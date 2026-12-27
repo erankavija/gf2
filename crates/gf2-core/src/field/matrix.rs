@@ -5926,10 +5926,7 @@ pub(crate) mod tests {
             assert_eq!(
                 used,
                 available
-                    && crate::gfp::simd_ops::schur_route_admits::<
-                        P,
-                        crate::field::resources::Ordinary,
-                    >(Routes::AUTOMATIC, m, k, n,)
+                    && crate::gfp::simd_ops::schur_route_admits::<P>(Routes::AUTOMATIC, m, k, n,)
             );
         }
         #[cfg(not(feature = "simd"))]

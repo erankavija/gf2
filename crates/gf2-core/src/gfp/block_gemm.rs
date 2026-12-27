@@ -78,11 +78,11 @@ pub(crate) const fn chunk_len<const P: u64>() -> usize {
 /// chunk supplies at least one product per output cell in a register block
 /// before flushing its high and low words; no chunk-length decline is needed.
 #[inline]
-pub(crate) fn serves<const P: u64, M: ResourceMarker>(choice: crate::reference::Routes) -> bool {
+pub(crate) fn serves<const P: u64>(choice: crate::reference::Routes) -> bool {
     P != 2
         && !use_specialized_storage(P)
         && !simd_ops::fp_m31_gemm_classical_available::<P>()
-        && !simd_ops::fp_small_gemm_classical_available::<P, M>(choice)
+        && !simd_ops::fp_small_gemm_classical_available::<P>(choice)
 }
 
 #[cfg(test)]
@@ -135,7 +135,7 @@ pub(crate) fn try_gemm<const P: u64, M: ResourceMarker>(
     out: &mut [Fp<P, M>],
     scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
-    if !serves::<P, M>(choice) || m == 0 || k == 0 || n == 0 || forced_scalar() {
+    if !serves::<P>(choice) || m == 0 || k == 0 || n == 0 || forced_scalar() {
         return false;
     }
     assert_eq!(Some(a.len()), m.checked_mul(k), "block_gemm: a shape");
@@ -143,7 +143,7 @@ pub(crate) fn try_gemm<const P: u64, M: ResourceMarker>(
     assert_eq!(Some(out.len()), m.checked_mul(n), "block_gemm: out shape");
 
     #[cfg(feature = "simd")]
-    if let Some(plan) = digit_plan::<P, M>(choice, m, k, n) {
+    if let Some(plan) = digit_plan::<P>(choice, m, k, n) {
         digit_product(plan, k, a, b_t, out);
         #[cfg(any(test, feature = "test-support"))]
         simd_ops::record_executed_prime_gemm_route(plan.route());
@@ -210,13 +210,13 @@ impl DigitPlan {
 /// D(D+1)/2 full-length products. Auto can also admit centered words or
 /// split only B under the chunk rules in [`crate::tuning::MontgomeryGemm`].
 #[cfg(feature = "simd")]
-pub(super) fn digit_plan<const P: u64, M: ResourceMarker>(
+pub(super) fn digit_plan<const P: u64>(
     choice: crate::reference::Routes,
     m: usize,
     k: usize,
     n: usize,
 ) -> Option<DigitPlan> {
-    if P < (1 << 16) || !serves::<P, M>(choice) || forced_scalar() || m == 0 || k == 0 || n == 0 {
+    if P < (1 << 16) || !serves::<P>(choice) || forced_scalar() || m == 0 || k == 0 || n == 0 {
         return None;
     }
     let options = crate::tuning::active().gemm().montgomery();
@@ -585,7 +585,6 @@ fn below_p_r<const P: u64>(t: u128) -> u128 {
 mod tests {
     use super::*;
     use crate::field::matrix::{gemm, FieldMatrix};
-    use crate::field::resources::Ordinary;
     use crate::field::ConstField;
     use crate::field::FiniteField;
 
@@ -667,7 +666,7 @@ mod tests {
     }
 
     fn check_word_boundaries<const P: u64>() {
-        assert!(serves::<P, Ordinary>(crate::reference::Routes::AUTOMATIC));
+        assert!(serves::<P>(crate::reference::Routes::AUTOMATIC));
         for m in SHAPES {
             for k in SHAPES {
                 for n in SHAPES {
@@ -1070,14 +1069,14 @@ mod tests {
     fn existing_whole_product_kernels_keep_precedence() {
         fn check<const P: u64>() {
             let available = simd_ops::fp_m31_gemm_classical_available::<P>()
-                || simd_ops::fp_small_gemm_classical_available::<P, Ordinary>(
+                || simd_ops::fp_small_gemm_classical_available::<P>(
                     crate::reference::Routes::AUTOMATIC,
                 );
             let a = vec![Fp::<P>::one(); 3 * 65];
             let b_t = vec![Fp::<P>::one(); 5 * 65];
             let mut out = vec![Fp::<P>::zero(); 3 * 5];
             if available {
-                assert!(!serves::<P, Ordinary>(crate::reference::Routes::AUTOMATIC));
+                assert!(!serves::<P>(crate::reference::Routes::AUTOMATIC));
                 assert!(!try_gemm(
                     crate::reference::Routes::AUTOMATIC,
                     &a,
@@ -1092,7 +1091,7 @@ mod tests {
                 assert!(capability.classical);
                 assert_eq!(
                     capability.lane_width,
-                    simd_ops::fp_gemm_lane_width::<P, Ordinary>(
+                    simd_ops::fp_gemm_lane_width::<P>(
                         crate::reference::Routes::AUTOMATIC,
                         3,
                         65,
@@ -1101,7 +1100,7 @@ mod tests {
                 );
             } else {
                 assert_eq!(
-                    serves::<P, Ordinary>(crate::reference::Routes::AUTOMATIC),
+                    serves::<P>(crate::reference::Routes::AUTOMATIC),
                     !use_specialized_storage(P)
                 );
             }
@@ -1165,7 +1164,7 @@ mod tests {
         assert!(!runs::<2_305_843_009_213_693_951>(2, 3, 5));
         assert_eq!(
             runs::<65_521>(2, 3, 5),
-            !simd_ops::fp_small_gemm_classical_available::<65_521, Ordinary>(
+            !simd_ops::fp_small_gemm_classical_available::<65_521>(
                 crate::reference::Routes::AUTOMATIC,
             )
         );

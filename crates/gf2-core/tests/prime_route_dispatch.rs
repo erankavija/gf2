@@ -139,7 +139,10 @@ fn confirmed_route<const Q: u64, M: ResourceMarker>(
     let a = FieldMatrix::new(m, k, Fp::<Q, M>::new(3));
     let b = FieldMatrix::new(k, n, Fp::<Q, M>::new(5));
     let (product, observation) = observe_gemm(|| gemm(&a, &b));
-    assert_eq!(product, FieldMatrix::new(m, n, Fp::<Q, M>::new(15 * k as u64)));
+    assert_eq!(
+        product,
+        FieldMatrix::new(m, n, Fp::<Q, M>::new(15 * k as u64))
+    );
     assert_eq!(
         observation.prime_route(),
         (reported != PrimeGemmRoute::Deferred).then_some(reported),
