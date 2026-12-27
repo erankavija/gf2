@@ -812,9 +812,11 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
                 ..crate::field::panel_gemm::GemmCapability::PER_CELL
             };
         }
+        let mersenne = simd_ops::fp_m31_gemm_classical_available::<P>();
+        let classical = mersenne || simd_ops::fp_small_gemm_classical_available::<P, M>(choice);
         crate::field::panel_gemm::GemmCapability {
-            classical: simd_ops::fp_m31_gemm_classical_available::<P>()
-                || simd_ops::fp_small_gemm_classical_available::<P, M>(choice),
+            classical,
+            row_major: mersenne || (classical && simd_ops::fp_small_enabled::<P>()),
             panels: false,
             lane_width: if m > 0 && k > 0 && n > 0 && block_gemm::serves::<P, M>(choice) {
                 block_gemm::BLOCK_COLS

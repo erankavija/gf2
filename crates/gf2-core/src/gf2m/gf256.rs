@@ -417,13 +417,17 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         k: usize,
         n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
+        let accelerated = !scalar_dispatch::<1, Cfg>();
+        let subcubic = Self::DEGREE == 8
+            && accelerated
+            && super::gf256_karatsuba::takes_bit_sliced_route(
+                &GemmShape { m, k, n },
+                Gf256GemmBlocking::structural(),
+            );
         crate::field::panel_gemm::GemmCapability {
-            subcubic: Self::DEGREE == 8
-                && !scalar_dispatch::<1, Cfg>()
-                && super::gf256_karatsuba::takes_bit_sliced_route(
-                    &GemmShape { m, k, n },
-                    Gf256GemmBlocking::structural(),
-                ),
+            row_major: subcubic
+                || (accelerated && (Self::DEGREE < 8 || Self::BYTE_PERMIT.is_some())),
+            subcubic,
             ..crate::field::panel_gemm::GemmCapability::PER_CELL
         }
     }

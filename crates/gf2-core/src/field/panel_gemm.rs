@@ -47,6 +47,9 @@ use crate::reference::Routes;
 pub struct GemmCapability {
     /// Opt into contiguous classical products and blocked solves.
     pub classical: bool,
+    /// Offer the row-major product before transposing a view. The hook
+    /// makes the final decision, independently of blocked solve eligibility.
+    pub row_major: bool,
     /// Offer coefficient panels before allocating extension-element scratch.
     pub panels: bool,
     /// Carrier elements per vector of the owned product's kernel, the output
@@ -62,6 +65,7 @@ pub struct GemmCapability {
 impl GemmCapability {
     pub(crate) const PER_CELL: Self = Self {
         classical: false,
+        row_major: false,
         panels: false,
         lane_width: 1,
         subcubic: false,

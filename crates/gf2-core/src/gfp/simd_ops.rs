@@ -1010,7 +1010,7 @@ pub(crate) fn fp_gemm_lane_width<const P: u64, M: ResourceMarker>(
 /// Whether the small-prime byte-lane dispatch handles `P`. `P = 2` is
 /// excluded because the byte-lane Barrett constant assumes `p ≥ 3`.
 #[inline]
-fn fp_small_enabled<const P: u64>() -> bool {
+pub(super) fn fp_small_enabled<const P: u64>() -> bool {
     P >= 3 && P <= 251
 }
 

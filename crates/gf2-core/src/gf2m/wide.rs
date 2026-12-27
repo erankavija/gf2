@@ -1061,13 +1061,13 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
 
     fn gemm_capability(
         _: crate::reference::Routes,
-        _m: usize,
-        _k: usize,
-        _n: usize,
+        m: usize,
+        k: usize,
+        n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
         use crate::field::panel_gemm::GemmCapability;
 
-        match (N, Cfg::M) {
+        let mut capability = match (N, Cfg::M) {
             (2, _) if !scalar_dispatch::<N, Cfg>() => GemmCapability {
                 classical: true,
                 ..GemmCapability::PER_CELL
@@ -1084,7 +1084,20 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
                 }
             }
             _ => GemmCapability::PER_CELL,
-        }
+        };
+        capability.row_major = N == 1
+            && match Cfg::M {
+                2..=7 => Self::BYTE_TABLES,
+                8 => Self::BYTE_TABLES && n < crate::gf256_region(false).gemm_strip,
+                _ => {
+                    !scalar_dispatch::<N, Cfg>()
+                        && super::sliced::admitted(
+                            Cfg::M,
+                            &super::byte_table::GemmShape { m, k, n },
+                        )
+                }
+            };
+        capability
     }
 
     /// The thread's bounded field part lends the whole-product buffers and

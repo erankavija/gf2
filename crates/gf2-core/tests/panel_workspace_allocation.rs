@@ -21,6 +21,31 @@ mod tower_fields;
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 #[test]
+fn per_cell_view_allocates_only_the_transpose() {
+    use gf2_core::field::matrix::gemm_into_view_with_panel_threshold;
+    type F = Fp<{ (1u64 << 61) - 1 }>;
+    let (m, k, n) = (19, 31, 37);
+    let a = FieldMatrix::new(m, k + 1, F::one());
+    let b = FieldMatrix::new(k, n + 1, F::one());
+    let mut c = FieldMatrix::zeros(m, n + 1);
+    let mut product = || {
+        gemm_into_view_with_panel_threshold(
+            &a.submat(.., 1..),
+            &b.submat(.., 1..),
+            c.submat_mut(.., 1..),
+            PanelThreshold::Structural,
+        )
+    };
+    product();
+    let (_, requests) = count(product);
+    assert_eq!(
+        (requests.allocations, requests.bytes),
+        (1, (k * n * size_of::<F>()) as u64)
+    );
+    assert_eq!(c.get(m - 1, n), F::new(k as u64));
+}
+
+#[test]
 fn warm_byte_lane_product_reuses_packed_storage() {
     type F = Fp<7>;
     // A MiB-scale packed right operand, with both dot and output fringes.
