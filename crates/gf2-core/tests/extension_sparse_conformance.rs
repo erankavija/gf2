@@ -533,6 +533,38 @@ fn large_const_quotient_sparse_products() {
         const MODULUS: [Fp<P63>; 5] = [Fp::new(14), Fp::new(1), Fp::new(0), Fp::new(0), Fp::new(0)];
     }
     assert!(Fp::<P63>::max_unreduced_additions() < 5);
+    type Q = ConstQuotient<2, Quadratic>;
+    // Both coordinates contribute to the fold, including across chunk boundaries.
+    let limit = Q::max_unreduced_additions();
+    let weights = [0, 1, limit - 1, limit, limit + 1, 2 * limit + 1];
+    let inner = weights[5];
+    let value = |i: usize| Q::new([Fp::new(P62 - 1 - i as u64), Fp::new(3 + 5 * i as u64)]);
+    let a = SpFieldMatrix::from_coo(
+        weights.len(),
+        inner,
+        weights
+            .into_iter()
+            .enumerate()
+            .flat_map(|(r, w)| (0..w).map(move |k| (r, k, value(k)))),
+    );
+    let (ptr, cols, values) = a.as_raw_parts();
+    for width in [0, 1, 2, 17] {
+        let b: Vec<_> = (0..inner * width).map(value).collect();
+        let mut out = vec![Q::one(); weights.len() * width];
+        let ran = Q::try_simd_spmm(ptr, cols, values, &b, inner, width, &mut out);
+        if width >= 2 {
+            assert!(ran);
+        }
+        if ran {
+            for (r, w) in weights.into_iter().enumerate() {
+                for j in 0..width {
+                    let expected =
+                        (0..w).fold(Q::zero(), |sum, k| sum + value(k) * b[k * width + j]);
+                    assert_eq!(out[r * width + j], expected);
+                }
+            }
+        }
+    }
     conformance(ConstQuotient::<2, Quadratic>::zero(), false);
     conformance(ConstQuotient::<3, Cubic>::zero(), false);
     conformance(ConstQuotient::<5, Quintic>::zero(), false);
