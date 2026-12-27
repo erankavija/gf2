@@ -4,7 +4,7 @@
 
 use super::flooding_profile::FloodingProfile;
 use super::nr_5g::FILLER_LLR;
-use super::{DecodeIntoResult, LaneBackend, LdpcCode};
+use super::{DecodeIntoResult, LaneBackend, LdpcCode, QuasiCyclicLdpc};
 use crate::llr::Llr;
 use gf2_core::BitVec;
 pub use gf2_kernels_simd::ldpc_layered::LayeredRule;
@@ -321,8 +321,6 @@ impl LayeredConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayerError {
-    /// The code retains no quasi-cyclic structure to layer it by.
-    MissingQuasiCyclicStructure,
     /// A layer names a check index at or beyond the code's `m`.
     CheckOutOfRange {
         /// The offending check.
@@ -350,9 +348,6 @@ pub enum LayerError {
 impl std::fmt::Display for LayerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingQuasiCyclicStructure => {
-                write!(f, "the code retains no quasi-cyclic structure")
-            }
             Self::CheckOutOfRange { check } => write!(f, "check {check} is out of range"),
             Self::DuplicateCheck { check } => write!(f, "check {check} appears twice"),
             Self::MissingCheck { check } => write!(f, "check {check} is in no layer"),
@@ -375,6 +370,42 @@ fn code_rows(code: &LdpcCode) -> Vec<Vec<usize>> {
             columns
         })
         .collect()
+}
+
+// The DVB row permutation changes the update order. Recover it only
+// when the lifted checks agree in the original coordinates.
+fn indexed_dvb(code: &LdpcCode) -> Option<QuasiCyclicLdpc> {
+    use super::dvb_t2::{builder, dvb_t2_matrices::CODE_TABLES, DvbParams};
+
+    CODE_TABLES.iter().find_map(|&(frame, rate, table)| {
+        let params = DvbParams::for_code(frame, rate);
+        if (params.m, params.n) != (code.m(), code.n()) {
+            return None;
+        }
+        let qc = builder::build_dvb_quasi_cyclic(table, &params);
+        code.matches_quasi_cyclic(&qc).then_some(qc)
+    })
+}
+
+// A layer pads every lane to the largest degree. Limiting a mixed
+// group to one kernel vector bounds the padding per edge.
+fn consecutive_layers(rows: &[Vec<usize>], n: usize) -> Vec<Vec<usize>> {
+    let mut layers = Vec::new();
+    let mut start = 0;
+    let mut owner = vec![None; n];
+    for (check, columns) in rows.iter().enumerate() {
+        if check - start == LAYER_LANES || columns.iter().any(|&v| owner[v] == Some(start)) {
+            layers.push((start..check).collect());
+            start = check;
+        }
+        for &v in columns {
+            owner[v] = Some(start);
+        }
+    }
+    if start < rows.len() {
+        layers.push((start..rows.len()).collect());
+    }
+    layers
 }
 
 /// Splits each group of checks into layers: in group order, each check joins
@@ -624,26 +655,39 @@ impl LayeredDecoder {
         Self::with_config(code, LayeredConfig::for_code(code))
     }
 
-    /// Layers a code with retained QC structure by base-matrix row block, in
-    /// ascending order.
+    /// Layers retained QC structure by ascending base row block. Without
+    /// retained structure, an exact indexed DVB-T2 matrix uses its standard
+    /// QC order. All other matrices use ascending check order, grouping
+    /// consecutive checks until a variable repeats or a vector fills.
+    /// The configuration is used unchanged in every case.
     ///
-    /// The schedule runs over the lifted matrix, so the variables of a
-    /// circulant are contiguous whatever the structure's row and column
-    /// orders. A row block holding several circulants of one column block
-    /// is split into layers sharing no variable, each check joining the first
-    /// that admits it in lifted-row order. Uses AVX2 when the `simd` feature
-    /// and host support it, otherwise portable code. Construction takes
-    /// O(E (log d + s)) time and O(n s + E) space for E edges, largest check
-    /// degree d and at most s layers per row block.
+    /// QC schedules use lifted coordinates to keep circulants contiguous.
+    /// Each check joins the first layer of its block with no shared variable,
+    /// in lifted-row order. Uses AVX2 when supported by the build and host.
+    ///
+    /// For m checks, n variables, E edges and maximum degree d, consecutive
+    /// scheduling takes O(m + n + E log(d + 1)) time and O(m + n + E) space.
+    /// Probing a DVB-T2 matrix of matching dimensions additionally expands and
+    /// compares its edges, sorting in O(E' log E') time for E' candidate edges.
+    /// QC scheduling with at most s layers per block takes O(m + n s +
+    /// E (log(d + 1) + s)) time and O(m + n s + E) space.
     ///
     /// # Errors
     ///
-    /// Returns [`LayerError::MissingQuasiCyclicStructure`] without that
-    /// structure; [`Self::with_layers`] takes such a code.
+    /// Returns a [`LayerError`] if the derived partition fails validation.
     pub fn with_config(code: &LdpcCode, config: LayeredConfig) -> Result<Self, LayerError> {
-        let qc = code
-            .quasi_cyclic()
-            .ok_or(LayerError::MissingQuasiCyclicStructure)?;
+        let recovered;
+        let qc = if let Some(qc) = code.quasi_cyclic() {
+            qc
+        } else if let Some(qc) = indexed_dvb(code) {
+            recovered = qc;
+            &recovered
+        } else {
+            let rows = code_rows(code);
+            let partition = consecutive_layers(&rows, code.n());
+            let schedule = Schedule::new(code.n(), &rows, &partition)?;
+            return Ok(Self::from_schedule(schedule, None, config));
+        };
         let (z, m, n) = (
             qc.expansion_factor(),
             qc.expanded_rows(),
