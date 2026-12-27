@@ -426,11 +426,12 @@ fn solve_resident<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     }
 }
 
-/// The packed handles of a byte prime: each binds the tables once, at
-/// construction, and Prohibit declines all three.
+/// Packed handles bind any conversion tables at construction. Prohibit
+/// performs the same operations without binding tables.
 fn packed_handles<const P: u64, M: ResourceMarker>() {
     let v = Fp::<P, M>::new;
-    let available = maybe_fp_small().is_some() && M::POLICY != ResourcePolicy::Prohibit;
+    let available = maybe_fp_small().is_some();
+    let binds = available && M::POLICY != ResourcePolicy::Prohibit;
     let bound = |reads: bool, name: &str| {
         let counts = take_table_observations();
         assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, name));
@@ -447,7 +448,7 @@ fn packed_handles<const P: u64, M: ResourceMarker>() {
             assert_eq!(out, [v(x + 2)]);
         }
     }
-    bound(available && converts::<P>(), "matvec");
+    bound(binds && converts::<P>(), "matvec");
 
     let basis = Fp::<P, M>::try_make_basis_reducer(Routes::AUTOMATIC, 2);
     assert_eq!(basis.is_some(), available);
@@ -458,7 +459,7 @@ fn packed_handles<const P: u64, M: ResourceMarker>() {
         let (residual, coeffs) = basis.reduce(&[v(1), v(1)], &[0]);
         assert_eq!((residual, coeffs), (vec![v(0), half], vec![half]));
     }
-    bound(available, "basis");
+    bound(binds, "basis");
 
     assert_eq!(Fp::<P, M>::chain_poly_arith_available(), available);
     let chain = Fp::<P, M>::try_make_chain_poly_arith(2);
@@ -471,7 +472,7 @@ fn packed_handles<const P: u64, M: ResourceMarker>() {
         let poly = chain.finish_buf(&buf, &v(0));
         assert_eq!(poly.into_coefficients(), [v(P - 2), v(1)]);
     }
-    bound(available, "chain polynomials");
+    bound(binds, "chain polynomials");
 }
 
 fn shared<const P: u64>() {
