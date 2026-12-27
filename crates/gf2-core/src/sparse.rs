@@ -421,6 +421,11 @@ pub fn deterministic_sparse_bitvec_fixture(len: usize) -> BitVec {
     x
 }
 
+#[inline]
+fn prefetch_edge(edge: usize, end: usize, distance: usize) -> Option<usize> {
+    (distance != 0 && distance < end - edge).then(|| edge + distance)
+}
+
 impl SpBitMatrixBlockCsr {
     /// Number of rows.
     #[inline]
@@ -494,8 +499,7 @@ impl SpBitMatrixBlockCsr {
                 let mut acc = 0u64;
 
                 for edge in start..end {
-                    let future = edge + prefetch_distance;
-                    if prefetch_distance != 0 && future < end {
+                    if let Some(future) = prefetch_edge(edge, end, prefetch_distance) {
                         let future_word = self.indices[future] >> 6;
                         let ptr = x_words.as_ptr().wrapping_add(future_word).cast::<u8>();
                         prefetch_read_l1(ptr);
@@ -1529,6 +1533,15 @@ impl SpBitMatrixDual {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn prefetch_edge_respects_row_end() {
+        assert_eq!(prefetch_edge(5, 9, 0), None);
+        assert_eq!(prefetch_edge(5, 9, 3), Some(8));
+        assert_eq!(prefetch_edge(5, 9, 4), None);
+        assert_eq!(prefetch_edge(5, 9, usize::MAX - 1), None);
+        assert_eq!(prefetch_edge(5, 9, usize::MAX), None);
+    }
 
     fn bitvec_from_pattern(len: usize, salt: usize) -> BitVec {
         let mut bits = BitVec::with_capacity(len);
