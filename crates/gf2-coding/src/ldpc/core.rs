@@ -198,24 +198,28 @@ impl LdpcCode {
     /// circulants and E edges.
     #[must_use]
     pub fn attach_quasi_cyclic(&mut self, qc: &QuasiCyclicLdpc) -> bool {
-        if qc.expanded_rows() != self.m || qc.expanded_cols() != self.n {
-            return false;
-        }
-        let lifted = SpBitMatrixDual::from_coo(self.m, self.n, &qc.to_edges());
-        let equal = (0..self.m).all(|row| {
-            let sorted = |matrix: &SpBitMatrixDual| {
-                let mut columns: Vec<_> = matrix.row_iter(row).collect();
-                columns.sort_unstable();
-                columns
-            };
-            sorted(&lifted) == sorted(&self.h)
-        });
+        let equal = self.matches_quasi_cyclic(qc);
         if equal {
             let mut structure = qc.clone();
             structure.constructor_profile = None;
             self.qc = Some(std::sync::Arc::new(structure));
         }
         equal
+    }
+
+    pub(super) fn matches_quasi_cyclic(&self, qc: &QuasiCyclicLdpc) -> bool {
+        if qc.expanded_rows() != self.m || qc.expanded_cols() != self.n {
+            return false;
+        }
+        let lifted = SpBitMatrixDual::from_coo(self.m, self.n, &qc.to_edges());
+        (0..self.m).all(|row| {
+            let sorted = |matrix: &SpBitMatrixDual| {
+                let mut columns: Vec<_> = matrix.row_iter(row).collect();
+                columns.sort_unstable();
+                columns
+            };
+            sorted(&lifted) == sorted(&self.h)
+        })
     }
 
     /// Creates a 5G NR mother code and retains its quasi-cyclic structure

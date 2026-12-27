@@ -4,7 +4,7 @@
 
 use super::flooding_profile::FloodingProfile;
 use super::nr_5g::FILLER_LLR;
-use super::{DecodeIntoResult, LaneBackend, LdpcCode};
+use super::{DecodeIntoResult, LaneBackend, LdpcCode, QuasiCyclicLdpc};
 use crate::llr::Llr;
 use gf2_core::BitVec;
 pub use gf2_kernels_simd::ldpc_layered::LayeredRule;
@@ -321,8 +321,8 @@ impl LayeredConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayerError {
-    /// The code retains no quasi-cyclic structure to layer it by.
-    MissingQuasiCyclicStructure,
+    /// A padded message or schedule array exceeds the addressable slice size.
+    ScheduleTooLarge,
     /// A layer names a check index at or beyond the code's `m`.
     CheckOutOfRange {
         /// The offending check.
@@ -350,8 +350,11 @@ pub enum LayerError {
 impl std::fmt::Display for LayerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingQuasiCyclicStructure => {
-                write!(f, "the code retains no quasi-cyclic structure")
+            Self::ScheduleTooLarge => {
+                write!(
+                    f,
+                    "padded messages or metadata exceed the addressable slice size"
+                )
             }
             Self::CheckOutOfRange { check } => write!(f, "check {check} is out of range"),
             Self::DuplicateCheck { check } => write!(f, "check {check} appears twice"),
@@ -377,9 +380,46 @@ fn code_rows(code: &LdpcCode) -> Vec<Vec<usize>> {
         .collect()
 }
 
+// The DVB row permutation changes the update order. Recover it only
+// when the lifted checks agree in the original coordinates.
+fn indexed_dvb(code: &LdpcCode) -> Option<QuasiCyclicLdpc> {
+    use super::dvb_t2::{builder, dvb_t2_matrices::CODE_TABLES, DvbParams};
+
+    CODE_TABLES.iter().find_map(|&(frame, rate, table)| {
+        let params = DvbParams::for_code(frame, rate);
+        if (params.m, params.n) != (code.m(), code.n()) {
+            return None;
+        }
+        let qc = builder::build_dvb_quasi_cyclic(table, &params);
+        code.matches_quasi_cyclic(&qc).then_some(qc)
+    })
+}
+
+// A layer pads every lane to the largest degree. Limiting a mixed
+// group to one kernel vector bounds the padding per edge.
+fn consecutive_layers(rows: &[Vec<usize>], n: usize) -> Vec<Vec<usize>> {
+    let mut layers = Vec::new();
+    let mut start = 0;
+    let mut owner = vec![usize::MAX; n];
+    for (check, columns) in rows.iter().enumerate() {
+        if check - start == LAYER_LANES || columns.iter().any(|&v| owner[v] == start) {
+            layers.push((start..check).collect());
+            start = check;
+        }
+        for &v in columns {
+            owner[v] = start;
+        }
+    }
+    if start < rows.len() {
+        layers.push((start..rows.len()).collect());
+    }
+    layers
+}
+
 /// Splits each group of checks into layers: in group order, each check joins
-/// the first of its group's layers it shares no variable with. Takes O(E * s)
-/// time for E edges and at most s layers per group.
+/// the first of its group's layers it shares no variable with. Takes
+/// O(m + n s + E s) time for m checks, n variables, E edges and at most
+/// s layers per nonempty group.
 fn split_conflicts(rows: &[Vec<usize>], n: usize, groups: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut layers: Vec<Vec<usize>> = Vec::new();
     // stamps[s][v] == group + 1 when variable v is in the group's layer s.
@@ -410,46 +450,52 @@ fn split_conflicts(rows: &[Vec<usize>], n: usize, groups: &[Vec<usize>]) -> Vec<
 /// A contiguous copy between the posterior and a layer buffer.
 #[derive(Debug, Clone, Copy)]
 struct Run {
-    offset: u32,
-    var: u32,
-    len: u32,
+    offset: usize,
+    var: usize,
+    len: usize,
 }
 
 /// Schedule positions `schedule..schedule + len` hold the code variables
 /// `code + i * step`.
 #[derive(Debug, Clone, Copy)]
 struct Stride {
-    schedule: u32,
-    code: u32,
-    step: u32,
-    len: u32,
+    schedule: usize,
+    code: usize,
+    step: usize,
+    len: usize,
 }
 
 /// Splits a variable order into maximal arithmetic runs of positive step;
 /// the column orders of DVB-T2 parity are transposes, a few hundred runs.
-fn strides(order: &[u32]) -> Vec<Stride> {
+fn strides(order: &[usize]) -> Result<Vec<Stride>, LayerError> {
     let mut strides = Vec::new();
     let mut start = 0;
     while start < order.len() {
         let code = order[start];
-        let step = match order.get(start + 1) {
-            Some(&next) if next > code => next - code,
-            _ => 1,
-        };
-        let len = order[start..]
-            .iter()
-            .zip(0u32..)
-            .take_while(|&(&v, i)| u64::from(v) == u64::from(code) + u64::from(i) * u64::from(step))
-            .count();
-        strides.push(Stride {
-            schedule: start as u32,
-            code,
-            step,
-            len: len as u32,
-        });
+        let mut len = 1;
+        let mut step = 1;
+        for pair in order[start..].windows(2) {
+            let Some(delta) = pair[1].checked_sub(pair[0]) else {
+                break;
+            };
+            if delta == 0 || (len > 1 && delta != step) {
+                break;
+            }
+            step = delta;
+            len += 1;
+        }
+        append_entry(
+            &mut strides,
+            Stride {
+                schedule: start,
+                code,
+                step,
+                len,
+            },
+        )?;
         start += len;
     }
-    strides
+    Ok(strides)
 }
 
 /// One layer: its checks of degree two or more, as lanes.
@@ -476,11 +522,63 @@ struct Schedule {
     n: usize,
     layers: Vec<Layer>,
     runs: Vec<Run>,
-    absent: Vec<u32>,
-    singletons: Vec<u32>,
+    absent: Vec<usize>,
+    singletons: Vec<usize>,
     message_len: usize,
     buffer_len: usize,
     max_stride: usize,
+}
+
+fn array_end<T>(start: usize, additional: usize) -> Result<usize, LayerError> {
+    let end = start
+        .checked_add(additional)
+        .ok_or(LayerError::ScheduleTooLarge)?;
+    std::alloc::Layout::array::<T>(end).map_err(|_| LayerError::ScheduleTooLarge)?;
+    Ok(end)
+}
+
+// Once doubling would exceed the slice limit, take half the remaining
+// space at a time rather than reallocating for each additional element.
+fn bounded_growth<T>(capacity: usize, required: usize) -> usize {
+    let limit = isize::MAX as usize / size_of::<T>();
+    required.max(capacity + (limit - capacity).div_ceil(2))
+}
+
+fn reserve_entries<T>(entries: &mut Vec<T>, end: usize) {
+    let capacity = entries.capacity();
+    if end <= capacity {
+        return;
+    }
+    if capacity > isize::MAX as usize / size_of::<T>() / 2 {
+        let target = bounded_growth::<T>(capacity, end);
+        entries.reserve_exact(target - entries.len());
+    } else {
+        entries.reserve(end - entries.len());
+    }
+}
+
+fn append_entry<T>(entries: &mut Vec<T>, entry: T) -> Result<(), LayerError> {
+    let end = array_end::<T>(entries.len(), 1)?;
+    reserve_entries(entries, end);
+    entries.push(entry);
+    Ok(())
+}
+
+// This bound also proves that every slot × stride + lane offset fits.
+fn message_end(start: usize, degree: usize, stride: usize) -> Result<usize, LayerError> {
+    let slots = degree
+        .checked_mul(stride)
+        .ok_or(LayerError::ScheduleTooLarge)?;
+    array_end::<i8>(start, slots)
+}
+
+fn absent_range(
+    start: usize,
+    degree: usize,
+    lanes: &[Vec<usize>],
+) -> Result<std::ops::Range<usize>, LayerError> {
+    let absent = lanes.iter().map(|lane| degree - lane.len()).sum();
+    Ok(start..array_end::<usize>(start, absent)?)
 }
 
 impl Schedule {
@@ -517,12 +615,12 @@ impl Schedule {
                 }
                 match columns.len() {
                     0 => {}
-                    1 => schedule.singletons.push(columns[0] as u32),
+                    1 => append_entry(&mut schedule.singletons, columns[0])?,
                     _ => lanes.push(columns.clone()),
                 }
             }
             if !lanes.is_empty() {
-                schedule.push_layer(&lanes);
+                schedule.push_layer(&lanes)?;
             }
         }
         if let Some(check) = seen.iter().position(|&s| !s) {
@@ -531,46 +629,64 @@ impl Schedule {
         Ok(schedule)
     }
 
-    fn push_layer(&mut self, lanes: &[Vec<usize>]) {
+    fn push_layer(&mut self, lanes: &[Vec<usize>]) -> Result<(), LayerError> {
         let degree = lanes.iter().map(Vec::len).max().unwrap_or(0);
-        let stride = lanes.len().div_ceil(LAYER_LANES) * LAYER_LANES;
-        let (runs_start, absent_start) = (self.runs.len(), self.absent.len());
+        let stride = lanes
+            .len()
+            .checked_next_multiple_of(LAYER_LANES)
+            .ok_or(LayerError::ScheduleTooLarge)?;
+        let end = message_end(self.message_len, degree, stride)?;
+        let absent = absent_range(self.absent.len(), degree, lanes)?;
+        reserve_entries(&mut self.absent, absent.end);
+        let runs_start = self.runs.len();
         for slot in 0..degree {
             let mut open: Option<Run> = None;
             for (lane, columns) in lanes.iter().enumerate() {
-                let offset = (slot * stride + lane) as u32;
+                let offset = slot * stride + lane;
                 let Some(&var) = columns.get(slot) else {
                     self.absent.push(offset);
-                    self.runs.extend(open.take());
+                    if let Some(run) = open.take() {
+                        append_entry(&mut self.runs, run)?;
+                    }
                     continue;
                 };
-                let var = var as u32;
                 match &mut open {
-                    Some(run) if run.offset + run.len == offset && run.var + run.len == var => {
+                    Some(run)
+                        if offset.checked_sub(run.offset) == Some(run.len)
+                            && var.checked_sub(run.var) == Some(run.len) =>
+                    {
                         run.len += 1;
                     }
                     _ => {
-                        self.runs.extend(open.replace(Run {
+                        if let Some(run) = open.replace(Run {
                             offset,
                             var,
                             len: 1,
-                        }));
+                        }) {
+                            append_entry(&mut self.runs, run)?;
+                        }
                     }
                 }
             }
-            self.runs.extend(open);
+            if let Some(run) = open {
+                append_entry(&mut self.runs, run)?;
+            }
         }
-        self.layers.push(Layer {
-            degree,
-            width: lanes.len(),
-            stride,
-            messages: self.message_len,
-            runs: runs_start..self.runs.len(),
-            absent: absent_start..self.absent.len(),
-        });
-        self.message_len += degree * stride;
+        append_entry(
+            &mut self.layers,
+            Layer {
+                degree,
+                width: lanes.len(),
+                stride,
+                messages: self.message_len,
+                runs: runs_start..self.runs.len(),
+                absent,
+            },
+        )?;
+        self.message_len = end;
         self.buffer_len = self.buffer_len.max(degree * stride);
         self.max_stride = self.max_stride.max(stride);
+        Ok(())
     }
 }
 
@@ -624,26 +740,46 @@ impl LayeredDecoder {
         Self::with_config(code, LayeredConfig::for_code(code))
     }
 
-    /// Layers a code with retained QC structure by base-matrix row block, in
-    /// ascending order.
+    /// Layers retained QC structure by ascending base row block. Without
+    /// retained structure, an exact indexed DVB-T2 matrix uses its standard
+    /// QC order. All other matrices use ascending check order, grouping
+    /// consecutive checks until a variable repeats or a vector fills.
+    /// The configuration is used unchanged in every case.
     ///
-    /// The schedule runs over the lifted matrix, so the variables of a
-    /// circulant are contiguous whatever the structure's row and column
-    /// orders. A row block holding several circulants of one column block
-    /// is split into layers sharing no variable, each check joining the first
-    /// that admits it in lifted-row order. Uses AVX2 when the `simd` feature
-    /// and host support it, otherwise portable code. Construction takes
-    /// O(E (log d + s)) time and O(n s + E) space for E edges, largest check
-    /// degree d and at most s layers per row block.
+    /// QC schedules use lifted coordinates to keep circulants contiguous.
+    /// Each check joins the first layer of its block with no shared variable,
+    /// in lifted-row order. Uses AVX2 when supported by the build and host.
+    ///
+    /// For m checks, n variables, E edges and maximum degree d, consecutive
+    /// scheduling takes O(m + n + E log(d + 1)) time and O(m + n + E) space.
+    /// A DVB-T2 probe of matching dimensions additionally expands and compares
+    /// the candidate with E' edges, taking O(m + n + E log(d + 1) + E' log(E' + 1))
+    /// time and O(m + n + E + E') space.
+    ///
+    /// For C circulants of lift z and at most s layers per row block, QC
+    /// scheduling takes O(m + n(s + 1) + C z + E (log(d + 1) + s) + P) time
+    /// and O(m + n(s + 1) + C z + P + E) space. Expansion visits masked rows
+    /// too. P is the sum of maximum degree times padded lane count over layers.
+    /// Consecutive scheduling bounds each layer to one vector, so P is O(E)
+    /// there. In a wide layer with unequal degrees P can greatly exceed E.
     ///
     /// # Errors
     ///
-    /// Returns [`LayerError::MissingQuasiCyclicStructure`] without that
-    /// structure; [`Self::with_layers`] takes such a code.
+    /// Returns a [`LayerError`] if the derived partition fails validation or
+    /// its padded messages or metadata exceed the addressable slice size.
     pub fn with_config(code: &LdpcCode, config: LayeredConfig) -> Result<Self, LayerError> {
-        let qc = code
-            .quasi_cyclic()
-            .ok_or(LayerError::MissingQuasiCyclicStructure)?;
+        let recovered;
+        let qc = if let Some(qc) = code.quasi_cyclic() {
+            qc
+        } else if let Some(qc) = indexed_dvb(code) {
+            recovered = qc;
+            &recovered
+        } else {
+            let rows = code_rows(code);
+            let partition = consecutive_layers(&rows, code.n());
+            let schedule = Schedule::new(code.n(), &rows, &partition)?;
+            return Self::from_schedule(schedule, None, config);
+        };
         let (z, m, n) = (
             qc.expansion_factor(),
             qc.expanded_rows(),
@@ -662,33 +798,36 @@ impl LayeredDecoder {
             .collect();
         let partition = split_conflicts(&rows, n, &blocks);
         let schedule = Schedule::new(n, &rows, &partition)?;
-        let variables = qc
-            .col_order()
-            .map(|order| order.iter().map(|&v| v as u32).collect());
-        Ok(Self::from_schedule(schedule, variables, config))
+        let variables = qc.col_order();
+        Self::from_schedule(schedule, variables, config)
     }
 
     /// Layers a code by an explicit partition of its checks, updated in the
-    /// given order; within a layer, lanes follow the listed check order.
+    /// given order. Within a layer, lanes follow the listed check order.
+    /// For a valid partition with k layers, construction takes
+    /// O(k + m + n + E log(d + 1) + P) time and O(m + n + E + P) space
+    /// with the notation of [`Self::with_config`].
     ///
     /// # Errors
     ///
-    /// Returns a [`LayerError`] unless every check appears exactly once and
-    /// no two checks of one layer share a variable.
+    /// Returns a [`LayerError`] unless every check appears exactly once,
+    /// no two checks of one layer share a variable, and each schedule array
+    /// fits in an addressable slice.
     pub fn with_layers(
         code: &LdpcCode,
         partition: &[Vec<usize>],
         config: LayeredConfig,
     ) -> Result<Self, LayerError> {
         let schedule = Schedule::new(code.n(), &code_rows(code), partition)?;
-        Ok(Self::from_schedule(schedule, None, config))
+        Self::from_schedule(schedule, None, config)
     }
 
     fn from_schedule(
         schedule: Schedule,
-        variables: Option<Vec<u32>>,
+        variables: Option<&[usize]>,
         config: LayeredConfig,
-    ) -> Self {
+    ) -> Result<Self, LayerError> {
+        let strides = variables.map(strides).transpose()?;
         let (kernel, pack_signs, backend) = (
             LayerKernel::portable(),
             pack_signs_portable as PackSignsFn,
@@ -700,14 +839,14 @@ impl LayeredDecoder {
             .map_or((kernel, pack_signs, backend), |(fns, pack)| {
                 (fns, pack, LaneBackend::Avx2)
             });
-        Self {
+        Ok(Self {
             posterior: vec![0; schedule.n],
             output: if variables.is_some() {
                 vec![0; schedule.n]
             } else {
                 Vec::new()
             },
-            strides: variables.as_deref().map(strides),
+            strides,
             messages: vec![0; schedule.message_len],
             words: Vec::with_capacity(schedule.n.div_ceil(64)),
             buffer: vec![0; schedule.buffer_len],
@@ -719,7 +858,7 @@ impl LayeredDecoder {
             pack_signs,
             backend,
             last_iterations: 0,
-        }
+        })
     }
 
     /// Selects the portable kernel on every host.
@@ -765,8 +904,9 @@ impl LayeredDecoder {
     /// One iteration updates every layer in order; each layer reads the
     /// beliefs its predecessors wrote. Early termination stops after the
     /// first iteration in which no decision changed and every check was
-    /// satisfied at its update. Each iteration takes O(E) time. Reuses
-    /// all workspace; only `codeword` may grow.
+    /// satisfied at its update. Each iteration takes O(E + P) time for E edges
+    /// and P padded message slots as in [`Self::with_config`]. The decoder
+    /// reuses its workspace. Only `codeword` may grow.
     ///
     /// # Panics
     ///
@@ -789,8 +929,8 @@ impl LayeredDecoder {
         }
         if let Some(strides) = &self.strides {
             for run in strides {
-                let (schedule, len) = (run.schedule as usize, run.len as usize);
-                let (code, step) = (run.code as usize, run.step as usize);
+                let (schedule, len) = (run.schedule, run.len);
+                let (code, step) = (run.code, run.step);
                 let to = &mut self.posterior[schedule..schedule + len];
                 let from = &self.output[code..=code + (len - 1) * step];
                 for (slot, &value) in to.iter_mut().zip(from.iter().step_by(step)) {
@@ -815,7 +955,7 @@ impl LayeredDecoder {
                 .schedule
                 .singletons
                 .iter()
-                .all(|&v| self.posterior[v as usize] >= 0);
+                .all(|&v| self.posterior[v] >= 0);
             if self.config.early_termination && settled {
                 break;
             }
@@ -826,8 +966,8 @@ impl LayeredDecoder {
         let beliefs = match &self.strides {
             Some(strides) => {
                 for run in strides {
-                    let (schedule, len) = (run.schedule as usize, run.len as usize);
-                    let (code, step) = (run.code as usize, run.step as usize);
+                    let (schedule, len) = (run.schedule, run.len);
+                    let (code, step) = (run.code, run.step);
                     let from = &self.posterior[schedule..schedule + len];
                     let to = &mut self.output[code..=code + (len - 1) * step];
                     for (slot, &value) in to.iter_mut().step_by(step).zip(from) {
@@ -858,12 +998,12 @@ impl LayeredDecoder {
         let messages = &mut self.messages[layer.messages..layer.messages + length];
         let runs = &self.schedule.runs[layer.runs.clone()];
         for run in runs {
-            let (offset, var, len) = (run.offset as usize, run.var as usize, run.len as usize);
+            let (offset, var, len) = (run.offset, run.var, run.len);
             buffer[offset..offset + len].copy_from_slice(&self.posterior[var..var + len]);
         }
         for &offset in &self.schedule.absent[layer.absent.clone()] {
-            buffer[offset as usize] = LAYER_SATURATION;
-            messages[offset as usize] = 0;
+            buffer[offset] = LAYER_SATURATION;
+            messages[offset] = 0;
         }
         let settled = self.kernel.update_layer(
             self.config.params,
@@ -874,7 +1014,7 @@ impl LayeredDecoder {
             layer.width,
         );
         for run in runs {
-            let (offset, var, len) = (run.offset as usize, run.var as usize, run.len as usize);
+            let (offset, var, len) = (run.offset, run.var, run.len);
             self.posterior[var..var + len].copy_from_slice(&buffer[offset..offset + len]);
         }
         settled
@@ -884,20 +1024,15 @@ impl LayeredDecoder {
         for (bit, &value) in self.hard.iter_mut().zip(&self.posterior) {
             *bit = u8::from(value < 0);
         }
-        if self
-            .schedule
-            .singletons
-            .iter()
-            .any(|&v| self.hard[v as usize] != 0)
-        {
+        if self.schedule.singletons.iter().any(|&v| self.hard[v] != 0) {
             return false;
         }
         for layer in &self.schedule.layers {
             let parity = &mut self.parity[..layer.stride];
             parity.fill(0);
             for run in &self.schedule.runs[layer.runs.clone()] {
-                let lane = run.offset as usize % layer.stride;
-                let (var, len) = (run.var as usize, run.len as usize);
+                let lane = run.offset % layer.stride;
+                let (var, len) = (run.var, run.len);
                 for (p, &h) in parity[lane..lane + len]
                     .iter_mut()
                     .zip(&self.hard[var..var + len])
@@ -910,5 +1045,113 @@ impl LayeredDecoder {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn run_preserves_variables_above_u32() {
+        let high = u32::MAX as usize + 1;
+        let mut schedule = Schedule::new(0, &[], &[]).unwrap();
+        schedule.push_layer(&[vec![1, high]]).unwrap();
+        assert_eq!(schedule.runs[1].var, high);
+        let mut schedule = Schedule::new(0, &[], &[]).unwrap();
+        schedule
+            .push_layer(&[vec![1, high - 1], vec![2, high]])
+            .unwrap();
+        assert_eq!(schedule.runs[1].var, high - 1);
+        assert_eq!(schedule.runs[1].len, 2);
+    }
+
+    #[test]
+    fn absent_metadata_needs_more_than_one_byte_per_slot() {
+        let lanes = [vec![0, 1], vec![2, 3, 4]];
+        let max = isize::MAX as usize / size_of::<usize>();
+        assert_eq!(absent_range(max - 1, 3, &lanes), Ok(max - 1..max));
+        assert_eq!(
+            absent_range(max, 3, &lanes),
+            Err(LayerError::ScheduleTooLarge)
+        );
+        #[cfg(target_pointer_width = "32")]
+        {
+            let mut wide: Vec<_> = (0..32768)
+                .map(|i| vec![16387 + 2 * i, 16388 + 2 * i])
+                .collect();
+            wide[0] = (0..16387).collect();
+            assert!(message_end(0, 16387, wide.len()).is_ok());
+            assert_eq!(
+                absent_range(0, 16387, &wide),
+                Err(LayerError::ScheduleTooLarge)
+            );
+        }
+    }
+
+    #[test]
+    fn growth_near_the_slice_limit_still_fits() {
+        fn check<T>() {
+            let max = isize::MAX as usize / size_of::<T>();
+            let capacity = max / 2 + 1;
+            let required = array_end::<T>(capacity, 1).unwrap();
+            let doubled = capacity * 2;
+            assert!(std::alloc::Layout::array::<T>(doubled).is_err());
+            let target = bounded_growth::<T>(capacity, required);
+            assert_eq!(bounded_growth::<T>(capacity, max), max);
+            assert!((required..=max).contains(&target));
+            assert!(target > required);
+        }
+        check::<usize>();
+        check::<Layer>();
+        check::<Stride>();
+        check::<Run>();
+    }
+
+    #[test]
+    fn metadata_limits_use_the_stored_element_size() {
+        fn check<T>() {
+            let max = isize::MAX as usize / size_of::<T>();
+            assert_eq!(array_end::<T>(max - 1, 1), Ok(max));
+            assert_eq!(array_end::<T>(max, 1), Err(LayerError::ScheduleTooLarge));
+        }
+        check::<Run>();
+        check::<Layer>();
+        check::<Stride>();
+    }
+
+    #[test]
+    fn padded_message_limits_are_checked_before_allocation() {
+        let max = isize::MAX as usize;
+        assert_eq!(message_end(max - LAYER_LANES, 1, LAYER_LANES), Ok(max));
+        for (start, degree) in [(max, 1), (usize::MAX - LAYER_LANES + 1, 1), (0, usize::MAX)] {
+            assert_eq!(
+                message_end(start, degree, LAYER_LANES),
+                Err(LayerError::ScheduleTooLarge)
+            );
+        }
+        #[cfg(target_pointer_width = "64")]
+        {
+            let high = u32::MAX as usize + 1;
+            assert_eq!(
+                message_end(0, high / LAYER_LANES + 1, LAYER_LANES),
+                Ok(high + LAYER_LANES)
+            );
+        }
+    }
+
+    #[test]
+    fn strides_use_unsigned_differences_even_across_the_signed_limit() {
+        let high = isize::MAX as usize + 1;
+        let runs = strides(&[1, high + 1, 0, high, high + 2, high + 4]).unwrap();
+        let pieces: Vec<_> = runs
+            .iter()
+            .map(|r| (r.schedule, r.code, r.step, r.len))
+            .collect();
+        assert_eq!(
+            pieces,
+            [(0, 1, high, 2), (2, 0, high, 2), (4, high + 2, 2, 2)]
+        );
     }
 }
