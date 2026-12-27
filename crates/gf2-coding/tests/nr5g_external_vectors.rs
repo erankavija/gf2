@@ -407,22 +407,29 @@ fn check_external_vectors(rm: &Nr5gRateMatchedCode, label: &str) {
         "{label}: the vectors must span a full and an incomplete wave"
     );
 
+    let mut default = Nr5gRateMatchedDecoder::new(rm.clone());
+    let mut sum_product = Nr5gRateMatchedDecoder::with_config(
+        rm.clone(),
+        DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
+    );
     for (f, (msg, codeword)) in vectors.messages.iter().zip(&vectors.codewords).enumerate() {
         assert_eq!(
             &rm.encode(msg).unwrap(),
             codeword,
             "{label}: encoder output differs from Sionna's codeword of frame {f}"
         );
-        let mut decoder = Nr5gRateMatchedDecoder::new(rm.clone());
-        let result = decoder.decode_iterative(&noiseless_llrs(codeword), 50);
-        assert!(
-            result.syndrome_check_passed,
-            "{label}: noiseless decode of Sionna frame {f} must converge"
-        );
-        assert_eq!(
-            &result.decoded_bits, msg,
-            "{label}: Sionna frame {f} must decode to its message"
-        );
+        let llrs = noiseless_llrs(codeword);
+        for (name, decoder) in [("default", &mut default), ("sum-product", &mut sum_product)] {
+            let result = decoder.decode_iterative(&llrs, 50);
+            assert!(
+                result.syndrome_check_passed,
+                "{label}, {name}: noiseless decode of Sionna frame {f} must converge"
+            );
+            assert_eq!(
+                &result.decoded_bits, msg,
+                "{label}, {name}: Sionna frame {f} must decode to its message"
+            );
+        }
     }
     check_batch_decodes(rm, &vectors.codewords, &vectors.messages, label);
 }

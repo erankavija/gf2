@@ -170,10 +170,7 @@ impl Llr {
     /// LLR(a XOR b) = 2 * atanh(tanh(L_a/2) * tanh(L_b/2))
     /// ```
     pub fn boxplus(self, other: Llr) -> Llr {
-        let a = self.0 / 2.0;
-        let b = other.0 / 2.0;
-        let product = (a.tanh() * b.tanh()).clamp(-Self::MAX_TANH_PRODUCT, Self::MAX_TANH_PRODUCT);
-        Llr(2.0 * product.atanh())
+        Self::from_tanh_product(self.tanh_half() * other.tanh_half())
     }
 
     /// Min-sum approximation of box-plus.
@@ -205,7 +202,14 @@ impl Llr {
     pub fn boxplus_n(llrs: &[Llr]) -> Llr {
         assert!(!llrs.is_empty(), "Cannot compute boxplus_n of empty slice");
 
-        let product: f32 = llrs.iter().map(|llr| (llr.0 / 2.0).tanh()).product();
+        Self::from_tanh_product(llrs.iter().copied().map(Self::tanh_half).product())
+    }
+
+    pub(crate) fn tanh_half(self) -> f32 {
+        (self.0 / 2.0).tanh()
+    }
+
+    pub(crate) fn from_tanh_product(product: f32) -> Self {
         let clamped = product.clamp(-Self::MAX_TANH_PRODUCT, Self::MAX_TANH_PRODUCT);
         Llr(2.0 * clamped.atanh())
     }

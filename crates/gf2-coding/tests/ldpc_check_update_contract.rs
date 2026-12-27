@@ -509,6 +509,7 @@ fn decoder_matches_the_scalar_contract_on_saturating_and_extreme_llrs() {
         DecoderAlgorithm::MinSum,
         DecoderAlgorithm::NormalizedMinSum(0.75),
         DecoderAlgorithm::OffsetMinSum(0.5),
+        DecoderAlgorithm::SumProduct,
     ] {
         let config = DecoderConfig::new(algorithm, true);
         let mut decoder = LdpcDecoder::with_config(code.clone(), config);

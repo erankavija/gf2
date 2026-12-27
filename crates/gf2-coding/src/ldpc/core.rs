@@ -1026,6 +1026,33 @@ impl Default for DecoderConfig {
     }
 }
 
+fn sum_product_check_row(
+    mut input: impl FnMut(usize) -> Llr,
+    outputs: &mut [Llr],
+    scratch: &mut [(f32, f32)],
+) {
+    if outputs.len() <= 1 {
+        outputs.fill(Llr::zero());
+        return;
+    }
+
+    // Exclude the current edge without dividing by its factor, which can
+    // be zero even when the product of the other factors is nonzero.
+    let scratch = &mut scratch[..outputs.len()];
+    let mut prefix = 1.0;
+    for (edge, slot) in scratch.iter_mut().enumerate() {
+        let factor = input(edge).tanh_half();
+        *slot = (prefix, factor);
+        prefix *= factor;
+    }
+
+    let mut suffix = 1.0;
+    for (&(prefix, factor), output) in scratch.iter().zip(outputs).rev() {
+        *output = Llr::from_tanh_product(prefix * suffix);
+        suffix *= factor;
+    }
+}
+
 /// Belief propagation decoder for LDPC codes.
 ///
 /// Implements the sum-product algorithm (SPA) and min-sum approximations
@@ -1045,6 +1072,14 @@ impl Default for DecoderConfig {
 /// \lambda_{m \to n} = 2 \cdot \text{atanh}\left(\prod_{n' \in N(m) \setminus n} \tanh\left(\frac{\mu_{n' \to m}}{2}\right)\right)
 /// $$
 ///
+/// The decoder accumulates the factors before the output edge in forward
+/// check order and those after it in reverse order, starting each `f32`
+/// product at one. It multiplies these products and applies the clamp and
+/// inverse transform of [`Llr::boxplus_n`]. Finite inputs give finite check
+/// messages even at zero or saturation. A degree-one check sends zero.
+/// Rounding can differ from a single left-to-right product and can change
+/// decisions and stopping iterations near a decision boundary.
+///
 /// Variable-to-check update:
 /// $$
 /// \mu_{n \to m} = L_n + \sum_{m' \in M(n) \setminus m} \lambda_{m' \to n}
@@ -1061,9 +1096,8 @@ pub struct LdpcDecoder {
     check_to_var: Vec<Llr>,
     /// Variable-to-check messages, one entry per canonical edge.
     var_to_check: Vec<Llr>,
-    /// Gather buffer for the sum-product check update, sized at construction to
-    /// the largest check degree so no update allocates.
-    temp_inputs: Vec<Llr>,
+    /// Exclusive prefix product and tanh factor for each edge of one check.
+    sum_product_scratch: Vec<(f32, f32)>,
     /// Hard decisions of the current beliefs, reused by the syndrome check.
     hard_bits: Vec<bool>,
     /// Number of iterations in last decode
@@ -1097,7 +1131,10 @@ impl LdpcDecoder {
         let n = code.n();
         let layout = EdgeLayout::from_parity_check(code.tanner_matrix());
         let edges = layout.edges();
-        let max_check_degree = layout.max_check_degree();
+        let sum_product_scratch = match config.algorithm {
+            DecoderAlgorithm::SumProduct => vec![(0.0, 0.0); layout.max_check_degree()],
+            _ => Vec::new(),
+        };
 
         Self {
             code,
@@ -1105,7 +1142,7 @@ impl LdpcDecoder {
             beliefs: vec![Llr::zero(); n],
             check_to_var: vec![Llr::zero(); edges],
             var_to_check: vec![Llr::zero(); edges],
-            temp_inputs: Vec::with_capacity(max_check_degree),
+            sum_product_scratch,
             hard_bits: vec![false; n],
             last_iterations: 0,
             config,
@@ -1132,31 +1169,15 @@ impl LdpcDecoder {
         &self.beliefs
     }
 
-    /// Performs check node update (sum-product algorithm).
-    ///
-    /// Computes check-to-variable messages using the exact box-plus operation.
-    /// Each output gathers the check's other inputs into the preallocated
-    /// buffer through the canonical layout, so the `tanh` product
-    /// accumulates in the check's own edge order.
     fn check_node_update_spa(&mut self) {
         for check in 0..self.layout.m() {
             let range = self.layout.check_range(check);
-            for position in range.clone() {
-                self.temp_inputs.clear();
-                for other in range.clone() {
-                    if other != position {
-                        self.temp_inputs.push(self.var_to_check[other]);
-                    }
-                }
-
-                let message = if self.temp_inputs.is_empty() {
-                    Llr::zero()
-                } else {
-                    Llr::boxplus_n(&self.temp_inputs)
-                };
-
-                self.check_to_var[position] = message;
-            }
+            let inputs = &self.var_to_check[range.clone()];
+            sum_product_check_row(
+                |edge| inputs[edge],
+                &mut self.check_to_var[range],
+                &mut self.sum_product_scratch,
+            );
         }
     }
 
@@ -1283,9 +1304,11 @@ impl LdpcDecoder {
     ///
     /// # Complexity
     ///
-    /// Each iteration is linear in the edge count for the min-sum family; the
-    /// sum-product check update reads `d_c (d_c - 1)` messages per check of
-    /// degree `d_c`.
+    /// An iteration takes linear time in the number of nodes and edges.
+    /// A sum-product check of degree `d_c >= 2` reads each input once and
+    /// evaluates `d_c` hyperbolic tangents and `d_c` inverse hyperbolic
+    /// tangents in two passes. The checks reuse space linear in the maximum
+    /// check degree.
     pub fn decode_codeword_into(
         &mut self,
         llrs: &[Llr],
@@ -2636,6 +2659,64 @@ mod algorithm_tests {
     }
 
     #[test]
+    fn sum_product_reads_each_input_at_most_once() {
+        for degree in [0, 1, 2, 3, 19, 256] {
+            let mut reads = vec![0; degree];
+            let mut outputs = vec![Llr::new(f32::NAN); degree];
+            sum_product_check_row(
+                |edge| {
+                    reads[edge] += 1;
+                    Llr::new(1.0)
+                },
+                &mut outputs,
+                &mut vec![(0.0, 0.0); degree],
+            );
+            assert!(outputs.iter().all(|message| message.is_finite()));
+            assert_eq!(
+                reads,
+                vec![usize::from(degree > 1); degree],
+                "degree {degree}"
+            );
+        }
+    }
+
+    #[test]
+    fn sum_product_excludes_zero_and_saturated_factors() {
+        for values in [
+            &[f32::MAX][..],
+            &[f32::MIN, f32::MAX],
+            &[0.0, f32::MAX, f32::MIN],
+            &[f32::MAX, -0.0, f32::MIN, 1.0],
+            &[f32::MIN, -0.0, f32::MAX, 0.0],
+            &[f32::MIN_POSITIVE, f32::from_bits(1), -0.1],
+            &[f32::MIN_POSITIVE, f32::MIN_POSITIVE, 0.25],
+        ] {
+            let inputs: Vec<_> = values.iter().copied().map(Llr::new).collect();
+            let mut outputs = vec![Llr::new(f32::NAN); inputs.len()];
+            sum_product_check_row(
+                |edge| inputs[edge],
+                &mut outputs,
+                &mut vec![(0.0, 0.0); inputs.len()],
+            );
+            for (edge, output) in outputs.iter().enumerate() {
+                let mut others = inputs.clone();
+                others.remove(edge);
+                let expected = if others.is_empty() {
+                    Llr::zero()
+                } else {
+                    Llr::boxplus_n(&others)
+                };
+                assert!(output.is_finite());
+                assert_eq!(
+                    output.value().to_bits(),
+                    expected.value().to_bits(),
+                    "edge {edge} of {values:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_sum_product_single_error_correction() {
         let code = simple_parity_code();
         let config = DecoderConfig::new(DecoderAlgorithm::SumProduct, true);
@@ -2868,6 +2949,26 @@ mod decoder_proptests {
     use proptest::prelude::*;
 
     proptest! {
+        #[test]
+        fn sum_product_matches_independent_excluded_products(
+            inputs in prop::collection::vec(-20.0f32..=20.0, 2..=64),
+        ) {
+            let mut outputs = vec![Llr::new(f32::NAN); inputs.len()];
+            sum_product_check_row(
+                |edge| Llr::new(inputs[edge]),
+                &mut outputs,
+                &mut vec![(0.0, 0.0); inputs.len()],
+            );
+            let factor = |&x: &f32| (x / 2.0).tanh();
+            for (edge, output) in outputs.iter().enumerate() {
+                let before: f32 = inputs[..edge].iter().map(factor).product();
+                let after: f32 = inputs[edge + 1..].iter().rev().map(factor).product();
+                let expected = Llr::from_tanh_product(before * after);
+                prop_assert!(output.is_finite());
+                prop_assert_eq!(output.value().to_bits(), expected.value().to_bits());
+            }
+        }
+
         #[test]
         fn test_algorithm_variants_agree_at_high_snr(
             alpha in 0.5f32..=1.0f32,
