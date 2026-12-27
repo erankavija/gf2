@@ -36,7 +36,7 @@ impl HashAlgorithm {
 /// followed by 64 lowercase hex digits.
 ///
 /// ```
-/// use gf2_sim::checkpoint::ConfigHash;
+/// use gf2_coding::checkpoint::ConfigHash;
 ///
 /// let text = format!("sha256:{}", "0f".repeat(32));
 /// assert_eq!(text.parse::<ConfigHash>().unwrap().to_string(), text);

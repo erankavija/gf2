@@ -27,7 +27,8 @@ fn run() -> Result<(), String> {
     let qpsk_demap = qpsk_spec.preferred_soft_demapper();
     let awgn_channel = ModemChannelAdapter::new(qpsk_mapper, qpsk_demap, DemapMethod::MaxLog);
 
-    let awgn_results = SimulationRunner::run_uncoded_ber_with_channel(&awgn_channel, &config);
+    let awgn_results = SimulationRunner::run_uncoded_ber_with_channel(&awgn_channel, &config)
+        .map_err(|e| e.to_string())?;
 
     println!("=== QPSK over AWGN via ModemChannelAdapter ===");
     println!("Eb/N0 (dB)     bits     errors      BER");
@@ -49,7 +50,8 @@ fn run() -> Result<(), String> {
         ..config.clone()
     };
     let rician_results =
-        SimulationRunner::run_uncoded_ber_with_channel(&rician_channel, &rician_config);
+        SimulationRunner::run_uncoded_ber_with_channel(&rician_channel, &rician_config)
+            .map_err(|e| e.to_string())?;
 
     println!();
     println!("=== QPSK over Rician fading (K=5, N_c=128, t=4) ===");

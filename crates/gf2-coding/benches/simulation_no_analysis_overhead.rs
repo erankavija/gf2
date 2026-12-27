@@ -47,7 +47,8 @@ fn bench_simulation_no_analysis_overhead(c: &mut Criterion) {
             let r = SimulationRunner::run_uncoded_ber_with_channel(
                 black_box(&channel),
                 black_box(&config),
-            );
+            )
+            .unwrap();
             black_box(r);
         });
     });
@@ -59,7 +60,8 @@ fn bench_simulation_no_analysis_overhead(c: &mut Criterion) {
                 black_box(&channel),
                 black_box(&config),
                 None,
-            );
+            )
+            .unwrap();
             black_box(r);
         });
     });
@@ -73,7 +75,8 @@ fn bench_simulation_no_analysis_overhead(c: &mut Criterion) {
                 black_box(&channel),
                 black_box(&config),
                 Some(&mut capture),
-            );
+            )
+            .unwrap();
             black_box(r);
             black_box(stats);
         });
@@ -97,7 +100,8 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
             let r = SimulationRunner::run_uncoded_ber_with_channel(
                 black_box(&channel),
                 black_box(&config),
-            );
+            )
+            .unwrap();
             black_box(r);
         });
     });
@@ -108,7 +112,8 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
                 black_box(&channel),
                 black_box(&config),
                 None,
-            );
+            )
+            .unwrap();
             black_box(r);
         });
     });
@@ -122,7 +127,8 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
                 black_box(&channel),
                 black_box(&config),
                 Some(&mut capture),
-            );
+            )
+            .unwrap();
             black_box(r);
             black_box(stats);
         });

@@ -26,7 +26,8 @@ fn test_gldpc_1024_encode_decode_pipeline() {
     config.max_frames = 3;
     config.min_errors = 1;
 
-    let results = SimulationRunner::run_coded_iterative(&code, &mut decoder, &channel, &config);
+    let results =
+        SimulationRunner::run_coded_iterative(&code, &mut decoder, &channel, &config).unwrap();
     assert_eq!(results.points.len(), 1);
     assert!(results.points[0].num_frames > 0);
 }
@@ -42,7 +43,8 @@ fn test_nr5g_ldpc_1024_646_pipeline() {
     config.max_frames = 3;
     config.min_errors = 1;
 
-    let results = SimulationRunner::run_coded_iterative(&rm_code, &mut decoder, &channel, &config);
+    let results =
+        SimulationRunner::run_coded_iterative(&rm_code, &mut decoder, &channel, &config).unwrap();
     assert_eq!(results.points.len(), 1);
     assert!(results.points[0].num_frames > 0);
 }

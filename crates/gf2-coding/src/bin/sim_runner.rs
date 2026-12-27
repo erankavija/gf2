@@ -592,6 +592,7 @@ fn run_curve(
                 );
                 SimulationRunner::run_coded_iterative(&rm_code, &mut decoder, &channel, &config)
             }
+            .map_err(|e| e.to_string())?
         }
         CurveType::Product => {
             let component = curve
@@ -716,6 +717,7 @@ fn run_curve(
                 let mut decoder = make_decoder();
                 SimulationRunner::run_coded_iterative(&code, &mut decoder, &channel, &config)
             }
+            .map_err(|e| e.to_string())?
         }
     };
 
@@ -774,12 +776,8 @@ where
     }
 
     let mut decode = product_decoder(decoder_component, turbo_cfg, notice)?;
-    Ok(SimulationRunner::run_with_decoder(
-        &product,
-        &mut decode,
-        channel,
-        config,
-    ))
+    SimulationRunner::run_with_decoder(&product, &mut decode, channel, config)
+        .map_err(|e| e.to_string())
 }
 
 /// Boxed decode closure used by per-thread decoder instances.
@@ -865,7 +863,7 @@ where
 
     drop(product_decoder(decoder_component.clone(), turbo_cfg, None)?);
 
-    let results = SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
+    SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
         let point_start = std::time::Instant::now();
 
         let mut frames = 0usize;
@@ -972,8 +970,8 @@ where
         );
 
         sim_result
-    });
-    Ok(results)
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn print_dry_run(

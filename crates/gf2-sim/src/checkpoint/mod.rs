@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-mod config_hash;
-
-pub use config_hash::{ConfigHash, HashAlgorithm, ParseConfigHashError};
+pub use gf2_coding::checkpoint::{ConfigHash, HashAlgorithm, ParseConfigHashError};
 
 /// A serializable, owned payload stored by the checkpoint mechanism.
 ///

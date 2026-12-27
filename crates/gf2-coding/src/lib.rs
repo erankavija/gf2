@@ -10,6 +10,7 @@
 pub mod bch;
 pub mod bcjr;
 pub mod channel;
+pub mod checkpoint;
 pub mod convolutional;
 pub mod crc;
 pub mod drm;

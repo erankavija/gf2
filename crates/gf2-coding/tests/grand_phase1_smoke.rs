@@ -126,7 +126,8 @@ fn test_fig3_ldpc_simulation_runner() {
         interrupt: Default::default(),
     };
 
-    let results = SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config);
+    let results =
+        SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config).unwrap();
     assert_eq!(results.points.len(), 1);
     let point = &results.points[0];
     assert!((point.eb_n0_db.0 - 3.0).abs() < 1e-10);
