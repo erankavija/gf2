@@ -4,7 +4,7 @@
 
 use crate::field::charpoly::reduce_with_pivot_inverses;
 use crate::field::matrix::BasisReducer;
-use crate::field::resources::mixed_witness;
+use crate::field::resources::{assert_one_field, mixed_witness, representatives};
 use crate::field::{FieldVec, FiniteField};
 use crate::reference::Routes;
 use gf2_kernels_simd::gf2m::WordDot;
@@ -38,15 +38,23 @@ impl<F: FiniteField> WordBasis<F> {
         }
     }
 
-    // Each stored column has a uniform policy. A reduction can introduce
-    // a stricter vector without changing the basis used by later calls.
+    // The mixed-policy witness of `values` with the stored columns; panics
+    // when `values` leave the basis field. Runs on each column before its
+    // pivot inverse is cached and on each vector before its words are read.
+    // Stored columns share one field and can have different policies, each
+    // uniform within its column.
     fn witness<'a>(&'a self, values: &'a [F]) -> Option<&'a F> {
-        mixed_witness(
-            self.columns
-                .iter()
-                .filter_map(|c| c.as_slice().first())
-                .chain(values),
-        )
+        if F::zero_hint().is_some() {
+            return None;
+        }
+        let values = representatives(values);
+        let entries = self
+            .columns
+            .iter()
+            .filter_map(|c| c.as_slice().first())
+            .chain(values);
+        assert_one_field(entries.clone().next()?, values);
+        mixed_witness(entries)
     }
 
     fn push(&mut self, col: &[F], pivot: Option<usize>) {

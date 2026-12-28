@@ -1,12 +1,14 @@
-//! Allocation witness for `simd_dot`: a call allocates nothing,
-//! whichever handles and policies its operands carry.
+//! Allocation witnesses for runtime binary-field product sums across handles
+//! and policies. A dot allocates nothing. A basis reduction needs only its
+//! output and scratch buffers.
 
 #![cfg(feature = "test-support")]
 
 use gf2_core::field::resources::ResourcePolicy::{self, Ordinary, Prepare, Prohibit};
 use gf2_core::field::vec::selected_dot_chunk_len;
-use gf2_core::field::FieldVec;
+use gf2_core::field::{FieldVec, FiniteField};
 use gf2_core::gf2m::{Gf2mElement, Gf2mField};
+use gf2_core::reference::Routes;
 use thread_allocations::{count, CountingAllocator};
 
 #[global_allocator]
@@ -17,6 +19,34 @@ fn operand(n: usize, field: &Gf2mField, last: &Gf2mField) -> FieldVec<Gf2mElemen
     (0..n)
         .map(|i| (if i + 1 == n { last } else { field }).element((i % 255 + 1) as u64))
         .collect()
+}
+
+#[test]
+fn word_basis_field_checks_need_no_extra_allocation() {
+    let f = Gf2mField::new(4, 0x13);
+    let equal = Gf2mField::new(4, 0x13);
+    let restricted = equal.clone().with_resources(Prohibit);
+    for cached in [false, true] {
+        let mut basis = Gf2mElement::try_make_basis_reducer(Routes::AUTOMATIC, 3).unwrap();
+        let column = [f.element(3), f.one(), f.zero()];
+        if cached {
+            basis.push_col_with_pivot_row(&column, 0);
+        } else {
+            basis.push_col(&column);
+        }
+        let reduce = |last: &Gf2mField| {
+            let v = [f.element(3), f.one(), last.one()];
+            count(|| basis.reduce(&v, &[0]))
+        };
+        let (expected, budget) = reduce(&f);
+        // Two temporary word buffers and the two returned vectors.
+        assert!(budget.allocations + budget.reallocations <= 4, "{budget:?}");
+        for last in [&equal, &restricted] {
+            let (result, observed) = reduce(last);
+            assert_eq!(result, expected);
+            assert_eq!(observed, budget);
+        }
+    }
 }
 
 #[test]

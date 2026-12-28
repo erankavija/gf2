@@ -1877,6 +1877,9 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 
     /// Reduces against the cyclic-decomposition basis with one reduction per
     /// residual entry and per pivot read.
+    ///
+    /// The reducer panics, as scalar arithmetic does, when a pushed column or
+    /// a reduced vector mixes in an element of another field.
     fn try_make_basis_reducer<'a>(
         choice: crate::reference::Routes,
         _n: usize,

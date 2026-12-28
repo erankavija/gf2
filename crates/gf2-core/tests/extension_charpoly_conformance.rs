@@ -120,6 +120,112 @@ fn reference_reduce<F: FiniteField>(
     (residual, coeffs)
 }
 
+mod word_basis {
+    use super::reference_reduce;
+    use gf2_core::field::matrix::BasisReducer;
+    use gf2_core::field::resources::ResourcePolicy;
+    use gf2_core::field::FiniteField;
+    use gf2_core::gf2m::{Gf2mElement, Gf2mField};
+    use gf2_core::reference::Routes;
+
+    fn fields() -> (Gf2mField, Gf2mField) {
+        (Gf2mField::new(4, 0x13), Gf2mField::new(4, 0x19))
+    }
+
+    fn reducer() -> Box<dyn BasisReducer<Gf2mElement>> {
+        Gf2mElement::try_make_basis_reducer(Routes::AUTOMATIC, 3).unwrap()
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn rejects_foreign_vector_entry() {
+        let (f, g) = fields();
+        let mut basis = reducer();
+        basis.push_col(&[f.one(), f.zero(), f.one()]);
+        basis.reduce(&[f.one(), f.zero(), g.element(5)], &[0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn rejects_foreign_zero_without_columns() {
+        let (f, g) = fields();
+        reducer().reduce(&[f.one(), f.zero(), g.zero()], &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn rejects_foreign_cached_pivot_inverse() {
+        let (f, g) = fields();
+        let mut basis = reducer();
+        // A nonzero residual uses the inverse before any column update.
+        basis.push_col_with_pivot_row(&[g.zero(), g.element(3), g.one()], 1);
+        basis.reduce(&[f.zero(), f.element(5), f.zero()], &[1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn rejects_foreign_uncached_pivot() {
+        let (f, g) = fields();
+        let mut basis = reducer();
+        basis.push_col(&[g.zero(), g.element(3), g.one()]);
+        basis.reduce(&[f.zero(), f.element(5), f.zero()], &[1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn rejects_foreign_column_entry() {
+        let (f, g) = fields();
+        let mut basis = reducer();
+        basis.push_col_with_pivot_row(&[f.one(), f.zero(), g.element(5)], 0);
+        basis.reduce(&[f.one(), f.zero(), f.one()], &[0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn rejects_foreign_leading_zero_under_a_stricter_policy() {
+        let (f, g) = fields();
+        let mut basis = reducer();
+        let foreign = g.with_resources(ResourcePolicy::Prohibit).zero();
+        basis.push_col(&[foreign, f.one(), f.zero()]);
+        basis.reduce(&[f.one(), f.zero(), f.one()], &[1]);
+    }
+
+    #[test]
+    fn equal_fields_match_scalar_reduction() {
+        let f = Gf2mField::new(4, 0x13);
+        for policy in [ResourcePolicy::Ordinary, ResourcePolicy::Prohibit] {
+            let g = Gf2mField::new(4, 0x13).with_resources(policy);
+            assert!(!f.one().shares_handle(&g.one()));
+            let cols = [
+                vec![f.element(3), g.one(), f.zero()],
+                vec![g.zero(), f.element(2), g.element(4)],
+            ];
+            let pivots = [0, 1];
+            for cached in [false, true] {
+                let mut basis = reducer();
+                for (col, row) in cols.iter().zip(pivots) {
+                    if cached {
+                        basis.push_col_with_pivot_row(col, row);
+                    } else {
+                        basis.push_col(col);
+                    }
+                }
+                for v in [
+                    [f.element(5), g.one(), f.element(7)],
+                    [f.zero(), f.one(), g.zero()],
+                    [f.zero(), f.zero(), f.zero()],
+                ] {
+                    let result = basis.reduce(&v, &pivots);
+                    assert_eq!(result, reference_reduce(&v, &cols, &pivots));
+                    for x in result.0.iter().chain(&result.1) {
+                        assert_eq!(x.resource_policy(), policy);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The packed reducer agrees with [`reference_reduce`] while its basis grows
 /// to full rank, on vectors outside and inside the running span.
 fn basis_reducer_matches<F: PanelCarrier>(routes: Routes, zero: &F, element: &impl Fn(u64) -> F) {
