@@ -70,6 +70,29 @@ pub enum KaratsubaFold {
     General,
 }
 
+/// Staged operand pairs per wave of parallel Karatsuba above relative degree
+/// two. The cap combines with the minimum product count for batch admission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PanelBatchCap {
+    /// When batching is admitted, submit each full terminal group of three
+    /// or six products.
+    #[default]
+    Automatic,
+    /// Stage at most this many pairs per wave. A cap below the minimum
+    /// product count runs the base products one at a time.
+    AtMost(NonZeroUsize),
+}
+
+/// Packed working-set limit for skinny products.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkinnyBytes {
+    /// Use the field's structural cache bound.
+    #[default]
+    Automatic,
+    /// Bound the packed operand or tables in bytes.
+    AtMost(NonZeroUsize),
+}
+
 /// Whole products over odd byte primes. For tests and comparisons, bypass
 /// automatic scalar selection while preserving the result and O(m·k·n) work.
 /// Vector kernels retain priority.
@@ -377,7 +400,7 @@ impl SkinnyLimits {
 /// Kernels for products with few output columns, including fused updates. For
 /// tests and comparisons, bypass automatic admission with the same result. The
 /// carrier, backend, layout and storage conditions remain, as does the byte
-/// budget [`crate::tuning::GemmSelectors::skinny_output_max_bytes`].
+/// budget selected by [`Routes::with_skinny_bytes`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SkinnyOutput {
     /// Follow ordinary dispatch.
@@ -799,6 +822,8 @@ pub struct Routes {
     pub(crate) m4rm: M4rmShape,
     pub(crate) m4rm_split: M4rmSplit,
     pub(crate) sliced_product: SlicedProduct,
+    pub(crate) panel_batch_cap: PanelBatchCap,
+    pub(crate) skinny_bytes: SkinnyBytes,
     pub(crate) skinny_output: SkinnyOutput,
     pub(crate) panel_schedule: PanelSchedule,
     pub(crate) montgomery: MontgomeryProduct,
@@ -834,6 +859,8 @@ impl Routes {
         m4rm: M4rmShape::AUTOMATIC,
         m4rm_split: M4rmSplit::Automatic,
         sliced_product: SlicedProduct::Automatic,
+        panel_batch_cap: PanelBatchCap::Automatic,
+        skinny_bytes: SkinnyBytes::Automatic,
         skinny_output: SkinnyOutput::Automatic,
         panel_schedule: PanelSchedule::AUTOMATIC,
         montgomery: MontgomeryProduct::AUTOMATIC,
@@ -861,6 +888,13 @@ impl Routes {
     #[must_use]
     pub const fn with_karatsuba_fold(mut self, route: KaratsubaFold) -> Self {
         self.karatsuba_fold = route;
+        self
+    }
+
+    /// Set the recursive Karatsuba batch cap, including for nested products.
+    #[must_use]
+    pub const fn with_panel_batch_cap(mut self, cap: PanelBatchCap) -> Self {
+        self.panel_batch_cap = cap;
         self
     }
 
@@ -968,6 +1002,13 @@ impl Routes {
     #[must_use]
     pub const fn with_sliced_product(mut self, route: SlicedProduct) -> Self {
         self.sliced_product = route;
+        self
+    }
+
+    /// Set the packed byte limit independently of the skinny product route.
+    #[must_use]
+    pub const fn with_skinny_bytes(mut self, bytes: SkinnyBytes) -> Self {
+        self.skinny_bytes = bytes;
         self
     }
 

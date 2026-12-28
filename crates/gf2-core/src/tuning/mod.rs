@@ -218,8 +218,6 @@ pub enum ProfileFamily {
     BitMatrix,
     /// The structure-of-arrays batch selector family.
     SoaBatch,
-    /// The GEMM selector family.
-    Gemm,
     /// The polynomial selector family.
     Polynomial,
     /// The prime-route selector family.
@@ -237,7 +235,6 @@ impl ProfileFamily {
         match self {
             Self::BitMatrix => "bit_matrix",
             Self::SoaBatch => "soa_batch",
-            Self::Gemm => "gemm",
             Self::Polynomial => "polynomial",
             Self::PrimeRoute => "prime_route",
         }
@@ -259,8 +256,6 @@ pub enum ProfileField {
     TransposeMacroTileBlocks,
     /// The structure-of-arrays parallel chunk length.
     ParallelChunkLen,
-    /// The cap on concurrently staged recursive Karatsuba pairs.
-    PanelParallelBatchCap,
     /// The GEMM AXPY fast-path volume threshold.
     AxpyFastPathMinVolume,
     /// The minimum order of resident prime factorization.
@@ -284,7 +279,6 @@ impl ProfileField {
             Self::SubproductMinLen => "subproduct_min_len",
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
             Self::ParallelChunkLen => "parallel_chunk_len",
-            Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::ResidentMinOrder => "resident_min_order",
             Self::F64KChunkCap => "f64_k_chunk_cap",
@@ -713,10 +707,12 @@ impl Default for SkinnyOutputGemm {
 /// The skinny-output options of one call.
 #[inline]
 pub(crate) fn skinny_output(choice: impl crate::reference::Choices) -> SkinnyOutputGemm {
-    choice
-        .routes()
-        .skinny_output
-        .over(active().gemm().skinny_output_max_bytes())
+    use crate::reference::SkinnyBytes;
+    let routes = choice.routes();
+    routes.skinny_output.over(match routes.skinny_bytes {
+        SkinnyBytes::Automatic => None,
+        SkinnyBytes::AtMost(bytes) => Some(bytes),
+    })
 }
 
 /// Structural bounds and packed footprint of a field's skinny route.
@@ -832,8 +828,6 @@ fn skinny_output_admission_checks_shape_budget_and_overflow() {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GemmSelectors {
     axpy_fast_path_min_volume: usize,
-    skinny_output_max_bytes: Option<NonZeroUsize>,
-    panel_parallel_batch_cap: Option<NonZeroUsize>,
     panel_workspace_retention_bytes: Option<usize>,
 }
 
@@ -845,32 +839,6 @@ impl GemmSelectors {
             axpy_fast_path_min_volume,
             ..CoreSelectors::CONSERVATIVE.gemm
         }
-    }
-
-    /// Sets the packed working-set budget for skinny-output products.
-    /// Omission follows the structural cache bound of each field.
-    #[must_use]
-    pub fn with_skinny_output_max_bytes(mut self, bytes: Option<NonZeroUsize>) -> Self {
-        self.skinny_output_max_bytes = bytes;
-        self
-    }
-
-    /// The optional byte limit for packed skinny-output products.
-    pub fn skinny_output_max_bytes(&self) -> Option<NonZeroUsize> {
-        self.skinny_output_max_bytes
-    }
-
-    /// Caps the staged pairs per recursive Karatsuba batch. One disables
-    /// batching. `None` submits the whole terminal group together.
-    #[must_use]
-    pub fn with_panel_parallel_batch_cap(mut self, cap: Option<NonZeroUsize>) -> Self {
-        self.panel_parallel_batch_cap = cap;
-        self
-    }
-
-    /// Returns the optional cap on staged pairs per recursive Karatsuba batch.
-    pub fn panel_parallel_batch_cap(&self) -> Option<NonZeroUsize> {
-        self.panel_parallel_batch_cap
     }
 
     /// Sets the per-thread idle byte limit for panel products and elimination.
@@ -1021,8 +989,6 @@ impl CoreSelectors {
         },
         gemm: GemmSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
-            skinny_output_max_bytes: None,
-            panel_parallel_batch_cap: None,
             panel_workspace_retention_bytes: None,
         },
         polynomial: PolynomialSelectors {
@@ -1158,10 +1124,8 @@ struct CorePresence {
 
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
-    const SKINNY_OUTPUT_MAX_BYTES: u128 = 1 << 59;
     const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
     const TRANSPOSE_MACRO_TILE_BLOCKS: u128 = 1 << 3;
-    const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
     const CONSERVATIVE: Self = Self {
         families: (1 << 1) | (1 << 2) | (1 << 7) | (1 << 10) | (1 << 11),
         fields: (1 << 5)
@@ -1180,14 +1144,8 @@ impl CorePresence {
         if selectors.bit_matrix.transpose_macro_tile_blocks.is_some() {
             presence.fields |= Self::TRANSPOSE_MACRO_TILE_BLOCKS;
         }
-        if gemm.panel_parallel_batch_cap.is_some() {
-            presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
-        }
         if gemm.panel_workspace_retention_bytes.is_some() {
             presence.fields |= Self::PANEL_WORKSPACE_RETENTION_BYTES;
-        }
-        if gemm.skinny_output_max_bytes.is_some() {
-            presence.fields |= Self::SKINNY_OUTPUT_MAX_BYTES;
         }
         presence
     }
@@ -1304,17 +1262,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
-        let batch_cap = section_optional(gemm.panel_parallel_batch_cap)?
-            .map(|n| {
-                NonZeroUsize::new(n).ok_or_else(|| {
-                    core_section_error(out_of_range(
-                        ProfileFamily::Gemm,
-                        ProfileField::PanelParallelBatchCap,
-                        0u64,
-                    ))
-                })
-            })
-            .transpose()?;
         let gemm = GemmSelectors::new(
             section_optional(gemm.axpy_fast_path_min_volume)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -1323,10 +1270,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .axpy_fast_path_min_volume,
             ),
         )
-        .with_skinny_output_max_bytes(
-            section_optional(gemm.skinny_output_max_bytes)?.and_then(NonZeroUsize::new),
-        )
-        .with_panel_parallel_batch_cap(batch_cap)
         .with_panel_workspace_retention_bytes(section_optional(
             gemm.panel_workspace_retention_bytes,
         )?);
@@ -1455,9 +1398,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         1 << 7,
         [
             axpy_fast_path_min_volume => 1 << 25,
-            panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
             panel_workspace_retention_bytes => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES,
-            skinny_output_max_bytes => CorePresence::SKINNY_OUTPUT_MAX_BYTES,
         ]
     );
     family!(
@@ -1521,9 +1462,7 @@ fn encode_core_body(
         1 << 7,
         [
             "axpy_fast_path_min_volume" => 1 << 25 => selectors.gemm.axpy_fast_path_min_volume,
-            "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
             "panel_workspace_retention_bytes" => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES => selectors.gemm.panel_workspace_retention_bytes.expect("declared retention limit"),
-            "skinny_output_max_bytes" => CorePresence::SKINNY_OUTPUT_MAX_BYTES => selectors.gemm.skinny_output_max_bytes.map_or(0, NonZeroUsize::get),
         ]
     );
     family!(
@@ -1700,9 +1639,7 @@ struct JsonSoaBatch {
 #[serde(default, deny_unknown_fields)]
 struct JsonGemm {
     axpy_fast_path_min_volume: Present<usize>,
-    panel_parallel_batch_cap: Present<usize>,
     panel_workspace_retention_bytes: Present<usize>,
-    skinny_output_max_bytes: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

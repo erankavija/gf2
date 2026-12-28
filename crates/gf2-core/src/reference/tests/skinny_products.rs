@@ -149,7 +149,18 @@ fn a_forced_skinny_choice_keeps_the_byte_budget() {
         max_bytes: size(5),
         ..Default::default()
     };
-    assert_eq!(SkinnyOutput::Automatic.over(ordinary.max_bytes), ordinary);
+    let resolve = |route| {
+        tuning::skinny_output(
+            Routes::AUTOMATIC
+                .with_skinny_bytes(SkinnyBytes::AtMost(size(5).unwrap()))
+                .with_skinny_output(route),
+        )
+    };
+    assert_eq!(
+        tuning::skinny_output(Routes::AUTOMATIC),
+        SkinnyOutputGemm::default()
+    );
+    assert_eq!(resolve(SkinnyOutput::Automatic), ordinary);
     let limits = SkinnyLimits::AUTOMATIC
         .with_min_rows(exactly(11))
         .with_min_inner(exactly(12))
@@ -157,7 +168,7 @@ fn a_forced_skinny_choice_keeps_the_byte_budget() {
         .with_max_cols(exactly(14))
         .with_slab_bytes(exactly(16));
     assert_eq!(
-        SkinnyOutput::Admit(limits).over(ordinary.max_bytes),
+        resolve(SkinnyOutput::Admit(limits)),
         SkinnyOutputGemm {
             route: SkinnyOutputRoute::Auto,
             min_rows: size(11),
@@ -173,7 +184,7 @@ fn a_forced_skinny_choice_keeps_the_byte_budget() {
         slab_bytes: exactly(16),
     };
     assert_eq!(
-        forced.over(ordinary.max_bytes),
+        resolve(forced),
         SkinnyOutputGemm {
             route: SkinnyOutputRoute::ForceSkinny,
             max_cols: size(14),

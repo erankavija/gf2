@@ -126,14 +126,14 @@ field names.
 
 | Setting | Selector | Profile field |
 |---|---|---|
-| Product cap for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap` | `gemm.panel_parallel_batch_cap` |
-| Packed working-set budget for skinny products | `GemmSelectors::with_skinny_output_max_bytes` | `gemm.skinny_output_max_bytes` |
 | Retained panel workspace per thread | `GemmSelectors::with_panel_workspace_retention_bytes` | `gemm.panel_workspace_retention_bytes` |
 
 For comparisons, [`gf2_core::reference::Routes`](../../crates/gf2-core/src/reference.rs)
 selects an execution for a single operation. For example, use
 `Routes::AUTOMATIC.with_pivot_products(PivotProducts::Direct).on(&a).rref()`
-to exercise direct sparse pivot products.
+to exercise direct sparse pivot products. Use `with_panel_batch_cap` to limit
+staged Karatsuba pairs or `with_skinny_bytes` to bound the packed operand or
+tables for skinny products.
 
 A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
 The compiled flat carrier's prime base carries the tower's resource marker.
