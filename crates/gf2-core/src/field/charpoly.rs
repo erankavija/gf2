@@ -12,9 +12,8 @@ use crate::field::resources::mixed_slices;
 use crate::field::resources::mixed_witness;
 use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
-use crate::reference::Routes;
+use crate::reference::{OfferWindow, Routes};
 use crate::rng::splitmix64;
-use crate::tuning;
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[path = "block_krylov.rs"]
@@ -1120,15 +1119,13 @@ impl<F: FiniteField> BerlekampMassey<F> {
     }
 }
 
-/// Conservative default for `charpoly.minpoly_early_stop_bits()`, consumed
-/// by [`crate::tuning::CoreTuning::CONSERVATIVE`]: the confidence margin `b`
-/// of the early-stop window that [`minpoly_route`] reports.
+/// Confidence margin `b` of the early-stop window that [`minpoly_route`] reports.
 ///
-/// Every `usize` is admissible. A window `δ` of zero discrepancies the true
+/// A window `δ` of zero discrepancies the true
 /// recurrence does not explain has heuristic probability `q^(-δ)`, and `δ`
 /// is the smallest with `2^(h δ) ≥ 2^b · 2^⌊log₂ n⌋ · 2` for the
-/// cardinality hint `h`; `b = 1` bounds a premature offer by about
-/// `1 / (2n)`, and a large `b` disables early termination.
+/// cardinality hint `h`. The margin of one bit bounds a premature offer by
+/// about `1 / (2n)`. [`OfferWindow`] selects an explicit window.
 pub const MINPOLY_EARLY_STOP_BITS: usize = 1;
 
 /// The arm of [`FieldMatrix::minpoly`] at a given field and order.
@@ -1157,15 +1154,14 @@ pub struct MinpolyRoute {
 ///
 /// The early-stop window is the smallest `δ ≥ 1` with
 /// `h δ ≥ ⌊log₂ n⌋ + 1 + b`, for the cardinality hint `h` (`h = 1` without
-/// one) and the active `charpoly.minpoly_early_stop_bits()` profile value
-/// `b` (conservative default [`MINPOLY_EARLY_STOP_BITS`]).
+/// one) and [`MINPOLY_EARLY_STOP_BITS`] as `b`.
 #[must_use]
 pub fn minpoly_route<F: FiniteField>(n: usize) -> MinpolyRoute {
     let hint = F::cardinality_log2_hint();
     let gate = n >= 2 && hint.is_some_and(|log_q| log_q > 63 || (1u64 << log_q) > n as u64);
     let h = hint.unwrap_or(1).max(1) as usize;
     let order_bits = (usize::BITS - n.leading_zeros()) as usize;
-    let bits = tuning::active().charpoly().minpoly_early_stop_bits();
+    let bits = MINPOLY_EARLY_STOP_BITS;
     MinpolyRoute {
         arm: if gate {
             MinpolyArm::ScalarWiedemann
@@ -1173,6 +1169,14 @@ pub fn minpoly_route<F: FiniteField>(n: usize) -> MinpolyRoute {
             MinpolyArm::MultiSeed
         },
         early_stop_window: order_bits.saturating_add(bits).div_ceil(h).max(1),
+    }
+}
+
+/// [`MinpolyRoute::early_stop_window`] under the choice of one call.
+fn offer_window<F: FiniteField>(choice: Routes, n: usize) -> usize {
+    match choice.krylov_offer {
+        OfferWindow::Automatic => minpoly_route::<F>(n).early_stop_window,
+        OfferWindow::After(zeros) => zeros.get(),
     }
 }
 
@@ -1224,7 +1228,7 @@ fn krylov_sequence<F: FiniteField>(
     let n = driver.rows;
     let seq_len = 2 * n + 1;
     let mut bm = BerlekampMassey::new(u.get(0).zero_like());
-    let delta = minpoly_route::<F>(n).early_stop_window;
+    let delta = offer_window::<F>(choice, n);
     let mut offered = early == EarlyStop::Off;
     let mut offer = |bm: &BerlekampMassey<F>| {
         if early == EarlyStop::Abandon {
@@ -1341,7 +1345,7 @@ fn wiedemann_full_degree_charpoly<F: FiniteField>(
     }
     #[cfg(all(feature = "simd", not(verify_lean)))]
     {
-        let k = block_krylov::width(n, tuning::active().charpoly().block_krylov_width());
+        let k = block_krylov::width(n, choice.krylov_width.value().unwrap_or(0));
         if let Some(p) = block_krylov::full_degree(choice, a, k) {
             return Some(p);
         }
@@ -1806,8 +1810,6 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// uses a block Krylov basis when the packed matrix exceeds L2. Its width
     /// balances matrix packing against companion projections, in whole
     /// binary64 register tiles when they fit the per-core cache budget.
-    /// [`charpoly.block_krylov_width`](crate::tuning::CharpolySelectors::block_krylov_width)
-    /// controls this width.
     /// A spanning basis gives a matrix recurrence for the projected sequence.
     /// A scalar generator of degree `n` equals the characteristic polynomial.
     /// If the block projection declines, the scalar projection runs on the
@@ -2068,6 +2070,16 @@ impl<F: FiniteField> FieldMatrix<F> {
         u: &FieldVec<F>,
         v: &FieldVec<F>,
     ) -> (Option<FieldPoly<F>>, bool) {
+        self.minpoly_krylov_offer_dispatch(Routes::AUTOMATIC, u, v)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn minpoly_krylov_offer_dispatch(
+        &self,
+        choice: Routes,
+        u: &FieldVec<F>,
+        v: &FieldVec<F>,
+    ) -> (Option<FieldPoly<F>>, bool) {
         assert_eq!(
             self.rows(),
             self.cols(),
@@ -2085,7 +2097,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             };
         let mut rejected = None;
         let driver = MatvecDriver::new(a);
-        match krylov_sequence(Routes::AUTOMATIC, &driver, u, v, EarlyStop::Certify, |q| {
+        match krylov_sequence(choice, &driver, u, v, EarlyStop::Certify, |q| {
             rejected = Some(q);
         }) {
             KrylovSequence::Certified(q) => (Some(q), true),

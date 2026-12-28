@@ -1,5 +1,6 @@
 use super::{
-    remainder, Gf2mWideConfig, GroupedPlan, HostCaches, Leaf, LeafBuffers, SkinnyOutputGemm, ONES,
+    remainder, Gf2mWideConfig, GroupedPlan, HostCaches, Leaf, LeafBuffers, Routes,
+    SkinnyOutputGemm, ONES,
 };
 use crate::matrix::BitMatrix;
 use std::marker::PhantomData;
@@ -11,6 +12,7 @@ const QUAD_END: usize = BINARY_BITS + Leaf::<2>::M;
 const QUART_END: usize = QUAD_END + Leaf::<4>::M;
 
 pub(super) struct CrtProduct<Cfg> {
+    routes: Routes,
     quadratic: GroupedPlan,
     quartic: Option<GroupedPlan>,
     field: PhantomData<Cfg>,
@@ -20,14 +22,20 @@ impl<Cfg: Gf2mWideConfig<1>> CrtProduct<Cfg> {
     // Infinity supplies the leading bit of the unreduced product.
     const FINITE_BITS: usize = 2 * (Cfg::M - 1);
 
-    pub(super) fn new(n: usize, options: SkinnyOutputGemm, caches: HostCaches) -> Option<Self> {
+    pub(super) fn new(
+        routes: Routes,
+        n: usize,
+        options: SkinnyOutputGemm,
+        caches: HostCaches,
+    ) -> Option<Self> {
         let quartic = match Self::FINITE_BITS {
             QUAD_END => None,
-            QUART_END => Some(Leaf::<4>::plan(n, options, caches)?),
+            QUART_END => Some(Leaf::<4>::plan(routes, n, options, caches)?),
             _ => return None,
         };
         Some(Self {
-            quadratic: Leaf::<2>::plan(n, options, caches)?,
+            routes,
+            quadratic: Leaf::<2>::plan(routes, n, options, caches)?,
             quartic,
             field: PhantomData,
         })
@@ -129,8 +137,9 @@ impl<Cfg: Gf2mWideConfig<1>> CrtProduct<Cfg> {
         let left = Self::split_binary(a, n);
         let right = Self::split_binary(b, n);
         // Parallel base batches run this product on their own workers.
+        let routes = self.routes;
         let binary: [_; 3] =
-            std::array::from_fn(|i| crate::alg::m4rm::multiply(&left[i], &right[i]));
+            std::array::from_fn(|i| crate::alg::m4rm::multiply_serial(routes, &left[i], &right[i]));
         for (r, row) in out.chunks_exact_mut(n).enumerate() {
             let planes = binary.each_ref().map(|m| m.row_words(r));
             let (full, tail) = row.as_chunks_mut::<64>();

@@ -13,8 +13,18 @@ use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, Quadr
 use crate::tuning::{self, CoreSelectors, CoreTuning};
 use crate::{carrier_families as carriers, core_tuning as support};
 
+mod bit_backend;
+mod bit_products;
 #[path = "../../tests/support/byte_products.rs"]
 mod byte_products;
+mod krylov;
+mod packing;
+#[cfg(feature = "parallel")]
+mod panel_schedule;
+mod ple_windows;
+#[cfg(feature = "simd")]
+mod prime_products;
+mod skinny_products;
 #[path = "../../tests/support/tower_fields.rs"]
 mod tower_fields;
 #[path = "../../tests/support/tower_presentations.rs"]

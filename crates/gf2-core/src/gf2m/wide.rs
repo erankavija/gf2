@@ -29,7 +29,13 @@ pub use split::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, ClmulSplit,
 };
 
-fn admits_padded_product(m: usize, k: usize, n: usize, strip: usize) -> bool {
+fn admits_padded_product(
+    routes: crate::reference::Routes,
+    m: usize,
+    k: usize,
+    n: usize,
+    strip: usize,
+) -> bool {
     use crate::tuning;
     m > 0
         && k > 0
@@ -37,7 +43,7 @@ fn admits_padded_product(m: usize, k: usize, n: usize, strip: usize) -> bool {
         && n < strip
         && tuning::admit_skinny_output(
             (m, k, n),
-            tuning::active().gemm().skinny_output(),
+            tuning::skinny_output(routes),
             gf256_skinny_output_params(strip, k, m.saturating_mul(k)),
         )
 }
@@ -775,7 +781,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
 
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
-        choice: crate::reference::Routes,
+        routes: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -784,14 +790,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
         if !Self::BYTE_TABLES {
             return false;
         }
-        super::newton_john::try_schur(
-            choice.fused_admission,
-            TypeWitness::new(),
-            a,
-            b,
-            out,
-            scratch,
-        )
+        super::newton_john::try_schur(routes, TypeWitness::new(), a, b, out, scratch)
     }
 
     #[cfg(not(verify_lean))]
@@ -1023,7 +1022,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
     /// 2 through 7, the padded byte product for degree 8 and sliced Karatsuba
     /// for larger one-word degrees. A decline leaves the destination untouched.
     fn try_simd_gemm_row_major(
-        _: crate::reference::Routes,
+        routes: crate::reference::Routes,
         a: &[Self],
         b: &[Self],
         m: usize,
@@ -1042,6 +1041,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
             2..=7 => {
                 let accepted = Self::BYTE_TABLES
                     && super::newton_john::try_gemm(
+                        routes,
                         TypeWitness::new(),
                         a,
                         b,
@@ -1055,15 +1055,15 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
             8 => {}
             _ => {
                 let shape = GemmShape { m, k, n };
-                if scalar_dispatch::<N, Cfg>() || !super::sliced::admitted(Cfg::M, &shape) {
+                if scalar_dispatch::<N, Cfg>() || !super::sliced::admitted(routes, Cfg::M, &shape) {
                     return false;
                 }
-                super::sliced::multiply(TypeWitness::new(), shape, a, b, out);
+                super::sliced::multiply(routes, TypeWitness::new(), shape, a, b, out);
                 return true;
             }
         }
         let strip = crate::gf256_region(false).gemm_strip;
-        if !admits_padded_product(m, k, n, strip) {
+        if !admits_padded_product(routes, m, k, n, strip) {
             return false;
         }
         let Some(tables) = gf256_table_dispatch(
@@ -1076,6 +1076,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
             return false;
         };
         gemm_region_padded(
+            routes,
             a,
             b,
             &GemmShape { m, k, n },
@@ -1088,7 +1089,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
     }
 
     fn gemm_capability(
-        _: crate::reference::Routes,
+        routes: crate::reference::Routes,
         m: usize,
         k: usize,
         n: usize,
@@ -1125,6 +1126,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
                 2..=7 => {
                     Self::BYTE_TABLES
                         && super::newton_john::admitted(
+                            routes,
                             Cfg::M,
                             Cfg::MODULUS[0],
                             super::byte_table::GemmShape { m, k, n },
@@ -1133,11 +1135,18 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
                 }
                 8 => {
                     Self::BYTE_TABLES
-                        && admits_padded_product(m, k, n, crate::gf256_region(false).gemm_strip)
+                        && admits_padded_product(
+                            routes,
+                            m,
+                            k,
+                            n,
+                            crate::gf256_region(false).gemm_strip,
+                        )
                 }
                 _ => {
                     !scalar_dispatch::<N, Cfg>()
                         && super::sliced::admitted(
+                            routes,
                             Cfg::M,
                             &super::byte_table::GemmShape { m, k, n },
                         )
@@ -1163,7 +1172,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
     /// the host provides it, and the scalar panelized fallback when not; every
     /// other configuration declines.
     fn try_simd_gemm_classical(
-        _: crate::reference::Routes,
+        routes: crate::reference::Routes,
         a: &[Self],
         b_t: &[Self],
         m: usize,
@@ -1192,6 +1201,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
         });
         if let Some(tables) = tables {
             crate::gf2m::byte_table::gemm_region(
+                routes,
                 a,
                 b_t,
                 &crate::gf2m::byte_table::GemmShape { m, k, n },

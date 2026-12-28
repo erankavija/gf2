@@ -73,14 +73,12 @@ shape, the element size and the per-core L2, with no setting.
 `gemm_winograd` peels a level when the half dimension $h$ meets
 $h^2 s \ge L_2/2$ for $s$-byte elements and the field's own product takes
 no subcubic route at that shape, such as the bit-sliced $\mathbb{F}_{2^8}$
-product that `gemm.sliced_karatsuba_min_order` moves. Use
-`BitMatrix::matvec_with_route` to select the scalar or SIMD lane per call.
+product. Use `BitMatrix::matvec_with_route` to select the scalar or SIMD
+lane per call.
 The tuning envelope applies process-wide to runtime selectors.
 `gf2_core::tuning::install` accepts one envelope, once, before the first
 tuning read; after a read it returns `AlreadyResolved`, and the process keeps
-the conservative defaults. The first `resolve_*` call of
-`gf2_core::kernels::ops`, and so the first matrix product or M4RI
-elimination, is such a read: it fixes their bit-backend threshold.
+the conservative defaults.
 Insert every section the process needs into that one envelope.
 
 To install the committed conservative `gf2-core` profile, enable `gf2-core`'s
@@ -128,12 +126,14 @@ field names.
 
 | Setting | Selector | Profile field |
 |---|---|---|
-| Minimum order for bit-sliced Karatsuba over $\mathbb{F}_{2^8}$ and minimum shortest dimension over one-word binary fields of degree 9 through 64 | `GemmSelectors::with_sliced_karatsuba_min_order` | `gemm.sliced_karatsuba_min_order` |
-| Minimum independent products for a parallel panel batch | `GemmSelectors::with_panel_parallel_min_products` | `gemm.panel_parallel_min_products` |
-| Product cap and minimum vector chunks for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap`, `with_panel_parallel_min_vector_chunks` | `gemm.panel_parallel_batch_cap`, `gemm.panel_parallel_min_vector_chunks` |
-| Tile width in destination bytes for matrix transposes and prime-field byte packing | `GemmSelectors::with_transpose_tile_bytes` | `gemm.transpose_tile_bytes` |
-| Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
-| Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
+| Product cap for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap` | `gemm.panel_parallel_batch_cap` |
+| Packed working-set budget for skinny products | `GemmSelectors::with_skinny_output_max_bytes` | `gemm.skinny_output_max_bytes` |
+| Retained panel workspace per thread | `GemmSelectors::with_panel_workspace_retention_bytes` | `gemm.panel_workspace_retention_bytes` |
+
+For comparisons, [`gf2_core::reference::Routes`](../../crates/gf2-core/src/reference.rs)
+selects an execution for a single operation. For example, use
+`Routes::AUTOMATIC.with_pivot_products(PivotProducts::Direct).on(&a).rref()`
+to exercise direct sparse pivot products.
 
 A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
 The compiled flat carrier's prime base carries the tower's resource marker.

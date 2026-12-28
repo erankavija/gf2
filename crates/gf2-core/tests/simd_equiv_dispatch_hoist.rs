@@ -10,20 +10,32 @@ use gf2_core::kernels::ops::{
     resolve_xor_inplace, resolve_xor_sources, resolve_xor_table_rows,
     resolve_xor_table_rows_accumulate, resolve_xor_table_rows_indexed,
 };
+use gf2_core::reference::{self, BitBackend, Routes};
 use proptest::prelude::any;
 use proptest::strategy::Strategy;
 use simd_equiv::{assert_simd_matches_scalar, unaligned_slice, WORD_BOUNDARY_LENGTHS};
 
+const SCALAR: Routes = Routes::AUTOMATIC.with_bit_backend(BitBackend::Scalar);
+const SIMD: Routes = Routes::AUTOMATIC.with_bit_backend(BitBackend::SimdFrom(0));
+
 type Resolver = fn(usize) -> fn(&mut [u64], &[u64]);
 
 /// The resolver under test, labelled with the backends it selects between on
-/// this host.
+/// this host, and the forced reference routes.
 fn resolvers() -> Vec<Implementation<Resolver>> {
     let selected: Vec<String> = backends().into_iter().map(|entry| entry.label).collect();
-    vec![Implementation::new(
-        format!("resolve_xor_inplace over {}", selected.join(", ")),
-        resolve_xor_inplace as Resolver,
-    )]
+    vec![
+        Implementation::new(
+            format!("resolve_xor_inplace over {}", selected.join(", ")),
+            resolve_xor_inplace as Resolver,
+        ),
+        Implementation::new("forced scalar", |_| {
+            |dst, src| reference::xor_inplace(SCALAR, dst, src)
+        }),
+        Implementation::new("forced SIMD", |_| {
+            |dst, src| reference::xor_inplace(SIMD, dst, src)
+        }),
+    ]
 }
 
 /// The definition the resolved callable is compared with.
@@ -117,10 +129,18 @@ fn hoisted_xor_dispatch_unaligned_slices() {
 #[test]
 fn hoisted_xor_sources_dispatch_matches_the_word_loop() {
     let selected: Vec<String> = backends().into_iter().map(|entry| entry.label).collect();
-    let resolvers = [Implementation::new(
-        format!("resolve_xor_sources over {}", selected.join(", ")),
-        resolve_xor_sources as fn(usize) -> fn(&mut [u64], &[&[u64]]),
-    )];
+    let resolvers = [
+        Implementation::new(
+            format!("resolve_xor_sources over {}", selected.join(", ")),
+            resolve_xor_sources as fn(usize) -> fn(&mut [u64], &[&[u64]]),
+        ),
+        Implementation::new("forced scalar", |_| {
+            |dst, sources| reference::xor_sources(SCALAR, dst, sources)
+        }),
+        Implementation::new("forced SIMD", |_| {
+            |dst, sources| reference::xor_sources(SIMD, dst, sources)
+        }),
+    ];
     assert_each(&resolvers, |resolve| {
         let word_lengths = WORD_BOUNDARY_LENGTHS
             .iter()

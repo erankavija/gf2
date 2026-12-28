@@ -41,8 +41,11 @@ use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
     QuotientField,
 };
-use gf2_core::reference::{self, BytePrimeKernel, KaratsubaFold, Routes};
-use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
+use gf2_core::reference::{
+    self, BytePrimeKernel, Extent, KaratsubaFold, MontgomeryKernel, Routes, SkinnyLimits,
+    SkinnyOutput,
+};
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 #[allow(unused_imports)]
 use gf2_core::{gfp, gfpn};
 
@@ -86,12 +89,17 @@ fn prime_schoolbook<const P: u64>(
     expected
 }
 
+fn exact(value: usize) -> Extent {
+    Extent::Exactly(value.try_into().unwrap())
+}
 fn prime_gemm_boundaries<const P: u64>() {
     prime_gemm_boundaries_with::<P>(BytePrimeKernel::Automatic);
 }
 
 fn prime_gemm_boundaries_with<const P: u64>(kernel: BytePrimeKernel) {
-    let routes = Routes::AUTOMATIC.with_byte_prime_kernel(kernel);
+    prime_gemm_under::<P>(Routes::AUTOMATIC.with_byte_prime_kernel(kernel));
+}
+fn prime_gemm_under<const P: u64>(routes: Routes) {
     #[cfg(feature = "simd")]
     use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 
@@ -214,19 +222,22 @@ fn byte_lane_conversion_matches_scalar() {
 
 #[test]
 fn byte_lane_row_major_product_covers_partial_tiles() {
-    fn check<const P: u64>() {
+    byte_lane_tiles(Routes::AUTOMATIC);
+}
+fn byte_lane_tiles(routes: Routes) {
+    fn check<const P: u64>(routes: Routes) {
         let mut part = Default::default();
         for (k, n) in [(1, 65), (65, 1), (63, 64), (64, 65), (65, 63)] {
             let a = matrix(3, k, 17, &Fp::zero(), &coordinate::<P>);
             let b = matrix(k, n, 41, &Fp::zero(), &coordinate::<P>);
             let expected = prime_schoolbook(&a, &b);
-            assert_eq!(gemm(&a, &b), expected);
+            assert_eq!(reference::gemm(routes, &a, &b), expected);
             let left: Vec<_> = (0..3).flat_map(|r| a.row(r)).copied().collect();
             let right: Vec<_> = (0..k).flat_map(|r| b.row(r)).copied().collect();
             for lend in [false, true] {
                 let mut out = vec![Fp::one(); 3 * n];
                 assert!(Fp::try_simd_gemm_row_major(
-                    Routes::AUTOMATIC,
+                    routes,
                     &left,
                     &right,
                     3,
@@ -241,13 +252,16 @@ fn byte_lane_row_major_product_covers_partial_tiles() {
             }
         }
     }
-    check::<17>(); // Montgomery radix one
-    check::<251>();
+    check::<17>(routes); // Montgomery radix one
+    check::<251>(routes);
 }
 
 const BYTE_PRODUCT_WIDTHS: [usize; 6] = [1, 8, 32, 63, 64, 65];
 
 fn prime_byte_lane_products<const P: u64>() {
+    prime_byte_lane_products_under::<P>(Routes::AUTOMATIC);
+}
+fn prime_byte_lane_products_under<const P: u64>(routes: Routes) {
     use gf2_core::gfp::simd_ops::try_canonical_byte_lane_gemm;
     #[cfg(feature = "simd")]
     use gf2_core::gfp::simd_ops::PrimeGemmRoute;
@@ -271,7 +285,7 @@ fn prime_byte_lane_products<const P: u64>() {
                         expected.set(i, j, Fp::new(sum % P));
                     }
                 }
-                let (product, _observed) = observe_gemm(|| gemm(&a, &b));
+                let (product, _observed) = observe_gemm(|| reference::gemm(routes, &a, &b));
                 assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
                 if n == 1 {
                     let x = FieldVec::from((0..k).map(|t| b.get(t, 0)).collect::<Vec<_>>());
@@ -282,7 +296,7 @@ fn prime_byte_lane_products<const P: u64>() {
                 }
                 #[cfg(feature = "simd")]
                 {
-                    let route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, m, k, n);
+                    let route = reference::prime_gemm_route::<Fp<P>>(routes, m, k, n);
                     let expected_route = if P == 251 {
                         (route != PrimeGemmRoute::Deferred).then_some(route)
                     } else {
@@ -572,14 +586,23 @@ fn prime_gemm_storage_reduced_chunk<const P: u64>() {
     let a = vec![Fp::new(left); k];
     let b_t = vec![Fp::new(P - 1); 4 * k];
     let mut out = [Fp::zero(); 4];
-    montgomery_byte_lane_gemm_with::<P, 4>(&a, &b_t, 1, k, 4, &mut out, |a, b_t, k, n, p, out| {
-        assert!(a.iter().all(|&byte| byte == p - 1), "Fp<{P}> left storage");
-        assert!(
-            b_t.iter().all(|&byte| byte == p - 1),
-            "Fp<{P}> right residue"
-        );
-        row_panel(a, b_t, k, n, p, cap, out);
-    });
+    montgomery_byte_lane_gemm_with::<P, 4>(
+        Routes::AUTOMATIC,
+        &a,
+        &b_t,
+        1,
+        k,
+        4,
+        &mut out,
+        |a, b_t, k, n, p, out| {
+            assert!(a.iter().all(|&byte| byte == p - 1), "Fp<{P}> left storage");
+            assert!(
+                b_t.iter().all(|&byte| byte == p - 1),
+                "Fp<{P}> right residue"
+            );
+            row_panel(a, b_t, k, n, p, cap, out);
+        },
+    );
     assert_eq!(out, [expected; 4], "Fp<{P}>, shape 1×{k}×4");
 }
 
@@ -593,6 +616,7 @@ fn byte_lane_montgomery_gemm_reduced_chunk_boundaries() {
 }
 
 fn byte_row_panel_gemm<const GROUP: usize>(
+    routes: Routes,
     block_cols: usize,
     kernel: gf2_kernels_simd::fp_small::SmallPrimeGemmRowPanelFn,
 ) {
@@ -615,6 +639,7 @@ fn byte_row_panel_gemm<const GROUP: usize>(
         let calls = Cell::new(0);
         let first_panel = Cell::new(None);
         montgomery_byte_lane_gemm_with::<7, GROUP>(
+            routes,
             &left,
             &right,
             m,
@@ -640,32 +665,27 @@ fn byte_row_panel_gemm<const GROUP: usize>(
         for i in 0..m {
             assert_eq!(&out[i * n..(i + 1) * n], expected.row(i));
         }
-        assert_eq!(gemm(&a, &b), expected, "shape {m}×{k}×{n}");
+        assert_eq!(
+            reference::gemm(routes, &a, &b),
+            expected,
+            "shape {m}×{k}×{n}"
+        );
     }
 }
 
 fn check_byte_row_panel_gemm_override(cols: usize, avx2_cols: usize) {
-    #[cfg(feature = "tuning-profile")]
-    let profile =
-        support::prepared_core_json(&format!(r#"{{"gemm":{{"byte_row_panel_cols":{cols}}}}}"#))
-            .unwrap();
-    #[cfg(not(feature = "tuning-profile"))]
-    let profile = {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_byte_row_panel_cols(std::num::NonZeroUsize::new(cols));
-        support::prepared_core(CoreTuning::from_selectors(selectors))
-    };
-    tuning::install(profile).unwrap();
-
-    byte_row_panel_gemm::<1>(cols, gf2_kernels_simd::fp_small::gemm_row_panel_scalar);
+    let routes = Routes::AUTOMATIC.with_byte_panels(exact(cols));
+    byte_row_panel_gemm::<1>(
+        routes,
+        cols,
+        gf2_kernels_simd::fp_small::gemm_row_panel_scalar,
+    );
     if cfg!(feature = "simd") {
         let fns = gf2_kernels_simd::contract::require_detected(
             "avx2",
             gf2_kernels_simd::fp_small::detect(),
         );
-        byte_row_panel_gemm::<4>(avx2_cols, fns.gemm_row_panel_fn);
+        byte_row_panel_gemm::<4>(routes, avx2_cols, fns.gemm_row_panel_fn);
     }
 }
 
@@ -691,16 +711,11 @@ fn gf251_gemm_ones_by_minus_ones() {
 
 fn gf251_forced_skinny_products() {
     type F = Fp<251>;
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
-        route: SkinnyOutputRoute::ForceSkinny,
-        ..Default::default()
+    let routes = Routes::AUTOMATIC.with_skinny_output(SkinnyOutput::Force {
+        tile_cols: Extent::Automatic,
+        slab_bytes: Extent::Automatic,
     });
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
-    prime_byte_lane_products::<251>();
+    prime_byte_lane_products_under::<251>(routes);
 
     // Maximize both packed residues, including the Montgomery left word.
     let radix = ((1u128 << 64) % 251) as u64;
@@ -714,7 +729,7 @@ fn gf251_forced_skinny_products() {
         for n in (1..=65).filter(|n| depth == 65 || BYTE_PRODUCT_WIDTHS.contains(n)) {
             let b = FieldMatrix::new(depth, n, right);
             let expected = FieldMatrix::new(a.rows(), n, left * right * F::new(depth as u64));
-            let (product, _observed) = observe_gemm(|| gemm(&a, &b));
+            let (product, _observed) = observe_gemm(|| reference::gemm(routes, &a, &b));
             assert_eq!(product, expected, "shape 5×{depth}×{n}");
             #[cfg(feature = "simd")]
             {
@@ -740,7 +755,7 @@ fn gf251_forced_skinny_products() {
     for lend in [false, true] {
         out.fill(F::one());
         assert!(F::try_simd_gemm_classical(
-            Routes::AUTOMATIC,
+            routes,
             &left,
             &bt,
             m,
@@ -1019,7 +1034,7 @@ fn f64_cascade_crosses_maximum_chunk_cap() {
 #[test]
 fn mersenne31_profile_without_skinny_output_uses_auto() {
     let profile =
-        support::prepared_core_json(r#"{"gemm":{"panel_parallel_min_products":3}}"#).unwrap();
+        support::prepared_core_json(r#"{"gemm":{"panel_workspace_retention_bytes":3}}"#).unwrap();
     assert_eq!(
         profile
             .section::<CoreTuning>()
@@ -1027,8 +1042,8 @@ fn mersenne31_profile_without_skinny_output_uses_auto() {
             .unwrap()
             .section
             .gemm()
-            .skinny_output(),
-        SkinnyOutputGemm::default()
+            .skinny_output_max_bytes(),
+        None
     );
 }
 
@@ -1042,7 +1057,7 @@ fn mersenne31_gemm_fringes_in_each_pool() {
 mod m31_rows {
     use super::*;
 
-    fn check_schedule(minimum: usize, requested_grain: Option<usize>) {
+    fn check_schedule(routes: Routes, minimum: usize, requested_grain: Option<usize>) {
         let zero = ConstQuotient::<2, M31Sq>::zero();
         let other = ConstQuotient::<2, P62Sq>::zero();
         let accelerated = cfg!(all(feature = "simd", not(verify_lean)))
@@ -1067,7 +1082,16 @@ mod m31_rows {
                             }
                         )
                     };
-                    let route = |m| panel_route(&zero, m, depth, 1, PanelThreshold::Karatsuba);
+                    let route = |m| {
+                        reference::panel_route(
+                            routes,
+                            &zero,
+                            m,
+                            depth,
+                            1,
+                            PanelThreshold::Karatsuba,
+                        )
+                    };
                     for m in [rows - 1, rows] {
                         // Each dot row reaches the L2 work floor. The automatic
                         // grain budgets only complete microtiles.
@@ -1080,7 +1104,8 @@ mod m31_rows {
                         );
                     }
                     assert_eq!(
-                        products(panel_route(
+                        products(reference::panel_route(
+                            routes,
                             &other,
                             rows,
                             depth,
@@ -1095,7 +1120,7 @@ mod m31_rows {
 
     #[test]
     fn mersenne31_default_product_schedule() {
-        check_schedule(2, None);
+        check_schedule(Routes::AUTOMATIC, 2, None);
 
         let zero = ConstQuotient::<2, M31Sq>::zero();
         let element = const_quotient(coordinate::<M31>);
@@ -1133,25 +1158,18 @@ mod m31_rows {
                 .from_json(include_str!("../data/tuning-profiles/conservative.json"))
                 .unwrap();
             tuning::install(profile).unwrap();
-            check_schedule(2, None);
+            check_schedule(Routes::AUTOMATIC, 2, None);
         });
     }
 
     fn with_minimum(minimum: usize) {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors.gemm.with_panel_parallel_min_products(minimum);
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        check_schedule(minimum, None);
+        let routes = Routes::AUTOMATIC.with_panel_schedule(
+            reference::PanelSchedule::AUTOMATIC.with_min_products(exact(minimum)),
+        );
+        check_schedule(routes, minimum, None);
     }
 
     support::fresh_tuning_test!(
-        mersenne31_zero_minimum,
-        {
-            with_minimum(0);
-        },
         mersenne31_one_minimum,
         {
             with_minimum(1);
@@ -1167,7 +1185,7 @@ mod m31_rows {
         mersenne31_forced_rows_in_each_pool,
         {
             gf2_core::field::matrix::force_gemm_task_rows(std::num::NonZeroUsize::new(3));
-            check_schedule(2, Some(3));
+            check_schedule(Routes::AUTOMATIC, 2, Some(3));
             check_m31_rows();
         }
     );
@@ -1308,7 +1326,11 @@ mod small_prime_rows {
     /// Runs the batch hook of `Fp<P>` over `shapes` in each pool width and
     /// compares every product with the one-worker batch and, for small
     /// shapes, the schoolbook. Counts automatic row splits.
-    fn check_batches<const P: u64>(shapes_list: &[Vec<Shape>], grain: Option<usize>) -> usize {
+    fn check_batches<const P: u64>(
+        routes: Routes,
+        shapes_list: &[Vec<Shape>],
+        grain: Option<usize>,
+    ) -> usize {
         let batch = Fp::<P>::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
         let mut staged = 0;
         for shapes in shapes_list {
@@ -1344,7 +1366,7 @@ mod small_prime_rows {
                 pairs
             };
             let expected = run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
-                batch(Routes::AUTOMATIC, &mut pairs(Storage::Fresh), false, None)
+                batch(routes, &mut pairs(Storage::Fresh), false, None)
             });
             for ((a, b), product) in operands.iter().zip(&expected) {
                 if a.rows() * a.cols() * b.cols() <= 65 * 65 * 65 {
@@ -1359,7 +1381,7 @@ mod small_prime_rows {
                         BytePrimeBatch::Products,
                         BytePrimeBatch::SplitRows,
                     ] {
-                        let routes = Routes::AUTOMATIC.with_byte_prime_batch(route);
+                        let routes = routes.with_byte_prime_batch(route);
                         let tasks = expected_tasks::<P>(shapes, workers, grain, route);
                         if route == BytePrimeBatch::Automatic {
                             automatic = usize::from(tasks.is_some());
@@ -1434,29 +1456,16 @@ mod small_prime_rows {
         list
     }
 
-    fn check_forced(grain: usize) {
+    fn check_forced(routes: Routes, grain: usize) {
         force_gemm_task_rows(NonZeroUsize::new(grain));
         // The byte primes: smallest, the quadratic fixture's and largest.
         for staged in [
-            check_batches::<3>(&forced_shapes(), Some(grain)),
-            check_batches::<7>(&forced_shapes(), Some(grain)),
-            check_batches::<251>(&forced_shapes(), Some(grain)),
+            check_batches::<3>(routes, &forced_shapes(), Some(grain)),
+            check_batches::<7>(routes, &forced_shapes(), Some(grain)),
+            check_batches::<251>(routes, &forced_shapes(), Some(grain)),
         ] {
             assert_eq!(staged > 0, cfg!(feature = "simd"), "row splits");
         }
-    }
-
-    /// Partial final column blocks: 13 budgeted columns round to 12 for the
-    /// four-column vector group and leave a partial block at width 65.
-    fn install_partial_column_blocks() {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_byte_row_panel_cols(NonZeroUsize::new(13));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
     }
 
     fn check_default_grain() {
@@ -1473,7 +1482,7 @@ mod small_prime_rows {
             vec![(2 * floor, k, n); 6],
             vec![(2 * floor - 1, k, n)],
         ];
-        let splits = check_batches::<7>(&shapes, None);
+        let splits = check_batches::<7>(Routes::AUTOMATIC, &shapes, None);
         assert_eq!(splits > 0, cfg!(feature = "simd"));
     }
 
@@ -1576,16 +1585,16 @@ mod small_prime_rows {
     support::fresh_tuning_test!(
         small_prime_rows_one_row_tasks,
         {
-            check_forced(1);
+            check_forced(Routes::AUTOMATIC, 1);
         },
         small_prime_rows_uneven_tasks_partial_column_blocks,
         {
-            install_partial_column_blocks();
-            check_forced(7);
+            // Four-column groups round 13 to 12 and leave a partial block at width 65.
+            check_forced(Routes::AUTOMATIC.with_byte_panels(exact(13)), 7);
         },
         small_prime_rows_tasks_wider_than_products,
         {
-            check_forced(64);
+            check_forced(Routes::AUTOMATIC, 64);
         },
         small_prime_rows_default_grain,
         {
@@ -1598,14 +1607,42 @@ mod small_prime_rows {
     );
 }
 
-fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
+fn forced_skinny(tile_cols: Extent, slab_bytes: Extent) -> SkinnyOutput {
+    SkinnyOutput::Force {
+        tile_cols,
+        slab_bytes,
+    }
+}
+fn admit_skinny(cols: Extent, slab: Extent) -> SkinnyOutput {
+    if cols == Extent::Automatic && slab == Extent::Automatic {
+        SkinnyOutput::Automatic
+    } else {
+        SkinnyOutput::Admit(
+            SkinnyLimits::AUTOMATIC
+                .with_max_cols(cols)
+                .with_slab_bytes(slab),
+        )
+    }
+}
+fn mersenne31_gemm_boundaries(
+    choose: fn(Extent, Extent) -> SkinnyOutput,
+    max_bytes: Option<std::num::NonZeroUsize>,
+    slab_override: Option<usize>,
+    max_cols: Option<usize>,
+) {
+    let options = choose(
+        max_cols.map_or(Extent::Automatic, exact),
+        slab_override.map_or(Extent::Automatic, exact),
+    );
+    let routes = Routes::AUTOMATIC.with_skinny_output(options);
+    let ordinary = options == SkinnyOutput::Automatic && max_bytes.is_none();
     #[cfg(all(feature = "simd", not(verify_lean)))]
     use gf2_core::gfp::simd_ops::PrimeGemmRoute;
     use gf2_kernels_simd::mersenne::{M31_GEMM_FOLD_GROUP, M31_GEMM_ROWS, M31_GEMM_STRIP};
 
     type F = Fp<M31>;
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_skinny_output(options);
+    selectors.gemm = selectors.gemm.with_skinny_output_max_bytes(max_bytes);
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))
@@ -1618,16 +1655,11 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     let packed_strip_bytes = size_of::<u32>() * strip;
     let output_bytes = 2 * rows * packed_strip_bytes;
     let depth_bytes = size_of::<u32>() * (strip + rows);
-    let slab_bytes = options
-        .slab_bytes
-        .map_or(caches.l1d / 2, |bytes| bytes.get());
+    let slab_bytes = slab_override.unwrap_or(caches.l1d / 2);
     let depth_cap = slab_bytes.saturating_sub(output_bytes) / depth_bytes;
     let slab = depth_cap / fold * fold;
-    let panel_cols = options.max_cols.map_or(
-        slab_bytes / (fold * strip * size_of::<F>()) * strip,
-        |cols| cols.get(),
-    );
-    let budget = options.max_bytes.map_or(caches.l2 / 2, |bytes| bytes.get());
+    let panel_cols = max_cols.unwrap_or(slab_bytes / (fold * strip * size_of::<F>()) * strip);
+    let budget = max_bytes.map_or(caches.l2 / 2, |bytes| bytes.get());
     let avx2 = cfg!(all(feature = "simd", not(verify_lean)))
         && gf2_kernels_simd::mersenne::detect().is_some();
     let blocked = |m: usize, k: usize, n: usize| {
@@ -1635,17 +1667,17 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
             && k > 0
             && n > 0
             && depth_cap >= k.min(fold)
-            && match options.route {
-                SkinnyOutputRoute::Auto => {
-                    m >= options.min_rows.map_or(rows, |v| v.get())
-                        && k >= options.min_inner.map_or(fold, |v| v.get())
-                        && n >= options.min_cols.map_or(strip, |v| v.get())
-                        && options.max_cols.is_none_or(|cols| n <= cols.get())
+            && match options {
+                SkinnyOutput::Automatic | SkinnyOutput::Admit(_) => {
+                    m >= rows
+                        && k >= fold
+                        && n >= strip
+                        && max_cols.is_none_or(|cols| n <= cols)
                         && panel_cols > 0
                         && budget >= packed_strip_bytes * k.min(fold)
                 }
-                SkinnyOutputRoute::Baseline => false,
-                SkinnyOutputRoute::ForceSkinny => budget >= packed_strip_bytes,
+                SkinnyOutput::Baseline => false,
+                SkinnyOutput::Force { .. } => budget >= packed_strip_bytes,
             }
     };
     #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -1670,14 +1702,14 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         let (m, k) = a.shape();
         let n = b.cols();
         let expected = prime_schoolbook(&a, &b);
-        let (product, _observed) = observe_gemm(|| gemm(&a, &b));
+        let (product, _observed) = observe_gemm(|| reference::gemm(routes, &a, &b));
         assert_eq!(product.shape(), (m, n));
         assert_eq!(product, expected, "shape {m}×{k}×{n}, {options:?}");
         #[cfg(all(feature = "simd", not(verify_lean)))]
         {
             let route = expected_route(m, k, n);
             assert_eq!(
-                reference::prime_gemm_route::<Fp<M31>>(Routes::AUTOMATIC, m, k, n),
+                reference::prime_gemm_route::<Fp<M31>>(routes, m, k, n),
                 route
             );
             let executed = (route != PrimeGemmRoute::Deferred).then_some(route);
@@ -1688,20 +1720,45 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
             );
 
             let c = matrix(m, n, 3, &F::zero(), &mixed);
+            let auto = reference::prime_gemm_route::<Fp<M31>>(Routes::AUTOMATIC, m, k, n);
+            let expression_route = (auto != PrimeGemmRoute::Deferred).then_some(auto);
             let (_, plain_addend) = observe_gemm(|| FieldMatrix::from(&a * &b + &c));
             assert_eq!(
                 plain_addend.prime_route(),
-                executed,
+                expression_route,
                 "A·B + C, shape {m}×{k}×{n}, {options:?}"
             );
             let (_, scaled_addend) =
                 observe_gemm(|| FieldMatrix::from(&a * &b + &c * F::new(M31 - 1)));
             assert_eq!(
                 scaled_addend.prime_route(),
-                executed,
+                expression_route,
                 "A·B + β·C, shape {m}×{k}×{n}, {options:?}"
             );
 
+            for beta in [F::one(), F::new(M31 - 1)] {
+                let mut out = c.clone();
+                let (_, update) = observe_gemm(|| {
+                    reference::panel_gemm_axpy_into_view(
+                        routes,
+                        F::one(),
+                        &a.submat(.., ..),
+                        &b.submat(.., ..),
+                        beta,
+                        out.submat_mut(.., ..),
+                        PanelThreshold::Structural,
+                    )
+                });
+                use gf2_core::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+                let whole = gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+                    && F::gemm_capability(routes, m, k, n).classical;
+                assert_eq!(update.prime_route(), executed.filter(|_| whole));
+                for i in 0..m {
+                    for j in 0..n {
+                        assert_eq!(out.get(i, j), expected.get(i, j) + c.get(i, j) * beta);
+                    }
+                }
+            }
             if avx2 && m > 0 && k > 0 && n > 0 {
                 let left = a.into_row_major();
                 let right = b.transpose().into_row_major();
@@ -1710,7 +1767,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
                     let mut out = vec![F::one(); m * n];
                     let (accepted, observed) = observe_gemm(|| {
                         F::try_simd_gemm_classical(
-                            Routes::AUTOMATIC,
+                            routes,
                             left.as_slice(),
                             right.as_slice(),
                             m,
@@ -1779,12 +1836,12 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     #[cfg(all(feature = "simd", not(verify_lean)))]
     for n in [8, 32, 1024] {
         assert_eq!(
-            reference::prime_gemm_route::<Fp<M31>>(Routes::AUTOMATIC, 1024, 1024, n),
+            reference::prime_gemm_route::<Fp<M31>>(routes, 1024, 1024, n),
             expected_route(1024, 1024, n)
         );
     }
     #[cfg(all(feature = "simd", not(verify_lean)))]
-    if options == SkinnyOutputGemm::default() && avx2 {
+    if ordinary && avx2 {
         if panel_cols > strip {
             let a = matrix(rows, fold, 5, &F::zero(), &mixed);
             for n in [panel_cols - 1, panel_cols, panel_cols + 1] {
@@ -1795,7 +1852,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         let left = FieldMatrix::new(1024, 1024, F::one());
         for n in [8, 32] {
             let right = FieldMatrix::new(1024, n, F::one());
-            let (product, observed) = observe_gemm(|| gemm(&left, &right));
+            let (product, observed) = observe_gemm(|| reference::gemm(routes, &left, &right));
             assert_eq!(product, FieldMatrix::new(1024, n, F::new(1024)));
             assert_eq!(observed.prime_route(), Some(expected_route(1024, 1024, n)));
         }
@@ -1818,7 +1875,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     check(FieldMatrix::new(3, 9, F::one()), b);
 
     for side in [128, 256, 512] {
-        if side == 512 && options != SkinnyOutputGemm::default() {
+        if side == 512 && !ordinary {
             continue;
         }
         check(
@@ -1832,7 +1889,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     for lend in [false, true] {
         let mut out = [F::new(9); 3 * 8];
         assert!(!F::try_simd_gemm_row_major(
-            Routes::AUTOMATIC,
+            routes,
             &[F::one(); 3 * 4 - 1],
             &[F::one(); 4 * 8],
             3,
@@ -1844,7 +1901,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         assert_eq!(out, [F::new(9); 3 * 8]);
         assert_eq!(
             F::try_simd_gemm_row_major(
-                Routes::AUTOMATIC,
+                routes,
                 &[F::one(); 3 * 4],
                 &[F::one(); 4 * 8],
                 3,
@@ -1912,6 +1969,14 @@ fn panels_of<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> Optio
 /// runtime-context carrier, whose `m×0 · 0×n` product panics on both routes
 /// ([`runtime_context_checks_match_generic`]).
 fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner: bool) {
+    conformance_under(Routes::AUTOMATIC, zero, element, empty_inner);
+}
+fn conformance_under<F: PanelCarrier>(
+    routes: Routes,
+    zero: F,
+    element: impl Fn(u64) -> F,
+    empty_inner: bool,
+) {
     for m in SHAPES {
         for k in SHAPES {
             for n in SHAPES {
@@ -1925,29 +1990,35 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
                 assert_eq!(last_panel_observation(), None, "shape {m}×{k}×{n}");
                 for threshold in panel_thresholds(&zero) {
                     reset_panel_observation();
-                    let panels = gemm_with_panel_threshold(&a, &b, threshold);
+                    let panels = reference::panel_gemm(routes, &a, &b, threshold);
                     assert_eq!(panels.shape(), (m, n));
                     assert_eq!(panels, generic, "shape {m}×{k}×{n}, {threshold:?}");
                     let expected = if m > 0 && k > 0 && n > 0 {
-                        panels_under(&zero, threshold, m, k, n)
+                        Some(panel_products::expected_route(
+                            routes,
+                            &zero,
+                            threshold,
+                            (m, k, n),
+                        ))
                     } else {
                         None
                     };
                     assert_eq!(last_panel_observation(), expected, "shape {m}×{k}×{n}");
                     assert_eq!(
-                        panel_route(&zero, m, k, n, threshold),
+                        reference::panel_route(routes, &zero, m, k, n, threshold),
                         expected.unwrap_or(PanelRoute::Generic),
                         "shape {m}×{k}×{n}"
                     );
                 }
                 assert_eq!(
-                    panel_route(&zero, m, k, n, PanelThreshold::Generic),
+                    reference::panel_route(routes, &zero, m, k, n, PanelThreshold::Generic),
                     PanelRoute::Generic
                 );
             }
         }
     }
-    gemm_hooks::check(
+    gemm_hooks::check_under(
+        routes,
         SHAPES.into_iter().map(|n| {
             let mut a = matrix(n, n, 17, &zero, &element);
             if n > 0 {
@@ -1963,7 +2034,7 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
     let a = matrix(65, 65, 5, &zero, &extreme);
     let b = matrix(65, 65, 6, &zero, &extreme);
     assert_eq!(
-        gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0)),
+        reference::panel_gemm(routes, &a, &b, PanelThreshold::MinVolume(0)),
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
         "all coordinates p - 1"
     );
@@ -1971,20 +2042,20 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
         let a = FieldMatrix::new(2, 65, value.clone());
         let b = FieldMatrix::new(65, 3, value);
         assert_eq!(
-            gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba),
+            reference::panel_gemm(routes, &a, &b, PanelThreshold::Karatsuba),
             gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
         );
     }
     let a = matrix(64, 64, 3, &zero, &element);
     let b = matrix(64, 64, 4, &zero, &element);
     reset_panel_observation();
-    let default = gemm(&a, &b);
+    let default = reference::gemm(routes, &a, &b);
     let observed = last_panel_observation();
     assert_eq!(
         default,
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
     );
-    let route = panel_route(&zero, 64, 64, 64, PanelThreshold::Structural);
+    let route = reference::panel_route(routes, &zero, 64, 64, 64, PanelThreshold::Structural);
     assert_eq!(observed.unwrap_or(PanelRoute::Generic), route);
 }
 
@@ -2084,7 +2155,11 @@ fn const_quotients_of_one_degree_match_generic() {
 
 #[test]
 fn montgomery_prime_base_matches_generic() {
-    conformance(
+    montgomery_prime_base_matches_generic_under(Routes::AUTOMATIC);
+}
+fn montgomery_prime_base_matches_generic_under(routes: Routes) {
+    conformance_under(
+        routes,
         ConstQuotient::<2, P62Sq>::zero(),
         const_quotient(coordinate::<P62>),
         true,
@@ -2093,12 +2168,17 @@ fn montgomery_prime_base_matches_generic() {
 
 #[test]
 fn recursive_karatsuba_degree_matches_generic() {
-    conformance(
+    recursive_karatsuba_degree_matches_generic_under(Routes::AUTOMATIC);
+}
+fn recursive_karatsuba_degree_matches_generic_under(routes: Routes) {
+    conformance_under(
+        routes,
         ConstQuotient::<4, P62Fourth>::zero(),
         const_quotient(coordinate::<P62>),
         true,
     );
-    conformance(
+    conformance_under(
+        routes,
         ConstQuotient::<5, Gf243>::zero(),
         const_quotient(coordinate::<3>),
         true,
@@ -2546,11 +2626,21 @@ fn target_fields_take_the_route_by_default() {
 
 #[test]
 fn evaluation_default_uses_the_immediate_base_lane_width() {
+    evaluation_lane_width_under(Routes::AUTOMATIC);
+}
+fn evaluation_lane_width_under(routes: Routes) {
     let byte_lane_zero = ConstQuotient::<3, Gf343>::zero();
     assert_eq!(
-        panel_route(&byte_lane_zero, 64, 64, 64, PanelThreshold::Structural),
+        reference::panel_route(
+            routes,
+            &byte_lane_zero,
+            64,
+            64,
+            64,
+            PanelThreshold::Structural
+        ),
         panel_products::expected_route(
-            Routes::AUTOMATIC,
+            routes,
             &byte_lane_zero,
             PanelThreshold::Structural,
             (64, 64, 64)
@@ -2561,11 +2651,11 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
     let b = matrix(7, 5, 92, &byte_lane_zero, &const_quotient(coordinate::<7>));
     reset_panel_observation();
     assert_eq!(
-        gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation),
+        reference::panel_gemm(routes, &a, &b, PanelThreshold::EvaluationInterpolation),
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
     );
     let forced = panel_products::expected_route(
-        Routes::AUTOMATIC,
+        routes,
         &byte_lane_zero,
         PanelThreshold::EvaluationInterpolation,
         (3, 7, 5),
@@ -2582,15 +2672,15 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
 
     let p62_zero = ConstQuotient::<4, P62Fourth>::zero();
     assert_eq!(
-        <Fp<P62> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 64, 64, 64).lane_width,
+        <Fp<P62> as FiniteField>::gemm_capability(routes, 64, 64, 64).lane_width,
         4
     );
     assert_eq!(
-        panel_route(&p62_zero, 64, 64, 64, PanelThreshold::Structural),
+        reference::panel_route(routes, &p62_zero, 64, 64, 64, PanelThreshold::Structural),
         PanelRoute::Panels {
             relative_degree: 4,
             concurrent: panel_products::concurrent::<Fp<P62>>(
-                Routes::AUTOMATIC,
+                routes,
                 4,
                 PanelAlgorithm::EvaluationInterpolation,
                 (64, 64, 64),
@@ -2711,6 +2801,13 @@ fn base_product_count_is_karatsuba_recurrence() {
 /// `out ← α A B + β out` over strided views of larger matrices, with one
 /// workspace reused across shapes, against the generic route.
 fn fused_update_on_views<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
+    fused_update_on_views_under(Routes::AUTOMATIC, zero, element);
+}
+fn fused_update_on_views_under<F: PanelCarrier>(
+    routes: Routes,
+    zero: F,
+    element: impl Fn(u64) -> F,
+) {
     let mut workspace = PanelWorkspace::<F::Base>::new();
     for algorithm in [
         None,
@@ -2731,7 +2828,8 @@ fn fused_update_on_views<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
             let b_owned = b.to_owned();
             let product = (k > 0)
                 .then(|| gemm_with_panel_threshold(&a_owned, &b_owned, PanelThreshold::Generic));
-            panel_gemm(
+            reference::panel_gemm_with_workspace(
+                routes,
                 &alpha,
                 &a,
                 &b,
@@ -2928,6 +3026,13 @@ fn from_coefficients_requires_the_relative_degree() {
 
 /// Both algorithms use the same owned-product oracle and observer contract.
 fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
+    algorithm_conformance_under(Routes::AUTOMATIC, zero, element);
+}
+fn algorithm_conformance_under<F: PanelCarrier>(
+    routes: Routes,
+    zero: F,
+    element: impl Fn(u64) -> F,
+) {
     let d = zero.relative_degree();
     let a = matrix(3, 7, 71, &zero, &element);
     let b = matrix(7, 5, 72, &zero, &element);
@@ -2945,16 +3050,18 @@ fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
         ),
     ] {
         reset_panel_observation();
-        assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), generic);
-        let expected =
-            panel_products::expected_route(Routes::AUTOMATIC, &zero, threshold, (3, 7, 5));
+        assert_eq!(reference::panel_gemm(routes, &a, &b, threshold), generic);
+        let expected = panel_products::expected_route(routes, &zero, threshold, (3, 7, 5));
         assert!(matches!(
             expected,
             PanelRoute::Panels { base_products, algorithm: actual, .. }
                 if base_products == count && actual == algorithm
         ));
         assert_eq!(last_panel_observation(), Some(expected));
-        assert_eq!(panel_route(&zero, 3, 7, 5, threshold), expected);
+        assert_eq!(
+            reference::panel_route(routes, &zero, 3, 7, 5, threshold),
+            expected
+        );
     }
 }
 
@@ -3238,8 +3345,14 @@ fn evaluation_boundary_conformance<F: PanelCarrier + Send + Sync>(
                 let reference = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
                 let check = |parallel| {
                     reset_panel_observation();
-                    let result =
-                        gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation);
+                    let result = reference::panel_gemm(
+                        Routes::AUTOMATIC.with_panel_schedule(
+                            reference::PanelSchedule::AUTOMATIC.with_min_transform_bytes(exact(1)),
+                        ),
+                        &a,
+                        &b,
+                        PanelThreshold::EvaluationInterpolation,
+                    );
                     let expected = (m > 0 && k > 0 && n > 0).then_some(parallel);
                     assert_eq!(last_panel_evaluation_parallel(), expected, "{m}×{k}×{n}");
                     result
@@ -3255,16 +3368,6 @@ fn evaluation_boundary_conformance<F: PanelCarrier + Send + Sync>(
 
 #[cfg(feature = "parallel")]
 fn check_forced_parallel_evaluation() {
-    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
-
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors
-        .gemm
-        .with_panel_evaluation_min_operand_bytes(Some(0));
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
     let pool = |workers| {
         rayon::ThreadPoolBuilder::new()
             .num_threads(workers)
@@ -3329,72 +3432,83 @@ mod forced_evaluation {
 
 /// Every wide carrier the forced 62-bit base routes reach, through the shared
 /// suite at every boundary shape.
-fn wide_tower_boundaries() {
-    conformance(
+fn wide_tower_boundaries(routes: Routes) {
+    conformance_under(
+        routes,
         QuadraticExt::<WideTower>::zero(),
         |s| QuadraticExt::new(coordinate(s), coordinate(s + 1)),
         true,
     );
-    conformance(
+    conformance_under(
+        routes,
         CubicExt::<WideCubic>::zero(),
         |s| CubicExt::new(coordinate(s), coordinate(s + 1), coordinate(s + 2)),
         true,
     );
 }
 
-fn wide_quotient_boundaries() {
-    conformance(
+fn wide_quotient_boundaries(routes: Routes) {
+    conformance_under(
+        routes,
         ConstQuotient::<1, Linear>::zero(),
         const_quotient(coordinate::<P62>),
         true,
     );
-    conformance(
+    conformance_under(
+        routes,
         ConstQuotient::<1, NestedLinear>::zero(),
         const_quotient(|s| QuadraticExt::new(coordinate(s), coordinate(s + 1))),
         true,
     );
     let field = runtime_field(vec![Fp::<P62>::new(2), Fp::new(1), Fp::new(1)]);
-    conformance(
+    conformance_under(
+        routes,
         field.element(vec![]).unwrap(),
         runtime_element(&field, 2),
         false,
     );
 }
 
-fn wide_extension_cases() {
-    evaluation_default_uses_the_immediate_base_lane_width();
+fn wide_extension_cases(routes: Routes) {
+    evaluation_lane_width_under(routes);
     let sq = const_quotient::<2, P62Sq>(coordinate::<P62>);
     let fourth = const_quotient::<4, P62Fourth>(coordinate::<P62>);
-    fused_update_on_views(sq(0).zero_like(), &sq);
-    fused_update_on_views(fourth(0).zero_like(), &fourth);
+    fused_update_on_views_under(routes, sq(0).zero_like(), &sq);
+    fused_update_on_views_under(routes, fourth(0).zero_like(), &fourth);
 
     let check = || {
         let ((), _observed) = observe_gemm(|| {
-            algorithm_conformance(sq(0).zero_like(), &sq);
-            algorithm_conformance(fourth(0).zero_like(), &fourth);
+            algorithm_conformance_under(routes, sq(0).zero_like(), &sq);
+            algorithm_conformance_under(routes, fourth(0).zero_like(), &fourth);
         });
         #[cfg(feature = "simd")]
         {
             use gf2_core::gfp::simd_ops::PrimeGemmRoute;
-            let route = reference::prime_gemm_route::<Fp<P62>>(Routes::AUTOMATIC, 3, 7, 5);
+            let route = reference::prime_gemm_route::<Fp<P62>>(routes, 3, 7, 5);
             assert_eq!(
                 _observed.prime_route(),
                 (route == PrimeGemmRoute::Digits(3)).then_some(route)
             );
         }
-        algorithm_conformance(QuadraticExt::<WideTower>::zero(), |s| {
+        algorithm_conformance_under(routes, QuadraticExt::<WideTower>::zero(), |s| {
             QuadraticExt::new(coordinate(s), coordinate(s + 1))
         });
-        algorithm_conformance(
+        algorithm_conformance_under(
+            routes,
             ConstQuotient::<1, Linear>::zero(),
             const_quotient(coordinate::<P62>),
         );
-        algorithm_conformance(
+        algorithm_conformance_under(
+            routes,
             ConstQuotient::<1, NestedLinear>::zero(),
             const_quotient(|s| QuadraticExt::new(coordinate(s), coordinate(s + 1))),
         );
         let field = runtime_field(vec![Fp::<P62>::new(2), Fp::new(1), Fp::new(1)]);
-        algorithm_conformance(field.element(vec![]).unwrap(), runtime_element(&field, 2));
+        algorithm_conformance_under(
+            routes,
+            field.element(vec![]).unwrap(),
+            runtime_element(&field, 2),
+        );
     };
     #[cfg(feature = "parallel")]
     panel_products::each_pool(check);
@@ -3402,14 +3516,14 @@ fn wide_extension_cases() {
     check();
 }
 
-fn wide_base_dispatch(force_digits: bool) {
-    prime_gemm_boundaries::<65_537>();
-    prime_gemm_boundaries::<16_777_213>();
-    prime_gemm_boundaries::<4_294_967_279>();
-    prime_gemm_boundaries::<2_147_483_629>();
-    prime_gemm_boundaries::<4_294_967_291>();
-    prime_gemm_boundaries::<P62>();
-    prime_gemm_boundaries::<{ (1 << 63) - 25 }>();
+fn wide_base_dispatch(routes: Routes, force_digits: bool) {
+    prime_gemm_under::<65_537>(routes);
+    prime_gemm_under::<16_777_213>(routes);
+    prime_gemm_under::<4_294_967_279>(routes);
+    prime_gemm_under::<2_147_483_629>(routes);
+    prime_gemm_under::<4_294_967_291>(routes);
+    prime_gemm_under::<P62>(routes);
+    prime_gemm_under::<{ (1 << 63) - 25 }>(routes);
 
     type F = Fp<P62>;
     let half = 1 << 20;
@@ -3429,7 +3543,7 @@ fn wide_base_dispatch(force_digits: bool) {
                 b.set(i, 3, F::zero());
             }
         }
-        let (got, _observed) = observe_gemm(|| gemm(&a, &b));
+        let (got, _observed) = observe_gemm(|| reference::gemm(routes, &a, &b));
         let term = a.get(0, 0) * b.get(0, 0);
         let sum = term * F::new(k as u64);
         assert_eq!(
@@ -3440,7 +3554,7 @@ fn wide_base_dispatch(force_digits: bool) {
             && gf2_kernels_simd::fp_medium_f64::detect().is_some()
             && force_digits;
         assert_eq!(
-            F::gemm_capability(Routes::AUTOMATIC, 1, k, b.cols()).classical,
+            F::gemm_capability(routes, 1, k, b.cols()).classical,
             accelerated
         );
         #[cfg(feature = "simd")]
@@ -3449,7 +3563,7 @@ fn wide_base_dispatch(force_digits: bool) {
             let route = PrimeGemmRoute::Digits(if k > 2048 { 4 } else { 3 });
             assert_eq!(_observed.prime_route(), accelerated.then_some(route));
             assert_eq!(
-                reference::prime_gemm_route::<Fp<P62>>(Routes::AUTOMATIC, 1, k, b.cols()) == route,
+                reference::prime_gemm_route::<Fp<P62>>(routes, 1, k, b.cols()) == route,
                 accelerated
             );
         }
@@ -3460,7 +3574,7 @@ fn wide_base_dispatch(force_digits: bool) {
             for lend in [false, true] {
                 let mut out = [F::one()];
                 assert!(F::try_simd_gemm_classical(
-                    Routes::AUTOMATIC,
+                    routes,
                     a.row(0),
                     a.row(0),
                     1,
@@ -3498,13 +3612,13 @@ fn observation_excludes_a_sibling_run_while_waiting() {
 
 #[cfg(all(feature = "simd", feature = "parallel"))]
 fn wide_batch_dispatch(explicit_cutoff: bool) {
-    use gf2_core::field::panel_gemm::parallel_base_products;
+    use gf2_core::field::panel_gemm::PanelProduct;
     use gf2_core::gfp::simd_ops::PrimeGemmRoute;
-    use gf2_core::tuning::{self, CoreSelectors, CoreTuning, MontgomeryGemm};
+    use gf2_core::reference::parallel_base_products;
 
     type F = Fp<P62>;
     let l2 = tuning::host_caches().l2;
-    let tile_width = MontgomeryGemm::default().tile.shape().1;
+    let tile_width = tuning::ExactTile::default().shape().1;
     // Use the largest legal inner dimension that puts a full tile at L2 equality.
     let words = l2 / size_of::<F>();
     let digit_width = ((P62 - 1).ilog2() + 1).div_ceil(3);
@@ -3516,15 +3630,11 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
         return;
     };
     let side = words / k;
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_montgomery(MontgomeryGemm {
-        min_operand_bytes: explicit_cutoff.then(|| l2.try_into().unwrap()),
-        ..Default::default()
-    });
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
+    let routes = if explicit_cutoff {
+        panel_products::wide(MontgomeryKernel::Admit(exact(l2)))
+    } else {
+        Routes::AUTOMATIC
+    };
     let isa = gf2_kernels_simd::fp_medium_f64::detect().is_some();
     let minus_one = F::new(P62 - 1);
     for (workers, pairs) in [(1, 3), (2, 3), (3, 3), (3, 2)] {
@@ -3537,27 +3647,28 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
             let b = FieldMatrix::new(k, n, minus_one);
             let expected_product = FieldMatrix::new(a.rows(), n, F::new(k as u64));
             let standalone_exact = isa && n >= side;
-            let (product, observed) = observe_gemm(|| gemm(&a, &b));
+            let (product, observed) = observe_gemm(|| reference::gemm(routes, &a, &b));
             assert_eq!(product, expected_product);
             assert_eq!(
                 observed.prime_route(),
                 standalone_exact.then_some(PrimeGemmRoute::Digits(3))
             );
             assert_eq!(
-                reference::prime_gemm_route::<Fp<P62>>(Routes::AUTOMATIC, a.rows(), k, n)
+                reference::prime_gemm_route::<Fp<P62>>(routes, a.rows(), k, n)
                     == PrimeGemmRoute::Digits(3),
                 standalone_exact
             );
             assert_eq!(
-                F::gemm_capability(Routes::AUTOMATIC, a.rows(), k, n).classical,
+                F::gemm_capability(routes, a.rows(), k, n).classical,
                 standalone_exact
             );
 
-            let submitted = vec![(&a, &b); pairs];
+            let mut submitted: Vec<_> = (0..pairs).map(|_| PanelProduct::new(&a, &b)).collect();
             let batch_exact = standalone_exact
                 && (explicit_cutoff || workers == 1 || workers >= pairs || n > side);
-            let (products, observed) =
-                pool.install(|| observe_gemm(|| parallel_base_products(&submitted, true, None)));
+            let (products, observed) = pool.install(|| {
+                observe_gemm(|| parallel_base_products(routes, &mut submitted, true, None))
+            });
             assert_eq!(products, vec![expected_product; pairs]);
             assert_eq!(
                 observed.prime_route(),
@@ -3566,7 +3677,7 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
             );
             pool.broadcast(|_| {
                 assert_eq!(
-                    reference::prime_gemm_route::<Fp<P62>>(Routes::AUTOMATIC, a.rows(), k, n)
+                    reference::prime_gemm_route::<Fp<P62>>(routes, a.rows(), k, n)
                         == PrimeGemmRoute::Digits(3),
                     standalone_exact
                 );
@@ -3606,13 +3717,7 @@ support::fresh_tuning_test!(
     },
     byte_pack_tile_override_matches_schoolbook,
     {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors.gemm.with_transpose_tile_bytes(Some(7));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        byte_lane_row_major_product_covers_partial_tiles();
+        byte_lane_tiles(Routes::AUTOMATIC.with_transpose_tile(exact(7)));
     },
     byte_row_panel_gemm_one_group,
     {
@@ -3644,86 +3749,59 @@ support::fresh_tuning_test!(
     },
     mersenne31_auto_matches_schoolbook,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm::default());
+        mersenne31_gemm_boundaries(admit_skinny, None, None, None);
     },
     mersenne31_forced_matches_schoolbook,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(forced_skinny, None, None, None);
     },
     mersenne31_streamed_matches_schoolbook,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            max_bytes: std::num::NonZeroUsize::new(32),
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(forced_skinny, std::num::NonZeroUsize::new(32), None, None);
     },
     mersenne31_streamed_small_slabs_match_schoolbook,
     {
         // An eight-deep slab fits both budgets, so k = 65 streams several slabs.
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            max_bytes: std::num::NonZeroUsize::new(256),
-            slab_bytes: std::num::NonZeroUsize::new(512),
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(
+            forced_skinny,
+            std::num::NonZeroUsize::new(256),
+            Some(512),
+            None,
+        );
     },
     mersenne31_slab_budget_limits_forced_route,
     {
         // A short depth fits, while a full fold group exceeds the slab budget.
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            slab_bytes: std::num::NonZeroUsize::new(256),
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(forced_skinny, None, Some(256), None);
     },
     mersenne31_baseline_matches_schoolbook,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::Baseline,
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(|_, _| SkinnyOutput::Baseline, None, None, None);
     },
     mersenne31_auto_blocks_panels_and_depth,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            slab_bytes: std::num::NonZeroUsize::new(512),
-            max_bytes: std::num::NonZeroUsize::new(512),
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(
+            admit_skinny,
+            std::num::NonZeroUsize::new(512),
+            Some(512),
+            None,
+        );
     },
     mersenne31_auto_respects_explicit_width,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            max_cols: std::num::NonZeroUsize::new(16),
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(admit_skinny, None, None, Some(16));
     },
     mersenne31_forced_substrip_panels,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            max_cols: std::num::NonZeroUsize::new(3),
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(forced_skinny, None, None, Some(3));
     },
     mersenne31_forced_requires_one_packed_row,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            max_bytes: std::num::NonZeroUsize::new(31),
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(forced_skinny, std::num::NonZeroUsize::new(31), None, None);
     },
     mersenne31_auto_respects_budget,
     {
-        mersenne31_gemm_boundaries(SkinnyOutputGemm {
-            max_bytes: std::num::NonZeroUsize::new(127),
-            ..SkinnyOutputGemm::default()
-        });
+        mersenne31_gemm_boundaries(admit_skinny, std::num::NonZeroUsize::new(127), None, None);
     },
     structural_wide_batch_dispatch,
     {
@@ -3742,35 +3820,35 @@ support::fresh_tuning_test!(
     },
     forced_digit_quadratic_boundaries,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
-        montgomery_prime_base_matches_generic();
+        let routes = panel_products::wide(MontgomeryKernel::Digits);
+        montgomery_prime_base_matches_generic_under(routes);
     },
     forced_digit_quartic_boundaries,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
-        recursive_karatsuba_degree_matches_generic();
+        let routes = panel_products::wide(MontgomeryKernel::Digits);
+        recursive_karatsuba_degree_matches_generic_under(routes);
     },
     forced_digit_panel_products,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
-        wide_base_dispatch(true);
-        wide_extension_cases();
+        let routes = panel_products::wide(MontgomeryKernel::Digits);
+        wide_base_dispatch(routes, true);
+        wide_extension_cases(routes);
     },
     forced_digit_wide_tower_boundaries,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
-        wide_tower_boundaries();
+        let routes = panel_products::wide(MontgomeryKernel::Digits);
+        wide_tower_boundaries(routes);
     },
     forced_digit_wide_quotient_boundaries,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
-        wide_quotient_boundaries();
+        let routes = panel_products::wide(MontgomeryKernel::Digits);
+        wide_quotient_boundaries(routes);
     },
     forced_integer_panel_products,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Integer);
-        wide_base_dispatch(false);
-        wide_extension_cases();
+        let routes = panel_products::wide(MontgomeryKernel::Integer);
+        wide_base_dispatch(routes, false);
+        wide_extension_cases(routes);
     }
 );
 

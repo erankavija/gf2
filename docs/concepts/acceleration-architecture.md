@@ -54,13 +54,11 @@ detected bundle is used:
   bundle, and NOT from two widths; `gf2_core::kernels::select_backend_for_size`
   reports the one-width boundary, a compile-time constant. The `resolve_*`
   functions of `gf2_core::kernels::ops` route from the detected bundle's own
-  width; an installed `bit_backend.simd_min_words` value replaces it for them
-  only, and the first of them reads it once.
+  width. `Routes::with_bit_backend` selects a kernel family for a comparison.
 - **Compile-time word thresholds.** `gf2_core::matrix::matvec_route` compares
   a word count with the conservative constant. A runtime profile does not
   move this boundary.
-- **Runtime tuning selectors.** Algorithm schedules (M4RM table groups and row
-  blocks, PLE, triangular solves, polynomial arithmetic, BCH encode family,
+- **Runtime tuning selectors.** Algorithm schedules (polynomial arithmetic, BCH encode family,
   parallel thresholds, LDPC batch decode route) read the process-wide tuning
   authority in `gf2_core::tuning`. `tuning::install` accepts one `PreparedEnvelope` of
   crate-owned sections (`CoreTuning`, `CodingTuning`, `AlgebraTuning`) before
@@ -70,17 +68,17 @@ detected bundle is used:
 Owned products over one-word and byte-wide binary extension carriers of
 degrees 2 through 8 can use a row-major route after panel selection and
 before transposing the right operand.
-Use `GemmSelectors::with_skinny_output` in Rust or the integer
-`gemm.skinny_output_*` selectors in a tuning profile to override the
-automatic shape and budget limits or select a route explicitly.
+Use `GemmSelectors::with_skinny_output_max_bytes` to budget the working set.
+For comparisons, `Routes::with_skinny_output` selects the shape limits or
+forces one route.
 
 - **Degrees 2 through 7.** The shared packed Newton–John route reuses
   right-row tables across output rows and builds them in cache-sized groups.
-  By default, `Auto` checks that a word-rounded output row fits in one
+  By default, `Automatic` checks that a word-rounded output row fits in one
   cache line, one row table fits in half of L1 data cache, and enough left
-  rows reuse each table to amortize construction. `ForceSkinny` also handles
+  rows reuse each table to amortize construction. `SkinnyOutput::Force` also handles
   wider outputs by tiling them (@/issue/a6610fce).
-  If the shared route declines, `Auto` can also admit byte-carrier squares.
+  If the shared route declines, `Automatic` can also admit byte-carrier squares.
   When the right operand fits in half of the private-cache budget, the
   single-coefficient plan derives its column limit and table budget from the
   slab limit, which defaults to half of private L1 data cache. Larger
@@ -93,10 +91,10 @@ automatic shape and budget limits or select a route explicitly.
   require all extension tables to fit the same cache limits. The private-cache
   budget defaults to the size of private L2, and the grouped table slab
   defaults to a quarter of that cache (@/issue/3eeb57f6).
-- **Degree 8, one-word carrier.** `ForceSkinny` pads eligible short right
+- **Degree 8, one-word carrier.** `SkinnyOutput::Force` pads eligible short right
   rows to one AVX2 byte strip and widens only the logical output columns.
   A padded vector pass costs the same for every live column count, while the
-  scalar tail pays per live column. By default, `Auto` pads every nonempty
+  scalar tail pays per live column. By default, `Automatic` pads every nonempty
   output narrower than one strip when the padded scratch fits in the packed
   left operand's size.
   `Baseline` uses the regular byte product, which uses the scalar byte kernel
@@ -105,7 +103,7 @@ automatic shape and budget limits or select a route explicitly.
 Mersenne31 products and Schur updates use the same AVX2 strip kernel after
 panel selection. Owned products pack adjacent right-hand columns directly.
 Schur updates pack those columns from the transposed operand. By default,
-`Auto` requires at least two left rows, four inner coefficients and one
+`Automatic` requires at least two left rows, four inner coefficients and one
 eight-column output strip. The L1 space beside a packed right strip sets the
 row batch size, rounded down to a power of two and capped by the matrix
 height. Two vector accumulators hold each row's sums. Half the vector
@@ -120,13 +118,14 @@ in the destination between slabs (`@/issue/ad2a128e`).
 
 The default panel width is at most $g\lfloor H_1/(f g s)\rfloor$ columns, where
 $g$ is the strip width, $f$ the fold group size and $s$ the source residue
-size in bytes. `SkinnyOutputGemm::slab_bytes` sets $H_1$ for the source rows
+size in bytes. The `slab_bytes` extent of `SkinnyOutput::Force` sets $H_1$ for the source rows
 and the kernel slab, defaulting to half of private L1 data cache.
-`max_bytes` budgets the resident packed right block, defaulting to half of
+`gemm.skinny_output_max_bytes` budgets the resident packed right block, defaulting to half of
 private L2. A tight budget narrows the panel until one fold group fits.
-The panel width then determines how many depth rows fit. An explicit
-`max_cols` replaces the panel width limit and caps the whole output in
-`Auto`. `ForceSkinny` bypasses the automatic shape limits and can stream a
+The panel width then determines how many depth rows fit.
+`SkinnyLimits::with_max_cols` sets the panel width limit and caps the whole
+output in `SkinnyOutput::Admit`.
+`SkinnyOutput::Force` bypasses the automatic shape limits and can stream a
 single strip at partial-group depths when L2 fits at least one packed row
 and the kernel slab fits in L1. `Baseline` selects the transposed AVX2 dot
 product. Hosts without AVX2 use the scalar product (`@/issue/0d6bb452`).
@@ -231,7 +230,7 @@ the transpose, the output fits in one word, and the grouped transposed columns
 fit in half the L1 data cache. AVX2 groups four columns and scalar execution
 uses one. Admitted products run serially, including through the `BitMatrix`
 multiplication operator and `CpuBackend::matmul`.
-`GemmSelectors::with_skinny_output` can override the bounds, force parity
+`Routes::with_skinny_output` can override the bounds, force parity
 across multiple output words, or select baseline M4RM (@/issue/0598cfec).
 
 For M4RM, a worker builds a group of tables by doubling. Each output row
@@ -239,7 +238,7 @@ reads one packed window of the left operand and combines the indexed table
 entries in a single XOR pass. The
 [product schedule](../../crates/gf2-core/src/alg/m4rm.rs) sizes groups and
 row blocks from the output stride, selected vector width and per-core caches.
-The `m4rm` selectors `table_width`, `table_count` and `row_block` override
+For comparisons, `Routes::with_m4rm` overrides
 the inner columns per table, tables per group and output rows per block.
 
 With the `parallel` feature, the `BitMatrix` multiplication operator and
@@ -264,8 +263,8 @@ remaining word (@/issue/072c2e63).
 $$Q(t) = 3 + \lfloor t/v(t)\rfloor + (t \bmod v(t))$$
 
 Here $v(t)$ is the selected vector width in words at stride $t$, or one
-for scalar execution. Direct row XOR and an explicit
-`bit_backend.simd_min_words` setting use the line count alone. The same
+for scalar execution. Direct row XOR and a forced
+`BitBackend::SimdFrom` threshold use the line count alone. The same
 fallback applies outside the supported cache geometry, which requires
 whole words per line and a line size in bytes that fits in 32 bits.
 

@@ -1,7 +1,7 @@
 //! A one-sided block Krylov basis and its monic matrix generator.
 
 use super::{
-    minpoly_route, seeded_projection_vector, BerlekampMassey, EarlyStop, FieldMatrix, FieldPoly,
+    offer_window, seeded_projection_vector, BerlekampMassey, EarlyStop, FieldMatrix, FieldPoly,
     FiniteField, WIEDEMANN_DEFAULT_SEED,
 };
 use crate::field::vec::clone_slice;
@@ -68,6 +68,8 @@ pub(super) fn full_degree<F: FiniteField>(
     if k < 2 || k > n {
         return None;
     }
+    #[cfg(test)]
+    crate::field::matrix::record_gemm_observation(|o| o.krylov_width = Some(k));
     let zero = a.get(0, 0).zero_like();
     let coords = zero.presentation_coordinates()?;
     let mut product = MediumBlockProduct::pack(a.as_data_slice(), n, k, &coords)?;
@@ -81,7 +83,7 @@ pub(super) fn full_degree<F: FiniteField>(
     }
 
     let projection = block.chunks_exact(k).position(|row| row[0] != 0)?;
-    let delta = minpoly_route::<F>(n).early_stop_window;
+    let delta = offer_window::<F>(choice, n);
     let mut bm = BerlekampMassey::new(zero.clone());
 
     // K = [V, AV, ...], truncated at n columns. Its final k columns

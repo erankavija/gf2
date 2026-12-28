@@ -137,7 +137,7 @@ fn install(body: &str) {
 support::fresh_tuning_test!(
     omitted_family_derives_tile_and_entry_from_the_cache,
     {
-        install(r#"{"gemm":{"panel_parallel_min_products":3}}"#);
+        install(r#"{"gemm":{"panel_workspace_retention_bytes":3}}"#);
         assert_geometry(structural_tile());
     },
     partial_family_derives_tile_and_entry_from_the_cache,

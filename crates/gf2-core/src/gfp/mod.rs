@@ -693,6 +693,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     ) -> bool {
         #[cfg(feature = "simd")]
         if simd_ops::fp_m31_try_gemm(
+            choice,
             a,
             simd_ops::RightOperand::RowMajor(b),
             (m, k, n),
@@ -739,7 +740,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     /// selects the portable integer block for these products.
     /// Other Montgomery products use exact binary64 digit products on
     /// eligible AVX2/FMA shapes, or the portable blocked integer product.
-    /// [`crate::tuning::MontgomeryGemm`] controls wide-product selection.
+    /// [`crate::reference::MontgomeryProduct`] controls wide-product selection.
     /// Returns false when the selected backend declines the shape or storage.
     #[cfg(not(verify_lean))]
     #[inline]
@@ -755,6 +756,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     ) -> bool {
         #[cfg(feature = "simd")]
         if simd_ops::fp_m31_try_gemm(
+            choice,
             a,
             simd_ops::RightOperand::Transposed(b_t),
             (m, k, n),

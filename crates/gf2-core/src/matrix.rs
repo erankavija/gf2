@@ -247,7 +247,12 @@ impl BitMatrix {
     ///
     /// O(nnz(`self`) × `rhs.cols().div_ceil(64)`) word operations.
     #[inline(never)]
-    pub(crate) fn mul_row_xor_dispatch(&self, rhs: &BitMatrix, strips: usize) -> BitMatrix {
+    pub(crate) fn mul_row_xor_dispatch(
+        &self,
+        choice: impl crate::reference::Choices,
+        rhs: &BitMatrix,
+        strips: usize,
+    ) -> BitMatrix {
         assert_eq!(
             self.cols,
             rhs.rows(),
@@ -264,7 +269,7 @@ impl BitMatrix {
             return out;
         }
 
-        let xor = crate::kernels::ops::resolve_xor_inplace(out.stride_words);
+        let xor = crate::kernels::ops::bind_xor_inplace(choice, out.stride_words);
 
         let stride = out.stride_words;
         out.for_each_row_strip(strips, |first, words| {
@@ -330,7 +335,7 @@ impl BitMatrix {
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn mul_row_xor_for_test(&self, rhs: &BitMatrix) -> BitMatrix {
-        self.mul_row_xor_dispatch(rhs, 1)
+        self.mul_row_xor_dispatch(crate::reference::Ordinary, rhs, 1)
     }
 
     /// Test-support hook for exercising the Strassen-family multiplier.
@@ -1543,7 +1548,7 @@ impl Mul<BitMatrix> for BitMatrix {
     ///
     /// Panics if `self.cols() != rhs.rows()`.
     fn mul(self, rhs: BitMatrix) -> BitMatrix {
-        crate::alg::matmul::multiply(&self, &rhs)
+        crate::alg::matmul::multiply(crate::reference::Ordinary, &self, &rhs)
     }
 }
 
@@ -1557,7 +1562,7 @@ impl Mul<&BitMatrix> for BitMatrix {
     ///
     /// Panics if `self.cols() != rhs.rows()`.
     fn mul(self, rhs: &BitMatrix) -> BitMatrix {
-        crate::alg::matmul::multiply(&self, rhs)
+        crate::alg::matmul::multiply(crate::reference::Ordinary, &self, rhs)
     }
 }
 
@@ -1571,7 +1576,7 @@ impl Mul<BitMatrix> for &BitMatrix {
     ///
     /// Panics if `self.cols() != rhs.rows()`.
     fn mul(self, rhs: BitMatrix) -> BitMatrix {
-        crate::alg::matmul::multiply(self, &rhs)
+        crate::alg::matmul::multiply(crate::reference::Ordinary, self, &rhs)
     }
 }
 
@@ -1585,7 +1590,7 @@ impl Mul<&BitMatrix> for &BitMatrix {
     ///
     /// Panics if `self.cols() != rhs.rows()`.
     fn mul(self, rhs: &BitMatrix) -> BitMatrix {
-        crate::alg::matmul::multiply(self, rhs)
+        crate::alg::matmul::multiply(crate::reference::Ordinary, self, rhs)
     }
 }
 

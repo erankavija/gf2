@@ -11,7 +11,6 @@ use gf2_core::field::FiniteField;
 use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 use gf2_core::gfp::Fp;
 use gf2_core::reference::{self, Routes};
-use gf2_core::tuning::CoreTuning;
 
 /// The fixed medium output width from which ordinary GEMM takes the f64 cascade.
 const MEDIUM_F64_WIDTH: usize = 512;
@@ -112,22 +111,15 @@ fn a_medium_prime_below_the_column_bound_executes_the_reported_baseline() {
     assert_eq!(reported, PrimeGemmRoute::U16Panel);
 }
 
-#[path = "support/core_tuning.rs"]
-mod support;
-
-support::fresh_tuning_test!(gf251_skinny_baseline_executes_byte_dots, {
-    use gf2_core::tuning::{self, CoreSelectors, SkinnyOutputGemm, SkinnyOutputRoute};
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
-        route: SkinnyOutputRoute::Baseline,
-        ..Default::default()
-    });
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
-    assert_eq!(executed_route::<251>(8, 64, 8), byte_baseline());
-});
+#[test]
+fn gf251_skinny_baseline_executes_byte_dots() {
+    let routes = Routes::AUTOMATIC.with_skinny_output(reference::SkinnyOutput::Baseline);
+    let a = fp_matrix_from_seed::<251>(8, 64, 0x5eed_0001);
+    let b = fp_matrix_from_seed::<251>(64, 8, 0x5eed_0002);
+    let (product, observed) = observe_gemm(|| routes.on(&a) * &b);
+    assert_eq!(observed.prime_route(), Some(byte_baseline()));
+    assert_eq!(product, gemm(&a, &b));
+}
 
 /// The reported route, after checking that a product over `Fp<Q, M>` runs it.
 fn confirmed_route<const Q: u64, M: ResourceMarker>(

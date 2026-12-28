@@ -2,7 +2,8 @@
 
 use super::rref::{extend_kernel, extend_table, TableSchedule};
 use crate::field::{Permutation, Ple};
-use crate::kernels::ops::{resolve_xor_inplace, resolve_xor_table_rows};
+use crate::kernels::ops::{bind_xor_inplace, bind_xor_table_rows};
+use crate::reference::{Choices, Ordinary};
 use crate::{BitMatrix, BitVec};
 
 impl BitMatrix {
@@ -21,12 +22,12 @@ impl BitMatrix {
     /// stripes with shorter suffixes fuse more. The factors do not depend on
     /// the schedule. Complexity is that of [`BitMatrix::ple`].
     pub fn ple_with_schedule(self, schedule: TableSchedule) -> Ple<Self> {
-        Ple::<Self>::new(self, schedule)
+        Ple::<Self>::factor(Ordinary, self, schedule)
     }
 }
 
 impl Ple<BitMatrix> {
-    fn new(mut a: BitMatrix, schedule: TableSchedule) -> Self {
+    pub(crate) fn factor(choice: impl Choices, mut a: BitMatrix, schedule: TableSchedule) -> Self {
         let (m, n) = (a.rows(), a.cols());
         let stride = a.stride_words();
         if stride == 1 {
@@ -52,8 +53,8 @@ impl Ple<BitMatrix> {
                 pivots,
             };
         }
-        let xor_rows = resolve_xor_table_rows(stride);
-        let xor = resolve_xor_inplace(stride);
+        let xor_rows = bind_xor_table_rows(choice, stride);
+        let xor = bind_xor_inplace(choice, stride);
         let bits = schedule.table_bits.clamp(1, 10);
         let mut rows: Vec<_> = (0..m).collect();
         let mut pivots: Vec<usize> = Vec::with_capacity(m.min(n));
@@ -122,7 +123,7 @@ impl Ple<BitMatrix> {
                 let groups = width.div_ceil(bits);
                 let table_words = (1 << bits) * suffix;
                 tables.resize(groups * table_words, 0u64);
-                let extend = extend_kernel(suffix);
+                let extend = extend_kernel(choice, suffix);
                 for (g, table) in tables.chunks_exact_mut(table_words).enumerate() {
                     table[..suffix].fill(0);
                     for i in 0..bits.min(width - g * bits) {
@@ -226,12 +227,20 @@ impl Ple<BitMatrix> {
     /// # Panics
     /// Panics if the matrix is not square or the right-hand side row count differs.
     pub fn solve_batch(&self, b: &BitMatrix) -> Option<BitMatrix> {
+        self.solve_batch_dispatch(Ordinary, b)
+    }
+
+    pub(crate) fn solve_batch_dispatch(
+        &self,
+        choice: impl Choices,
+        b: &BitMatrix,
+    ) -> Option<BitMatrix> {
         assert_eq!(
             b.rows(),
             self.matrix.rows(),
             "right-hand side rows must match matrix order"
         );
-        self.det().then(|| self.solve_columns(Some(b)))
+        self.det().then(|| self.solve_columns(choice, Some(b)))
     }
 
     /// Returns the inverse in `O(n² · ⌈n/64⌉)` word operations, or `None`
@@ -240,10 +249,14 @@ impl Ple<BitMatrix> {
     /// # Panics
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<BitMatrix> {
-        self.det().then(|| self.solve_columns(None))
+        self.inv_dispatch(Ordinary)
     }
 
-    fn solve_columns(&self, rhs: Option<&BitMatrix>) -> BitMatrix {
+    pub(crate) fn inv_dispatch(&self, choice: impl Choices) -> Option<BitMatrix> {
+        self.det().then(|| self.solve_columns(choice, None))
+    }
+
+    fn solve_columns(&self, choice: impl Choices, rhs: Option<&BitMatrix>) -> BitMatrix {
         let n = self.matrix.rows();
         let cols = rhs.map_or(n, BitMatrix::cols);
         let words = cols.div_ceil(64);
@@ -265,7 +278,7 @@ impl Ple<BitMatrix> {
         let mut x = BitMatrix::zeros(n, stride * 64);
 
         let bits = schedule.table_bits.clamp(1, 10);
-        let update = resolve_xor_table_rows(stride);
+        let update = bind_xor_table_rows(choice, stride);
         let mut tables = Vec::new();
         let mut active = 0;
         if let Some(b) = rhs {
@@ -304,8 +317,8 @@ impl Ple<BitMatrix> {
                 let groups = width.div_ceil(bits);
                 let table_words = (1 << bits) * suffix;
                 tables.resize(groups * table_words, 0);
-                let xor = resolve_xor_inplace(suffix - 1);
-                let extend = extend_kernel(suffix);
+                let xor = bind_xor_inplace(choice, suffix - 1);
+                let extend = extend_kernel(choice, suffix);
                 for step in 0..groups {
                     let g = if lower { step } else { groups - 1 - step };
                     let start = g * bits;
@@ -396,6 +409,8 @@ impl Ple<BitMatrix> {
         out
     }
 
+    // Inlined into each instance of its generic caller.
+    #[inline(always)]
     fn solve_word_rows(&self, x: &mut BitMatrix) {
         let n = self.matrix.rows();
         let a = self.matrix.row_words_block(0, n);

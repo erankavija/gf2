@@ -100,7 +100,7 @@ fn a_degenerate_shape_reaches_no_dispatcher_arm() {
 #[test]
 fn wide_montgomery_dispatch_obeys_l2_and_exactness() {
     fn check<const P: u64>(k: usize, digits: usize) {
-        let (mr, nr) = gf2_core::tuning::MontgomeryGemm::default().tile.shape();
+        let (mr, nr) = gf2_core::tuning::ExactTile::default().shape();
         let rows = gf2_core::tuning::host_caches().l2.div_ceil(8 * k).max(mr);
         let cols = rows.max(nr);
         let route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, rows, k, cols);

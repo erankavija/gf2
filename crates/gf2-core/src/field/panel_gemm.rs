@@ -90,6 +90,8 @@ impl GemmCapability {
 #[doc(hidden)]
 #[cfg(not(verify_lean))]
 pub struct CompactResidues<B> {
+    /// The choices that [`Self::encode_right`] and [`Self::multiply`] take.
+    pub choice: Routes,
     /// The characteristic `p`, an odd prime at most 251.
     pub modulus: u8,
     /// Byte lanes per vector of [`Self::multiply`], 1 for scalar dots.
@@ -99,10 +101,10 @@ pub struct CompactResidues<B> {
     /// Writes the left residues of a row-major slice.
     pub encode_left: fn(&[B], &mut [u8]),
     /// Writes the canonical residues of a row-major `k × n` slice, given as
-    /// `(values, k, n, bytes)`, transposed to row-major `n × k`.
-    pub encode_right: fn(&[B], usize, usize, &mut [u8]),
+    /// `(choice, values, k, n, bytes)`, transposed to row-major `n × k`.
+    pub encode_right: fn(Routes, &[B], usize, usize, &mut [u8]),
     /// `dest ← left · rightᵀ mod p` for row-major `m × k` left and `n × k`
-    /// right residues, given as `(left, right, (m, k, n), dest)`.
+    /// right residues, given as `(choice, left, right, (m, k, n), dest)`.
     pub multiply: CompactMultiply,
     /// Runs the closure with the byte and `u16` buffers of the lent part, or
     /// with the thread's when none is given.
@@ -123,7 +125,7 @@ impl<B> std::fmt::Debug for CompactResidues<B> {
 
 /// The row-panel product of [`CompactResidues::multiply`].
 #[cfg(not(verify_lean))]
-pub(crate) type CompactMultiply = fn(&[u8], &[u8], (usize, usize, usize), &mut [u8]);
+pub(crate) type CompactMultiply = fn(Routes, &[u8], &[u8], (usize, usize, usize), &mut [u8]);
 
 /// The buffer loan of [`CompactResidues::buffers`].
 #[cfg(not(verify_lean))]
@@ -301,19 +303,19 @@ fn l2() -> usize {
 }
 
 /// Whether point evaluation and folding use the pool: the larger base
-/// operand panel reaches
-/// [`crate::tuning::GemmSelectors::panel_evaluation_min_operand_bytes`],
-/// by default `private_l2`.
+/// operand panel reaches private L2 by default.
 #[cfg(not(verify_lean))]
 fn pooled_evaluation<B>(
-    selectors: &crate::tuning::GemmSelectors,
+    choice: Routes,
     (m, k, n): (usize, usize, usize),
     private_l2: impl FnOnce() -> usize,
 ) -> bool {
     let bytes = m.max(n).saturating_mul(k).saturating_mul(size_of::<B>());
     bytes
-        >= selectors
-            .panel_evaluation_min_operand_bytes()
+        >= choice
+            .panel_schedule
+            .min_transform_bytes
+            .value()
             .unwrap_or_else(private_l2)
 }
 
@@ -328,7 +330,8 @@ fn concurrent_kernel<B: FiniteField>(
     #[cfg(feature = "parallel")]
     {
         let multiply = B::CONCURRENT_PANEL_PRODUCTS?;
-        let minimum = gemm.panel_parallel_min_products().max(2);
+        let forced = choice.panel_schedule;
+        let minimum = forced.min_products.value().unwrap_or(2).max(2);
         let recursive = algorithm == PanelAlgorithm::Karatsuba && d > 2;
         let products = match algorithm {
             PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
@@ -347,7 +350,7 @@ fn concurrent_kernel<B: FiniteField>(
             let (m, k, n) = shape;
             let lanes = B::gemm_capability(choice, m, k, n).lane_width.max(1);
             let chunks = m.saturating_mul(n).saturating_mul(k.div_ceil(lanes));
-            let grain = gemm.panel_parallel_min_vector_chunks().unwrap_or_else(|| {
+            let grain = forced.recursive_grain.value().unwrap_or_else(|| {
                 (crate::tuning::host_caches().l2 / std::mem::size_of::<B>().max(1)).max(1)
             });
             if chunks < grain {
@@ -367,7 +370,7 @@ fn concurrent_kernel<B: FiniteField>(
             && minimum == 2
             && workers / products < 2
             && !workers.is_multiple_of(products)
-            && crate::gfp::simd_ops::m31_rows_fill_pool::<B>(gemm, shape, workers)
+            && crate::gfp::simd_ops::m31_rows_fill_pool::<B>(choice, gemm, shape, workers)
         {
             return None;
         }
@@ -516,7 +519,7 @@ pub(crate) fn panel_route_with_policy<F: PanelCarrier>(
     PanelRoute::Panels {
         relative_degree: d,
         concurrent: concurrent_kernel::<F::Base>(choice, gemm, d, algorithm, (m, k, n)).is_some()
-            && (compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2)),
+            && (compact.is_none() || pooled_evaluation::<F::Base>(choice, (m, k, n), l2)),
         base_products: match algorithm {
             PanelAlgorithm::Karatsuba => base_product_count(d),
             PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
@@ -1904,7 +1907,7 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// in the workspace's packing buffers. For a base field with a concurrent
 /// batch kernel, evaluation and degree-two Karatsuba use the caller's Rayon pool
 /// when the smaller of its worker count and the independent product count reaches
-/// [`crate::tuning::GemmSelectors::panel_parallel_min_products`] (at least two).
+/// two by default.
 /// With the default minimum, degree-two Karatsuba over
 /// Mersenne-31 runs successive products across the full pool if the row
 /// chunks fill it and an uneven batch would give each product fewer than
@@ -1912,7 +1915,7 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// how many chunks can occupy the pool.
 /// Point evaluation and coefficient folding also use the pool when the larger
 /// base operand panel reaches the private L2 capacity, or the override in
-/// [`crate::tuning::GemmSelectors::panel_evaluation_min_operand_bytes`].
+/// [`crate::reference::PanelSchedule`].
 /// Compact evaluation uses the pool under that operand condition only: it
 /// encodes each panel and evaluates the right operand at each point as
 /// separate tasks, then splits the output rows into blocks across the workers,
@@ -1920,7 +1923,7 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// Other Karatsuba products batch each terminal group of three or six
 /// independently. A base product needs one vector chunk per base element
 /// in private L2 by default. The recursive grain and batch cap are
-/// configurable through [`crate::tuning::GemmSelectors`].
+/// configurable through [`crate::reference::PanelSchedule`] and [`crate::tuning::GemmSelectors`], respectively.
 /// A batch of small-prime byte-lane products splits its rows if the
 /// products leave a partial wave on the available workers and the combined
 /// output has more full chunks than products. Each chunk has
@@ -1951,9 +1954,28 @@ pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> +
     out: &mut MatViewMut<'_, F>,
     workspace: &mut PanelWorkspace<F::Base>,
 ) {
+    panel_gemm_with_workspace(Routes::AUTOMATIC, alpha, a, b, beta, out, workspace);
+}
+
+/// Multiply under these routes using the supplied workspace with the
+/// same result, cost and panics as [`panel_gemm`].
+#[cfg(not(verify_lean))]
+pub(crate) fn panel_gemm_with_workspace<
+    F: PanelCarrier,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+>(
+    routes: Routes,
+    alpha: &F,
+    a: &A,
+    b: &B,
+    beta: &F,
+    out: &mut MatViewMut<'_, F>,
+    workspace: &mut PanelWorkspace<F::Base>,
+) {
     workspace.with_loan(|workspace, loan| {
         panel_gemm_with_observations(
-            Routes::AUTOMATIC,
+            routes,
             (alpha, beta),
             (a, b),
             out,
@@ -2104,7 +2126,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     let gemm = tuning.gemm();
     // Compact evaluation fuses its products with the transforms of their rows.
     let batch = concurrent_kernel::<F::Base>(choice, gemm, d, algorithm, (m, k, n))
-        .filter(|_| compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2));
+        .filter(|_| compact.is_none() || pooled_evaluation::<F::Base>(choice, (m, k, n), l2));
     if workspace.exact {
         let route = (algorithm, compact.is_some(), batch.is_some());
         workspace.keep_for_route(route, loan.as_deref_mut());
@@ -2158,7 +2180,6 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
                 &mut base_products,
                 record_observations,
                 batch.as_ref().map(|batch| batch.multiply),
-                gemm,
                 l2,
             );
             &mut workspace.coefficients
@@ -2838,7 +2859,6 @@ fn evaluation_product<F: PanelCarrier>(
     products: &mut usize,
     record_observations: bool,
     batch: Option<PanelProductBatch<F::Base>>,
-    selectors: &crate::tuning::GemmSelectors,
     private_l2: impl FnOnce() -> usize,
 ) {
     let d = template.relative_degree();
@@ -2860,7 +2880,7 @@ fn evaluation_product<F: PanelCarrier>(
     size_panels(&mut workspace.coefficients, d, m, n, &zero);
     if let Some((batch, evaluate_in_pool)) = batch
         .zip(F::Base::CONCURRENT_PANEL_EVALUATION)
-        .filter(|_| pooled_evaluation::<F::Base>(selectors, (m, k, n), private_l2))
+        .filter(|_| pooled_evaluation::<F::Base>(choice, (m, k, n), private_l2))
     {
         let parts = loan.map(|loan| loan.batch(r));
         *products += evaluate_in_pool(choice, workspace, &zero, batch, record_observations, parts);
@@ -3168,7 +3188,7 @@ fn compact_product<F: PanelCarrier>(
             (residues.encode_left)(panel.as_data_slice(), out);
         };
         let encode_right = |(out, panel): (&mut [u8], &FieldMatrix<F::Base>)| {
-            (residues.encode_right)(panel.as_data_slice(), k, n, out);
+            (residues.encode_right)(residues.choice, panel.as_data_slice(), k, n, out);
         };
         let evaluate_right = |right: &[u8], (out, j, sums): (&mut [u8], usize, &mut [u16])| {
             evaluate_residues((right, kn, 0), &plan.evaluation[j], reduction, sums, out);
@@ -3213,7 +3233,13 @@ fn compact_product<F: PanelCarrier>(
                     );
                     (&*left_rows, &evaluated[(j - 1) * kn..][..kn])
                 };
-                (residues.multiply)(left_point, right_point, (count, k, n), products);
+                (residues.multiply)(
+                    residues.choice,
+                    left_point,
+                    right_point,
+                    (count, k, n),
+                    products,
+                );
                 for (i, sums) in sums.chunks_exact_mut(count * n).enumerate() {
                     let weight = plan.recombination[i * r + j];
                     if weight != 0 {
@@ -5393,24 +5419,25 @@ mod tests {
                     ((3, 2, 4), None, true),
                     ((5, 2, 3), None, true),
                     ((3, 2, 5), None, true),
-                    ((3, 2, 3), Some(0), true),
+                    ((3, 2, 3), Some(1), true),
                     ((5, 2, 3), Some(usize::MAX), false),
                 ] {
                     let (m, k, n) = shape;
-                    let selectors = crate::tuning::CoreSelectors::CONSERVATIVE
-                        .gemm
-                        .with_panel_evaluation_min_operand_bytes(minimum);
-                    let batch = concurrent_kernel::<Base>(
-                        Routes::AUTOMATIC,
-                        &selectors,
-                        4,
-                        algorithm,
-                        shape,
-                    );
+                    let selectors = crate::tuning::CoreSelectors::CONSERVATIVE.gemm;
+                    let choice = minimum.map_or(Routes::AUTOMATIC, |v| {
+                        Routes::AUTOMATIC.with_panel_schedule(
+                            crate::reference::PanelSchedule::AUTOMATIC.with_min_transform_bytes(
+                                crate::reference::Extent::Exactly(
+                                    std::num::NonZeroUsize::new(v).unwrap(),
+                                ),
+                            ),
+                        )
+                    });
+                    let batch = concurrent_kernel::<Base>(choice, &selectors, 4, algorithm, shape);
                     assert_eq!(batch.is_some(), workers > 1);
                     // The gate compact evaluation shares.
                     assert_eq!(
-                        pooled_evaluation::<Base>(&selectors, shape, || l2),
+                        pooled_evaluation::<Base>(choice, shape, || l2),
                         enough_bytes
                     );
                     let mut workspace = PanelWorkspace::new();
@@ -5418,13 +5445,12 @@ mod tests {
                     workspace.b_panels = (4..8).map(|i| random_matrix(k, n, i)).collect();
                     let mut products = 0;
                     evaluation_product(
-                        Routes::AUTOMATIC,
+                        choice,
                         &template,
                         (&mut workspace, Some(&mut BaseLoan::default())),
                         &mut products,
                         true,
                         batch.map(|batch| batch.multiply),
-                        &selectors,
                         || l2,
                     );
                     assert_eq!(products, 7);

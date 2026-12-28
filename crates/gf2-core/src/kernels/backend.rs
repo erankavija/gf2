@@ -114,10 +114,7 @@ pub(crate) fn structural_fns(
 /// (`@/issue/06ed1a14`). The one-width boundary reproduces the calibration of
 /// `@/issue/63bad95d` on that host, which motivates the form. This function
 /// reports the one-width boundary. With no kernel bundle, routing is scalar
-/// at every length. It reads no tuning: an installed
-/// `bit_backend.simd_min_words` reaches only the `resolve_*` functions of
-/// [`ops`](crate::kernels::ops), see
-/// [`BitBackendSelectors::simd_min_words`](crate::tuning::BitBackendSelectors::simd_min_words).
+/// at every length.
 #[inline]
 pub fn select_backend_for_size(_size: usize) -> SelectedBackend {
     #[cfg(feature = "simd")]

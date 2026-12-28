@@ -1,5 +1,5 @@
 use super::{
-    remainder, Gf2mWideConfig, GroupedPlan, HostCaches, Leaf, LeafBuffers, SkinnyOutputGemm,
+    remainder, Gf2mWideConfig, GroupedPlan, HostCaches, Leaf, LeafBuffers, Routes, SkinnyOutputGemm,
 };
 use std::marker::PhantomData;
 
@@ -21,6 +21,7 @@ impl<Cfg: Gf2mWideConfig<1>> TowerProduct<Cfg> {
     const POINTS: usize = (2 * Self::RELATIVE).saturating_sub(1);
 
     pub(super) fn new(
+        routes: Routes,
         subdegree: usize,
         n: usize,
         options: SkinnyOutputGemm,
@@ -30,7 +31,7 @@ impl<Cfg: Gf2mWideConfig<1>> TowerProduct<Cfg> {
             return None;
         }
         Some(Self {
-            leaf: Subfield::plan(n, options, caches)?,
+            leaf: Subfield::plan(routes, n, options, caches)?,
             field: PhantomData,
         })
     }

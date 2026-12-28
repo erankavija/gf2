@@ -1,9 +1,8 @@
 //! Process-wide installation of tuning.
 
 use gf2_core::tuning::{
-    self, ActiveSectionInvariant, BitBackendSelectors, CompiledProfileProvenance, CoreSelectors,
-    CoreTuning, PreparedEnvelope, ProfileId, ResolutionCause, SectionId, SectionResolution,
-    TuningSection,
+    self, ActiveSectionInvariant, CompiledProfileProvenance, CoreSelectors, CoreTuning,
+    PreparedEnvelope, ProfileId, ResolutionCause, SectionId, SectionResolution, TuningSection,
 };
 use serde::{Deserialize, Serialize};
 use tuning_campaign_support::transport;
@@ -51,7 +50,9 @@ fn compiled(name: &str) -> CompiledProfileProvenance {
 
 fn prepared_core(value: usize) -> PreparedEnvelope {
     let mut selectors = CoreSelectors::CONSERVATIVE.clone();
-    selectors.bit_backend = BitBackendSelectors::new(Some(value));
+    selectors.gemm = selectors
+        .gemm
+        .with_panel_workspace_retention_bytes(Some(value));
     PreparedEnvelope::compiled(profile_id("process-test"), compiled("process-test"))
         .insert(CoreTuning::from_selectors(selectors))
         .unwrap()
@@ -95,7 +96,9 @@ fn installed_envelope_missing_the_type_defaults_conservatively() {
     let result = fresh_tuning_process(FreshProcessCase::InstallMissing).unwrap();
     assert_eq!(result["resolution"], "defaulted-missing");
     assert_eq!(
-        CoreTuning::CONSERVATIVE.bit_backend().simd_min_words(),
+        CoreTuning::CONSERVATIVE
+            .gemm()
+            .panel_workspace_retention_bytes(),
         None
     );
     assert!(result["value"].is_null());
@@ -151,7 +154,7 @@ fn fresh_tuning_process_child() {
             let error = tuning::install(prepared_core(17)).unwrap_err();
             serde_json::json!({
                 "resolution": "installed",
-                "value": active.bit_backend().simd_min_words(),
+                "value": active.gemm().panel_workspace_retention_bytes(),
                 "late_install": "already-resolved",
                 "cause": match error.first_resolution.cause {
                     ResolutionCause::Installed => "installed",
@@ -172,7 +175,7 @@ fn fresh_tuning_process_child() {
             ));
             serde_json::json!({
                 "resolution": "defaulted-missing",
-                "value": active.bit_backend().simd_min_words()
+                "value": active.gemm().panel_workspace_retention_bytes()
             })
         }
         FreshProcessCase::ProjectionThenInstall => {
@@ -182,8 +185,8 @@ fn fresh_tuning_process_child() {
                 .unwrap()
                 .unwrap()
                 .section
-                .bit_backend()
-                .simd_min_words();
+                .gemm()
+                .panel_workspace_retention_bytes();
             tuning::install(prepared).unwrap();
             let active = tuning::active();
             assert!(matches!(
@@ -193,7 +196,7 @@ fn fresh_tuning_process_child() {
             serde_json::json!({
                 "projected": projected,
                 "resolution": "installed",
-                "value": active.bit_backend().simd_min_words()
+                "value": active.gemm().panel_workspace_retention_bytes()
             })
         }
         FreshProcessCase::ActiveTypeMismatch => {

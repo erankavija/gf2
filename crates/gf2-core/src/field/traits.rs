@@ -462,14 +462,14 @@ pub trait FiniteField:
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_packed_triangular<const UPPER: bool>(
-        _: Routes,
+        choice: Routes,
         op: crate::field::triangular::TriangularOp,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         blocks: crate::field::triangular::TriangularBlocks,
     ) -> bool {
-        let _ = (op, a, b, scratch, blocks);
+        let _ = (choice, op, a, b, scratch, blocks);
         false
     }
 

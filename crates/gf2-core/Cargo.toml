@@ -424,9 +424,7 @@ required-features = ["tuning-profile"]
 name = "tuning_profile_committed"
 required-features = ["tuning-profile"]
 
-# ── PLE route observation. One installed
-# profile per binary: `install` resolves once per process, so the below-default
-# and ceiling halves of the two PLE boundaries need separate targets.
+# PLE panel boundaries under per-call reference choices.
 [[test]]
 name = "tuning_profile_ple_install"
 required-features = ["tuning-profile"]
@@ -435,10 +433,7 @@ required-features = ["tuning-profile"]
 name = "tuning_profile_ple_install_above"
 required-features = ["tuning-profile"]
 
-# ── PLE scalar-base and per-lane panel
-# width route observation, one installed profile per binary for the same
-# reason: the scalar base case, the byte-lane panel width, and the u16-lane
-# panel width each need their own install.
+# PLE scalar-base and lane-specific reference widths.
 [[test]]
 name = "tuning_profile_ple_scalar_base_install"
 required-features = ["tuning-profile"]

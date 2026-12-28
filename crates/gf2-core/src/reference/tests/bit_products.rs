@@ -1,0 +1,215 @@
+//! Geometry and slicing that forced bit products take, with the ordinary results.
+
+use super::*;
+use crate::alg::m4rm::{
+    m4rm_effective_schedule_observation, reset_m4rm_effective_schedule_observation,
+    M4rmEffectiveScheduleObservation as Observed,
+};
+use crate::gf2m::{
+    take_last_gf256_gemm_route, DvbT2Degree16, Gf256, Gf256GemmRoute, Gf2mField, Gf2mWide, Poly11b,
+};
+use crate::rng::Lcg;
+
+pub(super) struct Quartic;
+
+impl crate::gf2m::Gf2mWideConfig<1> for Quartic {
+    const M: usize = 4;
+    const MODULUS: [u64; 1] = [3];
+}
+
+/// `run` on the calling thread, or in a pool of `workers`.
+pub(super) fn on_pool<T: Send>(workers: usize, run: impl FnOnce() -> T + Send) -> T {
+    #[cfg(feature = "parallel")]
+    return crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), run);
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = workers;
+        run()
+    }
+}
+
+/// The result of `run` and its last bit product on a single worker.
+pub(super) fn observed<T: Send>(run: impl FnOnce() -> T + Send) -> (T, Observed) {
+    on_pool(1, || {
+        reset_m4rm_effective_schedule_observation();
+        let result = run();
+        (result, m4rm_effective_schedule_observation())
+    })
+}
+
+pub(super) fn exactly(extent: usize) -> Extent {
+    Extent::Exactly(NonZeroUsize::new(extent).unwrap())
+}
+
+/// Every extent alone, then full, partial and single-table groups with ragged
+/// final blocks.
+fn shapes() -> [M4rmShape; 7] {
+    let shape = |width, count, rows| {
+        M4rmShape::AUTOMATIC
+            .with_table_width(exactly(width))
+            .with_table_count(exactly(count))
+            .with_row_block(exactly(rows))
+    };
+    [
+        M4rmShape::AUTOMATIC.with_table_width(exactly(3)),
+        M4rmShape::AUTOMATIC.with_table_count(exactly(2)),
+        M4rmShape::AUTOMATIC.with_row_block(exactly(7)),
+        shape(1, 8, 1),
+        shape(5, 3, 11),
+        shape(8, 8, usize::MAX),
+        shape(7, 1, 64),
+    ]
+}
+
+fn check_bit_products() {
+    for (m, k, n) in [(1, 65, 64), (9, 1, 65), (63, 64, 65), (65, 131, 257)] {
+        let a = BitMatrix::random_seeded(m, k, 61);
+        let b = BitMatrix::random_seeded(k, n, 67);
+        let expected = a.mul_row_xor_for_test(&b);
+        for shape in shapes() {
+            let routes = Routes::AUTOMATIC.with_m4rm(shape);
+            let case = format!("{m}x{k}x{n} {shape:?}");
+            let route = m4rm_schedule(routes, k, n);
+            let width = shape.table_width.value().map(|w| w.min(k));
+            assert_eq!(width.unwrap_or(route.table_width()), route.table_width());
+            let count = shape
+                .table_count
+                .value()
+                .map(|c| c.min(k.div_ceil(route.table_width())));
+            assert_eq!(count.unwrap_or(route.table_count()), route.table_count());
+            assert_eq!(
+                shape.row_block.value().unwrap_or(route.row_block()),
+                route.row_block()
+            );
+            let (product, schedule) = observed(|| routes.on(&a) * &b);
+            assert_eq!(product, expected, "{case}");
+            assert_eq!(schedule, Observed::Completed(route), "{case}");
+            for workers in [2, 4] {
+                assert_eq!(on_pool(workers, || routes.on(&a) * &b), expected, "{case}");
+            }
+        }
+        assert_eq!(Routes::AUTOMATIC.on(&a) * &b, expected);
+    }
+}
+
+#[test]
+fn products_take_the_forced_table_geometry() {
+    check_bit_products();
+}
+
+/// One-row blocks build every table for each row, which no strip can cover.
+#[cfg(feature = "parallel")]
+#[test]
+fn a_forced_row_block_changes_the_row_strips() {
+    use crate::alg::m4rm::tests::count_strips;
+    let a = BitMatrix::random_seeded(2048, 256, 1);
+    let b = BitMatrix::random_seeded(256, 256, 2);
+    let strips = |routes: Routes| count_strips(2, || drop(routes.on(&a) * &b));
+    assert!(strips(Routes::AUTOMATIC) > 1);
+    let shape = M4rmShape::AUTOMATIC
+        .with_table_width(exactly(8))
+        .with_row_block(exactly(1));
+    assert_eq!(strips(Routes::AUTOMATIC.with_m4rm(shape)), 0);
+}
+
+#[test]
+fn binary_invariants_take_the_forced_table_geometry() {
+    let n = 128;
+    let identity = BitMatrix::identity(n);
+    let random = BitMatrix::random_seeded(65, 65, 71);
+    for shape in shapes() {
+        let routes = Routes::AUTOMATIC.with_m4rm(shape);
+        let expected = Observed::Completed(m4rm_schedule(routes, n, n));
+        let (p, schedule) = observed(|| routes.on(&identity).charpoly());
+        assert_eq!((p, schedule), (identity.charpoly(), expected), "{shape:?}");
+        let (p, schedule) = observed(|| routes.on(&identity).minpoly());
+        assert_eq!((p, schedule), (identity.minpoly(), expected), "{shape:?}");
+        assert_eq!(routes.on(&random).charpoly(), random.charpoly());
+        assert_eq!(routes.on(&random).minpoly(), random.minpoly());
+    }
+}
+
+fn from_order(n: usize) -> Routes {
+    Routes::AUTOMATIC.with_sliced_product(SlicedProduct::FromOrder(NonZeroUsize::new(n).unwrap()))
+}
+
+const BASELINE: Routes = Routes::AUTOMATIC.with_sliced_product(SlicedProduct::Baseline);
+
+pub(super) fn random<F: FiniteField>(
+    rows: usize,
+    cols: usize,
+    seed: u64,
+    element: impl Fn(u64) -> F,
+) -> FieldMatrix<F> {
+    let mut rng = Lcg::new(seed);
+    let data = (0..rows * cols).map(|_| element(rng.next_u64()));
+    FieldMatrix::from_row_major(rows, cols, data.collect())
+}
+
+/// Bit products run exactly when a product of the smallest dimension `side`
+/// is sliced, and take the geometry chosen with it.
+fn check_sliced<F: FiniteField>(element: impl Fn(u64) -> F) {
+    for (m, k, n) in [(5, 7, 65), (63, 64, 65), (65, 65, 66)] {
+        let a = random(m, k, 73, &element);
+        let b = random(k, n, 79, &element);
+        let (expected, _) = observed(|| gemm(BASELINE, &a, &b));
+        let side = m.min(k).min(n);
+        let shape = shapes()[4];
+        for (routes, sliced) in [
+            (BASELINE, false),
+            (from_order(side), true),
+            (from_order(side + 1), false),
+        ] {
+            let routes = routes.with_m4rm(shape);
+            let (product, schedule) = observed(|| gemm(routes, &a, &b));
+            assert_eq!(product, expected, "{m}x{k}x{n} {routes:?}");
+            let taken = if sliced {
+                Observed::Completed(m4rm_schedule(routes, k, n))
+            } else {
+                Observed::None
+            };
+            assert_eq!(schedule, taken, "{m}x{k}x{n} {routes:?}");
+            assert_eq!(on_pool(4, || gemm(routes, &a, &b)), expected);
+        }
+        assert_eq!(gemm(Routes::AUTOMATIC, &a, &b), expected);
+    }
+}
+
+fn check_sliced_bytes() {
+    type Byte = Gf256<Poly11b>;
+    let element = |x: u64| Byte::from_byte_vec(vec![x as u8])[0];
+    for (m, k, n) in [(63, 63, 63), (64, 64, 64), (64, 64, 65), (128, 128, 128)] {
+        let a = random(m, k, 83, element);
+        let b = random(k, n, 89, element);
+        let expected = gemm(BASELINE, &a, &b);
+        let eligible = m == n && k == n && n % 64 == 0;
+        for (routes, sliced) in [
+            (BASELINE, false),
+            (from_order(n), eligible),
+            (from_order(n + 1), false),
+        ] {
+            // Two and six workers split products that ordinary dispatch
+            // finds too small to share.
+            for workers in [1, 2, 6] {
+                let (product, route) = on_pool(workers, || {
+                    take_last_gf256_gemm_route();
+                    (gemm(routes, &a, &b), take_last_gf256_gemm_route())
+                });
+                assert_eq!(product, expected, "{m}x{k}x{n} {routes:?}");
+                assert_eq!(
+                    route == Some(Gf256GemmRoute::Karatsuba),
+                    sliced,
+                    "{m}x{k}x{n} {routes:?} {workers} workers"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn binary_field_products_take_the_forced_slicing() {
+    check_sliced(|x| Gf2mWide::<1, DvbT2Degree16>::from_u64(x & 0xffff));
+    let field = Gf2mField::gf65536();
+    check_sliced(|x| field.element(x & 0xffff));
+    check_sliced_bytes();
+}

@@ -13,11 +13,8 @@ use gf2_core::gf2m::{
     Gf256GemmRoute, Gf256TableLane, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b,
     Poly11d,
 };
-use gf2_core::reference::{Routes, TriangularPanel};
-use gf2_core::tuning::{
-    self, CompiledProfileProvenance, CoreSelectors, CoreTuning, PleSelectors, PreparedEnvelope,
-    ProfileId,
-};
+use gf2_core::reference::{BytePanelLane, Extent, PleShape, Routes, TriangularPanel};
+use gf2_core::tuning;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Carrier {
@@ -158,7 +155,13 @@ fn check_probe_consumers<F: FiniteField>(
     let a = matrix(n, n, &left);
     let x = matrix(n, cols, &x);
     let b = with_gf256_classical_for_test(false, || gemm(&a, &x));
-    let factors = with_gf256_classical_for_test(false, || a.clone().ple());
+    let width = std::num::NonZeroUsize::new(CLASSICAL_CHECK_ORDER / 2).unwrap();
+    let routes = Routes::AUTOMATIC.with_ple(
+        PleShape::AUTOMATIC
+            .with_panel_base(Extent::Exactly(width))
+            .with_byte_lane(BytePanelLane::MaxCols(width)),
+    );
+    let factors = with_gf256_classical_for_test(false, || routes.on(&a).ple());
     assert_eq!(factors.rank(), n);
     // A panel above every order leaves the solve to the recursion.
     let single_rhs_routes = [usize::MAX, TRSM_BLOCKED_PANEL_SIZE].map(|rows| {
@@ -192,7 +195,7 @@ fn check_probe_consumers<F: FiniteField>(
             }
             fused_routes[usize::from(enabled)] = route;
             take_last_gf256_gemm_route();
-            assert_eq!(a.clone().ple(), factors);
+            assert_eq!(routes.on(&a).ple(), factors);
             let ple_route = take_last_gf256_gemm_route();
             if n == CLASSICAL_CHECK_ORDER {
                 assert_eq!(
@@ -203,7 +206,7 @@ fn check_probe_consumers<F: FiniteField>(
             }
             ple_routes[usize::from(enabled)] = ple_route;
             reset_last_effective_trsm_panel_rows();
-            assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
+            assert_eq!(routes.on(&a).solve_batch(&b).as_ref(), Some(&x));
             let blocked = enabled
                 && trsm_route(n) == TrsmRoute::Blocked
                 && (carrier == Carrier::Gf2mWide || cols > 1);
@@ -226,7 +229,10 @@ fn check_probe_consumers<F: FiniteField>(
             out = x.clone();
             run_gemm_axpy_quiet_for_test(&a, &x, &mut out);
             assert_eq!(out, b);
-            assert_eq!(a.solve_batch_quiet_for_test(&b).as_ref(), Some(&x));
+            assert_eq!(
+                routes.on(&a).solve_batch_quiet_for_test(&b).as_ref(),
+                Some(&x)
+            );
         });
     }
     let single_rhs = cols == 1 && trsm_route(n) == TrsmRoute::Blocked;
@@ -278,7 +284,7 @@ fn check_probe_consumers<F: FiniteField>(
             [false, true],
             || a.clone(),
             |_, input| {
-                std::hint::black_box(input.ple_quiet_for_test());
+                std::hint::black_box(routes.own(input).ple_quiet_for_test());
             },
         );
         time_probe_pair(
@@ -288,7 +294,7 @@ fn check_probe_consumers<F: FiniteField>(
             [false, true],
             || (),
             |_, _| {
-                std::hint::black_box(a.solve_batch_quiet_for_test(&b).unwrap());
+                std::hint::black_box(routes.on(&a).solve_batch_quiet_for_test(&b).unwrap());
             },
         );
         time_probe_pair(
@@ -327,28 +333,7 @@ fn main() {
         [window, host] if window == "--window" => Some(host.clone()),
         _ => panic!("expected --check or --window HOST"),
     };
-    // Send the check order through a recursive split with a classical Schur update.
-    let mut selectors = CoreSelectors::CONSERVATIVE;
     let panel_width = CLASSICAL_CHECK_ORDER / 2;
-    selectors.ple = PleSelectors::new(
-        Some(panel_width),
-        selectors.ple.scalar_base_max_cols(),
-        panel_width,
-        selectors.ple.panel_u16_lane_max_cols(),
-    )
-    .unwrap();
-    let profile = ProfileId::parse("gf256-classical-probe").unwrap();
-    let envelope = PreparedEnvelope::compiled(
-        profile.clone(),
-        CompiledProfileProvenance {
-            artifact_id: profile,
-        },
-    )
-    .insert(CoreTuning::from_selectors(selectors))
-    .unwrap()
-    .build()
-    .unwrap();
-    tuning::install(envelope).unwrap();
     let active = tuning::active();
     let panel = TRSM_BLOCKED_PANEL_SIZE;
     assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);

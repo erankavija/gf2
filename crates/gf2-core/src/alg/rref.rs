@@ -8,6 +8,7 @@ use super::{aligned_capacity, aligned_words, alignment_bytes};
 use crate::bitvec::packed_window;
 use crate::field::ple::Permutation;
 use crate::matrix::BitMatrix;
+use crate::reference::{Choices, Ordinary};
 use crate::BitVec;
 
 /// A reduced row echelon form and its pivot information.
@@ -105,6 +106,15 @@ impl BitMatrix {
         order: PivotOrder,
         schedule: TableSchedule,
     ) -> Rref<BitMatrix> {
+        self.rref_dispatch(Ordinary, order, schedule)
+    }
+
+    pub(crate) fn rref_dispatch(
+        &self,
+        choice: impl Choices,
+        order: PivotOrder,
+        schedule: TableSchedule,
+    ) -> Rref<BitMatrix> {
         let m = self.rows();
         let n = self.cols();
 
@@ -122,9 +132,9 @@ impl BitMatrix {
         let mut row_perm: Vec<_> = (0..m).collect();
         let swap = |a, b| row_perm.swap(a, b);
         let mut pivot_cols = if order == PivotOrder::RightToLeft {
-            blocked_rows::<false>(&mut work, n, |i| n - 1 - i, schedule.bits(), swap)
+            blocked_rows::<false>(choice, &mut work, n, |i| n - 1 - i, schedule.bits(), swap)
         } else {
-            ascending_elimination(&mut work, n, schedule, swap)
+            ascending_elimination(choice, &mut work, n, schedule, swap)
         };
         let rank = pivot_cols.len();
         if order == PivotOrder::RightToLeft {
@@ -507,6 +517,8 @@ impl<'a> EliminationRows<'a> {
         }
     }
 
+    // Inlined into each instance of its generic caller.
+    #[inline(always)]
     pub(super) fn zeroed(storage: &'a mut Vec<u64>, rows: usize, cols: usize) -> Self {
         Self::new(storage, rows, cols, |data, offset, stride| {
             data.resize(offset + rows * stride, 0);
@@ -539,7 +551,7 @@ impl<'a> EliminationRows<'a> {
     fn reduced(storage: &'a mut Vec<u64>, matrix: &BitMatrix) -> (Self, usize) {
         let mut work = Self::from_matrix(storage, matrix);
         let schedule = TableSchedule::for_shape(matrix.rows(), matrix.cols());
-        let rank = ascending_rank(&mut work, matrix.cols(), schedule);
+        let rank = ascending_rank(Ordinary, &mut work, matrix.cols(), schedule);
         (work, rank)
     }
 
@@ -574,6 +586,7 @@ impl<'a> EliminationRows<'a> {
 }
 
 fn blocked_elimination<const ASCENDING: bool>(
+    choice: impl Choices,
     matrix: &mut BitMatrix,
     cols: usize,
     column_at: impl Fn(usize) -> usize,
@@ -588,12 +601,13 @@ fn blocked_elimination<const ASCENDING: bool>(
         alignment: 1,
         data: matrix.row_words_block_mut(0, rows),
     };
-    blocked_rows::<ASCENDING>(&mut work, cols, column_at, block_size, record_swap)
+    blocked_rows::<ASCENDING>(choice, &mut work, cols, column_at, block_size, record_swap)
 }
 
 /// For ascending columns the pivot row is zero before its pivot, so updates
 /// may skip whole leading words. An arbitrary order updates the entire row.
 fn blocked_rows<const ASCENDING: bool>(
+    choice: impl Choices,
     work: &mut EliminationRows<'_>,
     cols: usize,
     column_at: impl Fn(usize) -> usize,
@@ -601,7 +615,7 @@ fn blocked_rows<const ASCENDING: bool>(
     mut record_swap: impl FnMut(usize, usize),
 ) -> Vec<usize> {
     let block_size = block_size.clamp(1, 10);
-    let mut update = SingleTableUpdate::new(work.stride);
+    let mut update = SingleTableUpdate::new(choice, work.stride);
     let mut pivots = Vec::new();
     let mut next = 0;
     while pivots.len() < work.rows && next < cols {
@@ -704,11 +718,12 @@ fn adopt_pivot<const ASCENDING: bool>(
 
 /// Reduces the leading columns in place and returns their rank.
 pub(super) fn ascending_rank(
+    choice: impl Choices,
     work: &mut EliminationRows<'_>,
     cols: usize,
     schedule: TableSchedule,
 ) -> usize {
-    ascending_elimination(work, cols, schedule, |_, _| {}).len()
+    ascending_elimination(choice, work, cols, schedule, |_, _| {}).len()
 }
 
 /// Eliminates over the columns `0..cols` in ascending order with `schedule`.
@@ -716,6 +731,7 @@ pub(super) fn ascending_rank(
 /// Reduced stripe rows give identity columns at the pivots. A window of
 /// destination bits therefore indexes all its tables directly.
 fn ascending_elimination(
+    choice: impl Choices,
     work: &mut EliminationRows<'_>,
     cols: usize,
     schedule: TableSchedule,
@@ -723,15 +739,16 @@ fn ascending_elimination(
 ) -> Vec<usize> {
     let bits = schedule.bits();
     if schedule.tables(work.stride) == 1 {
-        return blocked_rows::<true>(work, cols, |i| i, bits, record_swap);
+        return blocked_rows::<true>(choice, work, cols, |i| i, bits, record_swap);
     }
-    fused_elimination(work, cols, schedule, record_swap)
+    fused_elimination(choice, work, cols, schedule, record_swap)
 }
 
 /// The several-table stripes of [`ascending_elimination`], kept out of line
 /// so that its single-table path compiles as it would alone.
 #[inline(never)]
 fn fused_elimination(
+    choice: impl Choices,
     work: &mut EliminationRows<'_>,
     cols: usize,
     schedule: TableSchedule,
@@ -740,7 +757,7 @@ fn fused_elimination(
     let bits = schedule.bits();
     let rows = work.rows;
     let stride = work.stride;
-    let xor_table_rows = crate::kernels::ops::resolve_xor_table_rows(stride);
+    let xor_table_rows = crate::kernels::ops::bind_xor_table_rows(choice, stride);
     let mut storage = Vec::new();
     let mut pivots = Vec::new();
     let mut next = 0;
@@ -775,7 +792,7 @@ fn fused_elimination(
                 table[..table_stride].fill(0);
             }
             let mut pivot_mask = 0;
-            let extend = extend_kernel(table_stride);
+            let extend = extend_kernel(choice, table_stride);
             for (row, &col) in stripe.clone().zip(&pivots[stripe.clone()]) {
                 let pos = col - lo;
                 pivot_mask |= 1u64 << pos;
@@ -825,8 +842,8 @@ pub(super) fn extend_table(kernel: ExtendKernel, table: &mut [u64], bit: usize, 
 pub(super) type ExtendKernel = Option<gf2_kernels_simd::ExtendTableRowsFn>;
 
 #[inline]
-pub(super) fn extend_kernel(words: usize) -> ExtendKernel {
-    crate::kernels::ops::extend_table_kernel(words)
+pub(super) fn extend_kernel(choice: impl Choices, words: usize) -> ExtendKernel {
+    crate::kernels::ops::extend_table_kernel(choice, words)
 }
 
 #[inline]
@@ -895,7 +912,8 @@ const FUSED_SOURCES: usize = 8;
 const STREAMED_SOURCES: usize = 4;
 
 /// Reuses one combination table and its index scratch across stripes.
-struct SingleTableUpdate {
+struct SingleTableUpdate<C> {
+    choice: C,
     xor_rows: gf2_kernels_simd::XorTableRowsFn,
     xor_rows_indexed: gf2_kernels_simd::XorTableRowsIndexedFn,
     table: Vec<u64>,
@@ -903,11 +921,12 @@ struct SingleTableUpdate {
     taps: Vec<(usize, u32, u64)>,
 }
 
-impl SingleTableUpdate {
-    pub(super) fn new(stride: usize) -> Self {
+impl<C: Choices> SingleTableUpdate<C> {
+    pub(super) fn new(choice: C, stride: usize) -> Self {
         Self {
-            xor_rows: crate::kernels::ops::resolve_xor_table_rows(stride),
-            xor_rows_indexed: crate::kernels::ops::resolve_xor_table_rows_indexed(stride),
+            choice,
+            xor_rows: crate::kernels::ops::bind_xor_table_rows(choice, stride),
+            xor_rows_indexed: crate::kernels::ops::bind_xor_table_rows_indexed(choice, stride),
             table: Vec::new(),
             indices: Vec::new(),
             taps: Vec::new(),
@@ -926,7 +945,7 @@ impl SingleTableUpdate {
         // instructions per table row, so the sub-threshold stripe runs an
         // instance without it.
         let table_stride = (work.stride - first_word).next_multiple_of(work.alignment);
-        match extend_kernel(table_stride) {
+        match extend_kernel(self.choice, table_stride) {
             None => self.eliminate_with::<false>(None, work, start, pivots, first_word),
             kernel => self.eliminate_with::<true>(kernel, work, start, pivots, first_word),
         }
@@ -1318,6 +1337,15 @@ pub fn ordered_column_elimination_with_schedule(
     preference: &[usize],
     schedule: TableSchedule,
 ) -> Result<OrderedEliminationResult, OrderedEliminationError> {
+    ordered_column_elimination_dispatch(Ordinary, matrix, preference, schedule)
+}
+
+pub(crate) fn ordered_column_elimination_dispatch(
+    choice: impl Choices,
+    matrix: &BitMatrix,
+    preference: &[usize],
+    schedule: TableSchedule,
+) -> Result<OrderedEliminationResult, OrderedEliminationError> {
     validate_preference(preference, matrix.cols())?;
 
     let rows = matrix.rows();
@@ -1329,6 +1357,7 @@ pub fn ordered_column_elimination_with_schedule(
         work.set(r, words * 64 + r, true);
     }
     let selected_cols = blocked_elimination::<false>(
+        choice,
         &mut work,
         matrix.cols(),
         |i| preference[i],
@@ -1352,6 +1381,8 @@ pub fn ordered_column_elimination_with_schedule(
     })
 }
 
+// Inlined into each instance of its generic caller.
+#[inline(always)]
 fn validate_preference(preference: &[usize], cols: usize) -> Result<(), OrderedEliminationError> {
     if preference.len() != cols {
         return Err(OrderedEliminationError::PreferenceLength {
@@ -1538,9 +1569,17 @@ mod tests {
                     assert!(padding.iter().all(|&word| word == 0));
                 }
                 if order == PivotOrder::RightToLeft {
-                    blocked_rows::<false>(&mut work, cols, |i| cols - 1 - i, 3, |_, _| {});
+                    blocked_rows::<false>(
+                        Ordinary,
+                        &mut work,
+                        cols,
+                        |i| cols - 1 - i,
+                        3,
+                        |_, _| {},
+                    );
                 } else {
                     ascending_elimination(
+                        Ordinary,
                         &mut work,
                         cols,
                         TableSchedule::new(3, usize::MAX),

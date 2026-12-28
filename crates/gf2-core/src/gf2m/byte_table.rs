@@ -4,6 +4,7 @@
 
 use crate::compute::{HostCaches, L2Geometry};
 use crate::field::resources::TablePermit;
+use crate::reference::{Choices, Gf256Padding};
 use gf2_kernels_simd::gf256_region::{GemmBlock, Gf256RegionFns, SplitTable};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -63,8 +64,7 @@ pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::
 /// count. Within a parallel base-product batch each product stays serial.
 /// Whole-strip rows of the right operand can be copied to an aligned buffer.
 /// The stride gains cache lines when the block would fill every way of its
-/// L2 sets. The [GEMM selectors](crate::tuning::GemmSelectors) override the
-/// padding.
+/// L2 sets. [`crate::reference::Gf256Padding`] overrides the padding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gf256GemmBlocking {
     depth: NonZeroUsize,
@@ -267,7 +267,9 @@ fn row_grain(
 /// The product runs in the blocks of `blocking`, each through the block
 /// kernel `crate::gf256_region(scalar_only)` selects, so a block of the right
 /// operand is read from cache by every row of the left one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_bytes(
+    choice: impl Choices,
     tables: &Gf256SplitTables,
     shape: &GemmShape,
     blocking: Gf256GemmBlocking,
@@ -276,10 +278,10 @@ pub(crate) fn gemm_bytes(
     c: &mut [u8],
     scalar_only: bool,
 ) {
-    gemm_bytes_aligning(tables, shape, blocking, a, b, c, scalar_only, None);
+    gemm_bytes_aligning(choice, tables, shape, blocking, a, b, c, scalar_only, None);
 }
 
-/// Packing and multiplication use the same dispatch and tuning lookup.
+/// Packing and multiplication share the resolved stride and kernel.
 pub(super) struct GemmPlan {
     pub(super) stride: usize,
     pub(super) alignment: usize,
@@ -288,7 +290,12 @@ pub(super) struct GemmPlan {
 }
 
 impl GemmPlan {
-    pub(super) fn new(shape: &GemmShape, blocking: Gf256GemmBlocking, scalar_only: bool) -> Self {
+    pub(super) fn new(
+        choice: impl Choices,
+        shape: &GemmShape,
+        blocking: Gf256GemmBlocking,
+        scalar_only: bool,
+    ) -> Self {
         let region = crate::gf256_region(scalar_only);
         let strip = region.gemm_strip;
         if shape.k == 0 || shape.n == 0 {
@@ -300,15 +307,14 @@ impl GemmPlan {
             };
         }
         let l2 = HostCaches::l2_geometry();
-        let tuning = crate::tuning::active();
-        let selectors = tuning.gemm();
-        let stride = right_stride(
-            shape,
-            blocking,
-            l2,
-            strip,
-            selectors.gf256_gemm_padding_lines(),
-        );
+        let padding = |lines| right_stride(shape, blocking, l2, strip, lines);
+        let stride = match choice.routes().gf256_padding {
+            Gf256Padding::Automatic => padding(None),
+            Gf256Padding::Unpadded => shape.n,
+            Gf256Padding::Lines(lines) => padding(Some(lines)),
+        };
+        #[cfg(test)]
+        crate::field::matrix::record_gemm_observation(|o| o.right_stride = Some(stride));
         #[cfg(all(feature = "parallel", not(verify_lean)))]
         let grain = row_grain(
             shape,
@@ -339,6 +345,7 @@ impl GemmPlan {
 /// A lent buffer holds the aligned or padded copy when needed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_bytes_aligning(
+    choice: impl Choices,
     tables: &Gf256SplitTables,
     shape: &GemmShape,
     blocking: Gf256GemmBlocking,
@@ -355,7 +362,7 @@ pub(crate) fn gemm_bytes_aligning(
         c.fill(0);
         return;
     }
-    let layout = GemmPlan::new(shape, blocking, scalar_only);
+    let layout = GemmPlan::new(choice, shape, blocking, scalar_only);
     let strip = layout.region.gemm_strip;
     let mut own = Vec::new();
     let b = if layout.stride != n
@@ -464,6 +471,7 @@ fn aligned_bytes(storage: &mut [u8], len: usize, strip: usize) -> &mut [u8] {
 /// Returns `false` with `out` intact if padded sizes cannot be represented.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_region_padded<T>(
+    choice: impl Choices,
     a: &[T],
     b: &[T],
     shape: &GemmShape,
@@ -501,6 +509,7 @@ pub(crate) fn gemm_region_padded<T>(
 
     let mut products = vec![0u8; products_len];
     gemm_bytes(
+        choice,
         tables,
         &GemmShape { m, k, n: strip },
         Gf256GemmBlocking::structural(),
@@ -533,6 +542,7 @@ pub(super) fn lent_bytes<F>(
 /// Restores the transposed right operand directly into its padded layout.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_transposed_bytes(
+    choice: impl Choices,
     tables: &Gf256SplitTables,
     shape: &GemmShape,
     blocking: Gf256GemmBlocking,
@@ -544,6 +554,7 @@ pub(crate) fn gemm_transposed_bytes(
 ) {
     let mut own = Vec::new();
     let (b, plan) = restore_aligned(
+        choice,
         right.unwrap_or(&mut own),
         b_t,
         shape,
@@ -555,6 +566,7 @@ pub(crate) fn gemm_transposed_bytes(
 }
 
 fn restore_aligned<'s, T>(
+    choice: impl Choices,
     storage: &'s mut Vec<u8>,
     b_t: &[T],
     shape: &GemmShape,
@@ -563,7 +575,7 @@ fn restore_aligned<'s, T>(
     byte_of: impl Fn(&T) -> u8,
 ) -> (&'s [u8], GemmPlan) {
     let GemmShape { k, n, .. } = *shape;
-    let layout = GemmPlan::new(shape, blocking, scalar_only);
+    let layout = GemmPlan::new(choice, shape, blocking, scalar_only);
     let right = layout.buffer(storage, k);
     crate::matrix_like::pack_transposed_bytes_strided(
         b_t,
@@ -602,6 +614,7 @@ fn restore_aligned<'s, T>(
 /// exactly those three.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_region<T>(
+    choice: impl Choices,
     a: &[T],
     b_t: &[T],
     shape: &GemmShape,
@@ -624,7 +637,7 @@ pub(crate) fn gemm_region<T>(
     let [left, right, products] = lent.unwrap_or(&mut own);
     left.clear();
     left.extend(a.iter().map(&byte_of));
-    let (right, plan) = restore_aligned(right, b_t, shape, blocking, false, byte_of);
+    let (right, plan) = restore_aligned(choice, right, b_t, shape, blocking, false, byte_of);
     // `gemm_packed` zeroes the products itself.
     if products.len() < m * n {
         products.resize(m * n, 0);
@@ -783,7 +796,14 @@ mod tests {
         support::fresh_tuning_test!(shared_gemm_grain_partitions_both_kernels, {
             force_gemm_task_rows(NonZeroUsize::new(7));
             let shape = GemmShape { m: 19, k: 3, n: 5 };
-            let plan = || GemmPlan::new(&shape, Gf256GemmBlocking::structural(), false);
+            let plan = || {
+                GemmPlan::new(
+                    crate::reference::Ordinary,
+                    &shape,
+                    Gf256GemmBlocking::structural(),
+                    false,
+                )
+            };
             run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
                 assert_eq!(plan().grain, shape.m)
             });
@@ -796,7 +816,12 @@ mod tests {
                     // Seven rows give a third task only after the fourteenth row.
                     fn fills<B: crate::field::FiniteField>(m: usize) -> bool {
                         let active = crate::tuning::active();
-                        m31_rows_fill_pool::<B>(active.gemm(), (m, 3, 5), 3)
+                        m31_rows_fill_pool::<B>(
+                            crate::reference::Routes::AUTOMATIC,
+                            active.gemm(),
+                            (m, 3, 5),
+                            3,
+                        )
                     }
                     type M31<M = Ordinary> = Fp<2147483647, M>;
                     assert!(!fills::<M31>(14));
@@ -951,6 +976,7 @@ mod tests {
             let b: Vec<u8> = (0..k * n).map(|_| next()).collect();
             let mut c = vec![0xa5u8; m * n];
             gemm_bytes(
+                crate::reference::Ordinary,
                 split_tables(key),
                 &GemmShape { m, k, n },
                 blocking,
@@ -1139,8 +1165,7 @@ mod tests {
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     mod bit_sliced_orders_at_48_kib_l1d {
         use super::*;
-        use crate::core_tuning as support;
-        use crate::tuning::{self, CoreSelectors, CoreTuning};
+        use crate::reference::{Routes, SlicedProduct};
 
         fn blockings() -> [Gf256GemmBlocking; 2] {
             [1280 << 10, 2 << 20].map(|l2| {
@@ -1153,9 +1178,9 @@ mod tests {
             })
         }
 
-        fn takes(n: usize, blocking: Gf256GemmBlocking) -> bool {
+        fn takes(routes: Routes, n: usize, blocking: Gf256GemmBlocking) -> bool {
             let shape = GemmShape { m: n, k: n, n };
-            crate::gf2m::gf256_karatsuba::takes_bit_sliced_route(&shape, blocking)
+            crate::gf2m::gf256_karatsuba::takes_bit_sliced_route(routes, &shape, blocking)
         }
 
         #[test]
@@ -1163,26 +1188,21 @@ mod tests {
             crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
                 for blocking in blockings() {
                     let order = blocking.width() / 64 * 64;
-                    assert!(!takes(order, blocking), "{blocking:?}");
-                    assert!(takes(2 * order, blocking), "{blocking:?}");
+                    assert!(!takes(Routes::AUTOMATIC, order, blocking), "{blocking:?}");
+                    assert!(takes(Routes::AUTOMATIC, 2 * order, blocking), "{blocking:?}");
                 }
             });
         }
 
-        support::fresh_tuning_test!(an_installed_minimum_admits_the_rounded_width, {
-            let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.gemm = selectors
-                .gemm
-                .with_sliced_karatsuba_min_order(NonZeroUsize::new(64));
-            tuning::install(support::prepared_core(CoreTuning::from_selectors(
-                selectors,
-            )))
-            .unwrap();
+        #[test]
+        fn a_forced_minimum_admits_the_rounded_width() {
+            let routes = Routes::AUTOMATIC
+                .with_sliced_product(SlicedProduct::FromOrder(NonZeroUsize::new(64).unwrap()));
             for blocking in blockings() {
                 let order = blocking.width() / 64 * 64;
-                assert!(takes(order, blocking), "{blocking:?}");
+                assert!(takes(routes, order, blocking), "{blocking:?}");
             }
-        });
+        }
     }
 
     #[test]
@@ -1200,6 +1220,7 @@ mod tests {
             for tile in [1usize, 2, 3, 7, 63, 64, 65, 200] {
                 assert_eq!(
                     restore_aligned(
+                        crate::reference::Ordinary,
                         &mut Vec::new(),
                         &b_t,
                         &GemmShape { m: 1, k, n },

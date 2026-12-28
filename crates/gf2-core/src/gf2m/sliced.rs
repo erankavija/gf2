@@ -3,27 +3,37 @@
 use super::byte_table::GemmShape;
 use super::newton_john::PackedResidue;
 use crate::kernels::ops;
+use crate::reference::{Choices, Ordinary, Routes, SlicedProduct};
 use crate::BitMatrix;
 
-pub(super) fn admitted(degree: usize, shape: &GemmShape) -> bool {
+/// The order selected for this call.
+pub(super) fn explicit_minimum(routes: Routes) -> Option<usize> {
+    match routes.sliced_product {
+        SlicedProduct::Automatic => None,
+        SlicedProduct::Baseline => Some(usize::MAX),
+        SlicedProduct::FromOrder(order) => Some(order.get()),
+    }
+}
+
+pub(super) fn admitted(routes: Routes, degree: usize, shape: &GemmShape) -> bool {
     if !(9..=64).contains(&degree) {
         return false;
     }
     let side = shape.m.min(shape.k).min(shape.n);
-    let minimum = crate::tuning::active().gemm().sliced_karatsuba_min_order();
-    side >= minimum.map_or_else(|| structural_minimum(degree), std::num::NonZeroUsize::get)
+    side >= explicit_minimum(routes).unwrap_or_else(|| structural_minimum(degree))
 }
 
-fn structural_minimum(degree: usize) -> usize {
+pub(super) fn structural_minimum(degree: usize) -> usize {
     // Require a full transpose tile, one backend vector per coefficient
     // and a direct word square large enough to fill L1d.
-    let vector = ops::resolve_vector_words(usize::MAX);
+    let vector = ops::bind_vector_words(Ordinary, usize::MAX);
     let words = crate::tuning::host_caches().l1d.div_ceil(size_of::<u64>());
     let cache_side = words.saturating_sub(1).isqrt() + 1;
     64.max(degree * vector).max(cache_side)
 }
 
 pub(super) fn multiply<F: PackedResidue>(
+    routes: Routes,
     w: F::Witness<'_>,
     shape: GemmShape,
     a: &[F],
@@ -35,13 +45,14 @@ pub(super) fn multiply<F: PackedResidue>(
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     if !crate::field::panel_gemm::in_parallel_base_batch() && rayon::current_num_threads() > 1 {
         return crate::field::matrix::exclude_pool_waits(|| {
-            product::<true, _>(degree, modulus, shape, a, b, out)
+            product::<true, _>(routes, degree, modulus, shape, a, b, out)
         });
     }
-    product::<false, _>(degree, modulus, shape, a, b, out)
+    product::<false, _>(routes, degree, modulus, shape, a, b, out)
 }
 
 fn product<const PARALLEL: bool, F: PackedResidue>(
+    routes: Routes,
     degree: usize,
     modulus: u64,
     shape: GemmShape,
@@ -62,9 +73,10 @@ fn product<const PARALLEL: bool, F: PackedResidue>(
     let (a, b) = (left(), right());
     // The leaves are the parallel tasks, and a base batch takes this path on
     // its own workers, so each leaf stays on its thread.
-    let mut c = karatsuba::<PARALLEL>(&a, &b, &crate::alg::m4rm::multiply);
+    let leaf = |a: &_, b: &_| crate::alg::m4rm::multiply_serial(routes, a, b);
+    let mut c = karatsuba::<PARALLEL>(routes, &a, &b, &leaf);
     drop((a, b));
-    reduce(&mut c, degree, modulus);
+    reduce(routes, &mut c, degree, modulus);
     let transpose = BitMatrix::resolved_block_kernel();
     let write = |(r, row): (usize, &mut [F])| {
         for (j, chunk) in row.chunks_mut(64).enumerate() {
@@ -113,23 +125,27 @@ fn split<F: PackedResidue>(a: &[F], rows: usize, cols: usize, degree: usize) -> 
 ///
 /// `modulus` omits the leading `x^degree` term, and `c` contains at most
 /// `2 * degree - 1` coefficients.
-pub(super) fn reduce(c: &mut Vec<BitMatrix>, degree: usize, modulus: u64) {
+pub(super) fn reduce(choice: impl Choices, c: &mut Vec<BitMatrix>, degree: usize, modulus: u64) {
     // Descend so each folded high coefficient contributes to later folds.
     while c.len() > degree {
         let top = c.pop().unwrap();
         let shift = c.len() - degree;
         let mut terms = modulus;
         while terms != 0 {
-            xor_into(&mut c[shift + terms.trailing_zeros() as usize], &top);
+            xor_into(
+                choice,
+                &mut c[shift + terms.trailing_zeros() as usize],
+                &top,
+            );
             terms &= terms - 1;
         }
     }
 }
 
-fn xor_into(dst: &mut BitMatrix, src: &BitMatrix) {
+fn xor_into(choice: impl Choices, dst: &mut BitMatrix, src: &BitMatrix) {
     let rows = dst.rows();
     let src = src.row_words_block(0, rows);
-    ops::resolve_xor_inplace(src.len())(dst.row_words_block_mut(0, rows), src);
+    ops::bind_xor_inplace(choice, src.len())(dst.row_words_block_mut(0, rows), src);
 }
 
 /// Multiplies equal-length coefficient-plane sequences with Karatsuba.
@@ -138,6 +154,7 @@ fn xor_into(dst: &mut BitMatrix, src: &BitMatrix) {
 ///
 /// `a` and `b` have the same positive length.
 pub(super) fn karatsuba<const PARALLEL: bool>(
+    choice: impl Choices,
     a: &[BitMatrix],
     b: &[BitMatrix],
     leaf: &(impl Fn(&BitMatrix, &BitMatrix) -> BitMatrix + Sync),
@@ -151,13 +168,13 @@ pub(super) fn karatsuba<const PARALLEL: bool>(
     let sum = |x: &[BitMatrix]| {
         let mut s = x[..h].to_vec();
         for (dst, src) in s.iter_mut().zip(&x[h..]) {
-            xor_into(dst, src);
+            xor_into(choice, dst, src);
         }
         s
     };
-    let lo = || karatsuba::<PARALLEL>(&a[..h], &b[..h], leaf);
-    let hi = || karatsuba::<PARALLEL>(&a[h..], &b[h..], leaf);
-    let mid = || karatsuba::<PARALLEL>(&sum(a), &sum(b), leaf);
+    let lo = || karatsuba::<PARALLEL>(choice, &a[..h], &b[..h], leaf);
+    let hi = || karatsuba::<PARALLEL>(choice, &a[h..], &b[h..], leaf);
+    let mid = || karatsuba::<PARALLEL>(choice, &sum(a), &sum(b), leaf);
     #[cfg(feature = "parallel")]
     let products = if PARALLEL {
         rayon::join(|| rayon::join(lo, hi), mid)
@@ -171,10 +188,10 @@ pub(super) fn karatsuba<const PARALLEL: bool>(
     // Recover A0 B1 + A1 B0 before updating either source. Shifted by h,
     // the middle coefficient fills the gap between low and x^(2h) high.
     let rows = a[0].rows();
-    let xor = ops::resolve_xor_sources(rows * b[0].stride_words());
+    let xor = ops::bind_xor_sources(choice, rows * b[0].stride_words());
     for (i, dst) in cross.iter_mut().enumerate() {
         if i >= high.len() {
-            xor_into(dst, &low[i]);
+            xor_into(choice, dst, &low[i]);
             continue;
         }
         xor(
@@ -186,10 +203,10 @@ pub(super) fn karatsuba<const PARALLEL: bool>(
         );
     }
     for (dst, src) in low[h..].iter_mut().zip(&cross) {
-        xor_into(dst, src);
+        xor_into(choice, dst, src);
     }
     for (dst, src) in high.iter_mut().zip(&cross[h..]) {
-        xor_into(dst, src);
+        xor_into(choice, dst, src);
     }
     low.push(cross.swap_remove(h - 1));
     low.extend(high);
@@ -206,33 +223,21 @@ mod tests {
     #[cfg(feature = "parallel")]
     use std::num::NonZeroUsize;
 
-    mod support {
-        use crate as gf2_core;
-        include!("../../tests/support/core_tuning.rs");
-    }
-
-    fn check_boundary(side: usize) {
+    fn check_boundary(routes: Routes, side: usize) {
         type F = Gf2mWide<1, DvbT2Degree16>;
         let (m, k, n) = (side, side | 1, side + 2);
         let a = vec![F::from_u64(0x8000); m * k];
         let b = vec![F::from_u64(2); k * n];
         let mut out = vec![F::one(); m * n];
         assert!(F::try_simd_gemm_row_major(
-            crate::reference::Routes::AUTOMATIC,
-            &a,
-            &b,
-            m,
-            k,
-            n,
-            &mut out,
-            None
+            routes, &a, &b, m, k, n, &mut out, None
         ));
         assert_eq!(
             out,
             vec![F::from_words_unchecked(DvbT2Degree16::MODULUS); m * n]
         );
         assert!(!F::try_simd_gemm_row_major(
-            crate::reference::Routes::AUTOMATIC,
+            routes,
             &a[..(m - 1) * k],
             &b,
             m - 1,
@@ -246,22 +251,17 @@ mod tests {
 
     #[test]
     fn word_product_accepts_rectangular_row_major_inputs() {
-        check_boundary(structural_minimum(DvbT2Degree16::M));
+        check_boundary(Routes::AUTOMATIC, structural_minimum(DvbT2Degree16::M));
     }
 
-    support::fresh_tuning_test!(word_product_honors_minimum_order, {
-        use crate::tuning::{self, CoreSelectors, CoreTuning};
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        let side = 3;
-        selectors.gemm = selectors
-            .gemm
-            .with_sliced_karatsuba_min_order(std::num::NonZeroUsize::new(side));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        check_boundary(side);
-    });
+    #[test]
+    fn word_product_honors_minimum_order() {
+        let side = std::num::NonZeroUsize::new(3).unwrap();
+        check_boundary(
+            Routes::AUTOMATIC.with_sliced_product(crate::reference::SlicedProduct::FromOrder(side)),
+            side.get(),
+        );
+    }
 
     fn check<F: PackedResidue>(
         zero: F,
@@ -304,6 +304,7 @@ mod tests {
         // Exercise the same shapes below the structural threshold.
         let mut forced = FieldMatrix::new(m, n, zero);
         product::<false, _>(
+            Routes::AUTOMATIC,
             degree,
             modulus,
             GemmShape { m, k, n },
@@ -318,8 +319,9 @@ mod tests {
         if !n.is_multiple_of(64) {
             let a_planes = split(a.as_data_slice(), m, k, degree);
             let b_planes = split(b.as_data_slice(), k, n, degree);
-            let mut product_planes = karatsuba::<false>(&a_planes, &b_planes, &|x, y| x * y);
-            reduce(&mut product_planes, degree, modulus);
+            let mut product_planes =
+                karatsuba::<false>(Ordinary, &a_planes, &b_planes, &|x, y| x * y);
+            reduce(Ordinary, &mut product_planes, degree, modulus);
             for plane in product_planes {
                 for i in 0..m {
                     assert_eq!(plane.row_words(i)[n / 64] >> (n % 64), 0);
@@ -347,7 +349,16 @@ mod tests {
         let elements = |len: usize| -> Vec<F> { (0..len as u64).map(F::from_u64).collect() };
         let (a, b) = (elements(m * k), elements(k * n));
         let mut out = vec![F::one(); m * n];
-        let mut run = || multiply(TypeWitness::new(), GemmShape { m, k, n }, &a, &b, &mut out);
+        let mut run = || {
+            multiply(
+                Routes::AUTOMATIC,
+                TypeWitness::new(),
+                GemmShape { m, k, n },
+                &a,
+                &b,
+                &mut out,
+            )
+        };
         assert_eq!(count_strips(2, &mut run), 0);
         assert_eq!(count_strips(2, || with_base_batch(false, 2, run)), 0);
     }

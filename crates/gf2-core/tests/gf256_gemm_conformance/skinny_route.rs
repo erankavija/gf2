@@ -4,12 +4,11 @@ use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
     take_small_degree_gemm_route, Gf2mWide, Gf2mWideConfig, SmallDegreeGemmRoute,
 };
-use gf2_core::tuning::{self, SkinnyOutputGemm, SkinnyOutputRoute};
+use gf2_core::reference::{Extent, Routes, SkinnyLimits, SkinnyOutput};
+use gf2_core::tuning;
 
 use super::small_degree::{check_product, check_products, Config, Shape};
-use super::{
-    install_skinny_output, reaches_the_hook, seeded_bytes, support, DvbT2Degree16, Gf2m256Cfg,
-};
+use super::{reaches_the_hook, seeded_bytes, support, DvbT2Degree16, Gf2m256Cfg};
 
 type Quartic = Config<4, 0x13>;
 
@@ -35,11 +34,13 @@ fn automatic_route_observes_reuse_and_packed_row_width() {
             .into_iter()
             .map(|value| value & 0xf)
             .collect();
-        check_product::<Quartic>((m, 1, n), &a, &b, || assert_route((m, 1, n), expected));
+        check_product::<Quartic>(Routes::AUTOMATIC, (m, 1, n), &a, &b, || {
+            assert_route((m, 1, n), expected)
+        });
     }
 
     let n = caches.line / 8 * 16 + 1;
-    check_product::<Quartic>((20, 1, n), &[2; 20], &vec![3; n], || {
+    check_product::<Quartic>(Routes::AUTOMATIC, (20, 1, n), &[2; 20], &vec![3; n], || {
         assert_route((20, 1, n), SmallDegreeGemmRoute::Baseline)
     });
 }
@@ -47,7 +48,7 @@ fn automatic_route_observes_reuse_and_packed_row_width() {
 #[test]
 fn one_word_small_degree_products_match_schoolbook() {
     let caches = tuning::host_caches();
-    check_products(|degree, shape @ (m, _, n)| {
+    check_products(Routes::AUTOMATIC, |degree, shape @ (m, _, n)| {
         let order = 1 << degree;
         let slots = 64 / degree.next_power_of_two();
         let row_bytes = 8 * n.div_ceil(slots);
@@ -64,6 +65,7 @@ fn one_word_small_degree_products_match_schoolbook() {
 }
 
 fn assert_decline_leaves_output<const N: usize, Cfg: Gf2mWideConfig<N>>(
+    routes: Routes,
     value: Gf2mWide<N, Cfg>,
     (m, k, n): Shape,
 ) {
@@ -71,7 +73,7 @@ fn assert_decline_leaves_output<const N: usize, Cfg: Gf2mWideConfig<N>>(
     for lend in [false, true] {
         let mut out = [value];
         assert!(!Gf2mWide::try_simd_gemm_row_major(
-            gf2_core::reference::Routes::AUTOMATIC,
+            routes,
             &[value],
             &[value],
             m,
@@ -88,13 +90,19 @@ fn assert_decline_leaves_output<const N: usize, Cfg: Gf2mWideConfig<N>>(
     }
 }
 
+#[test]
+fn baseline_matches_schoolbook() {
+    let routes = Routes::AUTOMATIC.with_skinny_output(SkinnyOutput::Baseline);
+    check_products(routes, |_, shape| {
+        assert_route(shape, SmallDegreeGemmRoute::Baseline)
+    });
+}
+
 support::fresh_tuning_test!(
     quartic_rows_match_schoolbook_across_partial_table_groups,
     {
-        install_skinny_output(SkinnyOutputGemm {
-            max_bytes: NonZeroUsize::new(256),
-            ..SkinnyOutputGemm::default()
-        });
+        super::install_byte_cap(256);
+        let routes = Routes::AUTOMATIC;
         let residues = |seed, len| {
             seeded_bytes(seed, len)
                 .into_iter()
@@ -106,69 +114,63 @@ support::fresh_tuning_test!(
         for n in [1, 7, 8, 9] {
             let shape = (m, k, n);
             let b = residues(0x9eed_0045, k * n);
-            check_product::<Quartic>(shape, &a, &b, || {
+            check_product::<Quartic>(routes, shape, &a, &b, || {
                 assert_route(shape, SmallDegreeGemmRoute::NewtonJohn)
             });
-            check_product::<Config<4, 0x19>>(shape, &a, &b, || {
+            check_product::<Config<4, 0x19>>(routes, shape, &a, &b, || {
                 assert_route(shape, SmallDegreeGemmRoute::NewtonJohn)
             });
         }
     },
-    baseline_matches_schoolbook,
-    {
-        install_skinny_output(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::Baseline,
-            ..SkinnyOutputGemm::default()
-        });
-        check_products(|_, shape| assert_route(shape, SmallDegreeGemmRoute::Baseline));
-    },
     forced_newton_john_matches_schoolbook,
     {
-        install_skinny_output(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            max_bytes: NonZeroUsize::new(1),
-            ..SkinnyOutputGemm::default()
+        super::install_byte_cap(1);
+        let routes = Routes::AUTOMATIC.with_skinny_output(super::FORCE);
+        check_products(routes, |_, shape| {
+            assert_route(shape, SmallDegreeGemmRoute::NewtonJohn)
         });
-        check_products(|_, shape| assert_route(shape, SmallDegreeGemmRoute::NewtonJohn));
         let n = tuning::host_caches().line / 8 * 16 + 1;
-        check_product::<Quartic>((1, 1, n), &[2], &vec![3; n], || {
+        check_product::<Quartic>(routes, (1, 1, n), &[2], &vec![3; n], || {
             assert_route((1, 1, n), SmallDegreeGemmRoute::NewtonJohn)
         });
-        assert_decline_leaves_output(Gf2mWide::<1, DvbT2Degree16>::from_u64(7), (1, 1, 1));
-        assert_decline_leaves_output(Gf2mWide::<4, Gf2m256Cfg>::from_u64(7), (1, 1, 1));
-        assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (1, 1, 2));
-        assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (1, 0, 1));
-        assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (usize::MAX, 2, 1));
+        assert_decline_leaves_output(routes, Gf2mWide::<1, DvbT2Degree16>::from_u64(7), (1, 1, 1));
+        assert_decline_leaves_output(routes, Gf2mWide::<4, Gf2m256Cfg>::from_u64(7), (1, 1, 1));
+        assert_decline_leaves_output(routes, Gf2mWide::<1, Quartic>::from_u64(7), (1, 1, 2));
+        assert_decline_leaves_output(routes, Gf2mWide::<1, Quartic>::from_u64(7), (1, 0, 1));
+        assert_decline_leaves_output(
+            routes,
+            Gf2mWide::<1, Quartic>::from_u64(7),
+            (usize::MAX, 2, 1),
+        );
     },
     impossible_budget_declines_before_writing,
     {
-        install_skinny_output(SkinnyOutputGemm {
-            min_rows: NonZeroUsize::new(1),
-            max_bytes: NonZeroUsize::new(127),
-            ..SkinnyOutputGemm::default()
-        });
-        check_product::<Quartic>((20, 1, 8), &[2; 20], &[3; 8], || {
+        super::install_byte_cap(127);
+        let routes = Routes::AUTOMATIC.with_skinny_output(SkinnyOutput::Admit(
+            SkinnyLimits::AUTOMATIC.with_min_rows(Extent::Exactly(NonZeroUsize::new(1).unwrap())),
+        ));
+        check_product::<Quartic>(routes, (20, 1, 8), &[2; 20], &[3; 8], || {
             assert_route((20, 1, 8), SmallDegreeGemmRoute::Baseline)
         });
-        assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (1, 1, 1));
+        assert_decline_leaves_output(routes, Gf2mWide::<1, Quartic>::from_u64(7), (1, 1, 1));
     },
     automatic_limits_are_overridable,
     {
-        install_skinny_output(SkinnyOutputGemm {
-            min_rows: NonZeroUsize::new(1),
-            min_inner: NonZeroUsize::new(2),
-            min_cols: NonZeroUsize::new(3),
-            max_cols: NonZeroUsize::new(3),
-            max_bytes: NonZeroUsize::new(128),
-            ..SkinnyOutputGemm::default()
-        });
+        super::install_byte_cap(128);
+        let routes = Routes::AUTOMATIC.with_skinny_output(SkinnyOutput::Admit(
+            SkinnyLimits::AUTOMATIC
+                .with_min_rows(Extent::Exactly(NonZeroUsize::new(1).unwrap()))
+                .with_min_inner(Extent::Exactly(NonZeroUsize::new(2).unwrap()))
+                .with_min_cols(Extent::Exactly(NonZeroUsize::new(3).unwrap()))
+                .with_max_cols(Extent::Exactly(NonZeroUsize::new(3).unwrap())),
+        ));
         for (k, n, route) in [
             (1, 3, SmallDegreeGemmRoute::Baseline),
             (2, 2, SmallDegreeGemmRoute::Baseline),
             (2, 3, SmallDegreeGemmRoute::NewtonJohn),
             (2, 4, SmallDegreeGemmRoute::Baseline),
         ] {
-            check_product::<Quartic>((1, k, n), &vec![2; k], &vec![3; k * n], || {
+            check_product::<Quartic>(routes, (1, k, n), &vec![2; k], &vec![3; k * n], || {
                 assert_route((1, k, n), route)
             });
         }

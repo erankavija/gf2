@@ -10,7 +10,8 @@ use crate::compute::HostCaches;
 use crate::field::matrix::{MatView, MatViewMut};
 use crate::field::resources::ResourceMarker;
 use crate::field::FiniteField;
-use crate::kernels::ops::resolve_xor_table_rows_accumulate;
+use crate::kernels::ops::bind_xor_table_rows_accumulate;
+use crate::reference::Routes;
 use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams, SkinnyOutputRoute};
 
 mod square_product;
@@ -366,6 +367,7 @@ impl Plan {
     }
 
     fn new(
+        routes: Routes,
         shape: &GemmShape,
         packing: &Packing,
         options: Option<SkinnyOutputGemm>,
@@ -375,7 +377,7 @@ impl Plan {
             return None;
         }
 
-        let options = options.unwrap_or_else(|| tuning::active().gemm().skinny_output());
+        let options = options.unwrap_or_else(|| tuning::skinny_output(routes));
         let caches = tuning::host_caches();
         let limits = skinny_output_params(packing.degree, caches);
         let group_bytes = limits.bytes_per_group;
@@ -440,10 +442,12 @@ struct GroupedPlan {
     tile_cols: usize,
     block_rows: usize,
     table_allocation: usize,
+    backend: crate::reference::BitBackend,
 }
 
 impl GroupedPlan {
     fn new(
+        routes: Routes,
         n: usize,
         packing: &Packing,
         options: SkinnyOutputGemm,
@@ -454,13 +458,13 @@ impl GroupedPlan {
         }
         let max_coefficients = u8::BITS as usize / packing.degree;
         if max_coefficients == 1 {
-            let plan = Self::with_coefficients(n, packing, 1, options, caches)?;
+            let plan = Self::with_coefficients(routes, n, packing, 1, options, caches)?;
             return (options.route == SkinnyOutputRoute::ForceSkinny || plan.beats_split_lookup(n))
                 .then_some(plan);
         }
         (2..=max_coefficients)
             .rev()
-            .find_map(|g| Self::with_coefficients(n, packing, g, options, caches))
+            .find_map(|g| Self::with_coefficients(routes, n, packing, g, options, caches))
     }
 
     fn beats_split_lookup(&self, n: usize) -> bool {
@@ -476,6 +480,7 @@ impl GroupedPlan {
     }
 
     fn with_coefficients(
+        routes: Routes,
         n: usize,
         packing: &Packing,
         coefficients: usize,
@@ -550,6 +555,7 @@ impl GroupedPlan {
             tile_cols,
             block_rows,
             table_allocation,
+            backend: routes.bit_backend,
         })
     }
 
@@ -614,7 +620,8 @@ impl GroupedPlan {
             }
         ];
         let mut sums = vec![0; n * words];
-        let accumulate = resolve_xor_table_rows_accumulate(words);
+        let accumulate =
+            bind_xor_table_rows_accumulate(Routes::AUTOMATIC.with_bit_backend(self.backend), words);
         for col in (0..n).step_by(self.tile_cols) {
             let cols = self.tile_cols.min(n - col);
             sums.fill(0);
@@ -677,6 +684,7 @@ enum SquareRetry {
 }
 
 fn square_retry(
+    routes: Routes,
     n: usize,
     packing: &Packing,
     mut options: SkinnyOutputGemm,
@@ -703,15 +711,21 @@ fn square_retry(
         options.max_bytes = NonZeroUsize::new(budget);
         Some(SquareRetry::Rows(options))
     } else {
-        GroupedPlan::new(n, packing, options, caches).map(SquareRetry::Grouped)
+        GroupedPlan::new(routes, n, packing, options, caches).map(SquareRetry::Grouped)
     }
 }
 
 /// Check the same plans before gathering views. Only byte storage
 /// offers a second plan for squares.
-pub(super) fn admitted(degree: usize, modulus: u64, shape: GemmShape, byte_storage: bool) -> bool {
+pub(super) fn admitted(
+    routes: Routes,
+    degree: usize,
+    modulus: u64,
+    shape: GemmShape,
+    byte_storage: bool,
+) -> bool {
     let packing = Packing::new(degree, modulus);
-    if Plan::new(&shape, &packing, None).is_some() {
+    if Plan::new(routes, &shape, &packing, None).is_some() {
         return true;
     }
     let GemmShape { m, k, n } = shape;
@@ -719,12 +733,15 @@ pub(super) fn admitted(degree: usize, modulus: u64, shape: GemmShape, byte_stora
         return false;
     }
     match square_retry(
+        routes,
         n,
         &packing,
-        tuning::active().gemm().skinny_output(),
+        tuning::skinny_output(routes),
         tuning::host_caches(),
     ) {
-        Some(SquareRetry::Rows(options)) => Plan::new(&shape, &packing, Some(options)).is_some(),
+        Some(SquareRetry::Rows(options)) => {
+            Plan::new(routes, &shape, &packing, Some(options)).is_some()
+        }
         Some(SquareRetry::Grouped(_)) => true,
         None => false,
     }
@@ -732,6 +749,7 @@ pub(super) fn admitted(degree: usize, modulus: u64, shape: GemmShape, byte_stora
 
 /// Offers the shared plan first, then cache-resident rows or tiled groups for squares.
 pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
+    routes: Routes,
     w: TypeWitness<Gf2mByte<Cfg, R>>,
     a: &[Gf2mByte<Cfg, R>],
     b: &[Gf2mByte<Cfg, R>],
@@ -744,7 +762,7 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
     }
     let GemmShape { m, k, n } = shape;
     let scalar = super::wide_config::scalar_dispatch::<1, Cfg>();
-    let accepted = !scalar && try_gemm(w, a, b, shape, out);
+    let accepted = !scalar && try_gemm(routes, w, a, b, shape, out);
     #[cfg(any(test, feature = "test-support"))]
     record_route(accepted);
     if accepted || scalar {
@@ -759,14 +777,15 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
     {
         return false;
     }
-    let options = tuning::active().gemm().skinny_output();
+    let options = tuning::skinny_output(routes);
     let caches = tuning::host_caches();
     let packing = Packing::new(Cfg::M, Cfg::MODULUS[0]);
-    let plan = match square_retry(n, &packing, options, caches) {
+    let plan = match square_retry(routes, n, &packing, options, caches) {
         None => return false,
         Some(SquareRetry::Grouped(plan)) => plan,
         Some(SquareRetry::Rows(options)) => {
             let accepted = Workspace::default().product::<false, _>(
+                routes,
                 w,
                 &MatView::from_rows(a, n),
                 &MatView::from_rows(b, n),
@@ -779,7 +798,15 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
         }
     };
     if plan.coefficients == 1
-        && square_product::try_product(a, b, out, n, options, caches, scratch.as_deref_mut())
+        && square_product::try_product(
+            routes,
+            [a, b],
+            out,
+            n,
+            options,
+            caches,
+            scratch.as_deref_mut(),
+        )
     {
         return true;
     }
@@ -795,6 +822,7 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
 }
 
 pub(super) fn try_gemm<F: PackedResidue>(
+    routes: Routes,
     w: F::Witness<'_>,
     a: &[F],
     b: &[F],
@@ -811,6 +839,7 @@ pub(super) fn try_gemm<F: PackedResidue>(
         return false;
     }
     Workspace::default().product::<false, F>(
+        routes,
         w,
         &MatView::from_rows(a, k),
         &MatView::from_rows(b, n),
@@ -821,7 +850,7 @@ pub(super) fn try_gemm<F: PackedResidue>(
 
 #[cfg(not(verify_lean))]
 pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
-    admission: crate::reference::FusedAdmission,
+    routes: Routes,
     w: F::Witness<'_>,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
@@ -830,13 +859,13 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
 ) -> bool {
     use super::elimination::{schur, view_in_field, with_scratch, Scratch};
 
-    let mut options = tuning::active().gemm().skinny_output();
+    let mut options = tuning::skinny_output(routes);
     if F::degree(w) == 8 && options.route != SkinnyOutputRoute::ForceSkinny {
-        return with_scratch(scratch, w, |w, s| schur(admission, w, a, b, out, s));
+        return with_scratch(scratch, w, |w, s| schur(routes, w, a, b, out, s));
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if options.route == SkinnyOutputRoute::Baseline
-        || !admission.admits((m, k, n), || {
+        || !routes.fused_admission.admits((m, k, n), || {
             // Each packed right word builds the coefficient table once
             // for all rows. Narrow quartics index the left operand in place.
             let degree = F::degree(w);
@@ -860,7 +889,8 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
     // Schur updates can be wide. Stream cache-sized output tiles.
     options.route = SkinnyOutputRoute::ForceSkinny;
     with_scratch(scratch, w, |w, s: &mut Scratch<F>| {
-        s.wide.product::<true, F>(w, a, b, out, Some(options))
+        s.wide
+            .product::<true, F>(routes, w, a, b, out, Some(options))
     })
 }
 
@@ -874,6 +904,7 @@ impl Workspace {
 
     fn product<const ADD: bool, F: PackedResidue>(
         &mut self,
+        routes: Routes,
         w: F::Witness<'_>,
         a: &MatView<'_, F>,
         b: &MatView<'_, F>,
@@ -882,7 +913,7 @@ impl Workspace {
     ) -> bool {
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
         let packing = Packing::new(F::degree(w), F::modulus_low(w));
-        let Some(plan) = Plan::new(&GemmShape { m, k, n }, &packing, options) else {
+        let Some(plan) = Plan::new(routes, &GemmShape { m, k, n }, &packing, options) else {
             return false;
         };
         if F::degree(w) == 4 && n <= u32::BITS as usize / packing.slot_bits {
@@ -918,7 +949,7 @@ impl Workspace {
             self.sums.clear();
             self.sums.resize(m * words, 0);
             let table_stride = packing.order * words;
-            let accumulate = resolve_xor_table_rows_accumulate(words);
+            let accumulate = bind_xor_table_rows_accumulate(routes, words);
 
             for depth in (0..k).step_by(plan.group_depth) {
                 let end = depth + plan.group_depth.min(k - depth);
@@ -995,6 +1026,8 @@ pub use observation::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernels::ops::{SCALAR_BINDINGS, SIMD_BINDINGS};
+    use crate::reference::BitBackend;
 
     struct Config<const DEGREE: usize, const MODULUS: u64>;
 
@@ -1034,7 +1067,8 @@ mod tests {
                 slab_bytes: NonZeroUsize::new(slab_bytes),
                 ..SkinnyOutputGemm::default()
             };
-            GroupedPlan::new(n, &packing, options, CACHES).map(|p| p.coefficients)
+            GroupedPlan::new(Routes::AUTOMATIC, n, &packing, options, CACHES)
+                .map(|p| p.coefficients)
         };
         for (n, expected) in [
             (47, None),
@@ -1059,7 +1093,8 @@ mod tests {
                 slab_bytes: NonZeroUsize::new(tables * packing.order * CACHES.line),
                 ..SkinnyOutputGemm::default()
             };
-            GroupedPlan::new(1024, &packing, options, CACHES).map(|p| p.coefficients)
+            GroupedPlan::new(Routes::AUTOMATIC, 1024, &packing, options, CACHES)
+                .map(|p| p.coefficients)
         };
         assert_eq!(width(1), None);
         assert_eq!(width(8), Some(1));
@@ -1094,11 +1129,28 @@ mod tests {
             ..SkinnyOutputGemm::default()
         };
         for n in [1, 63, 64, 65, 257] {
-            check_diagonal::<Cfg>(n, |left, right, out| {
-                assert!(square_product::try_product(
-                    left, right, out, n, options, CACHES, None
-                ));
-            });
+            for backend in [
+                BitBackend::Automatic,
+                BitBackend::Scalar,
+                BitBackend::SimdFrom(0),
+            ] {
+                let routes = Routes::AUTOMATIC.with_bit_backend(backend);
+                let bound = [&SCALAR_BINDINGS, &SIMD_BINDINGS];
+                bound.iter().for_each(|cell| cell.set(0));
+                check_diagonal::<Cfg>(n, |left, right, out| {
+                    let operands = [left, right];
+                    assert!(square_product::try_product(
+                        routes, operands, out, n, options, CACHES, None
+                    ));
+                });
+                let simd = crate::simd::maybe_simd().is_some();
+                let [scalar, vector] = bound.map(|cell| cell.get() > 0);
+                match backend {
+                    BitBackend::Automatic => {}
+                    BitBackend::Scalar => assert!(scalar && !vector),
+                    BitBackend::SimdFrom(_) => assert!(scalar != simd && vector == simd),
+                }
+            }
         }
     }
 
@@ -1120,7 +1172,7 @@ mod tests {
             ..SkinnyOutputGemm::default()
         };
         for n in [0, 1, 15, 16, 17, 63, 64, 65, 256, 257, 258, 259] {
-            let plan = GroupedPlan::new(n, &packing, options, CACHES);
+            let plan = GroupedPlan::new(Routes::AUTOMATIC, n, &packing, options, CACHES);
             if n == 0 {
                 assert!(plan.is_none());
                 continue;

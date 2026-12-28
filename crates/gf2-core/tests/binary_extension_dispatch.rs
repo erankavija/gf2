@@ -8,8 +8,7 @@ use gf2_core::field::axiom_tests::{
     test_field_axioms_with_cases,
 };
 use gf2_core::field::matrix::{
-    gemm, gemm_axpy_into_view_with_panel_threshold, gemm_axpy_route, last_gemm_axpy_dispatch_route,
-    FieldMatrix, GemmAxpyRoute, UnitDiag,
+    gemm, gemm_axpy_route, last_gemm_axpy_dispatch_route, FieldMatrix, GemmAxpyRoute, UnitDiag,
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::ple::{
@@ -24,16 +23,19 @@ use gf2_core::gf2m::{
     Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
 use gf2_core::gf2m::{take_last_word_dot_lane, WordDotLane};
-use gf2_core::reference::{FusedAdmission, Routes};
-use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
+use gf2_core::reference::{self, Extent, FusedAdmission, Routes, SkinnyOutput, SlicedProduct};
 use proptest::prelude::*;
 use std::num::NonZeroUsize;
 
-#[path = "support/core_tuning.rs"]
-mod support;
+const FORCED: Routes = Routes::AUTOMATIC.with_skinny_output(SkinnyOutput::Force {
+    tile_cols: Extent::Automatic,
+    slab_bytes: Extent::Automatic,
+});
+const SLICED: Routes =
+    Routes::AUTOMATIC.with_sliced_product(SlicedProduct::FromOrder(NonZeroUsize::MIN));
 
-const FORCE_FUSED: Routes =
-    Routes::AUTOMATIC.with_fused_admission(FusedAdmission::MinVolume(NonZeroUsize::MIN));
+const MIN_VOLUME: FusedAdmission = FusedAdmission::MinVolume(NonZeroUsize::MIN);
+const FORCE_FUSED: Routes = Routes::AUTOMATIC.with_fused_admission(MIN_VOLUME);
 
 struct BinaryModulus<const DEGREE: usize, const LOW: u64>;
 
@@ -103,6 +105,11 @@ fn map_matrix<F: FiniteField, G: FiniteField>(
 }
 
 fn check_matrices<C: Gf2mWideConfig<1>>() {
+    check_routes::<C>(Routes::AUTOMATIC, SkinnyOutput::Automatic);
+}
+
+fn check_routes<C: Gf2mWideConfig<1>>(routes: Routes, skinny: SkinnyOutput) {
+    let routes = routes.with_skinny_output(skinny);
     let field = scalar_field::<C>();
     let to_scalar = |a: &FieldMatrix<Gf2mWide<1, C>>| {
         map_matrix(a, field.element(0), |x| field.element(x.words()[0].into()))
@@ -126,7 +133,7 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
         let b = gf2m_wide_1_matrix_from_seed::<C>(n, n, 0xc0ffee + 1);
         let product = gemm(&to_scalar(&a), &to_scalar(&b));
         assert_eq!(
-            to_scalar(&gemm(&a, &b)),
+            to_scalar(&reference::gemm(routes, &a, &b)),
             product,
             "degree {}, order {n}",
             C::M
@@ -134,7 +141,8 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
 
         let one = Gf2mWide::one();
         let mut trailing = b.clone();
-        gemm_axpy_into_view_with_panel_threshold(
+        reference::panel_gemm_axpy_into_view(
+            routes,
             one,
             &a.submat(.., ..),
             &b.submat(.., ..),
@@ -157,18 +165,17 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
         assert_eq!(to_scalar(&trailing), expected);
 
         if (2..=7).contains(&C::M) {
-            let eligible = n != 0
-                && tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline;
-            for routes in [Routes::AUTOMATIC, FORCE_FUSED] {
+            let eligible = n != 0 && skinny != SkinnyOutput::Baseline;
+            for admission in [FusedAdmission::Automatic, MIN_VOLUME] {
                 let mut schur = b.clone();
                 let used = Gf2mWide::try_simd_schur_update(
-                    routes,
+                    routes.with_fused_admission(admission),
                     &a.submat(.., ..),
                     &b.submat(.., ..),
                     &mut schur.submat_mut(.., ..),
                     None,
                 );
-                if routes == FORCE_FUSED || !eligible {
+                if admission == MIN_VOLUME || !eligible {
                     assert_eq!(
                         used,
                         eligible,
@@ -190,18 +197,21 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
             let factors = scalar.clone().ple();
             let r = factors.rank();
             let (p, l, e) = factors.into_factors();
-            let factors = wide.clone().ple();
+            let factors = routes.on(&wide).ple();
             let wr = factors.rank();
             let (wp, wl, we) = factors.into_factors();
             assert_eq!(r, rank);
             assert_eq!((wp, to_scalar(&wl), to_scalar(&we), wr), (p, l, e, r));
-            let (reduced, expected) = (wide.rref_with_metadata(), scalar.rref_with_metadata());
+            let (reduced, expected) = (
+                routes.on(&wide).rref_with_metadata(),
+                scalar.rref_with_metadata(),
+            );
             assert_eq!(to_scalar(&reduced.matrix), expected.matrix);
             assert_eq!(
                 (reduced.rank, reduced.pivot_cols, reduced.row_perm),
                 (expected.rank, expected.pivot_cols, expected.row_perm)
             );
-            assert_eq!(wide.inv().as_ref().map(to_scalar), scalar.inv());
+            assert_eq!(routes.on(&wide).inv().as_ref().map(to_scalar), scalar.inv());
         }
     }
 }
@@ -224,7 +234,7 @@ fn check_sliced_rectangles<C: Gf2mWideConfig<1>>() -> Vec<Vec<u8>> {
         let a = gf2m_wide_1_matrix_from_seed::<C>(m, k, 0x4005_f675);
         let b = gf2m_wide_1_matrix_from_seed::<C>(k, n, 0x4005_f676);
         let expected = gemm(&to_scalar(&a), &to_scalar(&b));
-        let actual = gemm(&a, &b);
+        let actual = reference::gemm(SLICED, &a, &b);
         assert_eq!(
             to_scalar(&actual),
             expected,
@@ -266,7 +276,7 @@ fn check_runtime_element_products() -> Vec<Vec<u8>> {
         let a = field_matrix_from_seed(&field.element(0), m, k, 0x4005_f675);
         let b = field_matrix_from_seed(&field.element(0), k, n, 0x4005_f676);
         let expected = gemm(&to_scalar(&a), &to_scalar(&b));
-        let actual = gemm(&a, &b);
+        let actual = reference::gemm(SLICED, &a, &b);
         assert_eq!(
             to_scalar(&actual),
             expected,
@@ -286,16 +296,8 @@ fn check_runtime_element_products() -> Vec<Vec<u8>> {
 mod sliced_karatsuba {
     use super::*;
 
-    support::fresh_tuning_test!(sliced_karatsuba_matches_scalar_across_worker_counts, {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_sliced_karatsuba_min_order(std::num::NonZeroUsize::new(1));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-
+    #[test]
+    fn sliced_karatsuba_matches_scalar_across_worker_counts() {
         let check = || {
             for field in [
                 Gf2mField::new(9, (1 << 9) | 0x17f),
@@ -304,10 +306,10 @@ mod sliced_karatsuba {
             ] {
                 assert!(field.is_irreducible_rabin());
             }
-            check_matrices::<DvbT2Degree16>();
-            check_matrices::<Degree32>();
-            check_matrices::<DenseDegree9>();
-            check_matrices::<Degree64>();
+            check_routes::<DvbT2Degree16>(SLICED, SkinnyOutput::Automatic);
+            check_routes::<Degree32>(SLICED, SkinnyOutput::Automatic);
+            check_routes::<DenseDegree9>(SLICED, SkinnyOutput::Automatic);
+            check_routes::<Degree64>(SLICED, SkinnyOutput::Automatic);
             [
                 check_sliced_rectangles::<DvbT2Degree16>(),
                 check_sliced_rectangles::<Degree32>(),
@@ -331,7 +333,7 @@ mod sliced_karatsuba {
         }
         #[cfg(not(feature = "parallel"))]
         let _ = check();
-    });
+    }
 }
 
 macro_rules! for_each_small_degree {
@@ -358,7 +360,6 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
         let forced_words: Vec<Gf2mWide<1, ScalarDispatch<C>>> =
             (0..n * n).map(|i| Gf2mWide::from_u64(word(i))).collect();
         let forced = FieldMatrix::from_row_major(n, n, forced_words.iter().copied().collect());
-        let enabled = tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline;
         let mut out = a.clone();
         let used = Gf2mWide::try_simd_schur_update(
             FORCE_FUSED,
@@ -367,7 +368,7 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
             &mut out.submat_mut(.., ..),
             None,
         );
-        assert_eq!(used, enabled, "admitted Schur, degree {}", C::M);
+        assert!(used, "admitted Schur, degree {}", C::M);
 
         let mut forced_out = forced.clone();
         assert!(
@@ -714,24 +715,27 @@ fn runtime_degree_eight_dispatches_packed_elimination() {
             field.clone(),
             Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]),
         ] {
-            check_runtime_schur(&field, true);
+            check_runtime_schur(Routes::AUTOMATIC, &field, true);
         }
-        check_runtime_declines(field.with_scalar_dispatch(true).element(5));
-        check_runtime_declines(Gf2mField::new(4, 0x13).element(5));
-        check_runtime_declines(Gf2mField::gf65536().element(5));
-        check_runtime_declines(scalar_field::<Poly11d>().element(5));
+        check_runtime_declines(
+            Routes::AUTOMATIC,
+            field.with_scalar_dispatch(true).element(5),
+        );
+        check_runtime_declines(Routes::AUTOMATIC, Gf2mField::new(4, 0x13).element(5));
+        check_runtime_declines(Routes::AUTOMATIC, Gf2mField::gf65536().element(5));
+        check_runtime_declines(Routes::AUTOMATIC, scalar_field::<Poly11d>().element(5));
     });
 
     with_gf256_classical_for_test(false, || {
         let field = Gf2mField::gf256();
-        check_runtime_declines(field.element(5));
-        check_runtime_schur(&field, false);
+        check_runtime_declines(Routes::AUTOMATIC, field.element(5));
+        check_runtime_schur(Routes::AUTOMATIC, &field, false);
         reset_max_effective_panel_dispatch_cols();
-        check_runtime_elimination::<Poly11d>(false);
+        check_runtime_elimination::<Poly11d>(Routes::AUTOMATIC, false);
     });
 }
 
-fn check_runtime_declines<F: FiniteField>(sample: F) {
+fn check_runtime_declines<F: FiniteField>(routes: Routes, sample: F) {
     assert_eq!(F::simd_ple_panel_lane(Some(&sample)), None);
     let panel = [sample.zero_like(), sample.clone()];
     let mut actual = panel.clone();
@@ -748,13 +752,16 @@ fn check_runtime_declines<F: FiniteField>(sample: F) {
     let n = 65;
     let a = FieldMatrix::new(n, n, sample);
     let mut out = a.clone();
-    assert!(!F::try_simd_schur_update(
-        FORCE_FUSED,
-        &a.submat(.., ..),
-        &a.submat(.., ..),
-        &mut out.submat_mut(.., ..),
-        None,
-    ));
+    for choice in [routes, routes.with_fused_admission(MIN_VOLUME)] {
+        assert!(!F::try_simd_schur_update(
+            choice,
+            &a.submat(.., ..),
+            &a.submat(.., ..),
+            &mut out.submat_mut(.., ..),
+            None,
+        ));
+        assert_eq!(out, a);
+    }
     for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
         assert!(!leaf::<F, true>(&a, &mut out, diagonal));
         assert!(!leaf::<F, false>(&a, &mut out, diagonal));
@@ -942,7 +949,13 @@ fn runtime_triangular_leaf_declines_interior_foreign_context() {
     });
 }
 
-fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
+fn check_runtime_schur(routes: Routes, field: &Gf2mField, accepted: bool) {
+    for choice in [routes, routes.with_fused_admission(MIN_VOLUME)] {
+        check_runtime_schur_under(choice, field, accepted);
+    }
+}
+
+fn check_runtime_schur_under(routes: Routes, field: &Gf2mField, accepted: bool) {
     let n = 65;
     let a = field_matrix_from_seed(&field.element(0), n + 2, n + 3, 0x13);
     let b = field_matrix_from_seed(&field.element(0), n + 2, n + 3, 0x31);
@@ -971,7 +984,7 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
     }
     assert_eq!(
         Gf2mElement::try_simd_schur_update(
-            FORCE_FUSED,
+            routes,
             &av,
             &bv,
             &mut out.submat_mut(rows.clone(), cols.clone()),
@@ -989,7 +1002,7 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
                 let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
                 [&mut a, &mut b, &mut out][operand].set(n, 2, cell);
                 let used = Gf2mElement::try_simd_schur_update(
-                    FORCE_FUSED,
+                    routes,
                     &a.submat(rows.clone(), cols.clone()),
                     &b.submat(rows.clone(), cols.clone()),
                     &mut out.submat_mut(rows.clone(), cols.clone()),
@@ -1153,7 +1166,7 @@ fn runtime_panel_of_equal_separate_fields_matches_const_type() {
     });
 }
 
-fn check_runtime_elimination<C: Gf2mWideConfig<1>>(classical: bool) {
+fn check_runtime_elimination<C: Gf2mWideConfig<1>>(routes: Routes, classical: bool) {
     type Runtime = FieldMatrix<Gf2mElement>;
     let field = Gf2mField::new(8, 0x100 | C::MODULUS[0]);
     let scalar = field.clone().with_scalar_dispatch(true);
@@ -1172,7 +1185,7 @@ fn check_runtime_elimination<C: Gf2mWideConfig<1>>(classical: bool) {
         for (field, expect_panel) in [(&field, classical), (&scalar, false)] {
             let runtime = map_matrix(&a, field.element(0), |x| field.element(x.value().into()));
             reset_max_effective_panel_dispatch_cols();
-            let ple = runtime.clone().ple();
+            let ple = routes.on(&runtime).ple();
             if n == 65 && rank == n {
                 assert_eq!(max_effective_panel_dispatch_cols().is_some(), expect_panel);
             }
@@ -1182,12 +1195,12 @@ fn check_runtime_elimination<C: Gf2mWideConfig<1>>(classical: bool) {
                 (rp, narrow(&rl), narrow(&re)),
                 (p.clone(), l.clone(), e.clone())
             );
-            let reduced = runtime.rref_with_metadata();
+            let reduced = routes.on(&runtime).rref_with_metadata();
             assert_eq!(narrow(&reduced.matrix), rref.matrix);
             assert_eq!(reduced.rank, rref.rank);
             assert_eq!(reduced.pivot_cols, rref.pivot_cols);
             assert_eq!(reduced.row_perm, rref.row_perm);
-            assert_eq!(runtime.inv().as_ref().map(narrow), inv);
+            assert_eq!(routes.on(&runtime).inv().as_ref().map(narrow), inv);
         }
     }
 }
@@ -1195,40 +1208,32 @@ fn check_runtime_elimination<C: Gf2mWideConfig<1>>(classical: bool) {
 #[test]
 fn runtime_elimination_matches_const_on_identical_fixtures() {
     with_gf256_classical_for_test(true, || {
-        check_runtime_elimination::<Poly11d>(true);
-        check_runtime_elimination::<Poly12b>(true);
-        check_runtime_elimination::<Poly11b>(true);
+        check_runtime_elimination::<Poly11d>(Routes::AUTOMATIC, true);
+        check_runtime_elimination::<Poly12b>(Routes::AUTOMATIC, true);
+        check_runtime_elimination::<Poly11b>(Routes::AUTOMATIC, true);
     });
 }
 
 mod forced_skinny {
     use super::*;
 
-    support::fresh_tuning_test!(runtime_forced_skinny_elimination, {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            ..SkinnyOutputGemm::default()
-        });
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
+    #[test]
+    fn runtime_forced_skinny_elimination() {
         with_gf256_classical_for_test(false, || {
             let field = Gf2mField::new(8, 0x12b);
-            check_runtime_schur(&field, true);
-            check_runtime_declines(field.with_scalar_dispatch(true).element(5));
-            check_runtime_elimination::<Poly11d>(false);
-            check_runtime_elimination::<Poly12b>(false);
+            check_runtime_schur(FORCED, &field, true);
+            check_runtime_declines(FORCED, field.with_scalar_dispatch(true).element(5));
+            check_runtime_elimination::<Poly11d>(FORCED, false);
+            check_runtime_elimination::<Poly12b>(FORCED, false);
         });
         with_gf256_classical_for_test(true, check_forced_solves);
-    });
+    }
 
     /// The forced route replaces the byte product in the updates of a solve.
     fn check_forced_solves() {
         use gf2_core::field::matrix::{MatView, MatViewMut};
-        use gf2_core::field::triangular::{trsm_lower, trsm_upper};
-        type Solve = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>);
+        use gf2_core::reference::{trsm_lower, trsm_upper};
+        type Solve = fn(Routes, MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>);
         let (field, n) = (Gf2mField::gf256(), 64);
         let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
         for (upper, solve) in [(false, trsm_lower as Solve), (true, trsm_upper)] {
@@ -1241,7 +1246,7 @@ mod forced_skinny {
             }
             let mut x = b.clone();
             take_last_gf256_gemm_route();
-            solve(a.submat(.., ..), x.submat_mut(.., ..));
+            solve(FORCED, a.submat(.., ..), x.submat_mut(.., ..));
             assert_eq!(take_last_gf256_gemm_route(), None, "upper {upper}");
             assert_eq!(gemm(&a, &x), b, "upper {upper}");
         }
@@ -1251,43 +1256,35 @@ mod forced_skinny {
 mod forced_skinny_foreign {
     use super::*;
 
-    support::fresh_tuning_test!(
-        runtime_forced_skinny_schur_declines_interior_foreign_context,
-        {
-            let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
-                route: SkinnyOutputRoute::ForceSkinny,
-                ..SkinnyOutputGemm::default()
-            });
-            tuning::install(support::prepared_core(CoreTuning::from_selectors(
-                selectors,
-            )))
-            .unwrap();
-            with_gf256_classical_for_test(false, || {
-                let field = Gf2mField::new(8, 0x12b);
-                for n in [65, 16, 15] {
-                    let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
-                    let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
-                    let out = FieldMatrix::new(n, n, field.element(5));
-                    for (in_a, in_b, in_out) in [
-                        (true, false, false),
-                        (false, true, false),
-                        (true, true, false),
-                        (false, false, true),
-                    ] {
-                        for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
-                            let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
-                            for (hit, matrix) in
-                                [(in_a, &mut a), (in_b, &mut b), (in_out, &mut out)]
-                            {
-                                if hit {
-                                    matrix.set(row, col, foreign(&field));
-                                }
+    #[test]
+    fn runtime_forced_skinny_schur_declines_interior_foreign_context() {
+        with_gf256_classical_for_test(false, || {
+            let field = Gf2mField::new(8, 0x12b);
+            // The AXPY threshold is independent of Schur admission.
+            assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
+            assert_eq!(gemm_axpy_route(15, 15, 15), GemmAxpyRoute::PerCell);
+            for n in [65, 16, 15] {
+                let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
+                let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
+                let out = FieldMatrix::new(n, n, field.element(5));
+                for (in_a, in_b, in_out) in [
+                    (true, false, false),
+                    (false, true, false),
+                    (true, true, false),
+                    (false, false, true),
+                ] {
+                    for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
+                        let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
+                        for (hit, matrix) in [(in_a, &mut a), (in_b, &mut b), (in_out, &mut out)] {
+                            if hit {
+                                matrix.set(row, col, foreign(&field));
                             }
-                            let expected = out.clone();
+                        }
+                        let expected = out.clone();
+                        for routes in [FORCED, FORCED.with_fused_admission(MIN_VOLUME)] {
                             assert!(
                                 !Gf2mElement::try_simd_schur_update(
-                                    FORCE_FUSED,
+                                    routes,
                                     &a.submat(.., ..),
                                     &b.submat(.., ..),
                                     &mut out.submat_mut(.., ..),
@@ -1299,9 +1296,9 @@ mod forced_skinny_foreign {
                         }
                     }
                 }
-            });
-        }
-    );
+            }
+        });
+    }
 }
 
 #[test]
@@ -1325,18 +1322,13 @@ fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
     check();
 }
 
-support::fresh_tuning_test!(small_degree_elimination_per_cell_fallback_matches_scalar, {
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
-        route: SkinnyOutputRoute::Baseline,
-        ..SkinnyOutputGemm::default()
-    });
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
-    for_each_small_degree!(check_matrices);
-});
+#[test]
+fn small_degree_elimination_per_cell_fallback_matches_scalar() {
+    fn baseline<C: Gf2mWideConfig<1>>() {
+        check_routes::<C>(Routes::AUTOMATIC, SkinnyOutput::Baseline);
+    }
+    for_each_small_degree!(baseline);
+}
 
 fn check_byte_matrices<C: Gf2mWideConfig<1>>() {
     let narrow =

@@ -183,6 +183,10 @@ observation_cells! {
         last(None) crate::gf2m::wide::LAST_CLMUL_WIDE_LANE;
         last(crate::matrix::TransposeEffectiveObservation::None)
             crate::matrix::TRANSPOSE_EFFECTIVE_OBSERVATION;
+        #[cfg(test)]
+        sum crate::kernels::ops::SCALAR_BINDINGS;
+        #[cfg(test)]
+        sum crate::kernels::ops::SIMD_BINDINGS;
         last(None) crate::residual_shift::LAST_ROUTE;
     }
 }

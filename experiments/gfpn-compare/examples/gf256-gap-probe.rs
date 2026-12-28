@@ -13,6 +13,7 @@ use gf2_core::bench_seed::splitmix64;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::gf2m::{gf256_karatsuba_for_test, Gf256, Gf2mField, Gf2mWideConfig, Poly11d};
 use gf2_core::matrix::BitMatrix;
+use gf2_core::reference::{Extent, M4rmShape, Routes, SkinnyOutput};
 use gf2_kernels_simd::gf256_region::{detect, GemmBlock, SplitTable};
 use std::hint::black_box;
 use std::io::{Read, Write};
@@ -289,6 +290,15 @@ fn tiled(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 /// Binary-product time summed over every thread that runs a leaf.
 static MUL_NS: AtomicU64 = AtomicU64::new(0);
 
+fn m4rm_routes(width: usize, count: usize) -> Routes {
+    let shape = M4rmShape::AUTOMATIC
+        .with_table_width(Extent::Exactly(width.try_into().unwrap()))
+        .with_table_count(Extent::Exactly(count.try_into().unwrap()));
+    Routes::AUTOMATIC
+        .with_m4rm(shape)
+        .with_skinny_output(SkinnyOutput::Baseline)
+}
+
 fn sliced_product<const PARALLEL: bool>(
     a: &[u8],
     b: &[u8],
@@ -304,15 +314,10 @@ fn sliced_product<const PARALLEL: bool>(
         } else if leaf == 1 {
             tiled(a, b)
         } else if leaf == 2 {
-            gf2_core::alg::m4rm::multiply_with_selectors_for_test(
+            gf2_core::reference::m4rm_multiply_serial(
+                m4rm_routes(env_or("SCHED_WIDTH", 8), env_or("SCHED_COUNT", 8)),
                 a,
                 b,
-                &gf2_core::tuning::M4rmSelectors::new(
-                    Some(env_or("SCHED_WIDTH", 8)),
-                    Some(env_or("SCHED_COUNT", 8)),
-                    None,
-                )
-                .unwrap(),
             )
         } else {
             a.strassen_mul_for_test(b, leaf, 16)
@@ -392,14 +397,14 @@ fn main() {
         "sched" => {
             let a = BitMatrix::random_seeded(n, n, 1);
             let b = BitMatrix::random_seeded(n, n, 2);
-            let selectors =
-                gf2_core::tuning::M4rmSelectors::new(Some(num(2)), Some(num(3)), None).unwrap();
+            let routes = m4rm_routes(num(2), num(3));
+            let forced = gf2_core::reference::m4rm_schedule(routes, n, n);
             let r = gf2_core::alg::m4rm::m4rm_schedule_route(n, n);
             print!("default_route={:?} ", r);
-            let f = || gf2_core::alg::m4rm::multiply_with_selectors_for_test(&a, &b, &selectors);
+            let f = || gf2_core::reference::m4rm_multiply_serial(routes, &a, &b);
             assert!(f() == &a * &b);
             let c = measured(f, num(4));
-            println!("route m4rm forced={selectors:?} default={r:?}");
+            println!("route m4rm forced={forced:?} default={r:?}");
             report("bitmatrix-mul", &bit_bytes(&c), &bit_bytes(&(&a * &b)));
         }
         "tiled" => {

@@ -10,6 +10,7 @@ use gf2_core::alg::rref::{
     TableSchedule,
 };
 use gf2_core::matrix::BitMatrix;
+use gf2_core::reference::{BitBackend, Routes};
 use gf2_core::BitVec;
 use gf2_core::PivotOrder;
 use proptest::prelude::*;
@@ -99,6 +100,17 @@ fn ordered_elimination_matches_the_default_at_every_table_width() {
                             expected,
                             "{rows}x{cols} bits={bits}"
                         );
+                        for backend in [BitBackend::Scalar, BitBackend::SimdFrom(0)] {
+                            let routes = Routes::AUTOMATIC.with_bit_backend(backend);
+                            assert_eq!(
+                                routes
+                                    .on(&m)
+                                    .ordered_column_elimination_with_schedule(&preference, schedule)
+                                    .unwrap(),
+                                expected,
+                                "{rows}x{cols} bits={bits} {backend:?}"
+                            );
+                        }
                     }
                 }
             }

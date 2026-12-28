@@ -14,15 +14,31 @@
 //! [subproduct evaluation](crate::field::poly::batch_evaluate_subproduct) and
 //! [Horner evaluation](crate::field::FieldPoly::eval_batch).
 
-use crate::alg::rref::Rref;
+use crate::alg::m4rm::{self, M4rmScheduleRoute};
+use crate::alg::rref::{
+    self, OrderedEliminationError, OrderedEliminationResult, PivotOrder, Rref, TableSchedule,
+};
+use crate::bitpoly::BitPoly;
 pub use crate::compute::row_strips::RowStrips;
+#[cfg(not(verify_lean))]
+use crate::field::panel_gemm::PanelThreshold;
 use crate::field::{
     matrix::{self, FieldMatrix, MatView, MatViewMut},
     ple::Ple,
     sparse_matrix::SpFieldMatrix,
-    triangular, FieldPoly, FieldVec, FiniteField,
+    triangular, winograd, FieldPoly, FieldVec, FiniteField,
 };
+use crate::gf2m::{Gf256GemmBlocking, Gf2mField};
+use crate::kernels::ops;
 use crate::matrix::BitMatrix;
+#[cfg(not(verify_lean))]
+use crate::matrix_like::MatrixLike;
+use crate::sparse::SpBitMatrix;
+#[cfg(feature = "simd")]
+use crate::tuning::MontgomeryGemm;
+use crate::tuning::{ExactTile, SkinnyOutputGemm, SkinnyOutputRoute};
+#[cfg(feature = "simd")]
+use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 
 /// Presentation of a tower matrix operation. For tests and comparisons,
@@ -121,6 +137,18 @@ pub enum SparseForward {
     Native,
 }
 
+/// How sparse RREF scales pivot rows. The result is independent of the product route.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PivotProducts {
+    /// Use direct products for quadratic extensions and the batch hook elsewhere.
+    #[default]
+    Automatic,
+    /// Multiply each pivot entry separately.
+    Direct,
+    /// Offer pivot scaling to the field's batch hook.
+    Batch,
+}
+
 /// Leading columns eligible for the shortest pivot row in sparse RREF.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PivotWindow {
@@ -158,6 +186,491 @@ pub enum BitInverse {
     Scalar,
     /// Eliminate blocks of columns through combination tables.
     M4ri,
+}
+
+/// Kernels of the bit operations that bind once per word width: the XOR and
+/// population counts of [`ops`]'s `resolve_*` functions and the combination
+/// tables built on them. For tests and comparisons, bypass the structural
+/// threshold with the same result and number of word operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BitBackend {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Use the portable kernels at every width.
+    Scalar,
+    /// Use the detected SIMD kernels from this many words, zero for every
+    /// width, and the portable ones below. A host or build without the
+    /// kernels uses the portable ones throughout.
+    SimdFrom(usize),
+}
+
+/// One extent of a grouped choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Extent {
+    /// Follow ordinary dispatch, given the other extents.
+    #[default]
+    Automatic,
+    /// Use this extent.
+    Exactly(NonZeroUsize),
+}
+
+impl Extent {
+    #[inline]
+    pub(crate) fn value(self) -> Option<usize> {
+        self.nonzero().map(NonZeroUsize::get)
+    }
+
+    #[inline]
+    pub(crate) fn nonzero(self) -> Option<NonZeroUsize> {
+        match self {
+            Self::Automatic => None,
+            Self::Exactly(extent) => Some(extent),
+        }
+    }
+
+    const fn assert_at_most(self, max: usize) {
+        if let Self::Exactly(extent) = self {
+            assert!(extent.get() <= max, "extent exceeds the kernel's limit");
+        }
+    }
+}
+
+/// Geometry of the grouped table product of bit matrices. For tests and
+/// comparisons, replace each given extent of
+/// [`m4rm_schedule_route`](m4rm::m4rm_schedule_route) with the same result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct M4rmShape {
+    pub(crate) table_width: Extent,
+    pub(crate) table_count: Extent,
+    pub(crate) row_block: Extent,
+}
+
+impl M4rmShape {
+    /// Follow ordinary dispatch in every extent.
+    pub const AUTOMATIC: Self = Self {
+        table_width: Extent::Automatic,
+        table_count: Extent::Automatic,
+        row_block: Extent::Automatic,
+    };
+
+    /// Index each table by this many inner columns.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a table index above 8 bits is requested.
+    #[must_use]
+    pub const fn with_table_width(mut self, bits: Extent) -> Self {
+        bits.assert_at_most(gf2_kernels_simd::ProductRows::MAX_WIDTH);
+        self.table_width = bits;
+        self
+    }
+
+    /// Apply up to this many tables per pass.
+    ///
+    /// # Panics
+    ///
+    /// Panics if more than 8 tables are requested.
+    #[must_use]
+    pub const fn with_table_count(mut self, tables: Extent) -> Self {
+        tables.assert_at_most(gf2_kernels_simd::ProductRows::MAX_TABLES);
+        self.table_count = tables;
+        self
+    }
+
+    /// Rebuild the tables after this many output rows. Automatic row strips
+    /// charge each strip for its builds, so this can change their number.
+    #[must_use]
+    pub const fn with_row_block(mut self, rows: Extent) -> Self {
+        self.row_block = rows;
+        self
+    }
+}
+
+/// Bit-sliced Karatsuba products over binary fields of degree 8 and above.
+/// For tests and comparisons, bypass the order test with the same result. The
+/// carrier, field and enclosing-batch conditions remain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlicedProduct {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Skip the sliced product.
+    Baseline,
+    /// Slice from this smallest dimension. Degree 8 needs a square whose order
+    /// is a multiple of 64, and splits it over the pool at any amount of work.
+    FromOrder(NonZeroUsize),
+}
+
+/// Shape limits and slab size of an automatically admitted narrow product.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkinnyLimits {
+    pub(crate) min_rows: Extent,
+    pub(crate) min_inner: Extent,
+    pub(crate) min_cols: Extent,
+    pub(crate) max_cols: Extent,
+    pub(crate) slab_bytes: Extent,
+}
+
+impl SkinnyLimits {
+    /// Follow ordinary dispatch in every extent.
+    pub const AUTOMATIC: Self = Self {
+        min_rows: Extent::Automatic,
+        min_inner: Extent::Automatic,
+        min_cols: Extent::Automatic,
+        max_cols: Extent::Automatic,
+        slab_bytes: Extent::Automatic,
+    };
+
+    /// Accept products from this many output rows.
+    #[must_use]
+    pub const fn with_min_rows(mut self, rows: Extent) -> Self {
+        self.min_rows = rows;
+        self
+    }
+
+    /// Accept products from this inner dimension.
+    #[must_use]
+    pub const fn with_min_inner(mut self, inner: Extent) -> Self {
+        self.min_inner = inner;
+        self
+    }
+
+    /// Accept products from this many output columns.
+    #[must_use]
+    pub const fn with_min_cols(mut self, cols: Extent) -> Self {
+        self.min_cols = cols;
+        self
+    }
+
+    /// Accept products up to this many output columns. Mersenne31 also uses it
+    /// as the width of its column panels.
+    #[must_use]
+    pub const fn with_max_cols(mut self, cols: Extent) -> Self {
+        self.max_cols = cols;
+        self
+    }
+
+    /// Size Mersenne31 panels and Newton–John table slabs by this many bytes.
+    #[must_use]
+    pub const fn with_slab_bytes(mut self, bytes: Extent) -> Self {
+        self.slab_bytes = bytes;
+        self
+    }
+}
+
+/// Kernels for products with few output columns, including fused updates. For
+/// tests and comparisons, bypass automatic admission with the same result. The
+/// carrier, backend, layout and storage conditions remain, as does the byte
+/// budget [`crate::tuning::GemmSelectors::skinny_output_max_bytes`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkinnyOutput {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Use the field's baseline product.
+    Baseline,
+    /// Admit by shape and byte budget.
+    Admit(SkinnyLimits),
+    /// Bypass the shape limits.
+    Force {
+        /// Output columns per tile, where the kernel tiles its output.
+        tile_cols: Extent,
+        /// Bytes per Mersenne31 panel or Newton–John table slab.
+        slab_bytes: Extent,
+    },
+}
+
+impl SkinnyOutput {
+    /// Apply this route with the configured packed working-set limit.
+    #[inline]
+    pub(crate) fn over(self, max_bytes: Option<NonZeroUsize>) -> SkinnyOutputGemm {
+        let ordinary = SkinnyOutputGemm {
+            max_bytes,
+            ..Default::default()
+        };
+        match self {
+            Self::Automatic => ordinary,
+            Self::Baseline => SkinnyOutputGemm {
+                route: SkinnyOutputRoute::Baseline,
+                ..ordinary
+            },
+            Self::Admit(limits) => SkinnyOutputGemm {
+                route: SkinnyOutputRoute::Auto,
+                min_rows: limits.min_rows.nonzero(),
+                min_inner: limits.min_inner.nonzero(),
+                min_cols: limits.min_cols.nonzero(),
+                max_cols: limits.max_cols.nonzero(),
+                slab_bytes: limits.slab_bytes.nonzero(),
+                ..ordinary
+            },
+            Self::Force {
+                tile_cols,
+                slab_bytes,
+            } => SkinnyOutputGemm {
+                route: SkinnyOutputRoute::ForceSkinny,
+                max_cols: tile_cols.nonzero(),
+                slab_bytes: slab_bytes.nonzero(),
+                ..ordinary
+            },
+        }
+    }
+}
+
+/// Concurrency of the base products and transforms of coefficient panels. For
+/// tests and comparisons, replace each given limit with the same result.
+/// The pool width, batch cap and hooks of the base field still apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PanelSchedule {
+    pub(crate) min_products: Extent,
+    pub(crate) recursive_grain: Extent,
+    pub(crate) min_transform_bytes: Extent,
+}
+
+impl PanelSchedule {
+    /// Follow ordinary dispatch in every limit.
+    pub const AUTOMATIC: Self = Self {
+        min_products: Extent::Automatic,
+        recursive_grain: Extent::Automatic,
+        min_transform_bytes: Extent::Automatic,
+    };
+
+    /// Batch groups of at least this many independent base products and stream
+    /// smaller ones. One counts as two, and `usize::MAX` streams every group.
+    #[must_use]
+    pub const fn with_min_products(mut self, products: Extent) -> Self {
+        self.min_products = products;
+        self
+    }
+
+    /// Batch recursive Karatsuba products from this many vector chunks,
+    /// `m·n·⌈k/lanes⌉`, per base product. One batches all of them.
+    #[must_use]
+    pub const fn with_recursive_grain(mut self, chunks: Extent) -> Self {
+        self.recursive_grain = chunks;
+        self
+    }
+
+    /// Run the point evaluation and folding of a batch on the pool from this
+    /// many bytes in the larger base operand, one for every batch. Compact
+    /// evaluation shares the pool under the same limit.
+    #[must_use]
+    pub const fn with_min_transform_bytes(mut self, bytes: Extent) -> Self {
+        self.min_transform_bytes = bytes;
+        self
+    }
+}
+
+/// Kernel of a whole product over a Montgomery prime that no specialized
+/// kernel serves. For tests and comparisons, bypass automatic selection with
+/// the same result. Exactness bounds and missing CPU support still select the
+/// integer block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MontgomeryKernel {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Use the integer register block.
+    Integer,
+    /// Use full-length balanced digits at every nonempty shape.
+    Digits,
+    /// Admit
+    /// full register tiles whose smaller packed operand, `8·min(m, n)·k` bytes,
+    /// reaches this footprint.
+    Admit(Extent),
+}
+
+/// Register tile of a digit product. The tile also sets the shapes that
+/// ordinary admission accepts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DigitTile {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Use this tile.
+    Exactly(ExactTile),
+}
+
+/// Kernel and packing of a digit product over a Montgomery prime. For tests
+/// and comparisons, replace each given choice with the same result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MontgomeryProduct {
+    kernel: MontgomeryKernel,
+    tile: DigitTile,
+    panel_group: Extent,
+    digit_width: Extent,
+}
+
+impl MontgomeryProduct {
+    /// Follow ordinary dispatch in every choice.
+    pub const AUTOMATIC: Self = Self {
+        kernel: MontgomeryKernel::Automatic,
+        tile: DigitTile::Automatic,
+        panel_group: Extent::Automatic,
+        digit_width: Extent::Automatic,
+    };
+
+    /// Select the kernel.
+    #[must_use]
+    pub const fn with_kernel(mut self, kernel: MontgomeryKernel) -> Self {
+        self.kernel = kernel;
+        self
+    }
+
+    /// Select the register tile.
+    #[must_use]
+    pub const fn with_tile(mut self, tile: DigitTile) -> Self {
+        self.tile = tile;
+        self
+    }
+
+    /// Visit this many right micropanels per left one.
+    #[must_use]
+    pub const fn with_panel_group(mut self, panels: Extent) -> Self {
+        self.panel_group = panels;
+        self
+    }
+
+    /// Split full-length words into digits of this many bits. A width that is
+    /// inexact at the inner dimension selects the integer block.
+    #[must_use]
+    pub const fn with_digit_width(mut self, bits: Extent) -> Self {
+        self.digit_width = bits;
+        self
+    }
+
+    /// Resolve the selected route and packing choices.
+    #[cfg(feature = "simd")]
+    pub(crate) fn resolve(self) -> MontgomeryGemm {
+        let mut options = MontgomeryGemm::default();
+        use crate::tuning::MontgomeryGemmRoute as Route;
+        match self.kernel {
+            MontgomeryKernel::Automatic => {}
+            MontgomeryKernel::Integer => options.route = Route::Integer,
+            MontgomeryKernel::Digits => options.route = Route::Digits,
+            MontgomeryKernel::Admit(bytes) => {
+                options.route = Route::Auto;
+                options.min_operand_bytes = bytes.nonzero();
+            }
+        }
+        if let DigitTile::Exactly(tile) = self.tile {
+            options.tile = tile;
+        }
+        options.panel_group = self.panel_group.nonzero();
+        if let Extent::Exactly(bits) = self.digit_width {
+            // Saturation keeps an unrepresentable width inexact.
+            options.digit_width = Some(bits.try_into().unwrap_or(NonZeroU32::MAX));
+        }
+        options
+    }
+}
+
+/// Row stride of a right operand of bytes. For tests and comparisons, bypass
+/// automatic selection with the same result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gf256Padding {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Store the rows without padding.
+    Unpadded,
+    /// Pad each row by this many cache lines, and by one more where the rows
+    /// would share a cache set. Rows that are no whole number of kernel strips,
+    /// and paddings of more lines than the L2 cache has sets, follow ordinary
+    /// dispatch.
+    Lines(NonZeroUsize),
+}
+
+/// Widest column window of the byte panel kernel in a PLE decomposition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BytePanelLane {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Leave byte primes without the kernel. Matrices from the
+    /// [resident order](crate::tuning::PrimeRouteSelectors::resident_min_order)
+    /// are then factored in binary64.
+    Disabled,
+    /// Use the kernel up to this many columns.
+    MaxCols(NonZeroUsize),
+}
+
+/// Column windows of a PLE decomposition and of the elimination that shares
+/// them. For tests and comparisons, replace each given width of
+/// [`ple_panel_route`](crate::field::ple::ple_panel_route) and
+/// [`ple_base_route`](crate::field::ple::ple_base_route) with the same result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PleShape {
+    pub(crate) panel_base: Extent,
+    pub(crate) scalar_base: Extent,
+    pub(crate) byte_lane: BytePanelLane,
+    pub(crate) u16_lane: Extent,
+}
+
+impl PleShape {
+    /// Follow ordinary dispatch in every width.
+    pub const AUTOMATIC: Self = Self {
+        panel_base: Extent::Automatic,
+        scalar_base: Extent::Automatic,
+        byte_lane: BytePanelLane::Automatic,
+        u16_lane: Extent::Automatic,
+    };
+
+    /// Give windows of up to this many columns to a panel kernel, and walk
+    /// wider ones in blocks of this width.
+    #[must_use]
+    pub const fn with_panel_base(mut self, cols: Extent) -> Self {
+        self.panel_base = cols;
+        self
+    }
+
+    /// Eliminate windows of up to this many columns column by column.
+    #[must_use]
+    pub const fn with_scalar_base(mut self, cols: Extent) -> Self {
+        self.scalar_base = cols;
+        self
+    }
+
+    /// Select the widest window of the byte panel kernel.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the kernel cannot hold a window of the requested width.
+    #[must_use]
+    pub const fn with_byte_lane(mut self, lane: BytePanelLane) -> Self {
+        if let BytePanelLane::MaxCols(cols) = lane {
+            Extent::Exactly(cols)
+                .assert_at_most(gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS);
+        }
+        self.byte_lane = lane;
+        self
+    }
+
+    /// Select the widest window of the u16 panel kernel.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the kernel cannot hold a window of the requested width.
+    #[must_use]
+    pub const fn with_u16_lane(mut self, cols: Extent) -> Self {
+        cols.assert_at_most(gf2_kernels_simd::fp_medium_ple::PANEL_SCRATCH_COLS);
+        self.u16_lane = cols;
+        self
+    }
+}
+
+/// Zero discrepancies in a row after which a Krylov sequence offers its
+/// polynomial for certification, or abandons a sequence that cannot reach full
+/// degree. For tests and comparisons, bypass automatic selection with the same
+/// result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OfferWindow {
+    /// Follow ordinary dispatch, described at
+    /// [`minpoly_route`](crate::field::charpoly::minpoly_route).
+    #[default]
+    Automatic,
+    /// Offer after this many. A window longer than the sequence never offers.
+    After(NonZeroUsize),
 }
 
 /// Largest order a triangular solve, product or inversion finishes by direct
@@ -262,10 +775,23 @@ pub struct Routes {
     pub(crate) sparse_forward: SparseForward,
     /// Zero selects structural admission.
     pub(crate) table_budget: usize,
+    pub(crate) pivot_products: PivotProducts,
     pub(crate) pivot_window: PivotWindow,
     pub(crate) row_strips: RowStrips,
     pub(crate) dense_inverse: DenseInverse,
     pub(crate) bit_inverse: BitInverse,
+    pub(crate) bit_backend: BitBackend,
+    pub(crate) m4rm: M4rmShape,
+    pub(crate) sliced_product: SlicedProduct,
+    pub(crate) skinny_output: SkinnyOutput,
+    pub(crate) panel_schedule: PanelSchedule,
+    pub(crate) montgomery: MontgomeryProduct,
+    pub(crate) byte_panels: Extent,
+    pub(crate) gf256_padding: Gf256Padding,
+    pub(crate) transpose_tile: Extent,
+    pub(crate) ple: PleShape,
+    pub(crate) krylov_width: Extent,
+    pub(crate) krylov_offer: OfferWindow,
     pub(crate) triangular_leaf: TriangularLeaf,
     pub(crate) triangular_panel: TriangularPanel,
     pub(crate) back_substitution: BackSubstitution,
@@ -283,10 +809,23 @@ impl Routes {
         sparse_product: SparseProduct::Automatic,
         sparse_forward: SparseForward::Automatic,
         table_budget: 0,
+        pivot_products: PivotProducts::Automatic,
         pivot_window: PivotWindow::Automatic,
         row_strips: RowStrips::Automatic,
         dense_inverse: DenseInverse::Automatic,
         bit_inverse: BitInverse::Automatic,
+        bit_backend: BitBackend::Automatic,
+        m4rm: M4rmShape::AUTOMATIC,
+        sliced_product: SlicedProduct::Automatic,
+        skinny_output: SkinnyOutput::Automatic,
+        panel_schedule: PanelSchedule::AUTOMATIC,
+        montgomery: MontgomeryProduct::AUTOMATIC,
+        byte_panels: Extent::Automatic,
+        gf256_padding: Gf256Padding::Automatic,
+        transpose_tile: Extent::Automatic,
+        ple: PleShape::AUTOMATIC,
+        krylov_width: Extent::Automatic,
+        krylov_offer: OfferWindow::Automatic,
         triangular_leaf: TriangularLeaf::Automatic,
         triangular_panel: TriangularPanel::Automatic,
         back_substitution: BackSubstitution::Automatic,
@@ -357,6 +896,13 @@ impl Routes {
         self
     }
 
+    /// Select the products used to scale sparse RREF pivots.
+    #[must_use]
+    pub const fn with_pivot_products(mut self, route: PivotProducts) -> Self {
+        self.pivot_products = route;
+        self
+    }
+
     /// Select the sparse RREF pivot window.
     #[must_use]
     pub const fn with_pivot_window(mut self, window: PivotWindow) -> Self {
@@ -375,6 +921,96 @@ impl Routes {
     #[must_use]
     pub const fn with_bit_inverse(mut self, route: BitInverse) -> Self {
         self.bit_inverse = route;
+        self
+    }
+
+    /// Select the kernels of bound bit operations, including nested ones.
+    #[must_use]
+    pub const fn with_bit_backend(mut self, backend: BitBackend) -> Self {
+        self.bit_backend = backend;
+        self
+    }
+
+    /// Select the geometry of grouped table products of bit matrices,
+    /// including the leaves of sliced products.
+    #[must_use]
+    pub const fn with_m4rm(mut self, shape: M4rmShape) -> Self {
+        self.m4rm = shape;
+        self
+    }
+
+    /// Select the admission of bit-sliced products, including nested ones.
+    #[must_use]
+    pub const fn with_sliced_product(mut self, route: SlicedProduct) -> Self {
+        self.sliced_product = route;
+        self
+    }
+
+    /// Select the kernels of products with few output columns, including
+    /// nested ones and fused updates.
+    #[must_use]
+    pub const fn with_skinny_output(mut self, route: SkinnyOutput) -> Self {
+        self.skinny_output = route;
+        self
+    }
+
+    /// Select the concurrency of coefficient panels, including nested ones.
+    #[must_use]
+    pub const fn with_panel_schedule(mut self, schedule: PanelSchedule) -> Self {
+        self.panel_schedule = schedule;
+        self
+    }
+
+    /// Select the products over Montgomery primes, including nested ones.
+    #[must_use]
+    pub const fn with_montgomery(mut self, product: MontgomeryProduct) -> Self {
+        self.montgomery = product;
+        self
+    }
+
+    /// Multiply byte primes in blocks of this many right columns, rounded down
+    /// to whole column groups of the kernel.
+    #[must_use]
+    pub const fn with_byte_panels(mut self, cols: Extent) -> Self {
+        self.byte_panels = cols;
+        self
+    }
+
+    /// Select the padding of byte products, including packed updates.
+    #[must_use]
+    pub const fn with_gf256_padding(mut self, padding: Gf256Padding) -> Self {
+        self.gf256_padding = padding;
+        self
+    }
+
+    /// Transpose in tiles of this many bytes. Packing a right operand to
+    /// canonical bytes transposes this many elements at a time.
+    #[must_use]
+    pub const fn with_transpose_tile(mut self, bytes: Extent) -> Self {
+        self.transpose_tile = bytes;
+        self
+    }
+
+    /// Select the column windows of dense elimination.
+    #[must_use]
+    pub const fn with_ple(mut self, shape: PleShape) -> Self {
+        self.ple = shape;
+        self
+    }
+
+    /// Build the Krylov basis of a dense characteristic polynomial from blocks
+    /// of this many columns, one for a scalar sequence. A width that reaches the
+    /// order or exceeds the cache budget follows ordinary dispatch.
+    #[must_use]
+    pub const fn with_krylov_width(mut self, cols: Extent) -> Self {
+        self.krylov_width = cols;
+        self
+    }
+
+    /// Select when a Krylov sequence offers its polynomial.
+    #[must_use]
+    pub const fn with_krylov_offer(mut self, window: OfferWindow) -> Self {
+        self.krylov_offer = window;
         self
     }
 
@@ -438,6 +1074,30 @@ impl Routes {
     }
 }
 
+/// Source of the choices of one bit operation. Drivers are generic over it, so
+/// that [`Ordinary`] calls compile without a test of any choice.
+pub(crate) trait Choices: Copy + Send + Sync {
+    fn routes(self) -> Routes;
+}
+
+impl Choices for Routes {
+    #[inline(always)]
+    fn routes(self) -> Routes {
+        self
+    }
+}
+
+/// [`Routes::AUTOMATIC`] as a compile-time constant.
+#[derive(Clone, Copy)]
+pub(crate) struct Ordinary;
+
+impl Choices for Ordinary {
+    #[inline(always)]
+    fn routes(self) -> Routes {
+        Routes::AUTOMATIC
+    }
+}
+
 /// A matrix borrowed under [`Routes`] for tests and comparisons.
 pub struct Reference<'a, M> {
     matrix: &'a M,
@@ -467,11 +1127,39 @@ impl<M> std::fmt::Debug for Owned<M> {
 }
 
 impl<F: FiniteField> Owned<FieldMatrix<F>> {
+    /// [`Self::ple`] without matrix route observations.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ple_quiet_for_test(self) -> Ple<FieldMatrix<F>> {
+        self.matrix.ple_quiet_dispatch(self.routes)
+    }
+
     /// Factor as in [`FieldMatrix::ple`], bypassing automatic selection
     /// under the chosen routes. Same factors, panics and O(m·n·min(m,n)) work.
     pub fn ple(self) -> Ple<FieldMatrix<F>> {
         self.matrix.ple_dispatch(self.routes)
     }
+}
+
+/// The top-level Winograd decision and product under the selected routes.
+/// Same cost and panics as [`winograd::gemm_winograd_observed`].
+#[cfg(any(test, feature = "test-support"))]
+pub fn gemm_winograd_observed<F: FiniteField>(
+    routes: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+) -> (FieldMatrix<F>, winograd::WinogradRoute) {
+    winograd::observe_dispatch(routes, a, b)
+}
+
+/// The PLE panel decision under the selected column widths.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn ple_panel_route(
+    routes: Routes,
+    lane: Option<crate::field::PlePanelLane>,
+    win: usize,
+) -> crate::field::ple::PlePanelRoute {
+    crate::field::ple::panel_dispatch(routes.ple, lane, win)
 }
 
 /// Multiply as in [`matrix::gemm`] for tests and comparisons, bypassing
@@ -483,6 +1171,121 @@ pub fn gemm<F: FiniteField>(
     b: &FieldMatrix<F>,
 ) -> FieldMatrix<F> {
     matrix::gemm_dispatch(&routes, a, b)
+}
+
+/// Multiply as in [`matrix::gemm_with_panel_threshold`] for tests and
+/// comparisons under the chosen routes, with the same result, panics and cost.
+#[cfg(not(verify_lean))]
+pub fn panel_gemm<F: FiniteField>(
+    routes: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    threshold: PanelThreshold,
+) -> FieldMatrix<F> {
+    matrix::gemm_with_panel_threshold_dispatch(&routes, a, b, threshold)
+}
+
+/// Multiply into a view as in [`matrix::gemm_into_view_with_panel_threshold`]
+/// for tests and comparisons under the chosen routes, with the same result,
+/// panics and cost.
+#[cfg(not(verify_lean))]
+pub fn panel_gemm_into_view<F, A, B>(
+    routes: Routes,
+    a: &A,
+    b: &B,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
+    matrix::gemm_into_view_with_panel_threshold_dispatch(routes, a, b, out, threshold);
+}
+
+/// Update a view as in [`matrix::gemm_axpy_into_view_with_panel_threshold`]
+/// for tests and comparisons under the chosen routes, with the same result,
+/// panics and cost.
+#[cfg(not(verify_lean))]
+pub fn panel_gemm_axpy_into_view<F: FiniteField>(
+    routes: Routes,
+    alpha: F,
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    beta: F,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) {
+    matrix::gemm_update_entry::<F, matrix::RecordObservations>(
+        routes, alpha, a, b, beta, out, threshold,
+    );
+}
+
+/// Multiply using the supplied workspace under the chosen routes with the
+/// same result, cost and panics as [`crate::field::panel_gemm::panel_gemm`].
+#[cfg(all(feature = "test-support", not(verify_lean)))]
+pub fn panel_gemm_with_workspace<
+    F: crate::field::panel_gemm::PanelCarrier,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+>(
+    routes: Routes,
+    alpha: &F,
+    a: &A,
+    b: &B,
+    beta: &F,
+    out: &mut MatViewMut<'_, F>,
+    workspace: &mut crate::field::panel_gemm::PanelWorkspace<F::Base>,
+) {
+    crate::field::panel_gemm::panel_gemm_with_workspace(routes, alpha, a, b, beta, out, workspace);
+}
+
+/// Update a view under the chosen routes with the same semantics, panics
+/// and cost as [`matrix::gemm_axpy_into_view_diag_with_panel_threshold`].
+#[cfg(all(feature = "test-support", not(verify_lean)))]
+#[allow(clippy::too_many_arguments)]
+pub fn panel_gemm_axpy_into_view_diag<F, A, B>(
+    routes: Routes,
+    diag_a: matrix::UnitDiag,
+    alpha: F,
+    a: &A,
+    diag_b: matrix::UnitDiag,
+    b: &B,
+    beta: F,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
+    matrix::gemm_diag_dispatch(routes, diag_a, alpha, a, diag_b, b, beta, out, threshold);
+}
+
+/// Multiply as in [`winograd::gemm_winograd_with_threshold`] for tests and
+/// comparisons under the chosen routes, with the same result, panics and cost.
+pub fn gemm_winograd_with_threshold<F: FiniteField>(
+    routes: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    threshold: usize,
+) -> FieldMatrix<F> {
+    winograd::gemm_winograd_with_threshold_dispatch(routes, a, b, threshold)
+}
+
+/// Multiply bytes as in [`Gf2mField::gf256_gemm_with`] for tests and
+/// comparisons under the chosen [`Gf256Padding`], with the same result, panics
+/// and cost.
+pub fn gf256_gemm_with(
+    routes: Routes,
+    field: &Gf2mField,
+    shape: (usize, usize, usize),
+    a: &[u8],
+    b: &[u8],
+    c: &mut [u8],
+    blocking: Gf256GemmBlocking,
+) {
+    field.gf256_gemm_dispatch(routes, shape, a, b, c, blocking);
 }
 
 impl<F: FiniteField> std::ops::Mul<&FieldMatrix<F>> for Reference<'_, FieldMatrix<F>> {
@@ -498,6 +1301,11 @@ impl<F: FiniteField> std::ops::Mul<&FieldMatrix<F>> for Reference<'_, FieldMatri
 /// automatic selection throughout the calculation, with the same results
 /// and panics as the corresponding [`FieldMatrix`] methods.
 impl<F: FiniteField> Reference<'_, FieldMatrix<F>> {
+    /// [`FieldMatrix::transpose`] in the chosen tiles, O(m·n) moves.
+    pub fn transpose(&self) -> FieldMatrix<F> {
+        self.matrix.transpose_reusing(self.routes, None)
+    }
+
     /// [`FieldMatrix::ple`] on a clone, O(m·n·min(m,n)) field operations.
     pub fn ple(&self) -> Ple<FieldMatrix<F>> {
         self.routes.own(self.matrix.clone()).ple()
@@ -536,6 +1344,17 @@ impl<F: FiniteField> Reference<'_, FieldMatrix<F>> {
     /// [`FieldMatrix::det`] via [`Self::ple`] at the same cost.
     pub fn det(&self) -> F {
         self.ple().det()
+    }
+
+    /// [`FieldMatrix::minpoly_krylov_offer`] under the selected offer window.
+    /// Panics unless the matrix is square and both vectors match its order.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn minpoly_krylov_offer(
+        &self,
+        u: &FieldVec<F>,
+        v: &FieldVec<F>,
+    ) -> (Option<FieldPoly<F>>, bool) {
+        self.matrix.minpoly_krylov_offer_dispatch(self.routes, u, v)
     }
 
     /// [`Self::ple`] without matrix route observations.
@@ -607,12 +1426,165 @@ impl<F: FiniteField> Reference<'_, Ple<FieldMatrix<F>>> {
     }
 }
 
-/// Bit-matrix inversion for tests and comparisons.
+/// Bind [`ops::resolve_xor_sources`] under the selected backend for this word width.
+#[must_use]
+pub fn bind_xor_sources(routes: Routes, words: usize) -> ops::XorSourcesFn {
+    ops::bind_xor_sources(routes, words)
+}
+
+/// Bind [`ops::resolve_and_popcount`] under the selected backend for this word width.
+#[must_use]
+pub fn bind_and_popcount(routes: Routes, words: usize) -> ops::AndPopcountFn {
+    ops::bind_and_popcount(routes, words)
+}
+
+/// The backend bound for both population counts at this word width.
+#[must_use]
+pub fn popcount_route(routes: Routes, words: usize) -> ops::PopcountRoute {
+    ops::popcount_route_dispatch(routes, words)
+}
+
+/// XOR `src` into `dst` as in [`ops::xor_inplace`] for tests and comparisons,
+/// on the kernel that [`ops::resolve_xor_inplace`] binds for `dst.len()` words
+/// under the chosen [`BitBackend`]. Linear time.
+///
+/// # Panics
+///
+/// Panics in debug mode if the slices have different lengths.
+pub fn xor_inplace(routes: Routes, dst: &mut [u64], src: &[u64]) {
+    debug_assert_eq!(
+        dst.len(),
+        src.len(),
+        "xor_inplace: dst and src must have same length"
+    );
+    ops::bind_xor_inplace(routes, dst.len())(dst, src);
+}
+
+/// XOR every source into `dst` over the shortest slice for tests and
+/// comparisons, on the kernel that [`ops::resolve_xor_sources`] binds for
+/// `dst.len()` words under the chosen [`BitBackend`]. O(words · sources) time.
+pub fn xor_sources(routes: Routes, dst: &mut [u64], sources: &[&[u64]]) {
+    ops::bind_xor_sources(routes, dst.len())(dst, sources);
+}
+
+/// Count set bits as in [`ops::popcount`] for tests and comparisons, on the
+/// kernel that [`ops::resolve_popcount`] binds for `words.len()` words under
+/// the chosen [`BitBackend`]. Linear time.
+#[must_use]
+pub fn popcount(routes: Routes, words: &[u64]) -> u64 {
+    ops::bind_popcount(routes, words.len())(words)
+}
+
+/// Count the set bits of `lhs & rhs` over the shorter slice as in
+/// [`ops::and_popcount`] for tests and comparisons, on the kernel that
+/// [`ops::resolve_and_popcount`] binds for that length under the chosen
+/// [`BitBackend`]. Linear time.
+#[must_use]
+pub fn and_popcount(routes: Routes, lhs: &[u64], rhs: &[u64]) -> u64 {
+    ops::bind_and_popcount(routes, lhs.len().min(rhs.len()))(lhs, rhs)
+}
+
+/// The schedule of a [`BitMatrix`] product when skinny-output admission declines, as
+/// [`m4rm::m4rm_schedule_route`] reports it for an ordinary product.
+#[must_use]
+pub fn m4rm_schedule(routes: Routes, k: usize, n: usize) -> M4rmScheduleRoute {
+    m4rm::schedule_dispatch(routes, k, n)
+}
+
+/// Multiply serially under these routes with the same cost and panics as
+/// [`m4rm::multiply`].
+#[must_use]
+pub fn m4rm_multiply_serial(routes: Routes, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+    m4rm::multiply_serial(routes, a, b)
+}
+
+impl std::ops::Mul<&BitMatrix> for Reference<'_, BitMatrix> {
+    type Output = BitMatrix;
+
+    /// Multiply as the [`BitMatrix`] operator does, under the chosen
+    /// [`M4rmShape`] and [`BitBackend`]. Same result, panics and row-strip
+    /// selection, with O(m·k·⌈n/64⌉) word operations.
+    fn mul(self, rhs: &BitMatrix) -> Self::Output {
+        crate::alg::matmul::multiply(self.routes, self.matrix, rhs)
+    }
+}
+
+/// Bit-matrix elimination and invariants for tests and comparisons under the
+/// chosen [`BitBackend`] and, in products, [`M4rmShape`], with the results and
+/// panics of the corresponding [`BitMatrix`] methods. Row buffers keep their
+/// ordinary layout.
 impl Reference<'_, BitMatrix> {
+    /// [`BitMatrix::charpoly`] at the same cost.
+    pub fn charpoly(&self) -> BitPoly {
+        self.matrix.charpoly_dispatch(self.routes)
+    }
+
+    /// [`BitMatrix::minpoly`] at the same cost.
+    pub fn minpoly(&self) -> BitPoly {
+        self.matrix.minpoly_dispatch(self.routes)
+    }
+
     /// Invert as in [`BitMatrix::inv`] under the chosen [`BitInverse`], with
     /// the same result, panics and O(n³/64) word operations.
     pub fn inv(&self) -> Option<BitMatrix> {
-        self.matrix.inv_dispatch(self.routes.bit_inverse)
+        self.matrix.inv_dispatch(self.routes)
+    }
+
+    /// [`BitMatrix::inv_with_schedule`], O(n³/64) word operations.
+    pub fn inv_with_schedule(&self, schedule: TableSchedule) -> Option<BitMatrix> {
+        self.matrix.inv_schedule_dispatch(self.routes, schedule)
+    }
+
+    /// [`BitMatrix::rref_with_schedule`], O(m² · ⌈n/64⌉) word operations.
+    pub fn rref_with_schedule(
+        &self,
+        order: PivotOrder,
+        schedule: TableSchedule,
+    ) -> Rref<BitMatrix> {
+        self.matrix.rref_dispatch(self.routes, order, schedule)
+    }
+
+    /// [`rref::ordered_column_elimination_with_schedule`] at the same cost.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `preference` is not a permutation of the columns.
+    pub fn ordered_column_elimination_with_schedule(
+        &self,
+        preference: &[usize],
+        schedule: TableSchedule,
+    ) -> Result<OrderedEliminationResult, OrderedEliminationError> {
+        rref::ordered_column_elimination_dispatch(self.routes, self.matrix, preference, schedule)
+    }
+
+    /// [`BitMatrix::ple_with_schedule`] on a clone, O(m · n · ⌈n/64⌉) word
+    /// operations.
+    pub fn ple_with_schedule(&self, schedule: TableSchedule) -> Ple<BitMatrix> {
+        Ple::<BitMatrix>::factor(self.routes, self.matrix.clone(), schedule)
+    }
+}
+
+/// Solves on held packed factors for tests and comparisons under the chosen
+/// [`BitBackend`], with the results and panics of the corresponding [`Ple`]
+/// methods.
+impl Reference<'_, Ple<BitMatrix>> {
+    /// Solve for k right-hand sides, O(n² · ⌈k/64⌉) word operations.
+    pub fn solve_batch(&self, b: &BitMatrix) -> Option<BitMatrix> {
+        self.matrix.solve_batch_dispatch(self.routes, b)
+    }
+
+    /// Invert in O(n² · ⌈n/64⌉) word operations.
+    pub fn inv(&self) -> Option<BitMatrix> {
+        self.matrix.inv_dispatch(self.routes)
+    }
+}
+
+/// Sparse bit-matrix products for tests and comparisons.
+impl Reference<'_, SpBitMatrix> {
+    /// [`SpBitMatrix::matmat`] under the chosen [`BitBackend`], with the same
+    /// result, panics and O(nnz · ⌈k/64⌉) word operations for k columns.
+    pub fn matmat(&self, b: &BitMatrix) -> BitMatrix {
+        self.matrix.matmat_dispatch(self.routes, b)
     }
 }
 
@@ -802,7 +1774,7 @@ impl<const P: u64, M: crate::field::resources::ResourceMarker> PrimeGemmField
 /// digits take one, three, six and ten exact products. Centered inner chunks
 /// report `Digits(1)`. Splitting only the right operand reports `Digits(2)`
 /// for its two channels. AVX2/FMA, a full register tile and the private L2
-/// footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
+/// footprint govern automatic admission.
 /// Without a vector byte kernel, odd byte primes report
 /// `ScalarByte` at nonempty shapes, and a forced register block defers to the
 /// portable integer block. Constant work. Available with `simd`; the kernel

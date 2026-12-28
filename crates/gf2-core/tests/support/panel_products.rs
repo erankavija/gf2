@@ -36,17 +36,9 @@ pub fn each_pool(check: impl Fn() + Send + Sync) {
     check();
 }
 
-pub fn install_wide(route: gf2_core::tuning::MontgomeryGemmRoute) {
-    use gf2_core::tuning::{self, CoreSelectors, CoreTuning, MontgomeryGemm};
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_montgomery(MontgomeryGemm {
-        route,
-        ..Default::default()
-    });
-    tuning::install(crate::support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
+pub fn wide(kernel: gf2_core::reference::MontgomeryKernel) -> Routes {
+    Routes::AUTOMATIC
+        .with_montgomery(gf2_core::reference::MontgomeryProduct::AUTOMATIC.with_kernel(kernel))
 }
 
 /// Whether the prime subfield supplies the `2d − 2` distinct finite points.
@@ -200,11 +192,7 @@ pub fn expected_route<F: PanelCarrier>(
     let compact = evaluation && compact_lanes(routes, sample, (m, k, n)).is_some();
     // Compact products share the pool only with their point evaluation.
     let operand = m.max(n) * k * std::mem::size_of::<F::Base>();
-    let pooled = operand
-        >= gf2_core::tuning::active()
-            .gemm()
-            .panel_evaluation_min_operand_bytes()
-            .unwrap_or(gf2_core::tuning::host_caches().l2);
+    let pooled = operand >= gf2_core::tuning::host_caches().l2;
     PanelRoute::Panels {
         relative_degree: d,
         concurrent: concurrent::<F::Base>(routes, d, algorithm, (m, k, n)) && (!compact || pooled),

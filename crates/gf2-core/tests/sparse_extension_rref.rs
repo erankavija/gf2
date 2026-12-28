@@ -7,7 +7,7 @@ use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
-use gf2_core::reference::{PivotWindow, Routes};
+use gf2_core::reference::{PivotProducts, PivotWindow, Routes};
 
 struct Tower<const P: u64, const B: u64>;
 impl<const P: u64, const B: u64> ExtConfig for Tower<P, B> {
@@ -93,6 +93,12 @@ fn check<F: FiniteField>(a: SpFieldMatrix<F>, zero: &F) {
             expected,
             "{window:?}, shape {:?}",
             a.shape()
+        );
+    }
+    for mode in [PivotProducts::Direct, PivotProducts::Batch] {
+        assert_eq!(
+            Routes::AUTOMATIC.with_pivot_products(mode).on(&a).rref(),
+            expected
         );
     }
     for r in 0..actual.rows() {
@@ -456,9 +462,18 @@ fn check_product_route<F: FiniteField>(x: F, offer_batch: bool) {
         let observed = entries.into_iter().map(|(r, c, v)| (r, c, Observed(v)));
         let a = SpFieldMatrix::from_coo(2, 2, observed);
         let expected = generic_rref(&a, &Observed(x.zero_like()));
-        BATCH_OFFERS.with(|offers| offers.set(0));
-        assert_eq!(a.rref(), expected);
-        assert_eq!(BATCH_OFFERS.with(Cell::get) > 0, offer_batch);
+        for (mode, expected_batch) in [
+            (PivotProducts::Automatic, offer_batch),
+            (PivotProducts::Batch, true),
+            (PivotProducts::Direct, false),
+        ] {
+            BATCH_OFFERS.with(|offers| offers.set(0));
+            assert_eq!(
+                Routes::AUTOMATIC.with_pivot_products(mode).on(&a).rref(),
+                expected
+            );
+            assert_eq!(BATCH_OFFERS.with(Cell::get) > 0, expected_batch, "{mode:?}");
+        }
     }
 }
 
@@ -485,34 +500,16 @@ fn quadratic_map_setup_selects_direct_sparse_products() {
 mod support;
 
 #[cfg(feature = "tuning-profile")]
-fn check_installed_product_route(max_direct_degree: usize) {
-    let body = format!(r#"{{"sparse":{{"rref_direct_max_degree":{max_direct_degree}}}}}"#);
-    gf2_core::tuning::install(support::prepared_core_json(&body).unwrap()).unwrap();
-    check_carrier_routes(max_direct_degree);
-    quadratic_carrier();
-    cubic_carrier();
-    const_quotient_work_list_fields();
-    runtime_quotient_carrier();
-}
-
-#[cfg(feature = "tuning-profile")]
-support::fresh_tuning_test!(
-    conservative_pivot_window,
-    {
-        use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            CoreSelectors::CONSERVATIVE,
-        )))
-        .unwrap();
-        singleton_pivots_avoid_propagating_their_columns();
-        finite_pivot_window_preserves_canonical_output();
-        back_substitution_in_a_bidiagonal_chain_uses_each_link_once();
-    },
-    force_batch_for_all_carriers,
-    { check_installed_product_route(0) },
-    force_direct_for_all_carriers,
-    { check_installed_product_route(5) }
-);
+support::fresh_tuning_test!(conservative_pivot_window, {
+    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        CoreSelectors::CONSERVATIVE,
+    )))
+    .unwrap();
+    singleton_pivots_avoid_propagating_their_columns();
+    finite_pivot_window_preserves_canonical_output();
+    back_substitution_in_a_bidiagonal_chain_uses_each_link_once();
+});
 
 #[test]
 fn back_substitution_in_a_bidiagonal_chain_uses_each_link_once() {

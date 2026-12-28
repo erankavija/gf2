@@ -5,21 +5,16 @@
 //! owner defaults. With the `tuning-profile` feature, an explicit
 //! `ProfileRegistry` strictly decodes or encodes canonical format-2 envelopes.
 //!
-//! Give each core selector its own presence bit in the decoder and encoder.
-//! Selectors that are encoded as a group share one bit. Declaring any member
-//! causes all members to be encoded with their resolved values. These masks
-//! are internal. Format-2 profiles record declarations as JSON keys.
-//!
 //! # Examples
 //!
 //! ```
 //! use gf2_core::tuning::{
-//!     self, BitBackendSelectors, CompiledProfileProvenance, CoreSelectors,
+//!     self, CompiledProfileProvenance, CoreSelectors,
 //!     CoreTuning, PreparedEnvelope, ProfileId,
 //! };
 //!
 //! let mut selectors = CoreSelectors::CONSERVATIVE.clone();
-//! selectors.bit_backend = BitBackendSelectors::new(Some(16));
+//! selectors.gemm = selectors.gemm.with_panel_workspace_retention_bytes(Some(0));
 //! let id = ProfileId::parse("example").unwrap();
 //! let prepared = PreparedEnvelope::compiled(
 //!     id.clone(),
@@ -30,7 +25,7 @@
 //! .build()
 //! .unwrap();
 //! tuning::install(prepared).expect("tuning has not been resolved");
-//! assert_eq!(tuning::active().bit_backend().simd_min_words(), Some(16));
+//! assert_eq!(tuning::active().gemm().panel_workspace_retention_bytes(), Some(0));
 //! ```
 
 use std::fmt;
@@ -219,26 +214,18 @@ impl RepoRelPath {
 /// The core selector family named by a validation error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileFamily {
-    /// The bit-backend selector family.
-    BitBackend,
     /// The bit-matrix selector family.
     BitMatrix,
     /// The structure-of-arrays batch selector family.
     SoaBatch,
     /// The M4RM selector family.
     M4rm,
-    /// The PLE selector family.
-    Ple,
     /// The GEMM selector family.
     Gemm,
-    /// The characteristic-polynomial selector family.
-    Charpoly,
     /// The polynomial selector family.
     Polynomial,
     /// The prime-route selector family.
     PrimeRoute,
-    /// The sparse-matrix selector family.
-    Sparse,
 }
 
 impl fmt::Display for ProfileFamily {
@@ -250,16 +237,12 @@ impl fmt::Display for ProfileFamily {
 impl ProfileFamily {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::BitBackend => "bit_backend",
             Self::BitMatrix => "bit_matrix",
             Self::SoaBatch => "soa_batch",
             Self::M4rm => "m4rm",
-            Self::Ple => "ple",
             Self::Gemm => "gemm",
-            Self::Charpoly => "charpoly",
             Self::Polynomial => "polynomial",
             Self::PrimeRoute => "prime_route",
-            Self::Sparse => "sparse",
         }
     }
 }
@@ -267,8 +250,6 @@ impl ProfileFamily {
 /// The closed vocabulary of fields that can be named by validation errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileField {
-    /// The SIMD word-count threshold.
-    SimdMinWords,
     /// The Karatsuba degree threshold.
     KaratsubaMinDegree,
     /// The Karatsuba output-length ceiling.
@@ -281,46 +262,16 @@ pub enum ProfileField {
     TransposeMacroTileBlocks,
     /// The structure-of-arrays parallel chunk length.
     ParallelChunkLen,
-    /// Inner columns per M4RM table.
-    TableWidth,
-    /// M4RM tables per output pass.
-    TableCount,
-    /// Output rows per M4RM block.
-    RowBlock,
     /// The output work threshold per row strip for the Rayon M4RM product.
     ParallelMinWorkerBytes,
-    /// The minimum number of simultaneously runnable panel products.
-    PanelParallelMinProducts,
-    /// Extra L2 lines per aligned GF(2^8) right operand row.
-    Gf256GemmPaddingLines,
-    /// The minimum dimension for bit-sliced binary extension products.
-    SlicedKaratsubaMinOrder,
     /// The cap on concurrently staged recursive Karatsuba pairs.
     PanelParallelBatchCap,
-    /// The recursive PLE panel-width ceiling.
-    PanelBaseMaxCols,
-    /// The maximum width for the scalar PLE base case.
-    ScalarBaseMaxCols,
-    /// The maximum byte-lane PLE panel width: the conservative default is
-    /// the tuned L1d blocking factor, and the admissible maximum is the
-    /// kernel's asserted structural scratch bound.
-    PanelByteLaneMaxCols,
-    /// The maximum u16-lane PLE panel width: the conservative default is the
-    /// tuned L1d blocking factor, and the admissible maximum is the kernel's
-    /// asserted structural scratch bound.
-    PanelU16LaneMaxCols,
-    /// The small-prime GEMM row-panel width.
-    ByteRowPanelCols,
     /// The GEMM AXPY fast-path volume threshold.
     AxpyFastPathMinVolume,
-    /// The minimal-polynomial early-stop confidence margin.
-    MinpolyEarlyStopBits,
     /// The minimum order of resident prime factorization.
     ResidentMinOrder,
     /// The k-axis chunk cap of the F64 route.
     F64KChunkCap,
-    /// The maximum extension degree for direct sparse RREF products.
-    RrefDirectMaxDegree,
 }
 
 impl fmt::Display for ProfileField {
@@ -332,31 +283,17 @@ impl fmt::Display for ProfileField {
 impl ProfileField {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::SimdMinWords => "simd_min_words",
             Self::KaratsubaMinDegree => "karatsuba_min_degree",
             Self::KaratsubaMaxOutLen => "karatsuba_max_out_len",
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
             Self::ParallelChunkLen => "parallel_chunk_len",
-            Self::TableWidth => "table_width",
-            Self::TableCount => "table_count",
-            Self::RowBlock => "row_block",
             Self::ParallelMinWorkerBytes => "parallel_min_worker_bytes",
-            Self::PanelParallelMinProducts => "panel_parallel_min_products",
-            Self::Gf256GemmPaddingLines => "gf256_gemm_padding_lines",
-            Self::SlicedKaratsubaMinOrder => "sliced_karatsuba_min_order",
             Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
-            Self::PanelBaseMaxCols => "panel_base_max_cols",
-            Self::ScalarBaseMaxCols => "scalar_base_max_cols",
-            Self::PanelByteLaneMaxCols => "panel_byte_lane_max_cols",
-            Self::PanelU16LaneMaxCols => "panel_u16_lane_max_cols",
-            Self::ByteRowPanelCols => "byte_row_panel_cols",
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
-            Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
             Self::ResidentMinOrder => "resident_min_order",
             Self::F64KChunkCap => "f64_k_chunk_cap",
-            Self::RrefDirectMaxDegree => "rref_direct_max_degree",
         }
     }
 }
@@ -510,47 +447,6 @@ impl fmt::Display for ProfileError {
 
 impl std::error::Error for ProfileError {}
 
-/// Selector values for the bit-buffer backend family.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BitBackendSelectors {
-    simd_min_words: Option<usize>,
-}
-
-impl BitBackendSelectors {
-    /// Builds a bit-backend selector family. `None` derives the
-    /// threshold from the vector width, and a profile encodes it by omission.
-    ///
-    /// Every `usize` word count is admissible, including zero, because zero
-    /// means that the gated route is eligible for every buffer when the
-    /// feature is available.
-    #[must_use]
-    pub fn new(simd_min_words: Option<usize>) -> Self {
-        Self { simd_min_words }
-    }
-
-    /// Returns the caller's override of the SIMD threshold in words of the
-    /// `resolve_*` functions of [`crate::kernels::ops`]: `resolve_xor_inplace`,
-    /// `resolve_xor_sources`, `resolve_xor_table_rows`,
-    /// `resolve_xor_table_rows_indexed`, `resolve_popcount` and
-    /// `resolve_and_popcount`, with the routes `popcount_route` and
-    /// `and_popcount_route` report. It thereby moves the row XORs of the dense
-    /// and sparse matrix products and of M4RI elimination, which bind their
-    /// XOR through these functions.
-    /// `None` keeps the selected bundle's vector width.
-    ///
-    /// The direct word operations of [`crate::kernels::ops`] (`xor_inplace`,
-    /// `and_inplace`, `or_inplace`, `not_inplace`, `popcount`,
-    /// `and_popcount`), and every caller of them such as the `BitVec`
-    /// operations, route at the compile-time vector width that
-    /// [`crate::kernels::select_backend_for_size`] reports and ignore this
-    /// value.
-    ///
-    /// The first `resolve_*` call reads the installed value once.
-    pub fn simd_min_words(&self) -> Option<usize> {
-        self.simd_min_words
-    }
-}
-
 /// Selector values for polynomial algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolynomialSelectors {
@@ -693,68 +589,12 @@ impl SoaBatchSelectors {
 }
 
 /// Selector values for M4RM algorithms.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct M4rmSelectors {
-    table_width: Option<usize>,
-    table_count: Option<usize>,
-    row_block: Option<usize>,
     parallel_min_worker_bytes: Option<NonZeroUsize>,
 }
 
 impl M4rmSelectors {
-    /// Overrides inner columns per table, tables per pass and rows per block.
-    /// Each omitted extent follows [the product schedule](crate::alg::m4rm::m4rm_schedule_route).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] for zero extents, more
-    /// than eight tables or more than eight bits per table.
-    pub fn new(
-        table_width: Option<usize>,
-        table_count: Option<usize>,
-        row_block: Option<usize>,
-    ) -> Result<Self, ProfileError> {
-        use gf2_kernels_simd::ProductRows;
-        for (field, value, limit) in [
-            (
-                ProfileField::TableWidth,
-                table_width,
-                ProductRows::MAX_WIDTH,
-            ),
-            (
-                ProfileField::TableCount,
-                table_count,
-                ProductRows::MAX_TABLES,
-            ),
-            (ProfileField::RowBlock, row_block, usize::MAX),
-        ] {
-            if let Some(value) = value.filter(|v| !(1..=limit).contains(v)) {
-                return Err(out_of_range(ProfileFamily::M4rm, field, value as u64));
-            }
-        }
-        Ok(Self {
-            table_width,
-            table_count,
-            row_block,
-            parallel_min_worker_bytes: None,
-        })
-    }
-
-    /// Inner columns per table, if specified.
-    pub fn table_width(&self) -> Option<usize> {
-        self.table_width
-    }
-
-    /// Tables per pass, if specified.
-    pub fn table_count(&self) -> Option<usize> {
-        self.table_count
-    }
-
-    /// Output rows per block, if specified.
-    pub fn row_block(&self) -> Option<usize> {
-        self.row_block
-    }
-
     /// Overrides the minimum estimated output bytes per row strip for Rayon
     /// multiplication, which takes the most strips that meet it, up to one per
     /// worker.
@@ -775,133 +615,10 @@ impl M4rmSelectors {
     }
 }
 
-/// Selector values for PLE decomposition.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PleSelectors {
-    panel_base_max_cols: Option<usize>,
-    scalar_base_max_cols: usize,
-    panel_byte_lane_max_cols: usize,
-    panel_u16_lane_max_cols: usize,
-}
-
-impl PleSelectors {
-    /// Builds a validated PLE selector family. Pass `None` to derive panel
-    /// widths separately for the ordinary and packed-byte walks. A positive
-    /// explicit width sets both. `Some(0)` is invalid.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when a panel base, scalar
-    /// base or u16-lane width is zero, or when a SIMD panel width exceeds its
-    /// kernel's asserted bound.
-    pub fn new(
-        panel_base_max_cols: Option<usize>,
-        scalar_base_max_cols: usize,
-        panel_byte_lane_max_cols: usize,
-        panel_u16_lane_max_cols: usize,
-    ) -> Result<Self, ProfileError> {
-        if panel_base_max_cols == Some(0) {
-            return Err(out_of_range(
-                ProfileFamily::Ple,
-                ProfileField::PanelBaseMaxCols,
-                0u64,
-            ));
-        }
-        if scalar_base_max_cols == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Ple,
-                ProfileField::ScalarBaseMaxCols,
-                scalar_base_max_cols as u64,
-            ));
-        }
-        if panel_byte_lane_max_cols > gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS {
-            return Err(out_of_range(
-                ProfileFamily::Ple,
-                ProfileField::PanelByteLaneMaxCols,
-                panel_byte_lane_max_cols as u64,
-            ));
-        }
-        if panel_u16_lane_max_cols == 0
-            || panel_u16_lane_max_cols > gf2_kernels_simd::fp_medium_ple::PANEL_SCRATCH_COLS
-        {
-            return Err(out_of_range(
-                ProfileFamily::Ple,
-                ProfileField::PanelU16LaneMaxCols,
-                panel_u16_lane_max_cols as u64,
-            ));
-        }
-        Ok(Self {
-            panel_base_max_cols,
-            scalar_base_max_cols,
-            panel_byte_lane_max_cols,
-            panel_u16_lane_max_cols,
-        })
-    }
-
-    /// Returns the widest PLE column window the panel base takes directly.
-    ///
-    /// With a lane, windows no wider than both widths use the panel base.
-    /// Wider windows walk in sub-panels only when they exceed the base width
-    /// and either fit the lane width or the lane width is smaller than the
-    /// base width; all other windows split recursively. Without a lane,
-    /// windows split recursively.
-    ///
-    /// An explicit `panel_base_max_cols` also sets the walk width, bounded by
-    /// the lane width. When omitted, the direct base and ordinary walks use
-    /// the smaller lane block. A byte prime with packed f32 updates instead
-    /// walks in `KC * NR / size_of::<[f32; N_R]>()` columns. This fits one
-    /// [f32 strip](gf2_kernels_simd::fp_small_f32::N_R) in the L1 footprint
-    /// of one [byte panel](gf2_kernels_simd::fp_small_panel).
-    pub fn panel_base_max_cols(&self) -> usize {
-        self.panel_base_max_cols
-            .unwrap_or(crate::field::ple::PLE_PANEL_RECURSIVE_BASE)
-    }
-
-    pub(crate) fn sub_panel_cols(&self, packed_byte: bool) -> usize {
-        use gf2_kernels_simd::{
-            fp_small_f32::N_R,
-            fp_small_panel::{KC, NR},
-        };
-        if packed_byte {
-            self.panel_base_max_cols
-                .unwrap_or(KC * NR / size_of::<[f32; N_R]>())
-        } else {
-            self.panel_base_max_cols()
-        }
-    }
-
-    /// Returns the maximum width for the scalar PLE base case.
-    pub fn scalar_base_max_cols(&self) -> usize {
-        self.scalar_base_max_cols
-    }
-
-    /// Returns the maximum width for the byte-lane PLE panel kernel.
-    ///
-    /// The conservative default is the tuned L1d blocking factor
-    /// [`gf2_kernels_simd::fp_small_panel::KC`]. The admissible maximum is
-    /// the kernel's structural scratch bound
-    /// [`gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS`]. Zero leaves
-    /// byte primes without the byte panel lane: word elimination splits their
-    /// windows recursively, and the resident f64 route of
-    /// [`PrimeRouteSelectors::resident_min_order`] admits them.
-    pub fn panel_byte_lane_max_cols(&self) -> usize {
-        self.panel_byte_lane_max_cols
-    }
-
-    /// Returns the maximum width for the u16-lane PLE panel kernel.
-    ///
-    /// The conservative default is the tuned L1d blocking factor
-    /// [`gf2_kernels_simd::fp_medium_ple::KC_U16`]. The admissible maximum is
-    /// the kernel's structural scratch bound
-    /// [`gf2_kernels_simd::fp_medium_ple::PANEL_SCRATCH_COLS`].
-    pub fn panel_u16_lane_max_cols(&self) -> usize {
-        self.panel_u16_lane_max_cols
-    }
-}
-
+#[cfg(feature = "simd")]
 /// Backend preference for GEMM over Montgomery storage words.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MontgomeryGemmRoute {
+pub(crate) enum MontgomeryGemmRoute {
     /// Require a full register tile and the minimum footprint in both operands.
     #[default]
     Auto = 0,
@@ -913,12 +630,11 @@ pub enum MontgomeryGemmRoute {
 
 pub use gf2_kernels_simd::fp_medium_f64::ExactTile;
 
-/// Balanced-digit GEMM overrides. In a tuning profile, the `gemm.montgomery_*`
-/// fields encode the route and tile by their discriminants. A zero numeric
-/// override selects its structural default. Hardware and integer-exactness
-/// bounds apply even when the digit route is forced.
+#[cfg(feature = "simd")]
+/// Balanced-digit GEMM options. Hardware and integer-exactness bounds apply
+/// even when the digit route is forced.
 ///
-/// `gemm.montgomery_min_operand_bytes` is the inclusive Auto cutoff when
+/// `min_operand_bytes` is the inclusive Auto cutoff when
 /// nonzero. Zero or omission selects the L2 rule of [`Self::min_operand_bytes`].
 /// When the full dot requires several digits, Auto can use one centered word
 /// per operand in chunks of at most `h = floor(2^53 / M²)`, with `M` the
@@ -931,8 +647,8 @@ pub use gf2_kernels_simd::fp_medium_f64::ExactTile;
 /// channel sums fit in signed words before recombination and one reduction.
 /// An explicit digit width or `Digits` selects the full-length decomposition.
 /// `Digits` also bypasses the Auto cutoff. `Integer` forces the integer block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MontgomeryGemm {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MontgomeryGemm {
     /// Backend preference after specialised prime kernels.
     pub route: MontgomeryGemmRoute,
     /// Inclusive footprint cutoff for `Auto`, measured as `8 * min(m, n) * k`.
@@ -955,26 +671,9 @@ pub struct MontgomeryGemm {
     pub digit_width: Option<std::num::NonZeroU32>,
 }
 
-impl MontgomeryGemm {
-    const STRUCTURAL: Self = Self {
-        route: MontgomeryGemmRoute::Auto,
-        min_operand_bytes: None,
-        tile: ExactTile::FourByTwelve,
-        panel_group: None,
-        digit_width: None,
-    };
-}
-
-impl Default for MontgomeryGemm {
-    fn default() -> Self {
-        Self::STRUCTURAL
-    }
-}
-
 /// Route preference for an owned product with a skinny output.
-/// Profiles encode it by its discriminant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SkinnyOutputRoute {
+pub(crate) enum SkinnyOutputRoute {
     /// Apply the field's automatic admission rule where enabled.
     #[default]
     Auto = 0,
@@ -984,9 +683,7 @@ pub enum SkinnyOutputRoute {
     ForceSkinny = 2,
 }
 
-/// Overrides for skinny-output GEMM. A format-2 profile uses the integer
-/// `gemm.skinny_output_*` selectors as one encoding group. The route defaults
-/// to `Auto`, and a zero or absent limit means the field's structural bound.
+/// Skinny-output options resolved for one product.
 ///
 /// For an owned field matrix product, the row-major hook resolves admission
 /// after the panel offer and carrier and backend checks, before packing or
@@ -1002,7 +699,7 @@ pub enum SkinnyOutputRoute {
 /// `max_cols` also caps the whole output in `Auto`. `ForceSkinny` bypasses
 /// the shape limits and can stream partial groups within the cache budgets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SkinnyOutputGemm {
+pub(crate) struct SkinnyOutputGemm {
     /// Route preference for eligible products.
     pub route: SkinnyOutputRoute,
     /// Minimum number of output rows for automatic admission.
@@ -1038,23 +735,21 @@ impl SkinnyOutputGemm {
         max_bytes: None,
         slab_bytes: None,
     };
-
-    #[cfg(feature = "tuning-profile")]
-    const fn is_structural(self) -> bool {
-        matches!(self.route, SkinnyOutputRoute::Auto)
-            && self.min_rows.is_none()
-            && self.min_inner.is_none()
-            && self.min_cols.is_none()
-            && self.max_cols.is_none()
-            && self.max_bytes.is_none()
-            && self.slab_bytes.is_none()
-    }
 }
 
 impl Default for SkinnyOutputGemm {
     fn default() -> Self {
         Self::STRUCTURAL
     }
+}
+
+/// The skinny-output options of one call.
+#[inline]
+pub(crate) fn skinny_output(choice: impl crate::reference::Choices) -> SkinnyOutputGemm {
+    choice
+        .routes()
+        .skinny_output
+        .over(active().gemm().skinny_output_max_bytes())
 }
 
 /// Structural bounds and packed footprint of a field's skinny route.
@@ -1170,17 +865,9 @@ fn skinny_output_admission_checks_shape_budget_and_overflow() {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GemmSelectors {
     axpy_fast_path_min_volume: usize,
-    panel_parallel_min_products: usize,
-    montgomery: MontgomeryGemm,
-    skinny_output: SkinnyOutputGemm,
-    gf256_gemm_padding_lines: Option<NonZeroUsize>,
-    sliced_karatsuba_min_order: Option<NonZeroUsize>,
+    skinny_output_max_bytes: Option<NonZeroUsize>,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
-    panel_parallel_min_vector_chunks: Option<usize>,
-    panel_evaluation_min_operand_bytes: Option<usize>,
     panel_workspace_retention_bytes: Option<usize>,
-    transpose_tile_bytes: Option<usize>,
-    byte_row_panel_cols: Option<NonZeroUsize>,
 }
 
 impl GemmSelectors {
@@ -1188,78 +875,22 @@ impl GemmSelectors {
     #[must_use]
     pub fn new(axpy_fast_path_min_volume: usize) -> Self {
         Self {
-            montgomery: MontgomeryGemm::STRUCTURAL,
             axpy_fast_path_min_volume,
             ..CoreSelectors::CONSERVATIVE.gemm
         }
     }
 
-    /// Sets the minimum number of products that can run simultaneously before
-    /// panel GEMM batches them. Values below two behave like two, including
-    /// automatic row scheduling for quadratic Mersenne-31 Karatsuba.
+    /// Sets the packed working-set budget for skinny-output products.
+    /// Omission follows the structural cache bound of each field.
     #[must_use]
-    pub fn with_panel_parallel_min_products(mut self, minimum: usize) -> Self {
-        self.panel_parallel_min_products = minimum;
+    pub fn with_skinny_output_max_bytes(mut self, bytes: Option<NonZeroUsize>) -> Self {
+        self.skinny_output_max_bytes = bytes;
         self
     }
 
-    /// Returns the configured minimum number of simultaneously runnable panel products.
-    pub fn panel_parallel_min_products(&self) -> usize {
-        self.panel_parallel_min_products
-    }
-
-    /// Sets the wide Montgomery product's backend and packing parameters.
-    #[must_use]
-    pub fn with_montgomery(mut self, options: MontgomeryGemm) -> Self {
-        self.montgomery = options;
-        self
-    }
-
-    /// Returns the wide Montgomery product's backend and packing parameters.
-    pub fn montgomery(&self) -> MontgomeryGemm {
-        self.montgomery
-    }
-
-    /// Sets the route, admission, and slab overrides for skinny-output products.
-    #[must_use]
-    pub fn with_skinny_output(mut self, options: SkinnyOutputGemm) -> Self {
-        self.skinny_output = options;
-        self
-    }
-
-    /// Returns the route, admission, and slab overrides for skinny-output products.
-    pub fn skinny_output(&self) -> SkinnyOutputGemm {
-        self.skinny_output
-    }
-
-    /// Requests extra L2 lines per aligned GF(2^8) right operand row.
-    /// `None` or more than one set span selects the cache-derived padding.
-    /// The stride gains another line if it would repeatedly start in
-    /// the same set of a cache with multiple sets.
-    #[must_use]
-    pub fn with_gf256_gemm_padding_lines(mut self, lines: Option<NonZeroUsize>) -> Self {
-        self.gf256_gemm_padding_lines = lines;
-        self
-    }
-
-    /// Extra L2 lines per aligned GF(2^8) right operand row if explicitly requested.
-    pub fn gf256_gemm_padding_lines(&self) -> Option<NonZeroUsize> {
-        self.gf256_gemm_padding_lines
-    }
-
-    /// Overrides the inclusive minimum dimension for bit-sliced Karatsuba.
-    /// It applies to the order of eligible GF(2^8) byte squares and the
-    /// shortest dimension of [one-word products](crate::field::matrix::gemm)
-    /// at degrees 9 through 64. `None` uses each route's structural threshold.
-    #[must_use]
-    pub fn with_sliced_karatsuba_min_order(mut self, order: Option<NonZeroUsize>) -> Self {
-        self.sliced_karatsuba_min_order = order;
-        self
-    }
-
-    /// Returns the optional minimum dimension for bit-sliced Karatsuba.
-    pub fn sliced_karatsuba_min_order(&self) -> Option<NonZeroUsize> {
-        self.sliced_karatsuba_min_order
+    /// The optional byte limit for packed skinny-output products.
+    pub fn skinny_output_max_bytes(&self) -> Option<NonZeroUsize> {
+        self.skinny_output_max_bytes
     }
 
     /// Caps the staged pairs per recursive Karatsuba batch. One disables
@@ -1273,34 +904,6 @@ impl GemmSelectors {
     /// Returns the optional cap on staged pairs per recursive Karatsuba batch.
     pub fn panel_parallel_batch_cap(&self) -> Option<NonZeroUsize> {
         self.panel_parallel_batch_cap
-    }
-
-    /// Overrides the minimum `m · n · ceil(k / lanes)` work per base product
-    /// for recursive Karatsuba batches. Zero admits any non-empty shape.
-    /// `None` uses the number of base elements in private L2, at least one.
-    #[must_use]
-    pub fn with_panel_parallel_min_vector_chunks(mut self, minimum: Option<usize>) -> Self {
-        self.panel_parallel_min_vector_chunks = minimum;
-        self
-    }
-
-    /// Returns the optional override of the work threshold per base product.
-    pub fn panel_parallel_min_vector_chunks(&self) -> Option<usize> {
-        self.panel_parallel_min_vector_chunks
-    }
-
-    /// Sets the minimum size in bytes of the larger base operand panel for
-    /// parallel evaluation and folding in a concurrent batch. Zero admits
-    /// any batch. `None` uses the private L2 capacity.
-    #[must_use]
-    pub fn with_panel_evaluation_min_operand_bytes(mut self, minimum: Option<usize>) -> Self {
-        self.panel_evaluation_min_operand_bytes = minimum;
-        self
-    }
-
-    /// Returns the optional operand-panel size threshold in bytes.
-    pub fn panel_evaluation_min_operand_bytes(&self) -> Option<usize> {
-        self.panel_evaluation_min_operand_bytes
     }
 
     /// Sets the per-thread idle byte limit for panel products and elimination.
@@ -1355,90 +958,9 @@ impl GemmSelectors {
         })
     }
 
-    /// Sets the transpose tile width in destination bytes. By default, matrix
-    /// transposes use one cache line. Prime-field byte packing fits the source
-    /// words and destination bytes of a square tile in L1, rounding its side
-    /// down to whole kernel vectors when possible. Zero selects one byte.
-    #[must_use]
-    pub fn with_transpose_tile_bytes(mut self, bytes: Option<usize>) -> Self {
-        self.transpose_tile_bytes = bytes;
-        self
-    }
-
-    /// Returns the caller's override of the transpose tile width in bytes.
-    pub fn transpose_tile_bytes(&self) -> Option<usize> {
-        self.transpose_tile_bytes
-    }
-
-    /// Sets the small-prime GEMM row-panel width in columns. `None` budgets
-    /// half of L2 for the packed right panel, or a single column where one
-    /// column exceeds that budget. A width of at least one kernel column group
-    /// is rounded down to whole groups.
-    #[must_use]
-    pub fn with_byte_row_panel_cols(mut self, cols: Option<NonZeroUsize>) -> Self {
-        self.byte_row_panel_cols = cols;
-        self
-    }
-
-    /// Returns the caller's override of the small-prime GEMM row-panel width.
-    pub fn byte_row_panel_cols(&self) -> Option<NonZeroUsize> {
-        self.byte_row_panel_cols
-    }
-
-    pub(crate) fn transpose_tile_width_bytes(&self) -> usize {
-        self.transpose_tile_bytes
-            .unwrap_or_else(|| host_caches().line)
-            .max(1)
-    }
-
     /// Returns the minimum volume for the GEMM AXPY fast path.
     pub fn axpy_fast_path_min_volume(&self) -> usize {
         self.axpy_fast_path_min_volume
-    }
-}
-
-/// Selector values for characteristic- and minimal-polynomial algorithms.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CharpolySelectors {
-    minpoly_early_stop_bits: usize,
-    block_krylov_width: usize,
-}
-
-impl CharpolySelectors {
-    /// Builds a characteristic-polynomial selector family.
-    ///
-    /// Every early-stop margin is admissible; see
-    /// [`crate::field::charpoly::MINPOLY_EARLY_STOP_BITS`].
-    #[must_use]
-    pub fn new(minpoly_early_stop_bits: usize) -> Self {
-        Self {
-            minpoly_early_stop_bits,
-            block_krylov_width: CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width,
-        }
-    }
-
-    /// Sets the block Krylov projection width for [`crate::field::matrix::FieldMatrix::charpoly`].
-    /// See [`Self::block_krylov_width`] for the accepted values.
-    #[must_use]
-    pub const fn with_block_krylov_width(mut self, width: usize) -> Self {
-        self.block_krylov_width = width;
-        self
-    }
-
-    /// Returns the configured block Krylov width. The default `0` selects a
-    /// width using the matrix dimension, register tile, and per-core caches.
-    /// `1` selects scalar Wiedemann projection. Larger values request an exact
-    /// width when it is below the matrix dimension and fits the cache budget,
-    /// and use automatic sizing otherwise.
-    pub fn block_krylov_width(&self) -> usize {
-        self.block_krylov_width
-    }
-
-    /// Returns the confidence margin, in bits, from which
-    /// [`crate::field::charpoly::minpoly_route`] derives the early-stop
-    /// window of the minimal-polynomial Krylov sequences.
-    pub fn minpoly_early_stop_bits(&self) -> usize {
-        self.minpoly_early_stop_bits
     }
 }
 
@@ -1481,8 +1003,8 @@ impl PrimeRouteSelectors {
     /// factors in f64 panels. PLE, echelon form, RREF, single-RHS solve and
     /// blocked inverse compare the smaller matrix dimension with this bound.
     /// The route admits a prime field when `(p-1) + r(p-1)²` stays below 2⁵³
-    /// at that dimension `r`; a byte prime also needs a zero
-    /// [`PleSelectors::panel_byte_lane_max_cols`]. `usize::MAX` selects word
+    /// at that dimension `r`; a byte prime also needs
+    /// [`crate::reference::BytePanelLane::Disabled`]. `usize::MAX` selects word
     /// elimination. The default of four u16 pivot-panel widths
     /// ([`gf2_kernels_simd::fp_medium_ple::KC_U16`]) gives resident
     /// elimination two levels of binary splits above the leaf; the selector
@@ -1506,60 +1028,26 @@ impl PrimeRouteSelectors {
     }
 }
 
-/// Selector values for sparse matrices.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SparseSelectors {
-    rref_direct_max_degree: usize,
-}
-
-impl SparseSelectors {
-    /// Sets the largest extension degree for direct sparse RREF products.
-    /// Zero offers the batch hook at every degree.
-    pub fn with_rref_direct_max_degree(mut self, degree: usize) -> Self {
-        self.rref_direct_max_degree = degree;
-        self
-    }
-
-    /// Largest absolute extension degree for direct sparse RREF products.
-    /// A flat degree-`d` map stages `2d` input and output coefficients for
-    /// `d²` base products per entry. Direct products are the default while
-    /// staging matches or exceeds that work. Prime fields use their native hook.
-    pub fn rref_direct_max_degree(&self) -> usize {
-        self.rref_direct_max_degree
-    }
-}
-
 /// The complete set of selector families carried by a profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoreSelectors {
-    /// Bit-buffer backend selectors.
-    pub bit_backend: BitBackendSelectors,
     /// Bit-matrix algorithm selectors.
     pub bit_matrix: BitMatrixSelectors,
     /// Structure-of-arrays batch selectors.
     pub soa_batch: SoaBatchSelectors,
     /// M4RM algorithm selectors.
     pub m4rm: M4rmSelectors,
-    /// PLE algorithm selectors.
-    pub ple: PleSelectors,
     /// GEMM algorithm selectors.
     pub gemm: GemmSelectors,
-    /// Characteristic-polynomial selectors.
-    pub charpoly: CharpolySelectors,
     /// Polynomial algorithm selectors.
     pub polynomial: PolynomialSelectors,
     /// Prime-field route selectors.
     pub prime_route: PrimeRouteSelectors,
-    /// Sparse-matrix selectors.
-    pub sparse: SparseSelectors,
 }
 
 impl CoreSelectors {
     /// The parser-free conservative selector families.
     pub const CONSERVATIVE: Self = Self {
-        bit_backend: BitBackendSelectors {
-            simd_min_words: None,
-        },
         bit_matrix: BitMatrixSelectors {
             transpose_macro_tile_blocks: None,
         },
@@ -1567,34 +1055,13 @@ impl CoreSelectors {
             parallel_chunk_len: crate::compute::SOA_PARALLEL_CHUNK_LEN,
         },
         m4rm: M4rmSelectors {
-            table_width: None,
-            table_count: None,
-            row_block: None,
             parallel_min_worker_bytes: None,
-        },
-        ple: PleSelectors {
-            panel_base_max_cols: None,
-            scalar_base_max_cols: crate::field::ple::PLE_SCALAR_BASE_MAX_COLS_DEFAULT,
-            panel_byte_lane_max_cols: gf2_kernels_simd::fp_small_panel::KC,
-            panel_u16_lane_max_cols: gf2_kernels_simd::fp_medium_ple::KC_U16,
         },
         gemm: GemmSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
-            panel_parallel_min_products: 2,
-            montgomery: MontgomeryGemm::STRUCTURAL,
-            skinny_output: SkinnyOutputGemm::STRUCTURAL,
-            gf256_gemm_padding_lines: None,
-            sliced_karatsuba_min_order: None,
+            skinny_output_max_bytes: None,
             panel_parallel_batch_cap: None,
-            panel_parallel_min_vector_chunks: None,
-            panel_evaluation_min_operand_bytes: None,
             panel_workspace_retention_bytes: None,
-            transpose_tile_bytes: None,
-            byte_row_panel_cols: None,
-        },
-        charpoly: CharpolySelectors {
-            minpoly_early_stop_bits: crate::field::charpoly::MINPOLY_EARLY_STOP_BITS,
-            block_krylov_width: 0,
         },
         polynomial: PolynomialSelectors {
             karatsuba_min_degree: crate::field::poly::KARATSUBA_THRESHOLD,
@@ -1605,9 +1072,6 @@ impl CoreSelectors {
         prime_route: PrimeRouteSelectors {
             resident_min_order: 4 * gf2_kernels_simd::fp_medium_ple::KC_U16,
             f64_k_chunk_cap: gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP,
-        },
-        sparse: SparseSelectors {
-            rref_direct_max_degree: 2,
         },
     };
 }
@@ -1643,8 +1107,7 @@ impl CoreTuning {
     };
 
     /// Builds a programmatic core section from validated selector families.
-    /// Optional overrides are encoded when set; structural panel,
-    /// skinny-output, and block Krylov defaults are encoded by omission.
+    /// Optional overrides are encoded when set.
     #[must_use]
     pub const fn from_selectors(selectors: CoreSelectors) -> Self {
         Self {
@@ -1658,11 +1121,6 @@ impl CoreTuning {
     #[must_use]
     pub fn selectors(&self) -> &CoreSelectors {
         &self.selectors
-    }
-
-    /// Returns the bit-backend selector family.
-    pub fn bit_backend(&self) -> &BitBackendSelectors {
-        &self.selectors.bit_backend
     }
 
     /// Returns the bit-matrix selector family.
@@ -1680,19 +1138,9 @@ impl CoreTuning {
         &self.selectors.m4rm
     }
 
-    /// Returns the PLE selector family.
-    pub fn ple(&self) -> &PleSelectors {
-        &self.selectors.ple
-    }
-
     /// Returns the GEMM selector family.
     pub fn gemm(&self) -> &GemmSelectors {
         &self.selectors.gemm
-    }
-
-    /// Returns the characteristic-polynomial selector family.
-    pub fn charpoly(&self) -> &CharpolySelectors {
-        &self.selectors.charpoly
     }
 
     /// Returns the polynomial selector family.
@@ -1703,11 +1151,6 @@ impl CoreTuning {
     /// Returns the prime-field route selector family.
     pub fn prime_route(&self) -> &PrimeRouteSelectors {
         &self.selectors.prime_route
-    }
-
-    /// Returns the sparse-matrix selector family.
-    pub fn sparse(&self) -> &SparseSelectors {
-        &self.selectors.sparse
     }
 }
 
@@ -1758,111 +1201,40 @@ struct CorePresence {
 
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
-    const M4RM_TABLE_WIDTH: u128 = 1 << 6;
-    const M4RM_TABLE_COUNT: u128 = 1 << 7;
-    const M4RM_ROW_BLOCK: u128 = 1 << 8;
     const M4RM_PARALLEL_MIN_WORKER_BYTES: u128 = 1 << 58;
-    const SKINNY_OUTPUT: u128 = 1 << 59;
+    const SKINNY_OUTPUT_MAX_BYTES: u128 = 1 << 59;
     const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
-    const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
-    const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
-    const BYTE_ROW_PANEL_COLS: u128 = 1 << 67;
-    const PANEL_BASE_MAX_COLS: u128 = 1 << 18;
-    const SIMD_MIN_WORDS: u128 = 1 << 0;
     const TRANSPOSE_MACRO_TILE_BLOCKS: u128 = 1 << 3;
-    // Omit the structural defaults from the canonical conservative profile.
-    const CONSERVATIVE: Self = Self {
-        families: ((1 << 13) - 1) & !((1 << 4) | (1 << 5) | (1 << 8)),
-        fields: ((1 << 51) - 1)
-            & !(Self::SIMD_MIN_WORDS
-                | Self::PANEL_BASE_MAX_COLS
-                | Self::TRANSPOSE_MACRO_TILE_BLOCKS)
-            & !((1 << 13) - Self::M4RM_TABLE_WIDTH)
-            & !((1 << 1)
-                | (1 << 2)
-                | (1 << 4)
-                | (1 << 13)
-                | (1 << 14)
-                | (1 << 15)
-                | (1 << 16)
-                | (1 << 17)
-                | (1 << 19)
-                | (1 << 23)
-                | (1 << 24)
-                | (1 << 26)
-                | (1 << 27)
-                | (1 << 28)
-                | (1 << 33)
-                | (1 << 34)
-                | (1 << 35)
-                | (1 << 37)
-                | (1 << 39)
-                | (1 << 41)
-                | (1 << 43)
-                | (1 << 45)),
-    };
-    const GF256_GEMM_PADDING_LINES: u128 = 1 << 69;
-    const SLICED_KARATSUBA_MIN_ORDER: u128 = 1 << 70;
     const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
-    const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u128 = 1 << 54;
-    const PANEL_EVALUATION_MIN_OPERAND_BYTES: u128 = 1 << 57;
+    const CONSERVATIVE: Self = Self {
+        families: (1 << 1) | (1 << 2) | (1 << 3) | (1 << 7) | (1 << 10) | (1 << 11),
+        fields: (1 << 5)
+            | (1 << 25)
+            | (1 << 29)
+            | (1 << 30)
+            | (1 << 31)
+            | (1 << 32)
+            | (1 << 36)
+            | (1 << 38),
+    };
 
     const fn programmatic(selectors: &CoreSelectors) -> Self {
-        // Preserve canonical bytes for profiles without optional overrides.
         let mut presence = Self::CONSERVATIVE;
         let gemm = &selectors.gemm;
-        if selectors.ple.panel_base_max_cols.is_some() {
-            presence.fields |= Self::PANEL_BASE_MAX_COLS;
-        }
-        if selectors.bit_backend.simd_min_words.is_some() {
-            presence.fields |= Self::SIMD_MIN_WORDS;
-        }
         if selectors.bit_matrix.transpose_macro_tile_blocks.is_some() {
             presence.fields |= Self::TRANSPOSE_MACRO_TILE_BLOCKS;
-        }
-        if gemm.gf256_gemm_padding_lines.is_some() {
-            presence.fields |= Self::GF256_GEMM_PADDING_LINES;
-        }
-        if gemm.sliced_karatsuba_min_order.is_some() {
-            presence.fields |= Self::SLICED_KARATSUBA_MIN_ORDER;
         }
         if gemm.panel_parallel_batch_cap.is_some() {
             presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
         }
-        if gemm.panel_parallel_min_vector_chunks.is_some() {
-            presence.fields |= Self::PANEL_PARALLEL_MIN_VECTOR_CHUNKS;
-        }
-        if gemm.panel_evaluation_min_operand_bytes.is_some() {
-            presence.fields |= Self::PANEL_EVALUATION_MIN_OPERAND_BYTES;
-        }
         if gemm.panel_workspace_retention_bytes.is_some() {
             presence.fields |= Self::PANEL_WORKSPACE_RETENTION_BYTES;
         }
-        if gemm.transpose_tile_bytes.is_some() {
-            presence.fields |= Self::TRANSPOSE_TILE_BYTES;
-        }
-        if gemm.byte_row_panel_cols.is_some() {
-            presence.fields |= Self::BYTE_ROW_PANEL_COLS;
-        }
-        if !gemm.skinny_output.is_structural() {
-            presence.fields |= Self::SKINNY_OUTPUT;
-        }
-        if selectors.m4rm.table_width.is_some() {
-            presence.fields |= Self::M4RM_TABLE_WIDTH;
-        }
-        if selectors.m4rm.table_count.is_some() {
-            presence.fields |= Self::M4RM_TABLE_COUNT;
-        }
-        if selectors.m4rm.row_block.is_some() {
-            presence.fields |= Self::M4RM_ROW_BLOCK;
+        if gemm.skinny_output_max_bytes.is_some() {
+            presence.fields |= Self::SKINNY_OUTPUT_MAX_BYTES;
         }
         if selectors.m4rm.parallel_min_worker_bytes.is_some() {
             presence.fields |= Self::M4RM_PARALLEL_MIN_WORKER_BYTES;
-        }
-        if selectors.charpoly.block_krylov_width
-            != CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width
-        {
-            presence.fields |= Self::BLOCK_KRYLOV_WIDTH;
         }
         presence
     }
@@ -1932,13 +1304,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
     fn decode_body(body: CanonicalValue) -> Result<CoreTuning, SectionError> {
         let selectors: JsonSelectors = body.deserialize()?;
         let presence = core_presence(&selectors);
-        let bit_backend = match selectors.bit_backend {
-            Present::Missing => JsonBitBackend::default(),
-            Present::Value(Some(bit_backend)) => bit_backend,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody("null bit_backend family".into()))
-            }
-        };
         let bit_matrix = match selectors.bit_matrix {
             Present::Missing => JsonBitMatrix::default(),
             Present::Value(Some(bit_matrix)) => bit_matrix,
@@ -1960,25 +1325,11 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 return Err(SectionError::InvalidBody("null m4rm family".into()))
             }
         };
-        let ple = match selectors.ple {
-            Present::Missing => JsonPle::default(),
-            Present::Value(Some(ple)) => ple,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody("null ple family".into()))
-            }
-        };
         let gemm = match selectors.gemm {
             Present::Missing => JsonGemm::default(),
             Present::Value(Some(gemm)) => gemm,
             Present::Value(None) => {
                 return Err(SectionError::InvalidBody("null gemm family".into()))
-            }
-        };
-        let charpoly = match selectors.charpoly {
-            Present::Missing => JsonCharpoly::default(),
-            Present::Value(Some(charpoly)) => charpoly,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody("null charpoly family".into()))
             }
         };
         let polynomial = match selectors.polynomial {
@@ -1995,14 +1346,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 return Err(SectionError::InvalidBody("null prime_route family".into()))
             }
         };
-        let sparse = match selectors.sparse {
-            Present::Missing => JsonSparse::default(),
-            Present::Value(Some(sparse)) => sparse,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody("null sparse family".into()))
-            }
-        };
-        let bit_backend = BitBackendSelectors::new(section_optional(bit_backend.simd_min_words)?);
         let bit_matrix =
             BitMatrixSelectors::new(section_optional(bit_matrix.transpose_macro_tile_blocks)?)
                 .map_err(core_section_error)?;
@@ -2026,46 +1369,19 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 })
             })
             .transpose()?;
-        let m4rm = M4rmSelectors::new(
-            section_optional(m4rm.table_width)?,
-            section_optional(m4rm.table_count)?,
-            section_optional(m4rm.row_block)?,
-        )
-        .map_err(core_section_error)?
-        .with_parallel_min_worker_bytes(parallel_min_worker_bytes);
-        let ple = PleSelectors::new(
-            section_optional(ple.panel_base_max_cols)?,
-            section_optional(ple.scalar_base_max_cols)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.ple.scalar_base_max_cols),
-            section_optional(ple.panel_byte_lane_max_cols)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .ple
-                    .panel_byte_lane_max_cols,
-            ),
-            section_optional(ple.panel_u16_lane_max_cols)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .ple
-                    .panel_u16_lane_max_cols,
-            ),
-        )
-        .map_err(core_section_error)?;
-        let positive = |value, field| {
-            section_optional(value)?
-                .map(|n| {
-                    NonZeroUsize::new(n).ok_or_else(|| {
-                        core_section_error(out_of_range(ProfileFamily::Gemm, field, 0u64))
-                    })
+        let m4rm =
+            M4rmSelectors::default().with_parallel_min_worker_bytes(parallel_min_worker_bytes);
+        let batch_cap = section_optional(gemm.panel_parallel_batch_cap)?
+            .map(|n| {
+                NonZeroUsize::new(n).ok_or_else(|| {
+                    core_section_error(out_of_range(
+                        ProfileFamily::Gemm,
+                        ProfileField::PanelParallelBatchCap,
+                        0u64,
+                    ))
                 })
-                .transpose()
-        };
-        let batch_cap = positive(
-            gemm.panel_parallel_batch_cap,
-            ProfileField::PanelParallelBatchCap,
-        )?;
-        let byte_row_panel_cols =
-            positive(gemm.byte_row_panel_cols, ProfileField::ByteRowPanelCols)?;
+            })
+            .transpose()?;
         let gemm = GemmSelectors::new(
             section_optional(gemm.axpy_fast_path_min_volume)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2074,86 +1390,13 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .axpy_fast_path_min_volume,
             ),
         )
-        .with_panel_parallel_min_products(
-            section_optional(gemm.panel_parallel_min_products)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .gemm
-                    .panel_parallel_min_products,
-            ),
+        .with_skinny_output_max_bytes(
+            section_optional(gemm.skinny_output_max_bytes)?.and_then(NonZeroUsize::new),
         )
-        .with_montgomery(MontgomeryGemm {
-            route: match section_optional(gemm.montgomery_route)?.unwrap_or(0) {
-                0 => MontgomeryGemmRoute::Auto,
-                1 => MontgomeryGemmRoute::Integer,
-                2 => MontgomeryGemmRoute::Digits,
-                _ => return Err(SectionError::InvalidBody("unknown montgomery_route".into())),
-            },
-            tile: match section_optional(gemm.montgomery_tile)?.unwrap_or(0) {
-                0 => ExactTile::FourByTwelve,
-                1 => ExactTile::OneByFour,
-                _ => return Err(SectionError::InvalidBody("unknown montgomery_tile".into())),
-            },
-            min_operand_bytes: section_optional(gemm.montgomery_min_operand_bytes)?
-                .and_then(std::num::NonZeroUsize::new),
-            panel_group: section_optional(gemm.montgomery_panel_group)?
-                .and_then(std::num::NonZeroUsize::new),
-            digit_width: section_optional(gemm.montgomery_digit_width)?
-                .and_then(std::num::NonZeroU32::new),
-        })
-        .with_skinny_output(SkinnyOutputGemm {
-            route: match section_optional(gemm.skinny_output_route)?.unwrap_or(0) {
-                0 => SkinnyOutputRoute::Auto,
-                1 => SkinnyOutputRoute::Baseline,
-                2 => SkinnyOutputRoute::ForceSkinny,
-                value => {
-                    return Err(SectionError::SelectorOutOfRange {
-                        family: "gemm",
-                        field: "skinny_output_route",
-                        value,
-                    });
-                }
-            },
-            min_rows: section_optional(gemm.skinny_output_min_rows)?.and_then(NonZeroUsize::new),
-            min_inner: section_optional(gemm.skinny_output_min_inner)?.and_then(NonZeroUsize::new),
-            min_cols: section_optional(gemm.skinny_output_min_cols)?.and_then(NonZeroUsize::new),
-            max_cols: section_optional(gemm.skinny_output_max_cols)?.and_then(NonZeroUsize::new),
-            max_bytes: section_optional(gemm.skinny_output_max_bytes)?.and_then(NonZeroUsize::new),
-            slab_bytes: section_optional(gemm.skinny_output_slab_bytes)?
-                .and_then(NonZeroUsize::new),
-        })
-        .with_gf256_gemm_padding_lines(positive(
-            gemm.gf256_gemm_padding_lines,
-            ProfileField::Gf256GemmPaddingLines,
-        )?)
-        .with_sliced_karatsuba_min_order(positive(
-            gemm.sliced_karatsuba_min_order,
-            ProfileField::SlicedKaratsubaMinOrder,
-        )?)
         .with_panel_parallel_batch_cap(batch_cap)
-        .with_panel_parallel_min_vector_chunks(section_optional(
-            gemm.panel_parallel_min_vector_chunks,
-        )?)
-        .with_panel_evaluation_min_operand_bytes(section_optional(
-            gemm.panel_evaluation_min_operand_bytes,
-        )?)
         .with_panel_workspace_retention_bytes(section_optional(
             gemm.panel_workspace_retention_bytes,
-        )?)
-        .with_transpose_tile_bytes(section_optional(gemm.transpose_tile_bytes)?)
-        .with_byte_row_panel_cols(byte_row_panel_cols);
-        let charpoly = CharpolySelectors::new(
-            section_optional(charpoly.minpoly_early_stop_bits)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .charpoly
-                    .minpoly_early_stop_bits,
-            ),
-        )
-        .with_block_krylov_width(
-            section_optional(charpoly.block_krylov_width)?
-                .unwrap_or(CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width),
-        );
+        )?);
         let polynomial = PolynomialSelectors::new(
             section_optional(polynomial.karatsuba_min_degree)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2196,22 +1439,13 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
-        let defaults = CoreSelectors::CONSERVATIVE.sparse;
-        let sparse = SparseSelectors {
-            rref_direct_max_degree: section_optional(sparse.rref_direct_max_degree)?
-                .unwrap_or(defaults.rref_direct_max_degree),
-        };
         let selectors = CoreSelectors {
-            bit_backend,
             bit_matrix,
             soa_batch,
             m4rm,
-            ple,
             gemm,
-            charpoly,
             polynomial,
             prime_route,
-            sparse,
         };
         Ok(CoreTuning {
             selectors,
@@ -2275,11 +1509,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         };
     }
     family!(
-        bit_backend,
-        1 << 0,
-        [simd_min_words => CorePresence::SIMD_MIN_WORDS]
-    );
-    family!(
         bit_matrix,
         1 << 1,
         [transpose_macro_tile_blocks => CorePresence::TRANSPOSE_MACRO_TILE_BLOCKS]
@@ -2293,20 +1522,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         m4rm,
         1 << 3,
         [
-            table_width => CorePresence::M4RM_TABLE_WIDTH,
-            table_count => CorePresence::M4RM_TABLE_COUNT,
-            row_block => CorePresence::M4RM_ROW_BLOCK,
             parallel_min_worker_bytes => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES,
-        ]
-    );
-    family!(
-        ple,
-        1 << 6,
-        [
-            panel_base_max_cols => CorePresence::PANEL_BASE_MAX_COLS,
-            scalar_base_max_cols => 1 << 20,
-            panel_byte_lane_max_cols => 1 << 21,
-            panel_u16_lane_max_cols => 1 << 22,
         ]
     );
     family!(
@@ -2314,35 +1530,9 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         1 << 7,
         [
             axpy_fast_path_min_volume => 1 << 25,
-            panel_parallel_min_products => 1 << 44,
-            montgomery_route => 1 << 46,
-            montgomery_tile => 1 << 47,
-            montgomery_min_operand_bytes => 1 << 48,
-            montgomery_panel_group => 1 << 49,
-            montgomery_digit_width => 1 << 50,
-            gf256_gemm_padding_lines => CorePresence::GF256_GEMM_PADDING_LINES,
-            sliced_karatsuba_min_order => CorePresence::SLICED_KARATSUBA_MIN_ORDER,
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
-            panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
-            panel_evaluation_min_operand_bytes => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES,
             panel_workspace_retention_bytes => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES,
-            transpose_tile_bytes => CorePresence::TRANSPOSE_TILE_BYTES,
-            byte_row_panel_cols => CorePresence::BYTE_ROW_PANEL_COLS,
-            skinny_output_route => CorePresence::SKINNY_OUTPUT,
-            skinny_output_min_rows => CorePresence::SKINNY_OUTPUT,
-            skinny_output_min_inner => CorePresence::SKINNY_OUTPUT,
-            skinny_output_min_cols => CorePresence::SKINNY_OUTPUT,
-            skinny_output_max_cols => CorePresence::SKINNY_OUTPUT,
-            skinny_output_max_bytes => CorePresence::SKINNY_OUTPUT,
-            skinny_output_slab_bytes => CorePresence::SKINNY_OUTPUT,
-        ]
-    );
-    family!(
-        charpoly,
-        1 << 9,
-        [
-            minpoly_early_stop_bits => 1 << 40,
-            block_krylov_width => CorePresence::BLOCK_KRYLOV_WIDTH,
+            skinny_output_max_bytes => CorePresence::SKINNY_OUTPUT_MAX_BYTES,
         ]
     );
     family!(
@@ -2361,11 +1551,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         [
             resident_min_order => 1 << 36,
             f64_k_chunk_cap => 1 << 38,
-        ]
-    );
-    family!(
-        sparse, 1 << 12, [
-            rref_direct_max_degree => 1 << 42,
         ]
     );
     presence
@@ -2393,13 +1578,6 @@ fn encode_core_body(
         };
     }
     family!(
-        "bit_backend",
-        1 << 0,
-        [
-            "simd_min_words" => CorePresence::SIMD_MIN_WORDS => selectors.bit_backend.simd_min_words.expect("declared SIMD threshold"),
-        ]
-    );
-    family!(
         "bit_matrix",
         1 << 1,
         [
@@ -2417,20 +1595,7 @@ fn encode_core_body(
         "m4rm",
         1 << 3,
         [
-            "table_width" => CorePresence::M4RM_TABLE_WIDTH => selectors.m4rm.table_width.expect("declared M4RM extent"),
-            "table_count" => CorePresence::M4RM_TABLE_COUNT => selectors.m4rm.table_count.expect("declared M4RM extent"),
-            "row_block" => CorePresence::M4RM_ROW_BLOCK => selectors.m4rm.row_block.expect("declared M4RM extent"),
             "parallel_min_worker_bytes" => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES => selectors.m4rm.parallel_min_worker_bytes.expect("declared M4RM threshold").get(),
-        ]
-    );
-    family!(
-        "ple",
-        1 << 6,
-        [
-            "panel_base_max_cols" => CorePresence::PANEL_BASE_MAX_COLS => selectors.ple.panel_base_max_cols(),
-            "scalar_base_max_cols" => 1 << 20 => selectors.ple.scalar_base_max_cols,
-            "panel_byte_lane_max_cols" => 1 << 21 => selectors.ple.panel_byte_lane_max_cols,
-            "panel_u16_lane_max_cols" => 1 << 22 => selectors.ple.panel_u16_lane_max_cols,
         ]
     );
     family!(
@@ -2438,35 +1603,9 @@ fn encode_core_body(
         1 << 7,
         [
             "axpy_fast_path_min_volume" => 1 << 25 => selectors.gemm.axpy_fast_path_min_volume,
-            "panel_parallel_min_products" => 1 << 44 => selectors.gemm.panel_parallel_min_products,
-            "montgomery_route" => 1 << 46 => selectors.gemm.montgomery.route as usize,
-            "montgomery_tile" => 1 << 47 => selectors.gemm.montgomery.tile as usize,
-            "montgomery_min_operand_bytes" => 1 << 48 => selectors.gemm.montgomery.min_operand_bytes.map_or(0, std::num::NonZeroUsize::get),
-            "montgomery_panel_group" => 1 << 49 => selectors.gemm.montgomery.panel_group.map_or(0, std::num::NonZeroUsize::get),
-            "montgomery_digit_width" => 1 << 50 => selectors.gemm.montgomery.digit_width.map_or(0, |v| v.get() as usize),
-            "gf256_gemm_padding_lines" => CorePresence::GF256_GEMM_PADDING_LINES => selectors.gemm.gf256_gemm_padding_lines.expect("declared lines"),
-            "sliced_karatsuba_min_order" => CorePresence::SLICED_KARATSUBA_MIN_ORDER => selectors.gemm.sliced_karatsuba_min_order.expect("declared minimum order"),
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
-            "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
-            "panel_evaluation_min_operand_bytes" => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES => selectors.gemm.panel_evaluation_min_operand_bytes.expect("declared operand size"),
             "panel_workspace_retention_bytes" => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES => selectors.gemm.panel_workspace_retention_bytes.expect("declared retention limit"),
-            "transpose_tile_bytes" => CorePresence::TRANSPOSE_TILE_BYTES => selectors.gemm.transpose_tile_bytes.expect("declared transpose tile width"),
-            "byte_row_panel_cols" => CorePresence::BYTE_ROW_PANEL_COLS => selectors.gemm.byte_row_panel_cols.expect("declared byte row-panel width").get(),
-            "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
-            "skinny_output_min_rows" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_rows.map_or(0, NonZeroUsize::get),
-            "skinny_output_min_inner" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_inner.map_or(0, NonZeroUsize::get),
-            "skinny_output_min_cols" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_cols.map_or(0, NonZeroUsize::get),
-            "skinny_output_max_cols" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.max_cols.map_or(0, NonZeroUsize::get),
-            "skinny_output_max_bytes" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.max_bytes.map_or(0, NonZeroUsize::get),
-            "skinny_output_slab_bytes" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.slab_bytes.map_or(0, NonZeroUsize::get),
-        ]
-    );
-    family!(
-        "charpoly",
-        1 << 9,
-        [
-            "minpoly_early_stop_bits" => 1 << 40 => selectors.charpoly.minpoly_early_stop_bits,
-            "block_krylov_width" => CorePresence::BLOCK_KRYLOV_WIDTH => selectors.charpoly.block_krylov_width,
+            "skinny_output_max_bytes" => CorePresence::SKINNY_OUTPUT_MAX_BYTES => selectors.gemm.skinny_output_max_bytes.map_or(0, NonZeroUsize::get),
         ]
     );
     family!(
@@ -2485,13 +1624,6 @@ fn encode_core_body(
         [
             "resident_min_order" => 1 << 36 => selectors.prime_route.resident_min_order,
             "f64_k_chunk_cap" => 1 << 38 => selectors.prime_route.f64_k_chunk_cap,
-        ]
-    );
-    family!(
-        "sparse",
-        1 << 12,
-        [
-            "rref_direct_max_degree" => 1 << 42 => selectors.sparse.rref_direct_max_degree,
         ]
     );
     Ok(())
@@ -2624,23 +1756,12 @@ where
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonSelectors {
-    bit_backend: Present<JsonBitBackend>,
     bit_matrix: Present<JsonBitMatrix>,
     soa_batch: Present<JsonSoaBatch>,
     m4rm: Present<JsonM4rm>,
-    ple: Present<JsonPle>,
     gemm: Present<JsonGemm>,
-    charpoly: Present<JsonCharpoly>,
     polynomial: Present<JsonPolynomial>,
     prime_route: Present<JsonPrimeRoute>,
-    sparse: Present<JsonSparse>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonBitBackend {
-    simd_min_words: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
@@ -2661,20 +1782,7 @@ struct JsonSoaBatch {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonM4rm {
-    table_width: Present<usize>,
-    table_count: Present<usize>,
-    row_block: Present<usize>,
     parallel_min_worker_bytes: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonPle {
-    panel_base_max_cols: Present<usize>,
-    scalar_base_max_cols: Present<usize>,
-    panel_byte_lane_max_cols: Present<usize>,
-    panel_u16_lane_max_cols: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
@@ -2682,36 +1790,9 @@ struct JsonPle {
 #[serde(default, deny_unknown_fields)]
 struct JsonGemm {
     axpy_fast_path_min_volume: Present<usize>,
-    panel_parallel_min_products: Present<usize>,
-    montgomery_route: Present<usize>,
-    montgomery_tile: Present<usize>,
-    /// Inclusive Auto cutoff. Zero or omission uses the structural L2 rule.
-    montgomery_min_operand_bytes: Present<usize>,
-    montgomery_panel_group: Present<usize>,
-    montgomery_digit_width: Present<u32>,
-    gf256_gemm_padding_lines: Present<usize>,
-    sliced_karatsuba_min_order: Present<usize>,
     panel_parallel_batch_cap: Present<usize>,
-    panel_parallel_min_vector_chunks: Present<usize>,
-    panel_evaluation_min_operand_bytes: Present<usize>,
     panel_workspace_retention_bytes: Present<usize>,
-    transpose_tile_bytes: Present<usize>,
-    byte_row_panel_cols: Present<usize>,
-    skinny_output_route: Present<u64>,
-    skinny_output_min_rows: Present<usize>,
-    skinny_output_min_inner: Present<usize>,
-    skinny_output_min_cols: Present<usize>,
-    skinny_output_max_cols: Present<usize>,
     skinny_output_max_bytes: Present<usize>,
-    skinny_output_slab_bytes: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonCharpoly {
-    minpoly_early_stop_bits: Present<usize>,
-    block_krylov_width: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
@@ -2730,11 +1811,4 @@ struct JsonPolynomial {
 struct JsonPrimeRoute {
     resident_min_order: Present<usize>,
     f64_k_chunk_cap: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonSparse {
-    rref_direct_max_degree: Present<usize>,
 }

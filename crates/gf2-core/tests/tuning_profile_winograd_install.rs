@@ -1,16 +1,12 @@
-//! Winograd admission asks the byte product's own route at the shape being
-//! split, so an installed `gemm.sliced_karatsuba_min_order` moves it. Each
-//! case runs in a fresh process, because `tuning::install` is one-shot.
+//! Winograd admission follows the byte product at the current shape.
 
-#[path = "support/core_tuning.rs"]
-mod support;
-
+use gf2_core::reference::{self, Routes, SlicedProduct};
 use std::num::NonZeroUsize;
 
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::field::winograd::{gemm_winograd_observed, WinogradRoute};
+use gf2_core::field::winograd::WinogradRoute;
 use gf2_core::gf2m::{Gf256, Gf256GemmBlocking, Poly11d};
-use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+use gf2_core::tuning;
 
 type Byte = Gf256<Poly11d>;
 
@@ -34,10 +30,10 @@ fn blocking_order() -> usize {
 
 /// The route of a square at [`blocking_order`], which the conservative
 /// bit-sliced schedule declines, with its product checked.
-fn route_at_blocking_order() -> WinogradRoute {
+fn route_at_blocking_order(routes: Routes) -> WinogradRoute {
     let n = blocking_order();
     let (a, b) = (square(n, 1), square(n, 2));
-    let (product, route) = gemm_winograd_observed(&a, &b);
+    let (product, route) = reference::gemm_winograd_observed(routes, &a, &b);
     assert_eq!(product, gemm(&a, &b));
     route
 }
@@ -48,28 +44,21 @@ fn half_l2_admits(n: usize) -> bool {
     2 * h * h * size_of::<Byte>() >= tuning::host_caches().l2
 }
 
-support::fresh_tuning_test!(
-    conservative_profile_peels_where_the_half_l2_rule_admits,
-    {
-        let n = blocking_order();
-        let expected = if half_l2_admits(n) {
-            WinogradRoute::Winograd
-        } else {
-            WinogradRoute::Classical
-        };
-        assert_eq!(route_at_blocking_order(), expected);
-    },
-    installed_karatsuba_order_keeps_the_square_whole,
-    {
-        let n = blocking_order();
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_sliced_karatsuba_min_order(NonZeroUsize::new(n / 2));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        assert_eq!(route_at_blocking_order(), WinogradRoute::Classical);
-    }
-);
+#[test]
+fn structural_admission_follows_the_half_l2_rule() {
+    let n = blocking_order();
+    let expected = if half_l2_admits(n) {
+        WinogradRoute::Winograd
+    } else {
+        WinogradRoute::Classical
+    };
+    assert_eq!(route_at_blocking_order(Routes::AUTOMATIC), expected);
+}
+
+#[test]
+fn forced_slicing_keeps_the_square_whole() {
+    let n = blocking_order();
+    let routes = Routes::AUTOMATIC
+        .with_sliced_product(SlicedProduct::FromOrder(NonZeroUsize::new(n / 2).unwrap()));
+    assert_eq!(route_at_blocking_order(routes), WinogradRoute::Classical);
+}

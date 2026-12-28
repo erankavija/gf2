@@ -11,12 +11,10 @@ whatever the library's routing would select:
 
 - Arm `scalar` measures the scalar kernels. `xor`, `and`, `or`, `not` and
   `popcount` call `kernels::scalar::SCALAR_BACKEND` through the `Backend`
-  trait; `and_popcount` and `resolve_xor_sources` call the scalar function
-  their `resolve_*` binds under an installed `bit_backend.simd_min_words` of
-  `usize::MAX`.
+  trait. The two composite operations bind `BitBackend::Scalar` before timing.
 - Arm `simd` measures the detected SIMD kernels: the same five operations call
   the backend `kernels::simd::maybe_simd` returns, and the two resolved
-  functions bind the SIMD kernel under an installed threshold of 0.
+  functions bind the SIMD kernel with `BitBackend::SimdFrom(0)`.
 
 The direct calls omit the routing compare of `kernels::ops`, so a cell
 measures the kernel the routing chooses between. [`compare.sh`](compare.sh)

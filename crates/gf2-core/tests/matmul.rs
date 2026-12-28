@@ -350,13 +350,19 @@ fn matmul_routes_match_bitwise_on_rectangular_boundaries() {
             (7, 8, 16),
             (8, 8, usize::MAX),
         ] {
-            let selectors =
-                gf2_core::tuning::M4rmSelectors::new(Some(width), Some(count), Some(block))
-                    .unwrap();
+            use gf2_core::reference::{Extent, M4rmShape, Routes, SkinnyOutput};
+            let exact = |n: usize| Extent::Exactly(n.try_into().unwrap());
+            let shape = M4rmShape::AUTOMATIC
+                .with_table_width(exact(width))
+                .with_table_count(exact(count))
+                .with_row_block(exact(block));
+            let routes = Routes::AUTOMATIC
+                .with_m4rm(shape)
+                .with_skinny_output(SkinnyOutput::Baseline);
             assert_eq!(
-                gf2_core::alg::m4rm::multiply_with_selectors_for_test(a, b, &selectors),
+                gf2_core::reference::m4rm_multiply_serial(routes, a, b),
                 *expected,
-                "{} × {} × {} with {selectors:?}",
+                "{} × {} × {} with {shape:?}",
                 a.rows(),
                 a.cols(),
                 b.cols()

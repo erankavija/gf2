@@ -1,6 +1,7 @@
 //! Packed PLE decomposition over GF(2).
 
 use gf2_core::alg::rref::TableSchedule;
+use gf2_core::reference::{BitBackend, Routes};
 use gf2_core::{BitMatrix, BitVec};
 
 #[test]
@@ -80,7 +81,7 @@ fn packed_ple_inverts_dense_permuted_identity_rhs_across_stripes() {
 }
 
 #[test]
-fn packed_ple_factors_do_not_depend_on_the_table_width() {
+fn packed_ple_factors_do_not_depend_on_the_table_width_or_backend() {
     for rows in [0, 1, 63, 64, 65] {
         for cols in [0, 1, 63, 64, 65] {
             let mut a = BitMatrix::random_seeded(rows, cols, 17);
@@ -99,12 +100,19 @@ fn packed_ple_factors_do_not_depend_on_the_table_width() {
             let row_bytes = cols.div_ceil(64) * 8;
             for (bits, tables) in (1..=10).flat_map(|bits| [0, 2, 4].map(|t| (bits, t))) {
                 let schedule = TableSchedule::new(bits, tables * (row_bytes << bits));
-                let held = a.clone().ple_with_schedule(schedule);
-                let case = format!("{rows}x{cols} {schedule:?}");
-                assert_eq!(held.rank(), rank, "{case}");
-                let (p, pl, pe) = held.into_factors();
-                assert_eq!(p.indices(), perm.indices(), "{case}");
-                assert_eq!((pl, pe), (l.clone(), e.clone()), "{case}");
+                for backend in [
+                    BitBackend::Automatic,
+                    BitBackend::Scalar,
+                    BitBackend::SimdFrom(0),
+                ] {
+                    let routes = Routes::AUTOMATIC.with_bit_backend(backend);
+                    let held = routes.on(&a).ple_with_schedule(schedule);
+                    let case = format!("{rows}x{cols} {schedule:?} {backend:?}");
+                    assert_eq!(held.rank(), rank, "{case}");
+                    let (p, pl, pe) = held.into_factors();
+                    assert_eq!(p.indices(), perm.indices(), "{case}");
+                    assert_eq!((pl, pe), (l.clone(), e.clone()), "{case}");
+                }
             }
         }
     }

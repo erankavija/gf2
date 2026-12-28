@@ -286,7 +286,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
 
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
-        choice: crate::reference::Routes,
+        routes: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -295,14 +295,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }
-        super::newton_john::try_schur(
-            choice.fused_admission,
-            TypeWitness::new(),
-            a,
-            b,
-            out,
-            scratch,
-        )
+        super::newton_john::try_schur(routes, TypeWitness::new(), a, b, out, scratch)
     }
 
     #[cfg(not(verify_lean))]
@@ -422,7 +415,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
     /// Reports the bit-sliced Karatsuba product of [`Self::try_simd_gemm_row_major`]
     /// as subcubic.
     fn gemm_capability(
-        _: crate::reference::Routes,
+        routes: crate::reference::Routes,
         m: usize,
         k: usize,
         n: usize,
@@ -431,6 +424,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         let subcubic = Self::DEGREE == 8
             && accelerated
             && super::gf256_karatsuba::takes_bit_sliced_route(
+                routes,
                 &GemmShape { m, k, n },
                 Gf256GemmBlocking::structural(),
             );
@@ -440,6 +434,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
                     && (Self::BYTE_PERMIT.is_some()
                         || (Self::DEGREE < 8
                             && super::newton_john::admitted(
+                                routes,
                                 Cfg::M,
                                 Cfg::MODULUS[0],
                                 GemmShape { m, k, n },
@@ -454,7 +449,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
     /// large degree-eight squares. All routes read the right operand
     /// in row order, including the blocked byte product.
     fn try_simd_gemm_row_major(
-        _: crate::reference::Routes,
+        routes: crate::reference::Routes,
         a: &[Self],
         b: &[Self],
         m: usize,
@@ -464,6 +459,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         mut scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
         if super::newton_john::try_byte_gemm(
+            routes,
             TypeWitness::new(),
             a,
             b,
@@ -483,6 +479,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         let out = Self::as_byte_slice_mut_unchecked(out);
         if Self::DEGREE == 8
             && super::gf256_karatsuba::try_multiply(
+                routes,
                 &shape,
                 blocking,
                 a,
@@ -498,6 +495,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         };
         // An unaligned right operand is copied into the lent buffer.
         gemm_bytes_aligning(
+            routes,
             tables,
             &shape,
             blocking,
@@ -522,7 +520,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
     /// `out`; only the right operand, which this hook receives transposed, is
     /// copied back into row order.
     fn try_simd_gemm_classical(
-        _: crate::reference::Routes,
+        routes: crate::reference::Routes,
         a: &[Self],
         b_t: &[Self],
         m: usize,
@@ -535,6 +533,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
             return false;
         };
         gemm_transposed_bytes(
+            routes,
             tables,
             &GemmShape { m, k, n },
             Gf256GemmBlocking::structural(),
