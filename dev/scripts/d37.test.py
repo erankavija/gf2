@@ -708,6 +708,17 @@ class WitnessRun(unittest.TestCase):
             with self.subTest(row=bad), self.assertRaises(ValueError):
                 d37.units(self.units, "dense")
 
+    def test_dense_winograd_towers(self):
+        for field, carrier, leaf in (("tower-31", "QuadraticExt<CubicExt<Fp<31>>>", 64),
+                                     ("tower-5", "ConstQuotient<2,QuadraticExt<Fp<5>>>", 256)):
+            for order in (leaf, 2 * leaf):
+                row = dense_row("winograd", field, carrier, order, 17, 17 ^ 41)
+                with self.subTest(field=field, order=order):
+                    self.assertEqual(d37.Dense.parse(row).key, row)
+        for bad in ("tower-", "tower-0", "tower-05", "tower--5", "tower-5-extra"):
+            with self.subTest(field=bad), self.assertRaises(ValueError):
+                d37.Dense.parse(dense_row("winograd", bad, "invalid", 256))
+
     def test_dense_guard_rows_parse(self):
         self.units.write_text("\n".join(UNIT_ROWS))
         units = d37.units(self.units, "dense")
