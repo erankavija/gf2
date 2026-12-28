@@ -695,13 +695,6 @@ fn median_duration(samples: &[Duration]) -> Duration {
     sorted.sort();
     sorted[sorted.len() / 2]
 }
-fn rounds(longest_ns: f64) -> usize {
-    if longest_ns > 10_000_000_000. {
-        3
-    } else {
-        5
-    }
-}
 fn completed_rounds(unit: &Unit) -> usize {
     let eligible = unit
         .checks
@@ -1508,7 +1501,6 @@ impl Engine<'_> {
         };
         let grid = Grid::for_field(cell.field);
         let mut completed_references = BTreeSet::new();
-        let mut longest: f64 = 0.;
         let mut mismatches: Vec<(ArmName, PathBuf)> = Vec::new();
         let gf2_out = workspace.join("arm-0");
         let mut pending = VecDeque::from_iter(0..self.variants.len());
@@ -1599,7 +1591,6 @@ impl Engine<'_> {
                         if variant.reference.is_none() {
                             routes = time.routes;
                         }
-                        longest = longest.max(time.ns_per_call);
                         self.validate(
                             cell,
                             fixture,
@@ -1786,10 +1777,7 @@ impl Engine<'_> {
         if matches!(self.mode, Mode::StartCheck) {
             return Ok(unit);
         }
-        let round_count = match grid {
-            Grid::Frozen => rounds(longest),
-            Grid::OffGrid => 5,
-        };
+        let round_count = 5;
         if unit.failure.is_none() {
             'timing: for round in 0..round_count {
                 for (position, slot) in rotation(eligible.len(), round).into_iter().enumerate() {

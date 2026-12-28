@@ -613,13 +613,12 @@ includes LinBox import and finalization and FFLAS `sparse_init`. First use
 includes work performed inside the first call, including gf2's lazy CSR
 packing and any in-call conversion in the reference.
 
-Each frozen unit runs five paired rounds, reduced to three if any pre-timing call
-reports more than ten seconds per call. Every eligible variant appears in every
-round. Round r rotates the list `[gf2, eligible references in configuration and
-variant order]` left by r. The driver takes each arm's median across all
-completed rounds. For forward sparse matvec and matmat, `timing=steady-state`
-uses `ns_per_call` and `timing=first-use` uses `cold_ns`. Each has its own
-fastest reference and ratio. For every other operation,
+Each window unit runs five paired rounds on either grid. Every eligible
+variant appears in every round. Round r rotates the list `[gf2, eligible
+references in configuration and variant order]` left by r. The driver takes
+each arm's median across all completed rounds. For forward sparse matvec and
+matmat, `timing=steady-state` uses `ns_per_call` and `timing=first-use` uses
+`cold_ns`. Each has its own fastest reference and ratio. For every other operation,
 `timing=including-first-call` uses `ns_per_call` across all completed rounds.
 The report lists `first-use-arms` whose samples all have `calls == 1`.
 

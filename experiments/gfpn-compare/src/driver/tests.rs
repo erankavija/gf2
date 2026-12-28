@@ -6,8 +6,6 @@ fn paired_order_and_median() {
     assert_eq!(rotation(3, 1), vec![1, 2, 0]);
     assert_eq!(rotation(3, 2), vec![2, 0, 1]);
     assert_eq!(median(&[90., 1., 4., 7., 3.]), 4.);
-    assert_eq!(rounds(10_000_000_000.), 5);
-    assert_eq!(rounds(10_000_000_001.), 3);
 }
 
 use std::os::unix::fs::PermissionsExt;
@@ -2149,6 +2147,20 @@ fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
 }
 
 #[test]
+fn frozen_window_takes_five_rounds_after_a_long_check() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "good", &[1, 1, 2, 3, 4, 5]),
+        h.stub("reference", "good", &[10_000_000_001, 10]),
+    ];
+    let unit = h.measure(arms);
+
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(completed_rounds(&unit), 5);
+    assert_eq!(unit.ratio, Some(0.3));
+}
+
+#[test]
 fn indication_deadline_keeps_one_complete_round() {
     let mut h = Harness::new(Operation::Gemm);
     let arms = vec![
@@ -2361,14 +2373,8 @@ fn fallback_denominator_and_budget_variants() {
 }
 
 #[test]
-fn slow_check_reduces_rounds_and_timing_failure_is_not_complete() {
+fn timing_failure_is_not_complete() {
     let mut h = Harness::new(Operation::Gemm);
-    let arms = vec![
-        h.stub("gf2", "good", &[10_000_000_001, 1]),
-        h.stub("ref", "good", &[1]),
-    ];
-    let unit = h.measure(arms);
-    assert_eq!(unit.samples.len(), 6);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("fail-later", "fail-timing", &[1]),
