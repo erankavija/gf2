@@ -113,18 +113,24 @@ static const char* field_tag_for_m(int m) {
     }
 }
 
-static void emit_csv(const char* op, int m_field,
+static void print_row(const char* op, int m_field,
                      size_t mr, size_t k, size_t n,
                      const char* regime,
                      uint64_t seed,
                      uint64_t wall_ns,
                      double throughput_ops) {
-    printf("m4rie,%s,%s,%zu,%zu,%zu,%s,%llu,%llu,%.6e\n",
+    printf("m4rie,%s,%s,%zu,%zu,%zu,%s,%llu,%llu,%.6e",
            op, field_tag_for_m(m_field),
            mr, k, n, regime,
            (unsigned long long)seed,
            (unsigned long long)wall_ns,
            throughput_ops);
+}
+
+static void emit_csv(const char* op, int m_field, size_t mr, size_t k, size_t n,
+                     const char* regime, uint64_t seed, uint64_t wall_ns, double throughput_ops) {
+    print_row(op, m_field, mr, k, n, regime, seed, wall_ns, throughput_ops);
+    putchar('\n');
     fflush(stdout);
 }
 
@@ -230,8 +236,114 @@ static void mul_sample(mzed_t* C, enum rect_product config, const mzed_t* A, con
     else mzed_free(packed_product(config, A, B, cutoff));
 }
 
+/* The native result of one call, kept until the next call of its sample. */
+typedef struct {
+    mzed_t* packed;
+    mzd_slice_t* sliced;
+    mzp_t *P, *Q;
+    rci_t rank;
+} call_result;
+
+static void result_clear(call_result* r) {
+    if (r->packed) mzed_free(r->packed);
+    if (r->sliced) mzd_slice_free(r->sliced);
+    if (r->P) mzp_free(r->P);
+    if (r->Q) mzp_free(r->Q);
+    memset(r, 0, sizeof(*r));
+}
+
+/* A packed copy that outlives the next call. */
+static call_result result_copy(const call_result* r) {
+    call_result copy = {0};
+    copy.packed = r->sliced ? mzed_cling(NULL, r->sliced) : mzed_copy(NULL, r->packed);
+    if (r->P) {
+        copy.P = mzp_init(r->P->length);
+        copy.Q = mzp_init(r->Q->length);
+        memcpy(copy.P->values, r->P->values, sizeof(rci_t) * (size_t)r->P->length);
+        memcpy(copy.Q->values, r->Q->values, sizeof(rci_t) * (size_t)r->Q->length);
+    }
+    copy.rank = r->rank;
+    return copy;
+}
+
+static int result_equal(const call_result* a, const call_result* b) {
+    if (a->rank != b->rank || mzed_cmp(a->packed, b->packed)) return 0;
+    return !a->P || (!memcmp(a->P->values, b->P->values, sizeof(rci_t) * (size_t)a->P->length) &&
+                     !memcmp(a->Q->values, b->Q->values, sizeof(rci_t) * (size_t)a->Q->length));
+}
+
+/* FNV-1a over the elements in row-major order, low byte first. */
+static uint64_t checksum(const mzed_t* A) {
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    for (rci_t i = 0; i < A->nrows; ++i)
+        for (rci_t j = 0; j < A->ncols; ++j) {
+            word value = mzed_read_elem(A, i, j);
+            for (int bit = 0; bit < A->finite_field->degree; bit += 8)
+                hash = (hash ^ ((value >> bit) & 0xff)) * UINT64_C(0x100000001b3);
+        }
+    return hash;
+}
+
+/* Makes one call, replacing the previous result, and returns its timed nanoseconds. */
+typedef uint64_t (*timed_call)(void* context, call_result* result);
+
+typedef struct {
+    uint64_t calls, total_ns, warmup_ns;
+    call_result first;
+} steady_sample;
+
+/* One untimed warm-up call, then timed calls until their total reaches floor_ns, at least one.
+ * Returns whether the last result equals the first. The caller clears sample->first. */
+static int sample_steady(uint64_t floor_ns, timed_call call, void* context, steady_sample* sample) {
+    call_result result = {0};
+    sample->warmup_ns = call(context, &result);
+    sample->first = result_copy(&result);
+    sample->calls = sample->total_ns = 0;
+    do {
+        sample->total_ns += call(context, &result);
+        ++sample->calls;
+    } while (sample->total_ns < floor_ns);
+    call_result last = result_copy(&result);
+    const int same = result_equal(&sample->first, &last);
+    result_clear(&last);
+    result_clear(&result);
+    return same;
+}
+
+/* The row of a steady-state sample; check is the rank for PLUQ, else the first result's checksum. */
+static void emit_steady(const char* op, int m_field, size_t mr, size_t k, size_t n,
+                        const char* regime, uint64_t seed, double work,
+                        const steady_sample* sample) {
+    const uint64_t mean_ns = sample->total_ns / sample->calls;
+    print_row(op, m_field, mr, k, n, regime, seed, mean_ns, work / ((double)mean_ns * 1.0e-9));
+    printf(",%llu,%llu,%llu\n", (unsigned long long)sample->calls,
+           (unsigned long long)sample->warmup_ns,
+           (unsigned long long)(sample->first.P ? (uint64_t)sample->first.rank
+                                                : checksum(sample->first.packed)));
+    fflush(stdout);
+}
+
+typedef struct {
+    enum rect_product config;
+    const mzed_t *A, *B;
+    const mzd_slice_t *As, *Bs;
+    blm_t* map;
+    int cutoff;
+} product_call;
+
+/* Releasing the previous product is timed, as each timed product releases its own. */
+static uint64_t call_product(void* context, call_result* result) {
+    const product_call* c = context;
+    const uint64_t start = monotonic_ns();
+    result_clear(result);
+    if (c->As) result->sliced = sliced_product(c->config, c->As, c->Bs, c->map);
+    else result->packed = packed_product(c->config, c->A, c->B, c->cutoff);
+    return monotonic_ns() - start;
+}
+
 static int bench_product(const gf2e* ff, int m_field, GemmCell cell, const char* regime,
-                          int warmup, int iters, int paired, int dump, enum rect_product config) {
+                          int warmup, int iters, int paired, int dump, enum rect_product config,
+                          uint64_t floor_ns) {
     const rci_t m = (rci_t)cell.m, k = (rci_t)cell.k, n = (rci_t)cell.n;
     mzed_t* A;
     if (strcmp(regime, "deficient") == 0) {
@@ -265,7 +377,19 @@ static int bench_product(const gf2e* ff, int m_field, GemmCell cell, const char*
         map = blm_init_crt(ff, m_field, m_field, polynomial_degrees, djb);
     }
 
-    if (dump) {
+    int status = 0;
+    if (floor_ns) {
+        product_call context = {config, A, B, As, Bs, map, cutoff};
+        steady_sample sample;
+        if (sample_steady(floor_ns, call_product, &context, &sample)) {
+            emit_steady("matmul", m_field, m, k, n, regime, cell.seed_a,
+                        2.0 * (double)m * (double)k * (double)n, &sample);
+        } else {
+            fprintf(stderr, "the last product differs from the first\n");
+            status = 1;
+        }
+        result_clear(&sample.first);
+    } else if (dump) {
         if (As) {
             mzd_slice_t* Cs = sliced_product(config, As, Bs, map);
             const mzd_slice_t* matrices[] = {As, Bs, Cs};
@@ -303,13 +427,13 @@ static int bench_product(const gf2e* ff, int m_field, GemmCell cell, const char*
     mzed_free(A);
     mzed_free(B);
     if (C) mzed_free(C);
-    return 0;
+    return status;
 }
 
 static void bench_matmul(const gf2e* ff, int m_field, rci_t n, const char* regime, uint64_t seed,
                          int warmup, int iters) {
     const GemmCell cell = {n, n, n, seed, seed ^ 0x1111111111111111ULL};
-    bench_product(ff, m_field, cell, regime, warmup, iters, 0, 0, AUTO);
+    bench_product(ff, m_field, cell, regime, warmup, iters, 0, 0, AUTO, 0);
 }
 
 /* M4RIE has triangular solves but no complete dense-system solve entry
@@ -360,7 +484,18 @@ static int check_pluq(const mzed_t* A, const mzd_slice_t* packed, const mzp_t* P
 
 enum dense_output { TIME, CHECK_FIXTURE, DUMP };
 
-static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, enum dense_output output) {
+/* Newton-John inversion aborts on singular input. */
+static int full_rank(const mzed_t* A) {
+    mzed_t* work = mzed_copy(NULL, A);
+    rci_t rank = mzed_echelonize(work, 0);
+    mzed_free(work);
+    return rank == A->nrows;
+}
+
+/* With `keep`, PLUQ and inversion move their result there in place of freeing it, and the caller
+ * has made the rank preflight. */
+static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, enum dense_output output,
+                        call_result* keep) {
     const rci_t n = A->nrows;
     uint64_t start;
     int ok = 1;
@@ -371,9 +506,13 @@ static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, enum d
         rci_t rank = mzd_slice_pluq(sliced, P, Q);
         *ns = monotonic_ns() - start;
         if (output == CHECK_FIXTURE) ok = check_pluq(A, sliced, P, Q, rank);
-        mzp_free(P);
-        mzp_free(Q);
-        mzd_slice_free(sliced);
+        if (keep) {
+            *keep = (call_result){.sliced = sliced, .P = P, .Q = Q, .rank = rank};
+        } else {
+            mzp_free(P);
+            mzp_free(Q);
+            mzd_slice_free(sliced);
+        }
     } else if (op == RREF) {
         start = monotonic_ns();
         rci_t rank = mzed_echelonize(A, 1);
@@ -382,21 +521,73 @@ static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, enum d
         if (output == CHECK_FIXTURE) ok = rank == 2 && matrix_matches(A, expected);
         if (output == DUMP) dump_matrix(A);
     } else {
-        /* Newton-John inversion aborts on singular input. Keep the native
-         * rank preflight outside the inverse timer and preserve the input. */
-        mzed_t* work = mzed_copy(NULL, A);
-        rci_t rank = mzed_echelonize(work, 0);
-        mzed_free(work);
-        if (rank != n) return 3;
+        /* Keep the native rank preflight outside the inverse timer and preserve
+         * the input. */
+        if (!keep && !full_rank(A)) return 3;
         start = monotonic_ns();
         mzed_t* inverse = mzed_invert_newton_john(NULL, A);
         *ns = monotonic_ns() - start;
         static const word expected[] = {5,2, 2,1};
         if (output == CHECK_FIXTURE) ok = matrix_matches(inverse, expected);
         if (output == DUMP) dump_matrix(inverse);
-        mzed_free(inverse);
+        if (keep) keep->packed = inverse;
+        else mzed_free(inverse);
     }
     return ok ? 0 : 1;
+}
+
+typedef struct {
+    enum dense_operation op;
+    mzed_t* A;
+} dense_call;
+
+static uint64_t call_dense(void* context, call_result* result) {
+    const dense_call* c = context;
+    uint64_t ns;
+    result_clear(result);
+    dense_sample(c->op, c->A, &ns, TIME, result);
+    return ns;
+}
+
+/* A call of scripted durations whose result is a 1x1 matrix holding `value` of that call. */
+typedef struct {
+    const gf2e* ff;
+    const uint64_t* ns;
+    const word* values;
+    size_t calls;
+} scripted_call;
+
+static uint64_t call_scripted(void* context, call_result* result) {
+    scripted_call* c = context;
+    result_clear(result);
+    result->packed = mzed_init(c->ff, 1, 1);
+    mzed_write_elem(result->packed, 0, 0, c->values[c->calls]);
+    return c->ns[c->calls++];
+}
+
+/* The call rule under a floor of 10, with a warm-up in no total. */
+static int smoke_steady(const gf2e* ff) {
+    static const struct {
+        uint64_t ns[4];
+        word values[4];
+        uint64_t calls, total;
+        int same;
+    } cases[] = {
+        {{100, 4, 4, 4}, {1, 1, 1, 1}, 3, 12, 1},
+        {{100, 50}, {1, 1}, 1, 50, 1},
+        {{1, 10}, {1, 2}, 1, 10, 0},
+    };
+    int failed = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        scripted_call context = {ff, cases[i].ns, cases[i].values, 0};
+        steady_sample sample;
+        const int same = sample_steady(10, call_scripted, &context, &sample);
+        failed |= same != cases[i].same || context.calls != cases[i].calls + 1 ||
+                  sample.calls != cases[i].calls || sample.total_ns != cases[i].total ||
+                  sample.warmup_ns != cases[i].ns[0];
+        result_clear(&sample.first);
+    }
+    return failed;
 }
 
 static int smoke_dense(const gf2e* ff) {
@@ -405,13 +596,13 @@ static int smoke_dense(const gf2e* ff) {
     uint64_t ns;
     mzed_t* A = mzed_init(ff, 3, 3);
     for (int i = 0; i < 9; ++i) mzed_write_elem(A, i / 3, i % 3, singular[i]);
-    int failed = dense_sample(PLUQ, A, &ns, CHECK_FIXTURE) ||
-                 dense_sample(INVERT, A, &ns, CHECK_FIXTURE) != 3 ||
-                 dense_sample(RREF, A, &ns, CHECK_FIXTURE);
+    int failed = dense_sample(PLUQ, A, &ns, CHECK_FIXTURE, NULL) ||
+                 dense_sample(INVERT, A, &ns, CHECK_FIXTURE, NULL) != 3 ||
+                 dense_sample(RREF, A, &ns, CHECK_FIXTURE, NULL);
     mzed_free(A);
     A = mzed_init(ff, 2, 2);
     for (int i = 0; i < 4; ++i) mzed_write_elem(A, i / 2, i % 2, invertible[i]);
-    failed |= dense_sample(INVERT, A, &ns, CHECK_FIXTURE);
+    failed |= dense_sample(INVERT, A, &ns, CHECK_FIXTURE, NULL);
     mzed_free(A);
     return failed;
 }
@@ -524,6 +715,7 @@ static int smoke_one_field(int m_field, word minpoly, uint64_t master_seed) {
     mzed_free(B);
     mzed_free(C);
     errors += smoke_dense(ff);
+    errors += smoke_steady(ff);
     gf2e_free(ff);
 
     if (errors || internal_errors) {
@@ -546,7 +738,7 @@ static int run_smoke(uint64_t master_seed) {
 
 /* ──────────────── main: argument parsing + sweep ───────────────────── */
 
-static int dense_main(int argc, char** argv, int option) {
+static int dense_main(int argc, char** argv, int option, uint64_t floor_ns) {
     uint64_t seed = DENSE_CELL_DEFAULT_SEED;
     if (strcmp(argv[option], "--dense-list") == 0) {
         if (argc != 2) return 2;
@@ -571,13 +763,31 @@ static int dense_main(int argc, char** argv, int option) {
         for (size_t j = 0; j < sizeof(dense_ops) / sizeof(*dense_ops); ++j) {
             if (strcmp(argv[option + 1], dense_ops[j])) continue;
             if (dump && j == PLUQ) return 2;
+            if (floor_ns && (dump || j == RREF)) return 2;
             gf2e* ff = gf2e_init(fields[i].minpoly);
             mzed_t* A = mzed_init(ff, (rci_t)n, (rci_t)n);
             fill_uniform_gf2m(A, ff->degree, seed);
             uint64_t ns;
             if (dump) dump_matrix(A);
-            int status = dense_sample((enum dense_operation)j, A, &ns, dump ? DUMP : TIME);
-            if (status == 0 && !dump)
+            int status;
+            if (floor_ns) {
+                dense_call context = {(enum dense_operation)j, A};
+                steady_sample sample;
+                status = j == INVERT && !full_rank(A) ? 3 : 0;
+                if (!status) {
+                    if (sample_steady(floor_ns, call_dense, &context, &sample)) {
+                        emit_steady(dense_ops[j], ff->degree, n, n, n, "uniform", seed,
+                                    (double)n * n * n, &sample);
+                    } else {
+                        fprintf(stderr, "the last result differs from the first\n");
+                        status = 1;
+                    }
+                    result_clear(&sample.first);
+                }
+            } else {
+                status = dense_sample((enum dense_operation)j, A, &ns, dump ? DUMP : TIME, NULL);
+            }
+            if (status == 0 && !dump && !floor_ns)
                 emit_csv(dense_ops[j], ff->degree, n, n, n, "uniform", seed, ns,
                          (double)n * n * n / ((double)ns * 1.0e-9));
             else if (status == 3)
@@ -603,10 +813,22 @@ int main(int argc, char** argv) {
     int iters  = 5;
     int smoke_only = 0;
 
+    /* --steady-ms F is removed before the other arguments are parsed. */
+    uint64_t floor_ns = 0;
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (strcmp(argv[i], "--steady-ms")) continue;
+        uint64_t ms;
+        if (!cell_arg_u64(argv[i + 1], &ms) || !ms || ms > UINT64_MAX / 1000000) return 2;
+        floor_ns = ms * 1000000;
+        memmove(argv + i, argv + i + 2, sizeof(*argv) * (size_t)(argc - i - 1));
+        argc -= 2;
+        break;
+    }
+
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--dense-cell") == 0 || strcmp(argv[i], "--dense-list") == 0 ||
             strcmp(argv[i], "--dense-smoke") == 0) {
-            int rc = dense_main(argc, argv, i);
+            int rc = dense_main(argc, argv, i, floor_ns);
             if (rc == 2) fprintf(stderr, "usage: m4rie_bench --dense-list | --dense-cell|--dense-smoke OP FIELD_ID N [--seed N]\n");
             return rc;
         }
@@ -632,7 +854,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (rect.config && !rect.field) return 2;
+    if ((rect.config && !rect.field) || (floor_ns && (!rect.field || rect.dump))) return 2;
     if (rect.field != 0) {
         const int config = rect_gemm_config(&rect, rect_configs, sizeof(rect_configs) / sizeof(*rect_configs));
         if (config < 0) return 2;
@@ -655,7 +877,7 @@ int main(int argc, char** argv) {
         }
         gf2e* ff = gf2e_init((word)rect.field);
         int status = bench_product(ff, degree, rect.cell, "uniform_rect_owned", warmup, iters,
-                                   1, rect.dump, (enum rect_product)config);
+                                   1, rect.dump, (enum rect_product)config, floor_ns);
         gf2e_free(ff);
         return status;
     }

@@ -16,7 +16,7 @@ mod protocol;
 mod runner;
 
 pub use cli::{fixture_main, gf2_arm_main};
-pub use driver::compare_main;
+pub use driver::{check_output, compare_main};
 pub use fixture::write_fixture;
 pub use grid::{cells, find_cell, Budget, Cell, Field, FieldSpec, Operation, Regime};
 pub use protocol::{FileRecord, Manifest, OperandRecord, Storage};

@@ -5,7 +5,8 @@ use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::Permutation;
 use gf2_core::gf2m::{Gf256, Poly11d};
 use gfpn_compare::{
-    find_cell, run_cell, run_cell_steady, sample, write_fixture, CallingThread, Result,
+    check_output, find_cell, run_cell, run_cell_steady, sample, write_fixture, CallingThread,
+    Result,
 };
 use std::hint::black_box;
 use std::path::Path;
@@ -35,6 +36,21 @@ enum Binary {
         FieldMatrix<Gf256<Poly11d>>,
         FieldMatrix<Gf256<Poly11d>>,
     ),
+}
+
+impl Binary {
+    /// What `m4rie_bench` prints for the same output: the rank of a
+    /// factorization, else FNV-1a over the elements in row-major order.
+    fn check(&self) -> u64 {
+        match self {
+            Self::Factors(_, l, _) => l.cols() as u64,
+            Self::Matrix(m) => (0..m.rows())
+                .flat_map(|r| (0..m.cols()).map(move |c| m.get(r, c).value()))
+                .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+                }),
+        }
+    }
 }
 
 /// The GF(2^8) arm writes no output file: a steady sample compares its first and
@@ -84,7 +100,9 @@ fn measure_binary(op: &str, n: usize, floor: Option<Duration>) -> Result<()> {
             if first != last {
                 return Err("the last output differs from the first".into());
             }
+            let output_check = first.expect("warm-up output").check();
             serde_json::json!({
+                "output_check": output_check,
                 "calls": sample.calls,
                 "total_ns": sample.total.as_nanos(),
                 "cold_ns": sample.cold.expect("warm-up").as_nanos(),
@@ -118,9 +136,10 @@ fn measure(args: &[String]) -> Result<()> {
         }
         cell => (cell, None),
     };
-    let [mode, field, op, order, fixture, out] = args else {
+    let [mode, field, op, order, fixture, out, expected @ ..] = args else {
         return Err(
-            "expected fixture|run FIELD gemm|ple|inv N FIXTURE OUT [steady FLOOR_MS] [pool-worker]"
+            "expected fixture|run|check FIELD gemm|ple|inv N FIXTURE OUT [EXPECTED] \
+             [steady FLOOR_MS] [pool-worker]"
                 .into(),
         );
     };
@@ -149,6 +168,13 @@ fn measure(args: &[String]) -> Result<()> {
                 None => run_cell(cell, fixture, out, None, Duration::ZERO)?,
             };
             println!("{}", serde_json::to_string(&time)?);
+        }
+        "check" => {
+            let [expected] = expected else {
+                return Err("check needs the expected directory".into());
+            };
+            let (fixture, out) = (Path::new(fixture), Path::new(out));
+            check_output(cell, fixture, out, Path::new(expected))?;
         }
         _ => return Err("unknown mode".into()),
     }

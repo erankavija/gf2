@@ -1,4 +1,5 @@
 import csv
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -128,6 +129,8 @@ if args[0] == "fixture":
     Path(args[4]).mkdir(parents=True)
     (Path(args[4]) / "fixture.json").write_text("{{}}")
     sys.exit()
+if args[0] == "check":
+    sys.exit((Path(args[5]) / "C.bin").read_text() != (Path(args[6]) / "C.bin").read_text())
 if args[0] == "run":
     out, steady = Path(args[5]), "steady" in args
     reply = dict(calling_thread="main")
@@ -136,11 +139,11 @@ else:
     out, steady = Path(option["--out"]), "--warmup" in option
     reply = {{}}
 out.mkdir(exist_ok=True)
-(out / "C.bin").write_text("c")
+(out / "C.bin").write_text({content!r})
 reply.update(workers=1, ns_per_call={ns})
 if steady:
     (out / "last").mkdir()
-    (out / "last/C.bin").write_text("c")
+    (out / "last/C.bin").write_text({content!r})
     reply.update(calls=3, cold_ns=9)
 print(json.dumps(reply))
 """
@@ -158,9 +161,9 @@ class TimingModeTests(ScalingHarness):
             self.client(Path(command.replace("${GF2_EXT_ROOT}", str(self.root))), 20 + index)
         self.record(FEATURES)
 
-    def client(self, path, ns):
+    def client(self, path, ns, content="c"):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(CLIENT.format(log=str(self.log), ns=ns))
+        path.write_text(CLIENT.format(log=str(self.log), ns=ns, content=content))
         path.chmod(0o755)
 
     def grid(self, out, *extra):
@@ -186,6 +189,26 @@ class TimingModeTests(ScalingHarness):
         for row in self.rows("out"):
             self.assertEqual(row["timing_kind"], "first-use")
             self.assertFalse({"calls", "warmup_ns"} & set(row))
+
+    def test_an_arm_whose_output_differs_from_gf2s_is_refused(self):
+        arm = next(arm for arm in ARMS if "gemm/7^2" in arm["pairs"])
+        self.client(Path(arm["command"][0].replace("${GF2_EXT_ROOT}", str(self.root))), 20, "other")
+        run = self.grid("out", "--timing", "steady-state")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("check", run.stderr)
+        self.assertNotIn(arm["name"], [row["key"][-1] for row in self.rows("out")])
+
+    def test_first_use_m4rie_commands_ask_for_one_call(self):
+        spec = importlib.util.spec_from_file_location("scaling_curves", CURVES)
+        curves = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(CURVES.parent))
+        spec.loader.exec_module(curves)
+        for op, tail in (("gemm", ["--warmup", "0", "--iters", "1"]), ("inv", ["--seed", str(curves.SEED)])):
+            command = curves.m4rie("driver", "image", "auto", op, 64, [0], 60, "directory", False)
+            self.assertEqual(command[-len(tail):], tail)
+            self.assertNotIn("--steady-ms", command)
+            self.assertIn("--steady-ms",
+                          curves.m4rie("driver", "image", "auto", op, 64, [0], 60, "directory", True))
 
     def test_the_reference_is_the_winner_of_a_screen_of_the_same_kind(self):
         for out, kind in (("first", "first-use"), ("steady", "steady-state")):

@@ -3,7 +3,7 @@
 
 --timing first-use times one call of each fresh process. --timing steady-state makes one untimed
 warm-up call in each process, then timed calls until their total reaches the floor, and records the
-mean. The output of the last timed call equals that of the first."""
+mean. The output of the last timed call equals that of the first, which agrees with gf2's."""
 import argparse
 import csv
 import hashlib
@@ -112,11 +112,12 @@ def build(name, ext, helper, commands):
     return stage / "stage" / label / "m4rie_bench", images[label]
 
 
-def m4rie(driver, image, method, op, n, cpus, remaining, directory):
-    args = (["--rect-binary", "285", *[str(n)] * 3, str(SEED), str(SEED + 1),
-             "--rect-config", method, "--warmup", "0", "--iters", "1"] if op == "gemm" else
+def m4rie(driver, image, method, op, n, cpus, remaining, directory, steady):
+    floor = ["--steady-ms", str(STEADY_FLOOR_MS)]
+    args = (["--rect-binary", "285", *[str(n)] * 3, str(SEED), str(SEED + 1), "--rect-config", method,
+             *(floor if steady else ["--warmup", "0", "--iters", "1"])] if op == "gemm" else
             ["--dense-cell", {"ple": "pluq", "inv": "invert"}[op], "285", str(n),
-             "--seed", str(SEED)])
+             "--seed", str(SEED), *(floor if steady else [])])
     mask = ",".join(map(str, cpus))
     command = ["podman", "run", "--rm", "--pull=never", "--network=none", "--read-only",
                "--timeout", str(max(1, int(remaining) - 2)),
@@ -192,17 +193,11 @@ def main():
     parser.add_argument("--list", action="store_true", help="print the selected cells and arms")
     parser.add_argument("--timing", choices=(FIRST_USE, STEADY_STATE), default=FIRST_USE,
                         help="one call of a fresh process, or repeated calls after a warm-up")
-    parser.add_argument("--steady-floor-ms", type=int,
-                        help="summed duration of timed calls that ends a steady-state sample "
-                             f"(default: {STEADY_FLOOR_MS})")
     args = parser.parse_args()
     if not 1 <= args.budget_seconds <= MAX_BUDGET_SECONDS:
         parser.error(f"--budget-seconds must be between 1 and {MAX_BUDGET_SECONDS}")
     fixed = args.arm in ("fixed", "fixed-reference")
     steady = args.timing == STEADY_STATE
-    if args.steady_floor_ms is not None and (not steady or args.steady_floor_ms < 1):
-        parser.error("--steady-floor-ms is positive and belongs to --timing steady-state")
-    floor_ms = args.steady_floor_ms or STEADY_FLOOR_MS
     if args.winners_from and not fixed:
         parser.error("--winners-from requires --arm fixed or fixed-reference")
     stop = time.monotonic() + args.budget_seconds
@@ -260,10 +255,6 @@ def main():
                     names.append("fastest-one-worker-reference")
                 print(*point, *names, sep="\t")
         return 0
-    if steady and any(point[0] == "2^8" and name not in GF2_THREADS
-                      for point, names in selected.items() for name in names):
-        parser.error("m4rie_bench arms have no steady-state mode: select --arm gf2 for 2^8, "
-                     "or other fields")
     if len(pool) < max(args.workers):
         parser.error("insufficient distinct physical cores in inherited affinity")
     ext = Path(os.environ["GF2_EXT_ROOT"]).resolve()
@@ -306,6 +297,7 @@ def main():
         rows[tuple(r["key"])] = r["ns"]
         walls[tuple(r["key"])] = r["wall_s"]
     completed = 0
+    binary_checks = {}
     try:
         for point, names in selected.items():
             field, op, n, w = point
@@ -338,17 +330,17 @@ def main():
                     thread = GF2_THREADS.get(name, "main")
                     if name in GF2_THREADS:
                         command = [helper, "run", field, op, str(n), fixture, directory,
-                                   *(["steady", str(floor_ms)] if steady else []),
+                                   *(["steady", str(STEADY_FLOOR_MS)] if steady else []),
                                    *([thread] if thread != "main" else [])]
                     elif field == "2^8":
                         method = name.split("/")[-1]
                         command = m4rie(binary, image_id, method, op, n, cpus,
-                                        stop - time.monotonic(), directory)
+                                        stop - time.monotonic(), directory, steady)
                     else:
                         command = [binary, *commands[name][1:]]
                         command += ["--cell", cell_id(field, op, n), "--fixture", fixture, "--out", directory,
                                     "--workers", str(w), "--min-sample-ms",
-                                    *([str(floor_ms), "--warmup", "1"] if steady else ["0"])]
+                                    *([str(STEADY_FLOOR_MS), "--warmup", "1"] if steady else ["0"])]
                     print(*key, flush=True)
                     wall = time.monotonic()
                     start_ns = time.time_ns()
@@ -357,6 +349,8 @@ def main():
                     if image_id:
                         row, = csv.reader(output.splitlines())
                         ns = int(row[8])
+                        if steady:
+                            data = dict(calls=int(row[10]), cold_ns=int(row[11]), output_check=int(row[12]))
                     else:
                         data = json.loads(output)
                         if data["workers"] != w:
@@ -366,11 +360,28 @@ def main():
                         ns = data["ns_per_call"]
                     if ns <= 0:
                         raise ValueError(f"{key}: nonpositive timing")
-                    # The GF(2^8) gf2 helper writes no file and compares its outputs itself.
-                    if steady and field != "2^8":
+                    # GF(2^8) arms write no file: each compares its own outputs and prints a check.
+                    if steady and field == "2^8":
+                        if (op, n) not in binary_checks:
+                            reference = timed([helper, "run", field, op, str(n), fixture, directory,
+                                               "steady", "1"], cpus, stop, out / "frequency.jsonl", key)
+                            binary_checks[op, n] = json.loads(reference)["output_check"]
+                        if data["output_check"] != binary_checks[op, n]:
+                            raise ValueError(f"{key}: output differs from gf2's")
+                    elif steady:
                         first = output_files(Path(directory))
                         if not first or output_files(Path(directory) / "last") != first:
                             raise ValueError(f"{key}: the last output differs from the first")
+                        expected_dir = out / "expected" / f"{field}-{op}-{n}"
+                        cell = [field, op, str(n), fixture]
+                        if not expected_dir.is_dir():
+                            expected_dir.parent.mkdir(exist_ok=True)
+                            with tempfile.TemporaryDirectory(dir=expected_dir.parent) as temp:
+                                ready = Path(temp) / "expected"
+                                timed([helper, "run", *cell, ready], cpus, stop, out / "frequency.jsonl", key)
+                                ready.rename(expected_dir)
+                        timed([helper, "check", *cell, directory, expected_dir], cpus, stop,
+                              out / "frequency.jsonl", key)
                     walls[key] = time.monotonic() - wall
                     record(journal, dict(key=key, ns=ns, wall_s=walls[key],
                                          start_ns=start_ns, end_ns=end_ns,

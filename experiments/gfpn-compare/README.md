@@ -295,15 +295,15 @@ adds the arm `gf2-pool-worker` on the cells under `scaling` in the same file.
 Under `--timing first-use`, the default, each scaling measurement is one call in
 a fresh process. Under `--timing steady-state`, each process of either arm makes
 one untimed warm-up call, then timed calls until their total reaches the floor
-(`STEADY_FLOOR_MS`, or `--steady-floor-ms`), at least one. The FLINT client takes
-this as `--warmup 1` beside `--min-sample-ms`, and `scaling-cell` as
-`steady <floor-ms>`. `ns` is their mean, and the row also holds `calls` and the
+(`STEADY_FLOOR_MS`), at least one. The FLINT client takes this as `--warmup 1`
+beside `--min-sample-ms`, `scaling-cell` as `steady <floor-ms>` and
+`m4rie_bench` as `--steady-ms <floor-ms>`. `ns` is their mean, and the row also holds `calls` and the
 warm-up's duration `warmup_ns`. Cells, worker counts and calling threads are
 those of first use. Outside the timed region, the
-output of the last timed call must equal that of the first. The GF(2^8) gf2
-helper writes no file and compares its outputs in process. The harness has no
-steady-state command for the `m4rie_bench` reference of GF(2^8) and refuses to
-time it in that mode.
+output of the last timed call must equal that of the first. The first output of
+each arm must agree with gf2's: the paired driver's check for the fields with
+output files, and for GF(2^8), whose arms compare their outputs in process, a
+checksum of the product or inverse and the rank of the factorization.
 
 Rows in `timings.jsonl` and `curves.csv` state `timing_kind`, and a row without
 one is first use. An output directory and `--winners-from` hold one kind, so the
