@@ -35,6 +35,7 @@ impl std::fmt::Debug for IraEncoder {
         f.debug_struct("IraEncoder")
             .field("n", &self.n)
             .field("k", &self.k)
+            .field("m", &self.m)
             .finish_non_exhaustive()
     }
 }
