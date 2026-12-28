@@ -650,6 +650,28 @@ fn tower_product<M: ResourceMarker>(pools: &[ThreadPool]) -> Vec<u64> {
         assert!(flat, "{:?} {routes:?}", M::POLICY);
         assert_warm(counts, admitted.then_some(SmallPrime), (M::POLICY, routes));
     }
+    // Keep the tower's panel loan live across changes of presentation.
+    use crate::field::ple::EliminationWorkspace;
+    use crate::field::winograd::{gemm_winograd_with_workspace, WinogradAdmission};
+    let ((), counts) = operations::observe(&pools[0], || {
+        EliminationWorkspace::with(|_, work| {
+            for presentation in [
+                TowerPresentation::Native,
+                TowerPresentation::Flat,
+                TowerPresentation::Automatic,
+            ] {
+                let product = gemm_winograd_with_workspace(
+                    Routes::AUTOMATIC.with_tower(presentation),
+                    &a,
+                    &b,
+                    WinogradAdmission::MinDim(n),
+                    Some(work),
+                );
+                assert_eq!(product, expected, "{:?} {presentation:?}", M::POLICY);
+            }
+        });
+    });
+    assert_warm(counts, admitted.then_some(SmallPrime), M::POLICY);
     expected
         .as_data_slice()
         .iter()

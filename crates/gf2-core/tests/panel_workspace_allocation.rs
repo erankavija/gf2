@@ -1667,8 +1667,16 @@ mod nested_tower {
                 "nested panel route: {saved} of {scratch}"
             );
             let flat = |x: u64| QuadraticExt::<FlatQuadratic>::new(cubic(x), cubic(x + 9));
-            let (_, saved) = saved_by_warming(&matrix(n, flat));
+            let a = matrix(n, flat);
+            let (_, saved) = saved_by_warming(&a);
             assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
+
+            let (expected, owned) = count(|| gemm(&a, &a));
+            let (actual, leaf) = count(|| {
+                gf2_core::field::winograd::gemm_winograd_with_threshold(&a, &a, usize::MAX)
+            });
+            assert_eq!(actual, expected);
+            assert_eq!(leaf, owned);
         });
     }
 }

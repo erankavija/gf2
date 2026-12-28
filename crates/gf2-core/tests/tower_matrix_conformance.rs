@@ -393,6 +393,31 @@ fn automatic_view_agrees_with_ordinary_entries() {
 }
 
 #[test]
+fn winograd_leaves_follow_owned_gemm() {
+    use gf2_core::field::winograd::gemm_winograd_with_threshold;
+
+    fn check<F: ConstField + FieldIdentity>(h: usize) {
+        let leaf = FieldMatrix::<F>::identity(h);
+        SELECTIONS.set((0, 0));
+        let _ = gemm(&leaf, &leaf);
+        let (calls, selected) = SELECTIONS.get();
+        let n = 2 * h - 1;
+        let a = field_matrix_from_seed(&F::zero(), n, n, 17);
+        let b = field_matrix_from_seed(&F::zero(), n, n, 41);
+        let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+        SELECTIONS.set((0, 0));
+        assert_eq!(gemm_winograd_with_threshold(&a, &b, n), expected);
+        assert_eq!(SELECTIONS.get(), (7 * calls, 7 * selected));
+    }
+
+    type Tower = QuadraticExt<QuadraticOverCubic<31, 3>>;
+    for h in [64, 8] {
+        check::<Tower>(h);
+        check::<ConstQuotient<6, Flat6<31, 3>>>(h);
+    }
+}
+
+#[test]
 fn structural_tower_dispatch() {
     for n in [0, 1, 2] {
         check_entries(n, false);
