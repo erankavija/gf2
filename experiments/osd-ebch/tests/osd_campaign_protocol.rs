@@ -61,6 +61,7 @@ fn provenance() -> OsdCampaignProvenance {
             cpu_logical_threads: Some(8),
             gpu_model: Availability::NotPresent,
         },
+        behavior_sha256: Some(artifact("target/osd-build", '9').sha256),
         configuration: artifact("target/osd-reference.json", 'a'),
         measurement_behavior: artifact("target/osd-behavior.json", 'b'),
     }
@@ -772,6 +773,58 @@ fn recorded_ber_interval_rescales_the_recorded_block_error_interval() {
 }
 
 #[test]
+fn equivalent_rebuild_resumes_and_preserves_contributor_provenance() {
+    let dir = temp_dir("equivalent-rebuild");
+    let path = dir.path().join("checkpoint.json");
+    let plan = |source| {
+        OsdCampaign::new(
+            17,
+            vec![cell("rebuild", 2.0, 2)],
+            interval_spec(),
+            2,
+            source,
+        )
+        .unwrap()
+    };
+    let first = provenance();
+    let mut rebuilt = first.clone();
+    rebuilt.runtime.git_revision = "1111111111111111111111111111111111111111".parse().unwrap();
+    rebuilt.runtime.invocation[0] = "/relocated/osd-campaign".to_owned();
+    rebuilt.runtime.binary_sha256 = Some(artifact("target/osd-campaign", 'd').sha256);
+    rebuilt.configuration = artifact("target/updated-reference.md", 'e');
+    rebuilt.measurement_behavior = artifact("target/producer.rs", 'f');
+    let step = |campaign: &OsdCampaign, expected_index: u64| {
+        run_osd_campaign(&path, campaign, 1, serial(), || {
+            |context: OsdBlockContext<'_>| {
+                assert_eq!(context.block_index, expected_index);
+                OsdBlockOutcome {
+                    information_bits: 64,
+                    information_bit_errors: 1,
+                    work: work(1, 1, 1),
+                }
+            }
+        })
+    };
+    let previous = step(&plan(first.clone()), 0).unwrap();
+    let resumed = step(&plan(rebuilt.clone()), 1).expect("same measurement behavior after rebuild");
+    assert_eq!(resumed.configuration_hash, previous.configuration_hash);
+    assert_eq!(resumed.termination, OsdCampaignTermination::Completed);
+    assert_eq!(resumed.cell_results[1].samples, 2);
+    assert_eq!(resumed.invocation_history.len(), 2);
+    assert_eq!(resumed.invocation_history[0].provenance, first.runtime);
+    assert_eq!(resumed.invocation_history[1].provenance, rebuilt.runtime);
+    for (record, source) in resumed.invocation_history.iter().zip([&first, &rebuilt]) {
+        assert_eq!(record.configuration.as_ref(), Some(&source.configuration));
+        assert_eq!(
+            record.measurement_behavior.as_ref(),
+            Some(&source.measurement_behavior)
+        );
+    }
+    assert_eq!(resumed.provenance, rebuilt);
+    assert_eq!(step(&plan(first), 2).unwrap(), resumed);
+}
+
+#[test]
 fn resume_ignores_source_metadata_but_keeps_campaign_identity_checks() {
     let dir = temp_dir("resume-source-metadata");
     let checkpoint_path = dir.path().join("checkpoint.json");
@@ -816,39 +869,110 @@ fn resume_ignores_source_metadata_but_keeps_campaign_identity_checks() {
     assert_eq!(resumed.cell_results[1].samples, 4);
     assert_eq!(resumed.invocation_history.len(), 2);
 
-    let mut changed_configuration_provenance = updated_provenance.clone();
-    changed_configuration_provenance.configuration = artifact("target/osd-reference.json", 'd');
-    let changed_configuration = OsdCampaign::new(
+    let mut changed_dependency = updated_provenance.clone();
+    changed_dependency.behavior_sha256 = Some(artifact("target/dependency", '8').sha256);
+    let mut changed_host = updated_provenance.clone();
+    changed_host.runtime.cpu_model = "another cpu".to_owned();
+    let mut changed_cell = cell.clone();
+    changed_cell.osd_order += 1;
+    let changed_interval =
+        BinomialIntervalSpec::new(BinomialIntervalMethod::NegativeBinomialClopperPearson, 0.9)
+            .unwrap();
+    let before = std::fs::read(&checkpoint_path).unwrap();
+    let changed_build = OsdCampaign::new(
         17,
         vec![cell.clone()],
         interval_spec(),
         2,
-        changed_configuration_provenance,
+        changed_dependency,
     )
-    .expect("valid campaign with changed configuration identity");
-    assert!(run_osd_campaign(
-        &checkpoint_path,
-        &changed_configuration,
-        2,
-        serial(),
-        evaluate
-    )
-    .is_err());
-
-    let mut changed_executable_provenance = updated_provenance;
-    changed_executable_provenance.runtime.binary_sha256 =
-        Some(artifact("target/osd-campaign", 'd').sha256);
-    let changed_executable = OsdCampaign::new(
-        17,
-        vec![cell],
-        interval_spec(),
-        2,
-        changed_executable_provenance,
-    )
-    .expect("valid campaign with changed executable identity");
+    .unwrap();
+    let error = run_osd_campaign(&checkpoint_path, &changed_build, 2, serial(), || {
+        |_| panic!("build mismatch reached evaluation")
+    })
+    .unwrap_err()
+    .to_string();
     assert!(
-        run_osd_campaign(&checkpoint_path, &changed_executable, 2, serial(), evaluate).is_err()
+        error.contains("check out revision 1111111111111111111111111111111111111111"),
+        "{error}"
     );
+    assert_eq!(std::fs::read(&checkpoint_path).unwrap(), before);
+    for change in [
+        OsdCampaign::new(17, vec![cell.clone()], interval_spec(), 2, changed_host),
+        OsdCampaign::new(18, vec![cell.clone()], interval_spec(), 2, provenance()),
+        OsdCampaign::new(17, vec![changed_cell], interval_spec(), 2, provenance()),
+        OsdCampaign::new(17, vec![cell.clone()], changed_interval, 2, provenance()),
+        OsdCampaign::new(17, vec![cell], interval_spec(), 3, provenance()),
+    ] {
+        let error = run_osd_campaign(&checkpoint_path, &change.unwrap(), 2, serial(), || {
+            |_| panic!("mismatch reached evaluation")
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("configuration hash mismatch"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&checkpoint_path).unwrap(), before);
+    }
+    let mut envelope: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    envelope["schema_version"] = (OSD_CAMPAIGN_SCHEMA_VERSION + 1).into();
+    let future = serde_json::to_vec(&envelope).unwrap();
+    std::fs::write(&checkpoint_path, &future).unwrap();
+    let error = run_osd_campaign(&checkpoint_path, &original, 2, serial(), || {
+        |_| panic!("schema mismatch reached evaluation")
+    })
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("schema version mismatch"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&checkpoint_path).unwrap(), future);
+}
+
+#[test]
+fn legacy_checkpoint_is_refused_before_any_evaluation_or_write() {
+    let dir = temp_dir("legacy");
+    let path = dir.path().join("checkpoint.json");
+    let plan = campaign(vec![cell("legacy", 2.0, 1)]);
+    run_osd_campaign(&path, &plan, 1, serial(), || {
+        |_| OsdBlockOutcome {
+            information_bits: 64,
+            information_bit_errors: 0,
+            work: work(1, 1, 1),
+        }
+    })
+    .unwrap();
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    envelope["payload"]["provenance"]
+        .as_object_mut()
+        .unwrap()
+        .remove("behavior_sha256");
+    for invocation in envelope["payload"]["invocation_history"]
+        .as_array_mut()
+        .unwrap()
+    {
+        invocation.as_object_mut().unwrap().remove("configuration");
+        invocation
+            .as_object_mut()
+            .unwrap()
+            .remove("measurement_behavior");
+    }
+    // A pre-cutover producer hashed the old identity, so its envelope also differs.
+    envelope["config_hash"] =
+        serde_json::to_value(campaign(vec![cell("other", 2.0, 1)]).config_hash().unwrap()).unwrap();
+    let before = serde_json::to_vec(&envelope).unwrap();
+    std::fs::write(&path, &before).unwrap();
+    let error = run_osd_campaign(&path, &plan, 1, serial(), || {
+        |_| panic!("legacy checkpoint reached evaluation")
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("build identity") && error.contains("new checkpoint"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
 #[test]

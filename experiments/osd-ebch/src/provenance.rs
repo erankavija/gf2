@@ -60,7 +60,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Availability<T> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provenance {
-    /// Repository-wide revision observed at run start, recorded as context
+    /// Repository-wide revision observed at build time, recorded as context
     /// rather than as the dataset's identity.
     pub git_revision: GitRevision,
     /// SHA-256 digest of the executable that emitted the dataset, present from
@@ -71,7 +71,7 @@ pub struct Provenance {
     /// present from schema version 2 onward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deps_source_revision: Option<GitRevision>,
-    /// Whether the linked source closure was dirty at run start, present from
+    /// Whether the linked source closure was dirty at build time, present from
     /// schema version 2 onward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deps_source_dirty: Option<bool>,

@@ -8,6 +8,9 @@ use std::process::{Command, Output, Stdio};
 use gf2_core::test_scratch::{scratch, Scratch};
 use osd_ebch::osd_campaign::{OsdCampaignReceipt, OsdCellTermination};
 
+#[path = "support/campaign_build.rs"]
+mod campaign_build;
+
 fn temp_dir(label: &str) -> Scratch {
     scratch(&format!("gf2-ebch-osd-cli-{label}"))
 }
@@ -43,7 +46,11 @@ fn workers_campaign_args(
 }
 
 fn run(args: &[String]) -> Output {
-    Command::new(binary_path())
+    let dir = temp_dir("executable");
+    let executable = dir.path().join("relocated");
+    fs::copy(binary_path(), &executable).unwrap();
+    campaign_build::attach(&executable);
+    Command::new(executable)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -54,6 +61,21 @@ fn run(args: &[String]) -> Output {
 fn receipt(path: &Path) -> OsdCampaignReceipt {
     serde_json::from_slice(&fs::read(path).expect("read campaign receipt"))
         .expect("parse versioned OSD receipt")
+}
+
+#[test]
+fn missing_build_record_refuses_before_creating_outputs() {
+    let dir = temp_dir("unbound");
+    let executable = dir.path().join("unbound");
+    fs::copy(binary_path(), &executable).unwrap();
+    let output = Command::new(executable)
+        .args(campaign_args(dir.path(), "1", "2"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("build_campaign.py"));
+    assert!(!dir.path().join("checkpoint.json").exists());
+    assert!(!dir.path().join("receipt.json").exists());
 }
 
 #[test]
