@@ -1830,8 +1830,8 @@ fn staged_row_grain(
 /// Encodes the operands of every product concurrently, then sweeps the
 /// concatenated output rows through the serial kernel's L2 column blocks.
 /// A result takes the storage offered for it. The others take owned operands
-/// of sufficient size, which nothing reads once they are encoded, and fresh
-/// storage last. Returns the results and the number of row tasks.
+/// with capacity for any result, which nothing reads once they are encoded,
+/// and fresh storage last. Returns the results and the number of row tasks.
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
 fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
     products: &mut [BaseProduct<'_, P, M>],
@@ -1848,15 +1848,15 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
     let (k, n) = (products[0].left.cols(), products[0].right.cols());
     let rows: Vec<_> = products.iter().map(|p| p.left.rows()).collect();
     let cells = n * rows.iter().max().expect("a staged batch has products");
-    let holds_result = |operand: &Cow<'_, FieldMatrix<Fp<P, M>>>| match operand {
-        Cow::Owned(plane) => plane.as_data_slice().len() >= cells,
+    let holds_result = |operand: &mut Cow<'_, FieldMatrix<Fp<P, M>>>| match operand {
+        Cow::Owned(plane) => plane.holds(cells),
         Cow::Borrowed(_) => false,
     };
     let mut spent = products
-        .iter()
-        .flat_map(|p| [&p.left, &p.right])
-        .filter(|operand| holds_result(operand))
-        .count();
+        .iter_mut()
+        .flat_map(|p| [&mut p.left, &mut p.right])
+        .map(|operand| usize::from(holds_result(operand)))
+        .sum::<usize>();
     let fresh: Vec<_> = products
         .iter_mut()
         .zip(&rows)
@@ -1882,8 +1882,10 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
         let mut spent = products
             .iter_mut()
             .flat_map(|p| [&mut p.left, &mut p.right])
-            .filter(|operand| holds_result(operand))
-            .map(|operand| std::mem::replace(operand.to_mut(), FieldMatrix::empty_scratch()));
+            .filter_map(|operand| {
+                holds_result(operand)
+                    .then(|| std::mem::replace(operand.to_mut(), FieldMatrix::empty_scratch()))
+            });
         let mut results: Vec<_> = offered
             .into_iter()
             .map(|out| out.unwrap_or_else(|| spent.next().expect("a spent operand per result")))
@@ -4895,8 +4897,9 @@ mod tests {
             });
         }
 
-        /// A quadratic product that splits its rows takes two of its three
-        /// base results from its operand sums.
+        /// A quadratic product that splits its rows takes a base result from
+        /// each operand sum that has room for `m * n` cells: the `m x k` left
+        /// sum if `k >= n`, the `k x n` right sum if `k >= m`.
         #[test]
         fn split_rows_place_results_in_the_operand_sums() {
             use crate::field::matrix::{fieldmatrix_new_count, reset_fieldmatrix_new_count};
@@ -4915,13 +4918,8 @@ mod tests {
                     .collect();
                 FieldMatrix::from_row_major(m, n, cells.into())
             };
-            // The smaller of the left and right sums holds a result, or not.
-            for ((m, k, n), reused) in [
-                ((65, 64, 63), 2),
-                ((64, 64, 64), 2),
-                ((63, 64, 65), 1),
-                ((65, 33, 65), 0),
-            ] {
+            for (m, k, n) in [(64, 64, 64), (65, 64, 63), (63, 64, 65), (65, 33, 65)] {
+                let reused = u64::from(k >= n) + u64::from(k >= m);
                 let (a, b) = (matrix(m, k, 1), matrix(k, n, 2));
                 in_pool(2, || {
                     let run = |schedule| {
