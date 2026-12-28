@@ -25,7 +25,7 @@
 //! `try_panel_gemm`.
 
 #[cfg(not(verify_lean))]
-use crate::field::expr::{add_slices, sub_slices};
+use crate::field::expr::{add_slices, extend_with_sums, sub_slices};
 #[cfg(not(verify_lean))]
 use crate::field::matrix::{
     gemm_nonempty_into, FieldMatrix, MatViewMut, QuietObservations, RecordObservations,
@@ -691,7 +691,22 @@ impl<B: FiniteField> PanelBuffers<B> {
     }
 
     fn sum(&mut self, x: &FieldMatrix<B>, y: Option<&FieldMatrix<B>>) -> FieldMatrix<B> {
-        let mut out = if let Some(mut out) = self.take(x.rows(), x.cols()) {
+        let (rows, cols) = x.shape();
+        let spare = self.take(rows, cols);
+        // The assigning path preserves whole-operand policies and can reuse cell storage.
+        if let Some(y) = y.filter(|_| !std::mem::needs_drop::<B>() && B::zero_hint().is_some()) {
+            assert_eq!(x.shape(), y.shape(), "panel sum: operand shape mismatch");
+            let (left, right) = (x.as_data_slice(), y.as_data_slice());
+            return if let Some(mut out) = spare {
+                extend_with_sums(out.scratch_cells(rows, cols), left, right);
+                out
+            } else {
+                let mut data = FieldVec::with_capacity(left.len());
+                extend_with_sums(data.backing_mut(), left, right);
+                FieldMatrix::from_raw_parts(rows, cols, data)
+            };
+        }
+        let mut out = if let Some(mut out) = spare {
             if out.shape() == x.shape() {
                 out.as_data_mut_slice().clone_from_slice(x.as_data_slice());
             } else {
@@ -5318,6 +5333,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn operand_sums_match_scalar_addition() {
+        use crate::gf2m::{Gf256, Gf2mField, Poly11b};
+
+        fn check<F: FiniteField>(element: impl Fn(usize) -> F) {
+            let past_l1 = crate::tuning::host_caches().l1d / size_of::<F>() + 1;
+            let matrix = |len: usize, seed: usize| {
+                FieldMatrix::from_row_major(
+                    1,
+                    len,
+                    (0..len)
+                        .map(|i| element(i * (2 * seed + 1) + seed))
+                        .collect(),
+                )
+            };
+            for len in [0, 1, 63, 64, 65, past_l1] {
+                let (x, y) = (matrix(len, 0), matrix(len, 1));
+                let mut expected = x.clone();
+                for (cell, rhs) in expected
+                    .as_data_mut_slice()
+                    .iter_mut()
+                    .zip(y.as_data_slice())
+                {
+                    *cell += rhs;
+                }
+                for (rhs, expected) in [(None, &x), (Some(&y), &expected)] {
+                    let mut buffers = PanelBuffers::default();
+                    assert_eq!(&buffers.sum(&x, rhs), expected, "fresh, length {len}");
+                    for donor_len in [len, len / 2, len + 1] {
+                        buffers.free.push(matrix(donor_len, 2));
+                        assert_eq!(
+                            &buffers.sum(&x, rhs),
+                            expected,
+                            "length {len}, donor length {donor_len}"
+                        );
+                    }
+                }
+            }
+        }
+
+        check(|i| Fp::<7>::new(i as u64));
+        check(|i| Fp::<251>::new(i as u64));
+        check(|i| Fp::<{ (1 << 31) - 1 }>::new((i as u64).wrapping_mul(0x9e37_79b9)));
+        check(|i| Fp::<2>::new((i ^ (i >> 1)) as u64));
+        check(|i| Gf256::<Poly11b>::new(i as u8));
+        let binary = Gf2mField::new(8, 0x11b);
+        check(|i| binary.element(u64::from(i as u8)));
     }
 
     #[cfg(not(verify_lean))]

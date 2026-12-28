@@ -1679,6 +1679,16 @@ pub(crate) fn add_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
     }
 }
 
+#[cfg(not(verify_lean))]
+#[inline]
+pub(super) fn extend_with_sums<F: FiniteField>(dst: &mut Vec<F>, x: &[F], y: &[F]) {
+    dst.extend(x.iter().zip(y).map(|(x, y)| {
+        let mut sum = x.clone();
+        sum += y;
+        sum
+    }));
+}
+
 #[inline]
 pub(crate) fn sub_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
     for (x, y) in dst.iter_mut().zip(src) {
