@@ -102,6 +102,22 @@ pub enum SparseProduct {
     Table,
     /// Multiply each pair in the carrier, skipping packed and table products.
     Carrier,
+    /// Skip packed powers and bounded convolution. The pair-count test then
+    /// chooses between a decoded power table and carrier arithmetic.
+    Unpacked,
+}
+
+/// Reference algorithms for forward [`SpFieldMatrix::matvec`] and
+/// [`SpFieldMatrix::matmat`] products in the selected presentation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SparseForward {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Skip packed convolution, including that of a flat tower presentation.
+    /// This preserves any packed-power route. A one-byte
+    /// [table budget](Routes::with_table_budget) also excludes packed powers.
+    Native,
 }
 
 /// Leading columns eligible for the shortest pivot row in sparse RREF.
@@ -211,6 +227,9 @@ pub struct Routes {
     pub(crate) byte_prime_kernel: BytePrimeKernel,
     pub(crate) byte_prime_batch: BytePrimeBatch,
     pub(crate) sparse_product: SparseProduct,
+    pub(crate) sparse_forward: SparseForward,
+    /// Zero selects structural admission.
+    pub(crate) table_budget: usize,
     pub(crate) pivot_window: PivotWindow,
     pub(crate) dense_inverse: DenseInverse,
     pub(crate) bit_inverse: BitInverse,
@@ -228,6 +247,8 @@ impl Routes {
         byte_prime_kernel: BytePrimeKernel::Automatic,
         byte_prime_batch: BytePrimeBatch::Automatic,
         sparse_product: SparseProduct::Automatic,
+        sparse_forward: SparseForward::Automatic,
+        table_budget: 0,
         pivot_window: PivotWindow::Automatic,
         dense_inverse: DenseInverse::Automatic,
         bit_inverse: BitInverse::Automatic,
@@ -270,6 +291,33 @@ impl Routes {
     #[must_use]
     pub const fn with_sparse_product(mut self, route: SparseProduct) -> Self {
         self.sparse_product = route;
+        self
+    }
+
+    /// Select the algorithm of forward sparse times dense products.
+    #[must_use]
+    pub const fn with_sparse_forward(mut self, route: SparseForward) -> Self {
+        self.sparse_forward = route;
+        self
+    }
+
+    /// Set a reference budget for packed powers and logarithms of extension
+    /// fields across sparse, dense and tower operations.
+    ///
+    /// `None` and `Some(0)` keep structural admission. A nonzero cap replaces
+    /// private L2 under Ordinary and bounds Prepare. One byte excludes packed
+    /// powers without excluding polynomial convolution.
+    /// The decoded powers of [`SpFieldMatrix::matmul`] count towards the
+    /// cap. In [`SpFieldMatrix::matmat`] the bytes that the table leaves,
+    /// up to the L1 data cache, also bound the block of columns summed at once.
+    /// A field under [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit)
+    /// uses no table under any budget.
+    #[must_use]
+    pub const fn with_table_budget(mut self, bytes: Option<usize>) -> Self {
+        self.table_budget = match bytes {
+            Some(bytes) => bytes,
+            None => 0,
+        };
         self
     }
 
@@ -383,7 +431,7 @@ pub fn gemm<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> FieldMatrix<F> {
-    matrix::gemm_dispatch(routes, a, b)
+    matrix::gemm_dispatch(&routes, a, b)
 }
 
 impl<F: FiniteField> std::ops::Mul<&FieldMatrix<F>> for Reference<'_, FieldMatrix<F>> {
@@ -521,13 +569,21 @@ impl Reference<'_, BitMatrix> {
 /// automatic selection, with the same results and panics as the corresponding
 /// [`SpFieldMatrix`] methods.
 impl<F: FiniteField> Reference<'_, SpFieldMatrix<F>> {
-    /// [`SpFieldMatrix::matvec`] in the selected tower basis, O(nnz) multiply-adds.
+    /// [`SpFieldMatrix::matvec`] in the selected tower basis under the
+    /// chosen [`SparseForward`] and table budget, O(nnz) multiply-adds.
     pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
         self.matrix.matvec_dispatch(self.routes, x)
     }
 
-    /// [`SpFieldMatrix::matmat`] in the selected tower basis,
-    /// O(nnz·k) multiply-adds for k columns.
+    /// [`SpFieldMatrix::matvec_transpose`] under the chosen table budget,
+    /// O(nnz) multiply-adds.
+    pub fn matvec_transpose(&self, x: &FieldVec<F>) -> FieldVec<F> {
+        self.matrix.matvec_transpose_dispatch(self.routes, x)
+    }
+
+    /// [`SpFieldMatrix::matmat`] in the selected tower basis under the
+    /// chosen [`SparseForward`] and table budget, O(nnz·k) multiply-adds for
+    /// k columns.
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         self.matrix.matmat_dispatch(self.routes, b)
     }

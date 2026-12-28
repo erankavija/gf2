@@ -828,8 +828,8 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 }
 
 /// Releases the calling thread's idle elimination, panel, field, prime GEMM,
-/// prime matvec and wide split-product buffers and its retained packed-power
-/// table. A call with no idle workspace does nothing.
+/// prime matvec and wide split-product buffers. A call with no idle
+/// workspace does nothing.
 ///
 /// A cold call or a growing shape allocates its live scratch on demand.
 /// Each call checks out its elimination and panel buffers by type. Nested
@@ -845,9 +845,8 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// Repeated compatible
 /// calls reuse the large temporaries of every kept part. Elimination drops
 /// heap-owning cells before keeping their backing arrays. Returned outputs
-/// belong to the caller. Each packed-power table lookup of an extension field
-/// keeps that table as a part of its own, charged at its whole allocation, so
-/// later calls on the field reuse it while it stays within `B`.
+/// belong to the caller. The field's [packed powers](crate::field::resources::ResourcePolicy)
+/// live outside `B` and remain available after scratch release.
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
 /// defaults to `B = floor(C / W)`, for at most `C` idle bytes in these parts
@@ -2178,12 +2177,13 @@ macro_rules! panel_gemm_hook {
         #[cfg(not(verify_lean))]
         #[inline]
         fn try_make_chain_poly_arith<'a>(
+            choice: $crate::reference::Routes,
             n: usize,
         ) -> Option<Box<dyn $crate::field::matrix::ChainPolyArith<Self> + 'a>>
         where
             Self: 'a,
         {
-            $crate::field::panel_gemm::make_chain_poly_arith(n)
+            $crate::field::panel_gemm::make_chain_poly_arith(choice, n)
         }
         #[cfg(not(verify_lean))]
         #[inline]
@@ -3454,7 +3454,7 @@ fn multiply_base<B: FiniteField>(
 ) -> FieldMatrix<B> {
     assert_eq!(x.cols(), y.rows());
     if x.is_empty() || y.is_empty() {
-        return crate::field::matrix::gemm_native(choice, x, y);
+        return crate::field::matrix::gemm_native(&choice, x, y);
     }
     let zero = x.as_data_slice()[0].zero_like();
     let mut out = if let Some(mut out) = out {
@@ -3473,7 +3473,7 @@ fn multiply_base<B: FiniteField>(
     });
     if record_observations {
         gemm_nonempty_into::<B, RecordObservations>(
-            choice,
+            &choice,
             (x, y),
             &zero,
             &mut out,
@@ -3483,7 +3483,7 @@ fn multiply_base<B: FiniteField>(
         );
     } else {
         gemm_nonempty_into::<B, QuietObservations>(
-            choice,
+            &choice,
             (x, y),
             &zero,
             &mut out,
@@ -3773,10 +3773,11 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
         debug_assert_eq!(col.len(), n);
         let state = self.state.get_or_insert_with(|| {
             let sample = &col[pivot_row];
+            let budget = self.choice.table_budget;
             // The slot belongs to the handle of the element that is kept.
             let zero = sample.zero_like();
-            if let Some(tables) = coordinates(&zero).and_then(|choice| {
-                with_coordinates!(choice, |c| c.tables().map(PackedTable::stored))
+            if let Some(tables) = coordinates(&zero).and_then(|codec| {
+                with_coordinates!(codec, |c| c.tables(budget).map(PackedTable::stored))
             }) {
                 return BasisState::Powers(TableBasis {
                     zero,
@@ -3962,12 +3963,14 @@ fn fold_convolution<B: FiniteField>(
 /// base elements.
 #[cfg(not(verify_lean))]
 pub(crate) fn make_chain_poly_arith<'a, F: PanelCarrier + 'a>(
+    choice: Routes,
     n: usize,
 ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<F> + 'a>> {
     if n == 0 {
         return None;
     }
     Some(Box::new(PanelChainPolys::<F> {
+        table_budget: choice.table_budget,
         n,
         len: 0,
         panels: None,
@@ -3978,6 +3981,7 @@ pub(crate) fn make_chain_poly_arith<'a, F: PanelCarrier + 'a>(
 
 #[cfg(not(verify_lean))]
 struct PanelChainPolys<F: PanelCarrier> {
+    table_budget: usize,
     n: usize,
     len: usize,
     panels: Option<ChainPanels<F>>,
@@ -4121,8 +4125,10 @@ impl<F: PanelCarrier> PanelChainPolys<F> {
             return;
         }
         let zero = sample.zero_like();
-        if let Some((zero_log, tables)) = coordinates(&zero).and_then(|choice| {
-            with_coordinates!(choice, |c| c.tables().map(|t| (t.zero_log(), t.stored())))
+        if let Some((zero_log, tables)) = coordinates(&zero).and_then(|codec| {
+            with_coordinates!(codec, |c| c
+                .tables(self.table_budget)
+                .map(|t| (t.zero_log(), t.stored())))
         }) {
             let by_degree = (0..self.len)
                 .map(|k| {

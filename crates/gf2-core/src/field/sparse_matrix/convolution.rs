@@ -6,6 +6,7 @@ use crate::field::resources::TableKind;
 use crate::field::resources::{Resolution, TablePermit};
 use crate::field::{CoordinateLayout, PresentationCoordinates};
 use crate::gfp::Fp;
+use crate::reference::{Routes, SparseForward};
 
 type Halves = [u64; 2];
 const WORD_BITS: usize = u64::BITS as usize;
@@ -141,10 +142,14 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// The caller states in `shared` that all of `rhs` shares a handle.
     pub(super) fn convolution_product(
         &self,
+        choice: Routes,
         rhs: &[F],
         width: usize,
         shared: bool,
     ) -> Option<FieldVec<F>> {
+        if choice.sparse_forward == SparseForward::Native {
+            return None;
+        }
         let (codec, permit) = self.convolution_permit()?;
         crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| self
             .convolve(codec, permit, rhs, width, shared))
@@ -169,10 +174,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             && matches!(
                 codec.layout(),
                 CoordinateLayout::FixedPrimeQuotient | CoordinateLayout::Extension
-            )
-            && crate::tuning::active()
-                .extension_field()
-                .sparse_convolution();
+            );
         let permit = Resolution::of(witness.resource_policy()).admit(eligible)?;
         Some((codec, permit))
     }
@@ -238,12 +240,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             geometry.pack(rhs, |v, digits| codec.encode(v, digits))?
         };
         let packing = self.convolution_packing(&codec, geometry, permit)?;
-        let witness = &self.values[0];
-        let decode = |digits: &[u64]| {
-            let mut value = witness.clone();
-            codec.decode_residues(&mut value, |i| digits[i]);
-            value
-        };
+        let decode = |value: &mut F, digits: &[u64]| codec.decode_residues(value, |i| digits[i]);
         Some(self.packed_product(rhs, width, geometry, packing, &packed_rhs, decode))
     }
 
@@ -257,10 +254,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     ) -> Option<FieldVec<F>> {
         let geometry = Geometry::new(P, D)?;
         let witness = self.values.first()?;
-        let convolves = crate::tuning::active()
-            .extension_field()
-            .sparse_convolution();
-        Resolution::of(witness.resource_policy()).admit(width != 0 && convolves)?;
+        Resolution::of(witness.resource_policy()).admit(width != 0)?;
         let codec = witness.presentation_coordinates()?;
         let coordinates = |v: &F| {
             let mut digits = [Fp::new(0); D];
@@ -308,13 +302,11 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             out.copy_from_slice(&coordinates(x)?.map(Fp::raw_storage));
             Some(())
         })?;
-        let decode = |digits: &[u64]| {
-            let mut value = witness.clone();
+        let decode = |value: &mut F, digits: &[u64]| {
             codec.decode_prime(
-                &mut value,
+                value,
                 &leave.map(|i| Fp::<P>::from_raw_storage(digits[i] % P)),
             );
-            value
         };
         Some(self.packed_product(rhs, width, geometry, packing, &packed_rhs, decode))
     }
@@ -326,7 +318,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         geometry: Geometry,
         packing: &Packing,
         packed_rhs: &[Halves],
-        decode: impl Fn(&[u64]) -> F,
+        decode: impl Fn(&mut F, &[u64]),
     ) -> FieldVec<F> {
         let row_ptr = &self.row_ptr;
         let columns = &self.col_idx;
@@ -379,7 +371,11 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 if row_ptr[r + 1] - row_ptr[r] > geometry.chunk {
                     result.extend((0..width).map(|lane| native(r, lane)));
                 } else {
-                    result.extend(out.chunks_exact(geometry.degree).map(&decode));
+                    result.extend(out.chunks_exact(geometry.degree).map(|digits| {
+                        let mut value = witness.clone();
+                        decode(&mut value, digits);
+                        value
+                    }));
                 }
             }
             return result.into();
@@ -390,13 +386,15 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         for r in 0..self.rows {
             let (cols, values) = row(r);
             for lane in 0..width {
-                let value = if cols.len() > geometry.chunk {
-                    native(r, lane)
+                if cols.len() > geometry.chunk {
+                    result.push(native(r, lane));
                 } else {
                     row_kernel(cols, values, lane, digits);
-                    decode(digits)
-                };
-                result.push(value);
+                    // Decoding a stack temporary here would copy each result with
+                    // loads that may straddle a cache line, depending on the frame.
+                    result.push(witness.clone());
+                    decode(result.last_mut().expect("pushed above"), digits);
+                }
             }
         }
         result.into()

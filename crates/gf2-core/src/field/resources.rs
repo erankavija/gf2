@@ -121,10 +121,8 @@ pub(crate) use prime::SmallPrimeTables;
 /// A field of order `q` up to 65536 and absolute degree 2 through 16 has one
 /// table of logarithms and packed powers with `18q - 16` bytes of entries.
 /// Small matrix products, sparse products, eliminations and basis reductions
-/// can read it. With an automatic
-/// [log table budget](crate::tuning::ExtensionFieldSelectors::with_log_table_bytes),
-/// Ordinary admits a table that fits the private L2 cache and Prepare admits
-/// each of these fields. An explicit budget caps both.
+/// can read it. Ordinary admits a table that fits the private L2 cache and
+/// Prepare admits each of these fields.
 ///
 /// The table of a type-fixed field is published once per presentation and
 /// lives as long as the process, so a program retains one table for each
@@ -143,12 +141,15 @@ pub(crate) use prime::SmallPrimeTables;
 /// what its products derive from it: one `u16` logarithm per stored entry, or
 /// 16 bytes per stored entry for forward products by polynomial convolution.
 /// [Preparing the matrix](super::sparse_matrix::SpFieldMatrix::prepare_resources)
-/// builds them ahead and lets sparse products disregard their cost, as they
-/// do for every matrix over a Prepare field. Tables retained by earlier calls
-/// change the cost of an operation and never its route.
+/// builds the ordinary packing and lets sparse products disregard its cost,
+/// as they do for every matrix over a Prepare field. A
+/// [reference budget](crate::reference::Routes::with_table_budget) can
+/// cause the matrix to retain both packings. Earlier calls affect the cost
+/// of an operation and never its route.
 ///
-/// Prohibit skips a table that another value published, declines these
-/// packings and leaves arithmetic of the carrier or of its base.
+/// Prohibit skips a table that another value published and declines these
+/// packings. A sparse-times-sparse product can still convolve directly,
+/// with no retained packing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResourcePolicy {
     /// Build the tables selected by the default route on first use.

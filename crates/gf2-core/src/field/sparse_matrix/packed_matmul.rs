@@ -172,7 +172,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         true
     }
 
-    pub(super) fn packed_matmul(&self, other: &Self) -> Option<Self> {
+    pub(super) fn packed_matmul(&self, other: &Self, budget: usize) -> Option<Self> {
         let witness = self.values.first()?;
         other.values.first()?;
         let codec = witness.presentation_coordinates()?;
@@ -198,7 +198,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             return Some(self.matmul_generic(other));
         };
         let fits = self.overlap_fits(other, plan.capacity);
-        if let Some(result) = self.packed_power_matmul(other) {
+        if let Some(result) = self.packed_power_matmul(other, budget) {
             return Some(result);
         }
         if !fits {

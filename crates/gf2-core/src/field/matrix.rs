@@ -2238,26 +2238,26 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// transpose of `B`. Byte-lane base products pack `B` directly into transposed bytes.
 /// Sliced Karatsuba uses at most `3^ceil(log2(d))` binary matrix products.
 pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-    gemm_dispatch(Routes::AUTOMATIC, a, b)
+    gemm_dispatch(&Routes::AUTOMATIC, a, b)
 }
 
 pub(crate) fn gemm_dispatch<F: FiniteField>(
-    choice: Routes,
+    choice: &Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> FieldMatrix<F> {
     #[cfg(not(verify_lean))]
     if let Some(FlatPresentation(plan)) =
-        F::flat_presentation(FlatShape::gemm(choice, a.rows(), a.cols(), b.cols()))
+        F::flat_presentation(FlatShape::gemm(*choice, a.rows(), a.cols(), b.cols()))
     {
-        return plan.gemm(choice, a, b);
+        return plan.gemm(*choice, a, b);
     }
 
     gemm_native(choice, a, b)
 }
 
 pub(super) fn gemm_native<F: FiniteField>(
-    choice: Routes,
+    choice: &Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> FieldMatrix<F> {
@@ -2265,7 +2265,7 @@ pub(super) fn gemm_native<F: FiniteField>(
 }
 
 pub(super) fn gemm_native_with_workspace<F: FiniteField>(
-    choice: Routes,
+    choice: &Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     work: Option<&mut UpdateWorkspace<'_, F>>,
@@ -2290,11 +2290,11 @@ pub fn gemm_with_panel_threshold<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: PanelThreshold,
 ) -> FieldMatrix<F> {
-    gemm_tiled_with::<F, RecordObservations>(Routes::AUTOMATIC, a, b, threshold, None)
+    gemm_tiled_with::<F, RecordObservations>(&Routes::AUTOMATIC, a, b, threshold, None)
 }
 
 fn gemm_tiled_with<F: FiniteField, O: ObservationPolicy>(
-    choice: Routes,
+    choice: &Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     threshold: PanelThreshold,
@@ -2360,7 +2360,7 @@ fn gemm_tiled_with<F: FiniteField, O: ObservationPolicy>(
 
 /// The owned GEMM dispatch for conforming nonempty operands and a zeroed destination.
 pub(super) fn gemm_nonempty_into<F: FiniteField, O: ObservationPolicy>(
-    choice: Routes,
+    choice: &Routes,
     (a, b): (&FieldMatrix<F>, &FieldMatrix<F>),
     zero: &F,
     out: &mut FieldMatrix<F>,
@@ -2419,7 +2419,7 @@ pub(super) fn gemm_nonempty_resolved<F: FiniteField>(
         (Some(&mut *w.panels), Some(&mut *w.fields))
     });
     gemm_nonempty_resolved_into::<F, RecordObservations>(
-        choice,
+        &choice,
         (a, b),
         &zero,
         &mut out,
@@ -2431,7 +2431,7 @@ pub(super) fn gemm_nonempty_resolved<F: FiniteField>(
 }
 
 fn gemm_nonempty_resolved_into<F: FiniteField, O: ObservationPolicy>(
-    choice: Routes,
+    choice: &Routes,
     operands: (&FieldMatrix<F>, &FieldMatrix<F>),
     zero: &F,
     out: &mut FieldMatrix<F>,
@@ -2466,7 +2466,7 @@ enum Resolved {
 /// operands of several policies or fields.
 #[allow(clippy::too_many_arguments)]
 fn gemm_nonempty_with<F: FiniteField, O: ObservationPolicy>(
-    choice: Routes,
+    choice: &Routes,
     (a, b): (&FieldMatrix<F>, &FieldMatrix<F>),
     zero: &F,
     out: &mut FieldMatrix<F>,
@@ -2488,7 +2488,7 @@ fn gemm_nonempty_with<F: FiniteField, O: ObservationPolicy>(
 
     #[cfg(not(verify_lean))]
     if F::try_panel_gemm_owned(
-        choice,
+        *choice,
         &a.submat(.., ..),
         &b.submat(.., ..),
         zero,
@@ -2503,7 +2503,7 @@ fn gemm_nonempty_with<F: FiniteField, O: ObservationPolicy>(
     let _ = panels;
     #[cfg(verify_lean)]
     if F::try_panel_gemm(
-        choice,
+        *choice,
         &zero.one_like(),
         &a.submat(.., ..),
         &b.submat(.., ..),
@@ -2585,7 +2585,7 @@ pub(super) fn try_whole_gemm<F: FiniteField>(
 ) -> Result<(), FieldMatrix<F>> {
     let mut transpose = None;
     if F::with_gemm_scratch(|fields| {
-        try_whole_gemm_with(Routes::AUTOMATIC, a, b, out, &mut transpose, fields)
+        try_whole_gemm_with(&Routes::AUTOMATIC, a, b, out, &mut transpose, fields)
     }) {
         Ok(())
     } else {
@@ -2626,7 +2626,7 @@ pub(super) fn with_gemm_loan_mode<R>(omit: bool, check: impl FnOnce() -> R) -> R
 }
 
 fn try_whole_gemm_with<F: FiniteField>(
-    choice: Routes,
+    choice: &Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
@@ -2641,7 +2641,7 @@ fn try_whole_gemm_with<F: FiniteField>(
         fields = None;
     }
     if F::try_simd_gemm_row_major(
-        choice,
+        *choice,
         left,
         b.data.as_slice(),
         m,
@@ -2655,7 +2655,7 @@ fn try_whole_gemm_with<F: FiniteField>(
 
     let b_t = b.transpose_reusing(transpose.take());
     let b_t = transpose.insert(b_t);
-    F::try_simd_gemm_classical(choice, left, b_t.data.as_slice(), m, k, n, dest, fields)
+    F::try_simd_gemm_classical(*choice, left, b_t.data.as_slice(), m, k, n, dest, fields)
 }
 
 /// Writes the transpose of a `rows × cols` source into `dst`. Tile width is
@@ -2980,8 +2980,11 @@ fn packed_sub_product_with<F: FiniteField>(
     let local_tables;
     let (tables, logs) = match buffers {
         Some(buffers) if F::zero_hint().is_some() => {
-            if buffers.powers.is_none() {
-                buffers.powers = codec.tables().and_then(PackedTable::fixed);
+            if !buffers.holds_powers(choice) {
+                buffers.powers = codec
+                    .tables(choice.table_budget)
+                    .and_then(PackedTable::fixed);
+                buffers.powers_budget = choice.table_budget;
             } else {
                 #[cfg(test)]
                 TableKind::PackedPowers.record(|counts| counts.local += 1);
@@ -2989,7 +2992,7 @@ fn packed_sub_product_with<F: FiniteField>(
             (buffers.powers?, &mut buffers.logs)
         }
         other => {
-            local_tables = codec.tables()?;
+            local_tables = codec.tables(choice.table_budget)?;
             (
                 &*local_tables,
                 other.map_or(&mut local_logs, |b| &mut b.logs),
@@ -3076,6 +3079,9 @@ pub(super) struct UpdateBuffers<F: FiniteField> {
     /// have several handles, so each reads the table of its own.
     #[cfg(not(verify_lean))]
     pub(super) powers: Option<&'static super::packed_powers::PackedPowers>,
+    /// The raw budget of the running call, which also admitted `powers`.
+    #[cfg(not(verify_lean))]
+    powers_budget: usize,
 }
 
 impl<F: FiniteField> Default for UpdateBuffers<F> {
@@ -3089,28 +3095,52 @@ impl<F: FiniteField> Default for UpdateBuffers<F> {
             logs: Default::default(),
             #[cfg(not(verify_lean))]
             powers: None,
+            #[cfg(not(verify_lean))]
+            powers_budget: 0,
         }
     }
 }
 
 impl<F: FiniteField> UpdateBuffers<F> {
-    /// Obtains the packed powers of a type-fixed field where its policy admits
-    /// them.
+    /// Whether the kept powers of a type-fixed field passed the admission that
+    /// `choice` asks for, so that a budget never outlives its call.
     #[cfg(not(verify_lean))]
-    pub(super) fn bind_powers(&mut self, sample: &F) {
+    #[inline]
+    fn holds_powers(&self, choice: Routes) -> bool {
+        self.powers.is_some() && self.powers_budget == choice.table_budget
+    }
+
+    /// Sets the table budget of the elimination about to run and obtains the
+    /// packed powers of a type-fixed field where its policy and that budget
+    /// admit them.
+    #[cfg(not(verify_lean))]
+    pub(super) fn bind_powers(&mut self, choice: Routes, sample: &F) {
         use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
 
-        if F::zero_hint().is_some() && self.powers.is_none() {
-            self.powers = coordinates(sample).and_then(|choice| {
-                with_coordinates!(choice, |codec| codec.tables().and_then(PackedTable::fixed))
+        if F::zero_hint().is_some() && !self.holds_powers(choice) {
+            self.powers = coordinates(sample).and_then(|codec| {
+                with_coordinates!(codec, |codec| codec
+                    .tables(choice.table_budget)
+                    .and_then(PackedTable::fixed))
             });
+        }
+        self.powers_budget = choice.table_budget;
+    }
+
+    /// Drops the powers that an explicit budget admitted, and the budget.
+    #[cfg(not(verify_lean))]
+    pub(super) fn unbind_powers(&mut self) {
+        if self.powers_budget != 0 {
+            self.powers = None;
+            self.powers_budget = 0;
         }
     }
 
     /// The inverse of `pivot` through the packed powers, or `None` where they
-    /// are not admitted. Admission alone selects this route: a runtime pivot
-    /// whose handle has no table yet builds it. A runtime carrier without a
-    /// slot would build one per pivot and declines.
+    /// are not admitted under the budget of [`Self::bind_powers`]. Admission
+    /// alone selects this route: a runtime pivot whose handle has no table yet
+    /// builds it. A runtime carrier without a slot would build one per pivot
+    /// and declines.
     #[cfg(not(verify_lean))]
     pub(super) fn pivot_inverse(&self, pivot: &F) -> Option<F> {
         use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
@@ -3124,7 +3154,7 @@ impl<F: FiniteField> UpdateBuffers<F> {
                 return powers.pivot_inverse(pivot, &codec);
             }
             codec.presentation().packed_powers_slot()?;
-            let powers = codec.tables()?;
+            let powers = codec.tables(self.powers_budget)?;
             powers.pivot_inverse(pivot, &codec)
         })
     }

@@ -698,10 +698,12 @@ pub trait FiniteField:
     /// default) sends the caller to the `FieldPoly` path. The handle lives as
     /// long as `Self` does.
     /// The handle stays on the calling thread. Implementations need no
-    /// `Send` bound beyond that of the field elements.
+    /// `Send` bound beyond that of the field elements. It keeps the table
+    /// budget of the operation's [`Routes`].
     #[doc(hidden)]
     #[inline]
     fn try_make_chain_poly_arith<'a>(
+        _: Routes,
         n: usize,
     ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Self> + 'a>>
     where

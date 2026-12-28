@@ -861,6 +861,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_make_chain_poly_arith<'a>(
+        _: crate::reference::Routes,
         n: usize,
     ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Self> + 'a>>
     where

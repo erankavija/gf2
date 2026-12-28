@@ -12,8 +12,7 @@ use super::FieldVec;
 use super::{ConstField, FiniteField, PresentationCoordinates};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
-use crate::reference::{Routes, TowerPresentation};
-use crate::tuning;
+use crate::reference::{Routes, SparseForward, TowerPresentation};
 use std::sync::Arc;
 
 /// Work, conversion volume and route choices at a tower operation's outer boundary.
@@ -36,11 +35,10 @@ enum ProductWork {
 
 /// Whether sparse products over `field` can use packed powers, decided by the
 /// admission that the products themselves apply.
-fn sparse_table_fits<F: FiniteField>(field: &F) -> bool {
-    field.presentation_coordinates().is_some_and(|codec| {
-        let budget = tuning::active().extension_field().raw_log_table_bytes();
-        powers_permit(&codec, field, 0, budget).is_some()
-    })
+fn sparse_table_fits<F: FiniteField>(choice: Routes, field: &F) -> bool {
+    field
+        .presentation_coordinates()
+        .is_some_and(|codec| powers_permit(&codec, field, 0, choice.table_budget).is_some())
 }
 
 impl FlatShape {
@@ -140,7 +138,7 @@ impl FlatShape {
                     entries.saturating_mul(2),
                 )
             }
-            ProductWork::Sparse { products, elements } if sparse_table_fits(flat) => {
+            ProductWork::Sparse { products, elements } if sparse_table_fits(self.1, flat) => {
                 (products, elements)
             }
             ProductWork::Sparse { products, elements } => {
@@ -177,6 +175,7 @@ pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
 
     fn packed_csr_product(
         &self,
+        choice: Routes,
         matrix: &SpFieldMatrix<T>,
         rhs: &[T],
         width: usize,
@@ -434,12 +433,13 @@ where
         }
         let enter = |v: &[T]| <Self as BasisConversion<T, ConstQuotient<D, C>>>::enter(self, v);
         let product =
-            super::matrix::gemm_native(choice, &a.map_entries(enter), &b.map_entries(enter));
+            super::matrix::gemm_native(&choice, &a.map_entries(enter), &b.map_entries(enter));
         <Self as BasisConversion<T, ConstQuotient<D, C>>>::leave_matrix(self, product)
     }
 
     fn packed_csr_product(
         &self,
+        choice: Routes,
         matrix: &SpFieldMatrix<T>,
         rhs: &[T],
         width: usize,
@@ -449,8 +449,11 @@ where
         else {
             return None;
         };
+        if choice.sparse_forward == SparseForward::Native {
+            return None;
+        }
         // Preserve the small-field product's table selection.
-        if sparse_table_fits(&ConstQuotient::<D, C>::zero()) {
+        if sparse_table_fits(choice, &ConstQuotient::<D, C>::zero()) {
             return None;
         }
         // The matrix retains its packing, which Prohibit excludes.
@@ -701,7 +704,7 @@ mod tests {
             let matrix = SpFieldMatrix::from_coo(1, 1, vec![(0, 0, one)]);
             let table = R::POLICY != super::super::resources::ResourcePolicy::Prohibit;
             take_table_observations();
-            assert_eq!(sparse_table_fits(&one), table);
+            assert_eq!(sparse_table_fits(Routes::AUTOMATIC, &one), table);
             // Pricing decides without a request for the table.
             assert_eq!(take_table_observations(), Default::default());
             assert_eq!(matrix.matvec(&vec![one].into()).as_slice(), [one]);

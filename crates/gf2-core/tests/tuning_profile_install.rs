@@ -7,10 +7,10 @@ use gf2_core::tuning::{self, CoreTuning};
 
 support::fresh_tuning_test!(installs_profile_before_active_resolution, {
     let text = r#"
-        {"bit_backend": {"simd_min_words": 16}, "extension_field": {"log_table_bytes": 2048}}"#;
+        {"bit_backend": {"simd_min_words": 16}, "sparse": {"rref_direct_max_degree": 7}}"#;
     let profile = support::prepared_core_json(text).unwrap();
     assert_eq!(tuning::install(profile), Ok(()));
     assert_eq!(tuning::active().bit_backend().simd_min_words(), Some(16));
-    assert_eq!(tuning::active().extension_field().log_table_bytes(), 2048);
+    assert_eq!(tuning::active().sparse().rref_direct_max_degree(), 7);
     assert!(tuning::install(support::prepared_core(CoreTuning::CONSERVATIVE)).is_err());
 });

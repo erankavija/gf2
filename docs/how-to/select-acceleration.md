@@ -133,8 +133,6 @@ field names.
 | Product cap and minimum vector chunks for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap`, `with_panel_parallel_min_vector_chunks` | `gemm.panel_parallel_batch_cap`, `gemm.panel_parallel_min_vector_chunks` |
 | Tile width in destination bytes for matrix transposes and prime-field byte packing | `GemmSelectors::with_transpose_tile_bytes` | `gemm.transpose_tile_bytes` |
 | Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
-| Packed log-table capacity for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes` | `extension_field.log_table_bytes` |
-| Packed polynomial convolution for forward sparse matvec, matmat and automatic matmul | `ExtensionFieldSelectors::with_sparse_convolution` | `extension_field.sparse_convolution` |
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
 
 A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
@@ -142,28 +140,23 @@ The compiled flat carrier's prime base carries the tower's resource marker.
 Tower matrix operations weigh the basis change against panel work at the
 prime kernel’s lane width or sparse products at the available table budget.
 
-Set `log_table_bytes` to one byte to disable log-table admission. Zero uses
-private L2 for fields under `Ordinary` resources and admits every eligible
-table under `Prepare`. Sparse-times-sparse products try packed
-powers and then bounded convolution for odd prime-base quotients within the
-digit and fold bounds. Set `sparse_convolution`
-to false to start selection at the decoded power table. Carrier arithmetic
-is the final fallback.
-[`gf2_core::tuning`](../../crates/gf2-core/src/tuning/mod.rs)
-
-Regenerate any profile that specifies a decoder for forward sparse products.
-The field presentation determines the decoder for an admitted table.
+Choose the [resource policy](../../crates/gf2-core/src/field/resources.rs)
+on the base field. `Ordinary` admits packed powers up to the private L2
+capacity. `Prepare` admits every eligible table. `Prohibit` excludes these
+tables and retained convolution packings. The field presentation determines
+the decoder for an admitted table.
 [`SpFieldMatrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
 
-For tests and comparisons, [`gf2_core::reference`](../../crates/gf2-core/src/reference.rs)
-forces a single call onto a named algorithm: the native or flat tower
-presentation, the general Karatsuba fold, the integer register block for byte
-primes, decoded-table or carrier sparse products, a finite sparse RREF
-pivot window, inversion from triangular factors, scalar or M4RI inversion of
-a bit matrix, the triangular leaf, the rows per panel of a dense solve, either
-back substitution of an RREF with its transform, and the base-product limit
-between table dots and panels in elimination updates. Results equal those of
-the automatic route.
+For tests and comparisons, [`gf2_core::reference::Routes`](../../crates/gf2-core/src/reference.rs)
+selects an algorithm for one call, including nested operations. Use
+`with_table_budget(Some(bytes))` to replace the packed-power budget under
+`Ordinary` or `Prepare`. A one-byte cap excludes packed powers and still
+allows polynomial convolution. To skip convolution in forward sparse
+products, use `with_sparse_forward(SparseForward::Native)`. To start
+sparse-times-sparse selection at the decoded power table, use
+`with_sparse_product(SparseProduct::Unpacked)`. The `Table` and `Carrier`
+routes force the decoded table when eligible or carrier arithmetic,
+respectively. All reference routes respect `Prohibit`.
 
 ### Admit the BCH encode families
 
