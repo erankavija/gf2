@@ -669,18 +669,14 @@ impl<const P: u64, M: crate::field::resources::ResourceMarker> PrimeGemmField
         k: usize,
         n: usize,
     ) -> crate::gfp::simd_ops::PrimeGemmRoute {
-        crate::gfp::simd_ops::prime_gemm_route_dispatch::<P, M>(routes, m, k, n)
+        crate::gfp::simd_ops::prime_gemm_route_dispatch::<P>(routes, m, k, n)
     }
 }
 
 /// Predict the route a prime-field GEMM of `m × k` by `k × n` takes over `F`
 /// for tests and comparisons, bypassing automatic scalar selection as in
-/// [`gemm`]. `F` is [`Fp<P, M>`](crate::gfp::Fp): the report follows the
-/// dispatch of the field's resource marker, so a
-/// [`Prohibited`](crate::field::resources::Prohibited) field of a prime up to
-/// 251 reports no byte-lane or byte-panel route and
-/// [`Prepared`](crate::field::resources::Prepared) agrees with the ordinary
-/// field. The portable integer block is reported as deferred.
+/// [`gemm`]. `F` is [`Fp<P, M>`](crate::gfp::Fp): all resource markers
+/// select the same product routes. The portable integer block is reported as deferred.
 /// `crate::field::matrix::observe_gemm` under `test-support` records the
 /// executed route of a product for comparison.
 ///
@@ -700,7 +696,7 @@ impl<const P: u64, M: crate::field::resources::ResourceMarker> PrimeGemmField
 /// report `Digits(1)`. Splitting only the right operand reports `Digits(2)`
 /// for its two channels. AVX2/FMA, a full register tile and the private L2
 /// footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
-/// Without a vector byte kernel, odd byte primes with admitted tables report
+/// Without a vector byte kernel, odd byte primes report
 /// `ScalarByte` at nonempty shapes, and a forced register block defers to the
 /// portable integer block. Constant work. Available with `simd`; the kernel
 /// choice itself also applies to builds without `simd`.

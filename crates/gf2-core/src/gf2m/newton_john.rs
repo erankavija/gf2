@@ -671,6 +671,65 @@ fn extend_table(low: &[u64], high: &[u64], combined: &mut [u64], words: usize) {
     }
 }
 
+enum SquareRetry {
+    Rows(SkinnyOutputGemm),
+    Grouped(GroupedPlan),
+}
+
+fn square_retry(
+    n: usize,
+    packing: &Packing,
+    mut options: SkinnyOutputGemm,
+    caches: HostCaches,
+) -> Option<SquareRetry> {
+    if options.route != SkinnyOutputRoute::Auto {
+        return None;
+    }
+    let private_bytes = options.max_bytes.map_or(caches.l2, NonZeroUsize::get);
+    if n.checked_mul(n)? <= private_bytes / 2 {
+        let limits = skinny_output_params(packing.degree, caches);
+        let slab = options
+            .slab_bytes
+            .map_or(limits.max_bytes, NonZeroUsize::get);
+        let budget = slab.min(
+            options
+                .max_bytes
+                .map_or(limits.max_bytes, NonZeroUsize::get),
+        );
+        let words = Plan::balanced_words(slab, limits.bytes_per_group, caches.line / WORD_BYTES);
+        options.max_cols = options
+            .max_cols
+            .or(NonZeroUsize::new(words.saturating_mul(packing.slots)));
+        options.max_bytes = NonZeroUsize::new(budget);
+        Some(SquareRetry::Rows(options))
+    } else {
+        GroupedPlan::new(n, packing, options, caches).map(SquareRetry::Grouped)
+    }
+}
+
+/// Check the same plans before gathering views. Only byte storage
+/// offers a second plan for squares.
+pub(super) fn admitted(degree: usize, modulus: u64, shape: GemmShape, byte_storage: bool) -> bool {
+    let packing = Packing::new(degree, modulus);
+    if Plan::new(&shape, &packing, None).is_some() {
+        return true;
+    }
+    let GemmShape { m, k, n } = shape;
+    if !byte_storage || n == 0 || m != n || k != n {
+        return false;
+    }
+    match square_retry(
+        n,
+        &packing,
+        tuning::active().gemm().skinny_output(),
+        tuning::host_caches(),
+    ) {
+        Some(SquareRetry::Rows(options)) => Plan::new(&shape, &packing, Some(options)).is_some(),
+        Some(SquareRetry::Grouped(_)) => true,
+        None => false,
+    }
+}
+
 /// Offers the shared plan first, then cache-resident rows or tiled groups for squares.
 pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
     w: TypeWitness<Gf2mByte<Cfg, R>>,
@@ -700,41 +759,24 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
     {
         return false;
     }
-    let mut options = tuning::active().gemm().skinny_output();
-    if options.route != SkinnyOutputRoute::Auto {
-        return false;
-    }
+    let options = tuning::active().gemm().skinny_output();
     let caches = tuning::host_caches();
     let packing = Packing::new(Cfg::M, Cfg::MODULUS[0]);
-    let private_bytes = options.max_bytes.map_or(caches.l2, NonZeroUsize::get);
-    if b.len() <= private_bytes / 2 {
-        let limits = skinny_output_params(Cfg::M, caches);
-        let slab = options
-            .slab_bytes
-            .map_or(limits.max_bytes, NonZeroUsize::get);
-        let budget = slab.min(
-            options
-                .max_bytes
-                .map_or(limits.max_bytes, NonZeroUsize::get),
-        );
-        let words = Plan::balanced_words(slab, limits.bytes_per_group, caches.line / WORD_BYTES);
-        options.max_cols = options
-            .max_cols
-            .or(NonZeroUsize::new(words.saturating_mul(packing.slots)));
-        options.max_bytes = NonZeroUsize::new(budget);
-        let accepted = Workspace::default().product::<false, _>(
-            w,
-            &MatView::from_rows(a, n),
-            &MatView::from_rows(b, n),
-            &mut MatViewMut::from_rows(out, n),
-            Some(options),
-        );
-        #[cfg(any(test, feature = "test-support"))]
-        record_route(accepted);
-        return accepted;
-    }
-    let Some(plan) = GroupedPlan::new(n, &packing, options, caches) else {
-        return false;
+    let plan = match square_retry(n, &packing, options, caches) {
+        None => return false,
+        Some(SquareRetry::Grouped(plan)) => plan,
+        Some(SquareRetry::Rows(options)) => {
+            let accepted = Workspace::default().product::<false, _>(
+                w,
+                &MatView::from_rows(a, n),
+                &MatView::from_rows(b, n),
+                &mut MatViewMut::from_rows(out, n),
+                Some(options),
+            );
+            #[cfg(any(test, feature = "test-support"))]
+            record_route(accepted);
+            return accepted;
+        }
     };
     if plan.coefficients == 1
         && square_product::try_product(a, b, out, n, options, caches, scratch.as_deref_mut())

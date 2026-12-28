@@ -138,7 +138,11 @@ fn confirmed_route<const Q: u64, M: ResourceMarker>(
     let reported = reference::prime_gemm_route::<Fp<Q, M>>(Routes::AUTOMATIC, m, k, n);
     let a = FieldMatrix::new(m, k, Fp::<Q, M>::new(3));
     let b = FieldMatrix::new(k, n, Fp::<Q, M>::new(5));
-    let (_product, observation) = observe_gemm(|| gemm(&a, &b));
+    let (product, observation) = observe_gemm(|| gemm(&a, &b));
+    assert_eq!(
+        product,
+        FieldMatrix::new(m, n, Fp::<Q, M>::new(15 * k as u64))
+    );
     assert_eq!(
         observation.prime_route(),
         (reported != PrimeGemmRoute::Deferred).then_some(reported),
@@ -149,15 +153,19 @@ fn confirmed_route<const Q: u64, M: ResourceMarker>(
 }
 
 #[test]
-fn route_query_follows_the_resource_marker() {
+fn route_and_product_agree_across_resource_markers() {
+    fn check<const Q: u64>(m: usize, k: usize, n: usize) {
+        let route = confirmed_route::<Q, Ordinary>(m, k, n);
+        assert_eq!(route == PrimeGemmRoute::Deferred, Q == 2);
+        assert_eq!(confirmed_route::<Q, Prepare>(m, k, n), route);
+        assert_eq!(confirmed_route::<Q, Prohibit>(m, k, n), route);
+    }
+    check::<2>(4, 65, 8);
+    check::<3>(4, 65, 8);
+    check::<7>(4, 65, 8);
+    check::<251>(17, 129, 19);
     for (m, k, n) in [(4, 64, 8), (4, 64, MEDIUM_F64_WIDTH)] {
-        let byte = confirmed_route::<251, Ordinary>(m, k, n);
-        assert_ne!(byte, PrimeGemmRoute::Deferred);
-        assert_eq!(confirmed_route::<251, Prepare>(m, k, n), byte);
-        assert_eq!(
-            confirmed_route::<251, Prohibit>(m, k, n),
-            PrimeGemmRoute::Deferred
-        );
+        check::<251>(m, k, n);
         // Medium-prime products read no optional table.
         let medium = confirmed_route::<65521, Ordinary>(m, k, n);
         assert_eq!(confirmed_route::<65521, Prepare>(m, k, n), medium);

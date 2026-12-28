@@ -21,6 +21,31 @@ mod tower_fields;
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 #[test]
+fn per_cell_view_allocates_only_the_transpose() {
+    use gf2_core::field::matrix::gemm_into_view_with_panel_threshold;
+    type F = Fp<{ (1u64 << 61) - 1 }>;
+    let (m, k, n) = (19, 31, 37);
+    let a = FieldMatrix::new(m, k + 1, F::one());
+    let b = FieldMatrix::new(k, n + 1, F::one());
+    let mut c = FieldMatrix::zeros(m, n + 1);
+    let mut product = || {
+        gemm_into_view_with_panel_threshold(
+            &a.submat(.., 1..),
+            &b.submat(.., 1..),
+            c.submat_mut(.., 1..),
+            PanelThreshold::Structural,
+        )
+    };
+    product();
+    let (_, requests) = count(product);
+    assert_eq!(
+        (requests.allocations, requests.bytes),
+        (1, (k * n * size_of::<F>()) as u64)
+    );
+    assert_eq!(c.get(m - 1, n), F::new(k as u64));
+}
+
+#[test]
 fn warm_byte_lane_product_reuses_packed_storage() {
     type F = Fp<7>;
     // A MiB-scale packed right operand, with both dot and output fringes.
@@ -1325,4 +1350,123 @@ mod elimination_loans {
             assert!(y == expected);
         }
     }
+}
+
+#[test]
+fn view_hook_refused_byte_gathers_only_right() {
+    use gf2_core::field::matrix::gemm_into_view_with_panel_threshold;
+    use gf2_core::field::resources::Prohibit;
+    use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
+    struct Quartic;
+    impl Gf2mWideConfig<1> for Quartic {
+        const M: usize = 4;
+        const MODULUS: [u64; 1] = [3];
+    }
+    type F = Gf2mByte<Quartic, Prohibit>;
+    let a = FieldMatrix::new(4, 16, F::one());
+    let b = FieldMatrix::new(16, 65, F::one());
+    let mut out = FieldMatrix::new(4, 65, F::one());
+    let mut product = || {
+        gemm_into_view_with_panel_threshold(
+            &a,
+            &b,
+            out.submat_mut(.., ..),
+            PanelThreshold::Structural,
+        )
+    };
+    product();
+    let (_, requests) = count(product);
+    assert_eq!(out, FieldMatrix::zeros(4, 65));
+    assert_eq!((requests.allocations, requests.bytes), (1, 16 * 65));
+}
+
+fn check_horner<const P: u64>() {
+    use gf2_core::field::FieldPoly;
+    let mut a = FieldMatrix::<Fp<P>>::zeros(16, 16);
+    for i in 0..16 {
+        a.set(i, i, Fp::new(2));
+    }
+    let evaluate = |degree: usize| {
+        let p = FieldPoly::new(vec![Fp::one(); degree + 1]);
+        let _ = p.eval_at_matrix(&a);
+        let (actual, requests) = count(|| p.eval_at_matrix(&a));
+        let mut expected = FieldMatrix::<Fp<P>>::zeros(16, 16);
+        for i in 0..16 {
+            expected.set(i, i, Fp::new((2 << degree) - 1));
+        }
+        assert_eq!(actual, expected);
+        (requests.allocations, requests.bytes)
+    };
+    assert_eq!(evaluate(0).0, 1);
+    assert_eq!(evaluate(1), evaluate(3));
+}
+
+#[test]
+fn view_hook_horner_without_whole_product() {
+    check_horner::<{ (1u64 << 61) - 1 }>();
+}
+
+#[test]
+fn view_hook_horner_with_whole_product() {
+    check_horner::<7>();
+}
+
+#[test]
+fn horner_returns_the_borrowed_panel_workspace() {
+    use gf2_core::field::FieldPoly;
+    install_bound(usize::MAX);
+    on_serial_worker(|| {
+        let n = 64;
+        let a = FieldMatrix::<Cubic251>::identity(n);
+        let p = FieldPoly::new(vec![Cubic251::zero(), Cubic251::zero(), Cubic251::one()]);
+        let plane = n * n * size_of::<Fp<251>>();
+        release_thread_scratch();
+        assert_eq!(
+            gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba),
+            a
+        );
+        assert_retained_plane::<Fp<251>>(plane);
+        assert_eq!(p.eval_at_matrix(&a), a);
+        assert_retained_plane::<Fp<251>>(plane);
+    });
+}
+
+#[test]
+fn contiguous_overwrite_avoids_a_product_buffer() {
+    use gf2_core::field::matrix::gemm_into_view_with_panel_threshold;
+    type F = Fp<7>;
+    install_bound(usize::MAX);
+    on_serial_worker(|| {
+        let (m, k, n) = (16, 16, 64);
+        let a = FieldMatrix::new(m, k, F::one());
+        let b = FieldMatrix::new(k, n, F::one());
+        let measure = |pad: usize| {
+            let mut out = FieldMatrix::new(m + 4, n + 2 * pad, F::new(5));
+            let mut product = || {
+                let mut outer = out.submat_mut(1..m + 3, ..);
+                gemm_into_view_with_panel_threshold(
+                    &a,
+                    &b,
+                    outer.submat_mut(1..m + 1, pad..pad + n),
+                    PanelThreshold::Structural,
+                );
+            };
+            product();
+            let (_, requests) = count(product);
+            for i in 0..m + 4 {
+                for j in 0..n + 2 * pad {
+                    let inside = (2..m + 2).contains(&i) && (pad..pad + n).contains(&j);
+                    assert_eq!(out.get(i, j), F::new(if inside { k as u64 } else { 5 }));
+                }
+            }
+            requests
+        };
+        let compact = measure(0);
+        let padded = measure(1);
+        assert_eq!(
+            compact.bytes + (m * n * size_of::<F>()) as u64,
+            padded.bytes
+        );
+        assert_eq!(compact.allocations + 1, padded.allocations);
+    });
 }

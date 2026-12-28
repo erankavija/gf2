@@ -1766,11 +1766,20 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     fn gemm_capability_for(
         &self,
         _: crate::reference::Routes,
-        _m: usize,
-        _k: usize,
-        _n: usize,
+        m: usize,
+        k: usize,
+        n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
-        super::byte_table::classical_capability(self.params.byte_permit().is_some())
+        crate::field::panel_gemm::GemmCapability {
+            row_major: cfg!(not(verify_lean))
+                && V::IS_U64
+                && !self.params.scalar_dispatch()
+                && super::sliced::admitted(
+                    self.params.m,
+                    &super::byte_table::GemmShape { m, k, n },
+                ),
+            ..super::byte_table::classical_capability(self.params.byte_permit().is_some())
+        }
     }
 
     fn trsm_blocked_min_rhs(&self) -> usize {

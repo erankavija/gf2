@@ -47,6 +47,12 @@ use crate::reference::Routes;
 pub struct GemmCapability {
     /// Opt into contiguous classical products and blocked solves.
     pub classical: bool,
+    /// Offer the row-major product before transposing a view. The hook
+    /// makes the final decision, independently of blocked solve eligibility.
+    pub row_major: bool,
+    /// Additional transposed kernel for overwrite products only. Does
+    /// not enable scaled updates or blocked solves.
+    pub overwrite_transposed: bool,
     /// Offer coefficient panels before allocating extension-element scratch.
     pub panels: bool,
     /// Carrier elements per vector of the owned product's kernel, the output
@@ -62,6 +68,8 @@ pub struct GemmCapability {
 impl GemmCapability {
     pub(crate) const PER_CELL: Self = Self {
         classical: false,
+        row_major: false,
+        overwrite_transposed: false,
         panels: false,
         lane_width: 1,
         subcubic: false,
@@ -1334,6 +1342,20 @@ pub(crate) fn with_retained_panels<W: RetainedWorkspace + Default, R>(
     product: impl FnOnce(&mut W) -> R,
 ) -> R {
     with_retained_workspace(bound, |w| product(w.base.panels.get()))
+}
+
+/// Lend both kernel scratch parts for a sequence of products, returning
+/// any checked-out storage under the thread's ordinary retention bound.
+pub(super) fn with_product_parts<R>(
+    product: impl FnOnce(&mut WorkspacePart, &mut WorkspacePart) -> R,
+) -> R {
+    #[cfg(not(verify_lean))]
+    return with_retained_workspace(
+        crate::tuning::active().gemm().panel_workspace_limit(),
+        |w| product(&mut w.base.panels, &mut w.base.fields),
+    );
+    #[cfg(verify_lean)]
+    product(&mut WorkspacePart::default(), &mut WorkspacePart::default())
 }
 
 /// Runs `product` with a field part that is checked out and retained only if

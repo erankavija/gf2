@@ -102,10 +102,10 @@ pub(crate) use prime::SmallPrimeTables;
 /// with up to `P − 1` exponentiations. Concurrent requests for that prime wait
 /// for publication; later reads take no lock.
 ///
-/// Prohibit declines these routes even after another value published the
-/// table and inverts pivots by exponentiation. Matrix products over a prime
-/// up to 251 leave the byte lanes, and a batch of them runs one task per
-/// product. This includes 3, 5 and 17, whose byte products need no lookup.
+/// Prohibit skips even published tables and inverts pivots by exponentiation.
+/// Matrix products, batches and fused Schur updates keep their kernel choices,
+/// converting right operands arithmetically where the storage scale differs
+/// from one. Panels that require pivot inverse tables decline.
 /// Other primes have no optional tables.
 ///
 /// # Extension fields

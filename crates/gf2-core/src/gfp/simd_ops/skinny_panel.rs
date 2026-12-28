@@ -1,7 +1,7 @@
 //! Pair packing for the GF(251) integer panel.
 
 use super::{Fp, RightOperand};
-use crate::field::resources::{ResourceMarker, SmallPrimeTables};
+use crate::field::resources::ResourceMarker;
 use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams};
 use gf2_kernels_simd::fp_small_panel::{SmallPrimePanelFns, LANES, MR, NR};
 
@@ -41,7 +41,6 @@ pub(super) fn gemm<const P: u64, M: ResourceMarker>(
     right: RightOperand<'_, Fp<P, M>>,
     (m, k, n): (usize, usize, usize),
     out: &mut [Fp<P, M>],
-    tables: &SmallPrimeTables,
     fns: &SmallPrimePanelFns,
 ) {
     let depth = k.div_ceil(2);
@@ -51,13 +50,17 @@ pub(super) fn gemm<const P: u64, M: ResourceMarker>(
     let tile_groups = groups.div_ceil(tiles);
     let tile_cols = tile_groups * LANES;
     let panel_len = tile_groups * depth;
-    let from_mont = &tables.from_mont;
+    let from_mont = super::small_prime_tables::<P, M>().map(|t| &*t.from_mont);
     let (b, stride_t, stride_j) = match right {
         RightOperand::RowMajor(b) => (b, n, 1),
         RightOperand::Transposed(bt) => (bt, 1, k),
     };
     let canon = |t: usize, j: usize| {
-        from_mont[usize::from(b[t * stride_t + j * stride_j].raw_storage() as u8)]
+        let x = b[t * stride_t + j * stride_j];
+        match from_mont {
+            Some(table) => table[usize::from(x.raw_storage() as u8)],
+            None => super::canonical_byte(x),
+        }
     };
     let mut packed = vec![[0u8; 2 * LANES]; groups.checked_mul(depth).expect("right panel size")];
     for (tile, panel) in packed.chunks_mut(panel_len).enumerate() {

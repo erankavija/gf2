@@ -32,11 +32,18 @@ pub fn with_gf256_classical_for_test<R>(enabled: bool, run: impl FnOnce() -> R) 
 
 pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::GemmCapability {
     use crate::field::panel_gemm::GemmCapability;
-    let enabled = crate::gf256_region(false).gemm_strip > 1;
+    let automatic = || crate::gf256_region(false).gemm_strip > 1;
     #[cfg(feature = "test-support")]
-    let enabled = CLASSICAL.get().unwrap_or(enabled);
+    let (enabled, forced) = match CLASSICAL.get() {
+        Some(enabled) => (enabled, true),
+        None => (automatic(), false),
+    };
+    #[cfg(not(feature = "test-support"))]
+    let (enabled, forced) = (automatic(), false);
     GemmCapability {
         classical: eligible && enabled,
+        // The portable table product also serves unscaled overwrites.
+        overwrite_transposed: eligible && !enabled && !forced,
         ..GemmCapability::PER_CELL
     }
 }

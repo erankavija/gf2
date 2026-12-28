@@ -380,7 +380,7 @@ impl<F: FiniteField> FieldPoly<F> {
         deg: usize,
         zero: &F,
     ) -> crate::field::matrix::FieldMatrix<F> {
-        use crate::field::matrix::{gemm_into_view, FieldMatrix};
+        use crate::field::matrix::{gemm_into_view_with_workspace, FieldMatrix, UpdateWorkspace};
         let n = a.rows();
         let mut result = FieldMatrix::<F>::new(n, n, zero.clone());
         let lead = self.coeffs[deg].clone();
@@ -392,19 +392,32 @@ impl<F: FiniteField> FieldPoly<F> {
         }
         // Horner: result := result · a + c_k · I.
         let mut scratch = FieldMatrix::<F>::new(n, n, zero.clone());
-        for k in (0..deg).rev() {
-            gemm_into_view(choice, &result, a, scratch.submat_mut(.., ..));
-            let ck = self.coeffs[k].clone();
-            if !ck.is_zero() {
-                for i in 0..n {
-                    let cur = scratch.get(i, i);
-                    scratch.set(i, i, cur + ck.clone());
+        super::panel_gemm::with_product_parts(|panels, fields| {
+            let mut work = UpdateWorkspace {
+                buffers: &mut Default::default(),
+                panels,
+                fields,
+            };
+            for k in (0..deg).rev() {
+                gemm_into_view_with_workspace(
+                    choice,
+                    &result,
+                    a,
+                    scratch.submat_mut(.., ..),
+                    Some(&mut work),
+                );
+                let ck = self.coeffs[k].clone();
+                if !ck.is_zero() {
+                    for i in 0..n {
+                        let cur = scratch.get(i, i);
+                        scratch.set(i, i, cur + ck.clone());
+                    }
                 }
+                // The product overwrites every cell, so the swapped-in
+                // scratch needs no reset.
+                std::mem::swap(&mut result, &mut scratch);
             }
-            // `gemm_into_view` overwrites every cell, so the swapped-in
-            // scratch needs no reset.
-            std::mem::swap(&mut result, &mut scratch);
-        }
+        });
         result
     }
 

@@ -805,21 +805,25 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
         n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
         #[cfg(feature = "simd")]
-        if let Some(plan) = block_gemm::digit_plan::<P, M>(choice, m, k, n) {
+        if let Some(plan) = block_gemm::digit_plan::<P>(choice, m, k, n) {
             return crate::field::panel_gemm::GemmCapability {
                 classical: true,
                 lane_width: plan.route().lane_width(),
                 ..crate::field::panel_gemm::GemmCapability::PER_CELL
             };
         }
+        let mersenne = simd_ops::fp_m31_gemm_classical_available::<P>();
+        let classical = mersenne || simd_ops::fp_small_gemm_classical_available::<P>(choice);
+        let register_block = m > 0 && k > 0 && n > 0 && block_gemm::serves::<P>(choice);
         crate::field::panel_gemm::GemmCapability {
-            classical: simd_ops::fp_m31_gemm_classical_available::<P>()
-                || simd_ops::fp_small_gemm_classical_available::<P, M>(choice),
+            classical,
+            overwrite_transposed: register_block,
+            row_major: mersenne || (classical && simd_ops::fp_small_enabled::<P>()),
             panels: false,
-            lane_width: if m > 0 && k > 0 && n > 0 && block_gemm::serves::<P, M>(choice) {
+            lane_width: if register_block {
                 block_gemm::BLOCK_COLS
             } else {
-                simd_ops::fp_gemm_lane_width::<P, M>(choice, m, k, n)
+                simd_ops::fp_gemm_lane_width::<P>(choice, m, k, n)
             },
             ..crate::field::panel_gemm::GemmCapability::PER_CELL
         }
@@ -852,9 +856,8 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
 
     /// Constructs a packed chain-polynomial arithmetic handle for the
     /// `cyclic_decomposition` Krylov-step polynomial bookkeeping.
-    /// Returns `None` when `P > 251`, when AVX2 is unavailable or when `M`
-    /// prohibits the prime's tables; the caller falls back to the scalar
-    /// `FieldPoly` path.
+    /// Outside the byte-prime range or without AVX2 the caller uses
+    /// the scalar `FieldPoly` path.
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_make_chain_poly_arith<'a>(
@@ -870,7 +873,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn chain_poly_arith_available() -> bool {
-        simd_ops::fp_chain_poly_arith_available::<P, M>()
+        simd_ops::fp_chain_poly_arith_available::<P>()
     }
 
     /// SIMD-accelerated `axpy` (`y[i] += a · x[i]`) for `Fp<P>` with

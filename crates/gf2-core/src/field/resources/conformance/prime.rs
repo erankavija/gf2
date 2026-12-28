@@ -145,6 +145,7 @@ fn worker<const P: u64>() {
 enum Reach {
     /// 512 output columns select the `f64` cascade for a medium prime.
     WideProduct,
+    SkinnyProduct,
     /// One product packs the matrix and the vector.
     Matvec,
     /// Repeated products by a packed matrix, and basis reduction.
@@ -168,6 +169,8 @@ fn reach<F: FiniteField>(
     let all = |values: &[F]| values.iter().map(encode).collect::<Vec<_>>();
     let (a, b) = (matrix(2, 3), matrix(3, 512));
     run(Reach::WideProduct, &|| all(gemm(&a, &b).as_data_slice()));
+    let (a, b) = (matrix(17, 129), matrix(129, 19));
+    run(Reach::SkinnyProduct, &|| all(gemm(&a, &b).as_data_slice()));
     let (a, x) = (
         matrix(2, 65),
         FieldVec::from(matrix(65, 1).as_data_slice().to_vec()),
@@ -235,7 +238,7 @@ fn check_reach<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
                 M::POLICY
             );
             let reads = match route {
-                Reach::WideProduct => converts::<P>(),
+                Reach::WideProduct | Reach::SkinnyProduct => converts::<P>(),
                 Reach::Matvec | Reach::Frobenius => kernel && converts::<P>(),
                 Reach::Minpoly | Reach::Charpoly => kernel,
             };
@@ -259,7 +262,7 @@ fn check_reach<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
 }
 
 /// A fused update `c ← c − a·b` of 512 columns. The `f32` tiles read the
-/// tables of a byte prime once per update and none for a medium prime.
+/// tables once per update for a byte prime whose policy admits them.
 fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     let (m, n) = (8, 512);
     let volume = crate::tuning::active().gemm().axpy_fast_path_min_volume();
@@ -283,7 +286,6 @@ fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
         (out, used)
     });
     let byte = P <= 251;
-    let admitted = !byte || M::POLICY != ResourcePolicy::Prohibit;
     #[cfg(feature = "simd")]
     let available = crate::simd::maybe_fp_small_f32().is_some()
         && if byte {
@@ -293,7 +295,7 @@ fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
         };
     #[cfg(not(feature = "simd"))]
     let available = false;
-    assert_eq!(used, available && admitted, "{:?}", M::POLICY);
+    assert_eq!(used, available, "{:?}", M::POLICY);
     if used {
         let mut expected = c;
         for (i, j) in (0..m).flat_map(|i| (0..n).map(move |j| (i, j))) {
@@ -304,7 +306,7 @@ fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     } else {
         assert_eq!(out, c, "{:?}", M::POLICY);
     }
-    let reads = used && byte;
+    let reads = used && byte && M::POLICY != ResourcePolicy::Prohibit;
     assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, "Schur"));
     assert_eq!(counts[SmallPrime].published, usize::from(reads));
 }
@@ -355,15 +357,14 @@ fn observe_batch<const P: u64, M: ResourceMarker>(
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
         let route = reference::prime_gemm_route::<Fp<P, M>>(Routes::AUTOMATIC, m, k, n);
         let byte = matches!(route, ByteLaneBaseline | ScalarByte);
-        let admitted = P <= 251 && M::POLICY != ResourcePolicy::Prohibit;
-        assert_eq!(byte, admitted, "{:?}", M::POLICY);
+        assert_eq!(byte, P <= 251, "{:?}", M::POLICY);
         let tasks = (byte && schedule == BytePrimeBatch::SplitRows).then_some(2);
         assert_eq!(_gemm.base_row_tasks(), tasks, "{:?}", M::POLICY);
     }
     counts
 }
 
-/// A warm batch reads the conversion tables once per product on both
+/// A warm batch with admitted conversion tables reads them once per product on both
 /// schedules, with and without lent buffers.
 fn product_batch<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     let reads = converts::<P>() && M::POLICY != ResourcePolicy::Prohibit;
@@ -428,11 +429,12 @@ fn solve_resident<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     }
 }
 
-/// The packed handles of a byte prime: each binds the tables once, at
-/// construction, and Prohibit declines all three.
+/// Packed handles bind any conversion tables at construction. Prohibit
+/// performs the same operations without binding tables.
 fn packed_handles<const P: u64, M: ResourceMarker>() {
     let v = Fp::<P, M>::new;
-    let available = maybe_fp_small().is_some() && M::POLICY != ResourcePolicy::Prohibit;
+    let available = maybe_fp_small().is_some();
+    let binds = available && M::POLICY != ResourcePolicy::Prohibit;
     let bound = |reads: bool, name: &str| {
         let counts = take_table_observations();
         assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, name));
@@ -449,7 +451,7 @@ fn packed_handles<const P: u64, M: ResourceMarker>() {
             assert_eq!(out, [v(x + 2)]);
         }
     }
-    bound(available && converts::<P>(), "matvec");
+    bound(binds && converts::<P>(), "matvec");
 
     let basis = Fp::<P, M>::try_make_basis_reducer(Routes::AUTOMATIC, 2);
     assert_eq!(basis.is_some(), available);
@@ -460,7 +462,7 @@ fn packed_handles<const P: u64, M: ResourceMarker>() {
         let (residual, coeffs) = basis.reduce(&[v(1), v(1)], &[0]);
         assert_eq!((residual, coeffs), (vec![v(0), half], vec![half]));
     }
-    bound(available, "basis");
+    bound(binds, "basis");
 
     assert_eq!(Fp::<P, M>::chain_poly_arith_available(), available);
     let chain = Fp::<P, M>::try_make_chain_poly_arith(2);
@@ -473,7 +475,7 @@ fn packed_handles<const P: u64, M: ResourceMarker>() {
         let poly = chain.finish_buf(&buf, &v(0));
         assert_eq!(poly.into_coefficients(), [v(P - 2), v(1)]);
     }
-    bound(available, "chain polynomials");
+    bound(binds, "chain polynomials");
 }
 
 fn shared<const P: u64>() {
@@ -693,25 +695,57 @@ fn tower_sparse<M: ResourceMarker>(pool: &ThreadPool) {
     }
 }
 
+/// Force compact interpolation independently of the automatic crossover.
+fn compact_product<M: ResourceMarker>(pool: &ThreadPool) {
+    use crate::field::panel_gemm::{panel_route, PanelRoute};
+    let n = 17;
+    let matrix = |seed: usize| {
+        let digit = |i: usize| Fp::new((i * i + i / 7) as u64);
+        let entries: Vec<_> = (seed..seed + n * n)
+            .map(|i| CubicExt::<Cubic<M>>::new(digit(i), digit(i + 1), digit(i + 2)))
+            .collect();
+        FieldMatrix::from_row_major(n, n, entries.into())
+    };
+    let (a, b) = (matrix(1), matrix(5));
+    let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    let threshold = PanelThreshold::EvaluationInterpolation;
+    let (product, counts) = operations::observe(pool, || {
+        assert!(matches!(
+            panel_route(&a.get(0, 0), n, n, n, threshold),
+            PanelRoute::Panels { compact: true, .. }
+        ));
+        gemm_with_panel_threshold(&a, &b, threshold)
+    });
+    assert_eq!(product, expected);
+    let reads = M::POLICY != ResourcePolicy::Prohibit;
+    assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, "compact"));
+}
+
 /// Every policy of a prime under two extension levels selects the flat
 /// carrier, which reads the tables of the prime only when admitted.
 fn nested_tower() {
-    composite_policy::<Prohibit>();
-    composite_policy::<Ordinary>();
-    composite_policy::<Prepare>();
-    std::thread::spawn(|| Fp::<7>::one().prepare_resources())
-        .join()
-        .unwrap();
     let pools = [1, 2, 4].map(|threads| {
         ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap()
     });
+    for pool in &pools {
+        compact_product::<Prohibit>(pool);
+    }
+    composite_policy::<Prohibit>();
+    composite_policy::<Ordinary>();
+    composite_policy::<Prepare>();
+    std::thread::spawn(|| Fp::<7>::one().prepare_resources())
+        .join()
+        .unwrap();
     let expected = tower_product::<Prohibit>(&pools);
     assert_eq!(tower_product::<Ordinary>(&pools), expected);
     assert_eq!(tower_product::<Prepare>(&pools), expected);
     for pool in &pools {
+        compact_product::<Prohibit>(pool);
+        compact_product::<Ordinary>(pool);
+        compact_product::<Prepare>(pool);
         tower_sparse::<Prohibit>(pool);
         tower_sparse::<Ordinary>(pool);
         tower_sparse::<Prepare>(pool);

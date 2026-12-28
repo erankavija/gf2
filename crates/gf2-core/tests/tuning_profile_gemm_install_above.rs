@@ -5,8 +5,9 @@
 mod support;
 
 use gf2_core::field::matrix::{
-    gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
-    run_gemm_axpy_dispatch_for_test, FieldMatrix, GemmAxpyRoute,
+    gemm_axpy_route, gemm_into_view_with_panel_threshold, last_gemm_axpy_dispatch_route,
+    reset_last_gemm_axpy_dispatch_route, run_gemm_axpy_dispatch_for_test, FieldMatrix,
+    GemmAxpyRoute,
 };
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::{self, CoreTuning};
@@ -42,6 +43,17 @@ support::fresh_tuning_test!(installed_gemm_profile_raises_axpy_volume_boundary, 
         let mut out = FieldMatrix::zeros(16, n);
         reset_last_gemm_axpy_dispatch_route();
         run_gemm_axpy_dispatch_for_test(&a, &b, &mut out);
+        assert_eq!(out, b);
+        assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
+
+        let mut out = FieldMatrix::zeros(16, n);
+        reset_last_gemm_axpy_dispatch_route();
+        gemm_into_view_with_panel_threshold(
+            &a,
+            &b,
+            out.submat_mut(.., ..),
+            gf2_core::field::panel_gemm::PanelThreshold::Structural,
+        );
         assert_eq!(out, b);
         assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
     }
