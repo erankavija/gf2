@@ -114,7 +114,8 @@ through an optimization barrier, and result destruction. Exclude input
 import, context creation, checks and output serialization.
 
 Each batch uses a fresh process. Warm it for at least two full cycles and
-250 ms before starting the timer. A batch consists of complete cycles lasting
+250 ms before starting the timer. The result is a steady-state reading and
+states no first-use cost for either library. A batch consists of complete cycles lasting
 at least 250 ms in total. Measure nine batches, one per round, for every
 configuration. Order configurations by their recorded name, rotating
 the first position forward one per round. Divide elapsed time by completed

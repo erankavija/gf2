@@ -346,6 +346,7 @@ def run(stage, manifest, check_only, lists=None, quick=None):
                          for arm in ARMS],
             "m4ri_threads": M4RI_THREADS, "mp_busy_sections_max": MP_BUSY_SECTIONS,
             "seed_a": SEEDS[0], "seed_b": SEEDS[1], "warmup": 1, "calls": CALLS,
+            "timing": "steady-state",
             "sweep_rounds": ROUNDS, "paired_rounds": PAIR_ROUNDS,
             "sweep": {f"{n}/{cpu_set['workers']}": [list(route) for route in candidates(n, cpu_set["workers"])]
                       for n in ORDERS for cpu_set in sets},

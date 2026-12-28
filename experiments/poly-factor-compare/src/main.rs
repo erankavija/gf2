@@ -92,7 +92,7 @@ fn start(cell: Cell, data: &[u8], arms: &Arms, path: &Path) -> Result<(Execution
         "arms":arms.keys().collect::<Vec<_>>(), "references":flint::provenance(arms)?,
         "threads":1, "cpu":cpu, "governor":policy.trim(),
         "host":fs::read_to_string("/proc/sys/kernel/hostname")?.trim(),
-        "rounds":ROUNDS, "warm_cycles":2, "minimum_ns":TARGET.as_nanos(),
+        "rounds":ROUNDS, "warm_cycles":2, "timing":"steady-state", "minimum_ns":TARGET.as_nanos(),
         "timeout_seconds":tuning_campaign_support::campaign::CHILD_TIMEOUT_SECONDS,
     });
     let run = RunRecord::observe(

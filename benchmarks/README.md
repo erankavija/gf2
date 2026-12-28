@@ -443,7 +443,8 @@ through the order, in every build. With more than one worker it adds
 `mzd_mul_mp`, the four-section OpenMP product, at the default and each
 cutoff. The row compares the winner with every gf2 arm over five rounds,
 alternating the order. Each sample warms the operands with one call and times five
-owned products including output destruction. The ratio divides the two paired
+owned products including output destruction: a steady-state reading that states no
+first-call cost for either library. The ratio divides the two paired
 medians.
 
 Each driver reports the threads whose scheduler run time advanced during the
