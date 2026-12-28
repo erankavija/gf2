@@ -488,65 +488,51 @@ fn repeated_ordinary_products() {
 fn each_product_replaces_the_last() {
     on_pools(None, || {
         type Case<'a> = (&'a str, &'a dyn Fn());
+        // Prepare the references before releasing scratch. Only the product
+        // under test runs between a transition and the retained-byte check.
         fn product<F: PanelCarrier + ConstField>(
             (m, k, n): (usize, usize, usize),
             entry: impl Fn(u64) -> F,
-        ) {
+        ) -> impl Fn() {
             let (a, b) = (filled(m, k, &entry), filled(k, n, &entry));
-            assert_eq!(
-                gemm(&a, &b),
-                gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
-            );
+            let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+            move || assert_eq!(gemm(&a, &b), expected)
         }
-        // Two routes of one field and shape.
+        fn square<F: PanelCarrier>(a: FieldMatrix<F>, threshold: PanelThreshold) -> impl Fn() {
+            let expected = gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic);
+            move || assert_eq!(gemm_with_panel_threshold(&a, &a, threshold), expected)
+        }
         let forced = |threshold| {
             let cubic = carriers::const_quotient::<3, carriers::Gf343>(|x| Fp::new(x % 7));
-            let a = filled(64, 64, &cubic);
-            assert_eq!(
-                gemm_with_panel_threshold(&a, &a, threshold),
-                gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic)
-            );
+            square(filled(64, 64, &cubic), threshold)
         };
-        // Two kernels of one runtime element type, shape and outer route.
-        let binary = |degree: usize, modulus: u64| {
+        let binary = |degree, modulus| {
             let a = binary_quadratic(64, Gf2mField::new(degree, modulus));
-            assert_eq!(
-                gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba),
-                gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic)
-            );
+            square(a, PanelThreshold::Karatsuba)
         };
         // Two inner fields below one runtime base type, degree and kernel.
-        let tower = |d: usize, prime: Gf2mField| {
-            let a = binary_tower(32, d, prime);
-            let expected = gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic);
-            move || {
-                assert_eq!(
-                    gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba),
-                    expected
-                )
-            }
-        };
-        let over_bytes = tower(2, Gf2mField::new(8, 0x11b));
-        let over_nibbles = tower(4, Gf2mField::new(4, 0x13));
+        let tower = |d, prime| square(binary_tower(32, d, prime), PanelThreshold::Karatsuba);
         let cases: [Case<'_>; 12] = [
-            ("((2^8)^2)^2 at 32", &over_bytes),
-            ("((2^4)^4)^2 at 32", &over_nibbles),
-            ("(2^8)^2 at 64", &|| binary(8, 0x11b)),
-            ("(2^12)^2 at 64", &|| binary(12, 0x1053)),
-            ("7^3 Karatsuba", &|| forced(PanelThreshold::Karatsuba)),
-            ("7^3 evaluation", &|| {
-                forced(PanelThreshold::EvaluationInterpolation)
-            }),
-            ("7^2 at 128", &|| product((128, 128, 128), small)),
-            ("7^2 at 65", &|| product((65, 64, 63), small)),
-            ("7^2 narrow", &|| product((128, 33, 128), small)),
-            ("M31^2 at 96", &|| product((96, 96, 96), quadratic_m31)),
-            ("251^3 at 64", &|| product((64, 64, 64), cubic251)),
-            ("7^6 at 64", &|| {
-                product((64, 64, 64), |x| {
+            ("((2^8)^2)^2 at 32", &tower(2, Gf2mField::new(8, 0x11b))),
+            ("((2^4)^4)^2 at 32", &tower(4, Gf2mField::new(4, 0x13))),
+            ("(2^8)^2 at 64", &binary(8, 0x11b)),
+            ("(2^12)^2 at 64", &binary(12, 0x1053)),
+            ("7^3 Karatsuba", &forced(PanelThreshold::Karatsuba)),
+            (
+                "7^3 evaluation",
+                &forced(PanelThreshold::EvaluationInterpolation),
+            ),
+            ("7^2 at 128", &product((128, 128, 128), small)),
+            ("7^2 at 65", &product((65, 64, 63), small)),
+            ("7^2 narrow", &product((128, 33, 128), small)),
+            ("M31^2 at 96", &product((96, 96, 96), quadratic_m31)),
+            ("251^3 at 64", &product((64, 64, 64), cubic251)),
+            (
+                "7^6 at 64",
+                &product((64, 64, 64), |x| {
                     tower_fields::Fq6Small::new(small(x), small(x + 5), small(x + 9))
-                })
-            }),
+                }),
+            ),
         ];
         let fresh = cases.map(|(name, product)| {
             release_every_thread();
