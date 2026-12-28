@@ -130,6 +130,9 @@ jobs:
     # them: tests that install process-wide state fail when `cargo test`
     # shares one process between them.
     - name: Generate coverage data
+      env:
+        # The default name keeps one raw profile per test process and fills the disk.
+        LLVM_PROFILE_FILE_NAME: gf2-%4m.profraw
       run: |
         # --ignore-filename-regex excludes non-library files from coverage totals
         # and the per-file list so badge denominators reflect library code only:
