@@ -2536,8 +2536,12 @@ impl<B: FiniteField> EvaluationPlan<B> {
         }
     }
 
+    /// Whether the plan serves `sample`'s modulus and base policy. Products
+    /// with the weights carry that policy into the result, and equality of
+    /// elements ignores it.
     fn matches<F: PanelCarrier<Base = B>>(&self, sample: &F) -> bool {
         self.modulus.len() == sample.relative_degree()
+            && self.modulus[0].resource_policy() == sample.coefficient(0).resource_policy()
             && self
                 .modulus
                 .iter()

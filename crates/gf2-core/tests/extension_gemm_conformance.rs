@@ -3125,9 +3125,39 @@ fn held_workspace_serves<F: PanelCarrier>(fields: &[(F, &dyn Fn(u64) -> F)]) {
                     gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
                     "{algorithm:?} {m}×{k}×{n}"
                 );
+                // Equality ignores the policy each coefficient carries.
+                let policy = FiniteField::resource_policy(zero.coefficient(0));
+                for cell in (0..m * n).map(|cell| got.get(cell / n, cell % n)) {
+                    for i in 0..cell.relative_degree() {
+                        let got = FiniteField::resource_policy(cell.coefficient(i));
+                        assert!(got == policy, "{algorithm:?} {m}×{k}×{n}: {got:?}");
+                    }
+                }
             }
         }
     }
+}
+
+/// The evaluation plan of one modulus follows the policy of its base.
+#[test]
+fn reused_workspace_tracks_policy_changes() {
+    use gf2_core::field::resources::ResourcePolicy;
+    use gf2_core::gf2m::Gf2mField;
+
+    let [first, second] = [ResourcePolicy::Prohibit, ResourcePolicy::Ordinary].map(|policy| {
+        let base = Gf2mField::new(2, 0b111).with_resources(policy);
+        // x^2 + x + w, without a root in GF(4).
+        let modulus = vec![base.element(2), base.one(), base.one()];
+        let field = QuotientField::new(base.zero(), FieldPoly::new(modulus)).unwrap();
+        let zero = field.element(vec![]).unwrap();
+        let element = move |x: u64| {
+            field
+                .element(vec![base.element(mix(x) & 3), base.element(mix(!x) & 3)])
+                .unwrap()
+        };
+        (zero, element)
+    });
+    held_workspace_serves(&[(first.0, &first.1), (second.0, &second.1)]);
 }
 
 #[test]
