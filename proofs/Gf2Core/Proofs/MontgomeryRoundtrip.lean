@@ -907,12 +907,12 @@ theorem fp_mul_correct {M : Type _} {P : Std.U64}
     `Nat.div_mul_le_self`: `(a / b) * b ≤ a`. -/
 theorem max_unreduced_additions_spec {M : Type _} {P : Std.U64}
     (d : field.resources.ResourceMarker M) (hP : ValidPrime P) :
-    ∃ k, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d = ok k
+    ∃ k, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions P d = ok k
     ∧ k.val * (P.val - 1) * (P.val - 1) ≤ core.num.U128.MAX.val := by
   have hspec :
-      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d
+      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions P d
       ⦃ k => k.val * (P.val - 1) * (P.val - 1) ≤ core.num.U128.MAX.val ⦄ := by
-    unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
+    unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions
     step as ⟨i, hi⟩          -- cast U128 P
     have hi_val : i.val = P.val := by rw [hi]; exact U64.cast_U128_val_eq P
     step as ⟨i1, hi1, _⟩     -- i - 1#u128
@@ -992,14 +992,14 @@ theorem max_unreduced_additions_spec {M : Type _} {P : Std.U64}
     formula AND satisfies the overflow safety bound. -/
 theorem max_unreduced_additions_value {M : Type _} {P : Std.U64}
     (d : field.resources.ResourceMarker M) (hP : ValidPrime P) :
-    ∃ k, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d = ok k
+    ∃ k, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions P d = ok k
     ∧ k.val = min (core.num.U128.MAX.val / ((P.val - 1) * (P.val - 1)))
                   core.num.Usize.MAX.val := by
   have hspec :
-      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d
+      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions P d
       ⦃ k => k.val = min (core.num.U128.MAX.val / ((P.val - 1) * (P.val - 1)))
                          core.num.Usize.MAX.val ⦄ := by
-    unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
+    unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions
     step as ⟨i, hi⟩
     have hi_val : i.val = P.val := by rw [hi]; exact U64.cast_U128_val_eq P
     step as ⟨i1, hi1, _⟩
@@ -1556,7 +1556,7 @@ private lemma from_mont_val_nonzero {P : Std.U64} {a : Std.U64}
 theorem fp_inv_correct {M : Type _} {P : Std.U64}
     (d : field.resources.ResourceMarker M) {x : gfp.Fp M P}
     (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hx : x.1.val < P.val) (hne : x.1.val ≠ 0) :
-    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv d x
+    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv d x
       = ok (some z) ∧ z.1.val < P.val ∧
     ∃ c a, gfp.Fp.value d z = ok c ∧
            gfp.Fp.value d x = ok a ∧
@@ -1573,7 +1573,7 @@ theorem fp_inv_correct {M : Type _} {P : Std.U64}
   obtain ⟨e, he_eq, he_val⟩ := he
   have hfermat : x.1.val ^ (P.val - 2) * x.1.val % P.val = 1 :=
     fermat_inv_nat hP.1 x.1.val (by omega) hx
-  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
+  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv
   simp only [gfp.Fp.uncurry_fst, hself_ne0, ite_false, hP_ne2]
   obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
   simp only [hb_spec, bind_ok]

@@ -26,6 +26,13 @@ standard library: `clone` returns its argument, `eq` returns `true` and
 marker's dictionaries from the parent fields of its `ResourceMarker`
 dictionary.
 
+The `CellStore` dictionary in `FiniteField` mentions the opaque `FieldVec`
+type, so extension-field proofs depend on its declaration. The core model
+returns its argument for `from_vec`, `vec` and `into_vec`. For `vec_mut` it
+also returns the identity as the write-back function. The algebra extraction
+leaves these operations opaque. Neither set of arithmetic proofs relies on
+the external vector operations.
+
 Other external declarations are trusted axioms. They include formatting,
 hashing, scalar queries, opaque trait defaults, and batch helpers outside the
 proved scalar arithmetic. Aeneas's unsuccessful `Debug::fmt` translations

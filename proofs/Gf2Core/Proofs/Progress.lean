@@ -492,9 +492,9 @@ theorem fp_value_progress {M : Type _} {P : Std.U64} (d : field.resources.Resour
 @[step]
 theorem max_unreduced_additions_progress {M : Type _} {P : Std.U64}
     (d : field.resources.ResourceMarker M) (hP : ValidPrime P) :
-    gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d
+    gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions P d
     ⦃ fun _ => True ⦄ := by
-  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
+  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions
   step as ⟨i, hi⟩          -- cast U128 P
   have hi_val : i.val = P.val := by rw [hi]; exact U64.cast_U128_val_eq P
   step as ⟨i1, hi1, _⟩     -- i - 1#u128 (side condition auto-resolved)
@@ -605,9 +605,9 @@ theorem option_expect_some_progress {T : Type} (x : T) (msg : Str) :
 theorem inv_progress {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
     {x : gfp.Fp M P}
     (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hx : x.1.val < P.val) (hne : x.1.val ≠ 0) :
-    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv d x
+    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv d x
       = ok (some z) ∧ z.1.val < P.val := by
-  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
+  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv
   simp only [gfp.Fp.uncurry_fst]
   -- self ≠ 0 branch
   simp only [show ¬(x.1 = 0#u64) from fun h => hne (congrArg UScalar.val h ▸ rfl), ite_false]

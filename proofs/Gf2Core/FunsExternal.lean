@@ -135,14 +135,76 @@ def U128.Insts.CoreOpsArithAddU128U128.add (x y : Std.U128) : Result Std.U128 :=
 def U128.Insts.CoreOpsArithAddAssignU128.add_assign (x y : Std.U128) : Result Std.U128 :=
   UScalar.add x y
 
+/-- [gf2_core::field::vec::{impl core::clone::Clone for gf2_core::field::vec::FieldVec<F>}::clone]:
+    Source: 'crates/gf2-core/src/field/vec.rs'
+    Visibility: public -/
+axiom field.vec.FieldVec.Insts.CoreCloneClone.clone
+  {F : Type _} (corecloneCloneInst : core.clone.Clone F) :
+  field.vec.FieldVec F → Result (field.vec.FieldVec F)
+
+/-- [gf2_core::field::vec::{impl core::fmt::Debug for gf2_core::field::vec::FieldVec<F>}::fmt]:
+    Source: 'crates/gf2-core/src/field/vec.rs'
+    Visibility: public -/
+axiom field.vec.FieldVec.Insts.CoreFmtDebug.fmt
+  {F : Type _} (corefmtDebugInst : core.fmt.Debug F) :
+  field.vec.FieldVec F → core.fmt.Formatter → Result ((core.result.Result
+    Unit core.fmt.Error) × core.fmt.Formatter)
+
+/-- [gf2_core::field::vec::{impl core::cmp::Eq for gf2_core::field::vec::FieldVec<F>}::assert_fields_are_eq]:
+    Source: 'crates/gf2-core/src/field/vec.rs'
+    Visibility: public -/
+axiom field.vec.FieldVec.Insts.CoreCmpEq.assert_fields_are_eq
+  {F : Type _} (corecmpEqInst : core.cmp.Eq F) :
+  field.vec.FieldVec F → Result Unit
+
+/-- [gf2_core::field::vec::{impl core::cmp::PartialEq<gf2_core::field::vec::FieldVec<F>> for gf2_core::field::vec::FieldVec<F>}::eq]:
+    Source: 'crates/gf2-core/src/field/vec.rs'
+    Visibility: public -/
+axiom field.vec.FieldVec.Insts.CoreCmpPartialEqFieldVec.eq
+  {F : Type _} (corecmpPartialEqInst : core.cmp.PartialEq F F) :
+  field.vec.FieldVec F → field.vec.FieldVec F → Result Bool
+
+/-- [gf2_core::field::matrix::{impl gf2_core::field::matrix::CellStore<F> for gf2_core::field::vec::FieldVec<F>}::into_vec]:
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Visibility: public -/
+def field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore.into_vec
+  {F : Type _} (corecloneCloneInst : core.clone.Clone F) (corefmtDebugInst :
+  core.fmt.Debug F) (corecmpEqInst : core.cmp.Eq F) (x : field.vec.FieldVec F) :
+  Result (field.vec.FieldVec F) := ok x
+
+/-- [gf2_core::field::matrix::{impl gf2_core::field::matrix::CellStore<F> for gf2_core::field::vec::FieldVec<F>}::vec_mut]:
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Visibility: public -/
+def field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore.vec_mut
+  {F : Type _} (corecloneCloneInst : core.clone.Clone F) (corefmtDebugInst :
+  core.fmt.Debug F) (corecmpEqInst : core.cmp.Eq F) (x : field.vec.FieldVec F) :
+  Result ((field.vec.FieldVec F) ×
+    (field.vec.FieldVec F → field.vec.FieldVec F)) := ok (x, id)
+
+/-- [gf2_core::field::matrix::{impl gf2_core::field::matrix::CellStore<F> for gf2_core::field::vec::FieldVec<F>}::vec]:
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Visibility: public -/
+def field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore.vec
+  {F : Type _} (corecloneCloneInst : core.clone.Clone F) (corefmtDebugInst :
+  core.fmt.Debug F) (corecmpEqInst : core.cmp.Eq F) (x : field.vec.FieldVec F) :
+  Result (field.vec.FieldVec F) := ok x
+
+/-- [gf2_core::field::matrix::{impl gf2_core::field::matrix::CellStore<F> for gf2_core::field::vec::FieldVec<F>}::from_vec]:
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Visibility: public -/
+def field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore.from_vec
+  {F : Type _} (corecloneCloneInst : core.clone.Clone F) (corefmtDebugInst :
+  core.fmt.Debug F) (corecmpEqInst : core.cmp.Eq F) (x : field.vec.FieldVec F) :
+  Result (field.vec.FieldVec F) := ok x
+
 /-- [gf2_core::field::traits::FiniteField::zero_hint]:
     Source: 'crates/gf2-core/src/field/traits.rs'
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.zero_hint.default
-  {Self : Type _} {Clause0_Characteristic : Type _} {Clause0_Wide : Type _}
-  (FiniteFieldInst : field.traits.FiniteField Self Clause0_Characteristic
-  Clause0_Wide) :
+  {Self : Type _} {Clause0_Cells : Type _} {Clause0_Characteristic : Type _}
+  {Clause0_Wide : Type _} (FiniteFieldInst : field.traits.FiniteField Self
+  Clause0_Cells Clause0_Characteristic Clause0_Wide) :
   Result (Option Self)
 
 /-- [gf2_core::field::traits::FiniteField::cardinality_log2_hint]:
@@ -150,9 +212,9 @@ axiom field.traits.FiniteField.zero_hint.default
     Visibility: public -/
 @[trait_default]
 def field.traits.FiniteField.cardinality_log2_hint.default
-  {Self : Type _} {Clause0_Characteristic : Type _} {Clause0_Wide : Type _}
-  (FiniteFieldInst : field.traits.FiniteField Self Clause0_Characteristic
-  Clause0_Wide) :
+  {Self : Type _} {Clause0_Cells : Type _} {Clause0_Characteristic : Type _}
+  {Clause0_Wide : Type _} (FiniteFieldInst : field.traits.FiniteField Self
+  Clause0_Cells Clause0_Characteristic Clause0_Wide) :
   Result (Option Std.U32) := ok none
 
 /-- [gf2_core::field::traits::FiniteField::mul_product_sum_wide]:
@@ -160,9 +222,9 @@ def field.traits.FiniteField.cardinality_log2_hint.default
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.mul_product_sum_wide.default
-  {Self : Type _} {Clause0_Characteristic : Type _} {Clause0_Wide : Type _}
-  (FiniteFieldInst : field.traits.FiniteField Self Clause0_Characteristic
-  Clause0_Wide) :
+  {Self : Type _} {Clause0_Cells : Type _} {Clause0_Characteristic : Type _}
+  {Clause0_Wide : Type _} (FiniteFieldInst : field.traits.FiniteField Self
+  Clause0_Cells Clause0_Characteristic Clause0_Wide) :
   Self → Self → Result Clause0_Wide
 
 /-- [gf2_core::field::traits::FiniteField::reduce_product_sum_wide]:
@@ -170,9 +232,9 @@ axiom field.traits.FiniteField.mul_product_sum_wide.default
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.reduce_product_sum_wide.default
-  {Self : Type _} {Clause0_Characteristic : Type _} {Clause0_Wide : Type _}
-  (FiniteFieldInst : field.traits.FiniteField Self Clause0_Characteristic
-  Clause0_Wide) :
+  {Self : Type _} {Clause0_Cells : Type _} {Clause0_Characteristic : Type _}
+  {Clause0_Wide : Type _} (FiniteFieldInst : field.traits.FiniteField Self
+  Clause0_Cells Clause0_Characteristic Clause0_Wide) :
   Clause0_Wide → Result Self
 
 /-- [gf2_core::gfp::specialized::batch_mul_mersenne31]:

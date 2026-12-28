@@ -636,26 +636,26 @@ namespace ExtractedExtension
 
 open Aeneas Aeneas.Std Result gf2_core
 
-variable {C BF Char Wide : Type} [Field BF]
-variable {inst : gfpn.ext_config.ExtConfig C BF Char Wide}
+variable {C BF Cells Char Wide : Type} [Field BF]
+variable {inst : gfpn.ext_config.ExtConfig C BF Cells Char Wide}
 
 /-! ### The extracted quadratic carrier -/
 
 omit [Field BF] in
 /-- Componentwise extensionality for the extracted quadratic carrier. -/
-theorem quadExt_ext {a b : gfpn.quadratic.QuadraticExt C BF Char Wide}
+theorem quadExt_ext {a b : gfpn.quadratic.QuadraticExt C BF Cells Char Wide}
     (h0 : a.c0 = b.c0) (h1 : a.c1 = b.c1) : a = b := by
   cases a; cases b; simp_all
 
 /-- The extracted quadratic carrier is its pair of coefficients. -/
-def quadEquivProd : gfpn.quadratic.QuadraticExt C BF Char Wide ≃ BF × BF where
+def quadEquivProd : gfpn.quadratic.QuadraticExt C BF Cells Char Wide ≃ BF × BF where
   toFun a := (a.c0, a.c1)
   invFun p := ⟨p.1, p.2⟩
   left_inv a := by cases a; rfl
   right_inv p := by cases p; rfl
 
 instance instFiniteQuadraticExt [Finite BF] :
-    Finite (gfpn.quadratic.QuadraticExt C BF Char Wide) :=
+    Finite (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :=
   Finite.of_equiv _ (quadEquivProd (C := C) (BF := BF) (Char := Char) (Wide := Wide)).symm
 
 omit [Field BF] in
@@ -664,7 +664,7 @@ counterpart of `order_eq_base_squared`
 (`Gf2Core/Proofs/QuadraticExtField.lean`), which pins the same cardinality on
 the extracted `order` implementation. -/
 theorem quad_card [Finite BF] :
-    Nat.card (gfpn.quadratic.QuadraticExt C BF Char Wide) = Nat.card BF ^ 2 := by
+    Nat.card (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) = Nat.card BF ^ 2 := by
   rw [Nat.card_congr (quadEquivProd (C := C) (BF := BF) (Char := Char) (Wide := Wide)),
     Nat.card_prod, sq]
 
@@ -674,7 +674,7 @@ carrier: `a ↦ (a, 0)`. -/
 @[reducible]
 noncomputable def quadAlgebra (hv : ValidExtConfig inst) :
     letI := QuadraticExtField.instField hv
-    Algebra BF (gfpn.quadratic.QuadraticExt C BF Char Wide) :=
+    Algebra BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :=
   letI := QuadraticExtField.instField hv
   RingHom.toAlgebra
     { toFun := fun a => ⟨a, 0⟩
@@ -694,13 +694,13 @@ noncomputable def quadAlgebra (hv : ValidExtConfig inst) :
 theorem quad_embedding_laws (hv : ValidExtConfig inst) :
     letI := QuadraticExtField.instField hv
     letI := quadAlgebra hv
-    algebraMap BF (gfpn.quadratic.QuadraticExt C BF Char Wide) 0 = 0 ∧
-      algebraMap BF (gfpn.quadratic.QuadraticExt C BF Char Wide) 1 = 1 ∧
-      (∀ a b : BF, algebraMap BF (gfpn.quadratic.QuadraticExt C BF Char Wide) (a + b) =
+    algebraMap BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) 0 = 0 ∧
+      algebraMap BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) 1 = 1 ∧
+      (∀ a b : BF, algebraMap BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) (a + b) =
         algebraMap BF _ a + algebraMap BF _ b) ∧
-      (∀ a b : BF, algebraMap BF (gfpn.quadratic.QuadraticExt C BF Char Wide) (a * b) =
+      (∀ a b : BF, algebraMap BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) (a * b) =
         algebraMap BF _ a * algebraMap BF _ b) ∧
-      Function.Injective (algebraMap BF (gfpn.quadratic.QuadraticExt C BF Char Wide)) :=
+      Function.Injective (algebraMap BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide)) :=
   letI := QuadraticExtField.instField hv
   letI := quadAlgebra hv
   RelativeExtension.embedding_laws BF
@@ -709,14 +709,14 @@ theorem quad_embedding_laws (hv : ValidExtConfig inst) :
 theorem quad_finrank (hv : ValidExtConfig inst) [Finite BF] :
     letI := QuadraticExtField.instField hv
     letI := quadAlgebra hv
-    Module.finrank BF (gfpn.quadratic.QuadraticExt C BF Char Wide) = 2 := by
+    Module.finrank BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) = 2 := by
   letI := QuadraticExtField.instField hv
   letI := quadAlgebra hv
   have hcard := RelativeExtension.card_ext_eq_baseCard_pow_finrank BF
-    (E := gfpn.quadratic.QuadraticExt C BF Char Wide)
+    (E := gfpn.quadratic.QuadraticExt C BF Cells Char Wide)
   rw [quad_card] at hcard
   have hq : 2 ≤ Nat.card BF :=
-    RelativeExtension.one_lt_baseCard BF (gfpn.quadratic.QuadraticExt C BF Char Wide)
+    RelativeExtension.one_lt_baseCard BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide)
   exact (Nat.pow_right_injective hq hcard).symm
 
 /-- **L1.3 and L1.4 at the extracted quadratic carrier.** The relative Frobenius
@@ -725,23 +725,23 @@ square is the identity. -/
 theorem quad_relFrobenius_laws (hv : ValidExtConfig inst) [Finite BF] :
     letI := QuadraticExtField.instField hv
     letI := quadAlgebra hv
-    (∀ x y : gfpn.quadratic.QuadraticExt C BF Char Wide,
+    (∀ x y : gfpn.quadratic.QuadraticExt C BF Cells Char Wide,
         RelativeExtension.relFrobenius BF (x + y) =
           RelativeExtension.relFrobenius BF x + RelativeExtension.relFrobenius BF y) ∧
-      (∀ x y : gfpn.quadratic.QuadraticExt C BF Char Wide,
+      (∀ x y : gfpn.quadratic.QuadraticExt C BF Cells Char Wide,
         RelativeExtension.relFrobenius BF (x * y) =
           RelativeExtension.relFrobenius BF x * RelativeExtension.relFrobenius BF y) ∧
       (∀ a : BF, RelativeExtension.relFrobenius BF
-          (algebraMap BF (gfpn.quadratic.QuadraticExt C BF Char Wide) a) =
-        algebraMap BF (gfpn.quadratic.QuadraticExt C BF Char Wide) a) ∧
-      (∀ x : gfpn.quadratic.QuadraticExt C BF Char Wide,
+          (algebraMap BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) a) =
+        algebraMap BF (gfpn.quadratic.QuadraticExt C BF Cells Char Wide) a) ∧
+      (∀ x : gfpn.quadratic.QuadraticExt C BF Cells Char Wide,
         RelativeExtension.relFrobenius BF (RelativeExtension.relFrobenius BF x) = x) := by
   letI := QuadraticExtField.instField hv
   letI := quadAlgebra hv
   refine ⟨fun x y => map_add _ x y, fun x y => map_mul _ x y,
     RelativeExtension.relFrobenius_algebraMap BF, fun x => ?_⟩
   have h := RelativeExtension.relFrobenius_iterate_finrank BF
-    (E := gfpn.quadratic.QuadraticExt C BF Char Wide) x
+    (E := gfpn.quadratic.QuadraticExt C BF Cells Char Wide) x
   rw [quad_finrank hv] at h
   simpa using h
 
@@ -749,25 +749,25 @@ theorem quad_relFrobenius_laws (hv : ValidExtConfig inst) [Finite BF] :
 
 omit [Field BF] in
 /-- Componentwise extensionality for the extracted cubic carrier. -/
-theorem cubicExt_ext {a b : gfpn.cubic.CubicExt C BF Char Wide}
+theorem cubicExt_ext {a b : gfpn.cubic.CubicExt C BF Cells Char Wide}
     (h0 : a.c0 = b.c0) (h1 : a.c1 = b.c1) (h2 : a.c2 = b.c2) : a = b := by
   cases a; cases b; simp_all
 
 /-- The extracted cubic carrier is its triple of coefficients. -/
-def cubicEquivProd : gfpn.cubic.CubicExt C BF Char Wide ≃ BF × BF × BF where
+def cubicEquivProd : gfpn.cubic.CubicExt C BF Cells Char Wide ≃ BF × BF × BF where
   toFun a := (a.c0, a.c1, a.c2)
   invFun p := ⟨p.1, p.2.1, p.2.2⟩
   left_inv a := by cases a; rfl
   right_inv p := by obtain ⟨_, _, _⟩ := p; rfl
 
 instance instFiniteCubicExt [Finite BF] :
-    Finite (gfpn.cubic.CubicExt C BF Char Wide) :=
+    Finite (gfpn.cubic.CubicExt C BF Cells Char Wide) :=
   Finite.of_equiv _ (cubicEquivProd (C := C) (BF := BF) (Char := Char) (Wide := Wide)).symm
 
 omit [Field BF] in
 /-- `|E| = q ^ 3` for the extracted cubic carrier. -/
 theorem cubic_card [Finite BF] :
-    Nat.card (gfpn.cubic.CubicExt C BF Char Wide) = Nat.card BF ^ 3 := by
+    Nat.card (gfpn.cubic.CubicExt C BF Cells Char Wide) = Nat.card BF ^ 3 := by
   rw [Nat.card_congr (cubicEquivProd (C := C) (BF := BF) (Char := Char) (Wide := Wide)),
     Nat.card_prod, Nat.card_prod]
   ring
@@ -778,7 +778,7 @@ theorem cubic_card [Finite BF] :
 @[reducible]
 noncomputable def cubicAlgebra (hv : ValidCubicExtConfig inst) :
     letI := CubicExtField.instField hv
-    Algebra BF (gfpn.cubic.CubicExt C BF Char Wide) :=
+    Algebra BF (gfpn.cubic.CubicExt C BF Cells Char Wide) :=
   letI := CubicExtField.instField hv
   RingHom.toAlgebra
     { toFun := fun a => ⟨a, 0, 0⟩
@@ -800,13 +800,13 @@ noncomputable def cubicAlgebra (hv : ValidCubicExtConfig inst) :
 theorem cubic_embedding_laws (hv : ValidCubicExtConfig inst) :
     letI := CubicExtField.instField hv
     letI := cubicAlgebra hv
-    algebraMap BF (gfpn.cubic.CubicExt C BF Char Wide) 0 = 0 ∧
-      algebraMap BF (gfpn.cubic.CubicExt C BF Char Wide) 1 = 1 ∧
-      (∀ a b : BF, algebraMap BF (gfpn.cubic.CubicExt C BF Char Wide) (a + b) =
+    algebraMap BF (gfpn.cubic.CubicExt C BF Cells Char Wide) 0 = 0 ∧
+      algebraMap BF (gfpn.cubic.CubicExt C BF Cells Char Wide) 1 = 1 ∧
+      (∀ a b : BF, algebraMap BF (gfpn.cubic.CubicExt C BF Cells Char Wide) (a + b) =
         algebraMap BF _ a + algebraMap BF _ b) ∧
-      (∀ a b : BF, algebraMap BF (gfpn.cubic.CubicExt C BF Char Wide) (a * b) =
+      (∀ a b : BF, algebraMap BF (gfpn.cubic.CubicExt C BF Cells Char Wide) (a * b) =
         algebraMap BF _ a * algebraMap BF _ b) ∧
-      Function.Injective (algebraMap BF (gfpn.cubic.CubicExt C BF Char Wide)) :=
+      Function.Injective (algebraMap BF (gfpn.cubic.CubicExt C BF Cells Char Wide)) :=
   letI := CubicExtField.instField hv
   letI := cubicAlgebra hv
   RelativeExtension.embedding_laws BF
@@ -815,14 +815,14 @@ theorem cubic_embedding_laws (hv : ValidCubicExtConfig inst) :
 theorem cubic_finrank (hv : ValidCubicExtConfig inst) [Finite BF] :
     letI := CubicExtField.instField hv
     letI := cubicAlgebra hv
-    Module.finrank BF (gfpn.cubic.CubicExt C BF Char Wide) = 3 := by
+    Module.finrank BF (gfpn.cubic.CubicExt C BF Cells Char Wide) = 3 := by
   letI := CubicExtField.instField hv
   letI := cubicAlgebra hv
   have hcard := RelativeExtension.card_ext_eq_baseCard_pow_finrank BF
-    (E := gfpn.cubic.CubicExt C BF Char Wide)
+    (E := gfpn.cubic.CubicExt C BF Cells Char Wide)
   rw [cubic_card] at hcard
   have hq : 2 ≤ Nat.card BF :=
-    RelativeExtension.one_lt_baseCard BF (gfpn.cubic.CubicExt C BF Char Wide)
+    RelativeExtension.one_lt_baseCard BF (gfpn.cubic.CubicExt C BF Cells Char Wide)
   exact (Nat.pow_right_injective hq hcard).symm
 
 /-- **L1.3 and L1.4 at the extracted cubic carrier.** The relative Frobenius
@@ -831,16 +831,16 @@ cube is the identity. -/
 theorem cubic_relFrobenius_laws (hv : ValidCubicExtConfig inst) [Finite BF] :
     letI := CubicExtField.instField hv
     letI := cubicAlgebra hv
-    (∀ x y : gfpn.cubic.CubicExt C BF Char Wide,
+    (∀ x y : gfpn.cubic.CubicExt C BF Cells Char Wide,
         RelativeExtension.relFrobenius BF (x + y) =
           RelativeExtension.relFrobenius BF x + RelativeExtension.relFrobenius BF y) ∧
-      (∀ x y : gfpn.cubic.CubicExt C BF Char Wide,
+      (∀ x y : gfpn.cubic.CubicExt C BF Cells Char Wide,
         RelativeExtension.relFrobenius BF (x * y) =
           RelativeExtension.relFrobenius BF x * RelativeExtension.relFrobenius BF y) ∧
       (∀ a : BF, RelativeExtension.relFrobenius BF
-          (algebraMap BF (gfpn.cubic.CubicExt C BF Char Wide) a) =
-        algebraMap BF (gfpn.cubic.CubicExt C BF Char Wide) a) ∧
-      (∀ x : gfpn.cubic.CubicExt C BF Char Wide,
+          (algebraMap BF (gfpn.cubic.CubicExt C BF Cells Char Wide) a) =
+        algebraMap BF (gfpn.cubic.CubicExt C BF Cells Char Wide) a) ∧
+      (∀ x : gfpn.cubic.CubicExt C BF Cells Char Wide,
         RelativeExtension.relFrobenius BF (RelativeExtension.relFrobenius BF
           (RelativeExtension.relFrobenius BF x)) = x) := by
   letI := CubicExtField.instField hv
@@ -848,7 +848,7 @@ theorem cubic_relFrobenius_laws (hv : ValidCubicExtConfig inst) [Finite BF] :
   refine ⟨fun x y => map_add _ x y, fun x y => map_mul _ x y,
     RelativeExtension.relFrobenius_algebraMap BF, fun x => ?_⟩
   have h := RelativeExtension.relFrobenius_iterate_finrank BF
-    (E := gfpn.cubic.CubicExt C BF Char Wide) x
+    (E := gfpn.cubic.CubicExt C BF Cells Char Wide) x
   rw [cubic_finrank hv] at h
   simpa using h
 
