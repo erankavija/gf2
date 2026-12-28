@@ -43,8 +43,8 @@ pub enum PlePanelLane {
 /// matrices; a field defined at run time owns or shares its tables, as
 /// [`QuotientElement`](crate::gfpn::QuotientElement) shares its parameters
 /// through an `Arc`, instead of borrowing them. Elements are `Send` and `Sync`
-/// because the workspace parts an elimination lends hold them and move to the
-/// Rayon workers that run its concurrent base products.
+/// because the workspace parts an elimination or a panel product lends hold
+/// them and move to the Rayon workers that run its concurrent base products.
 pub trait FiniteField:
     Sized
     + 'static
@@ -589,8 +589,9 @@ pub trait FiniteField:
     }
 
     /// Supplies scratch for a panel product over this immediate base field.
-    /// The default shares the calling thread's retained scratch with elimination.
-    /// Nested products over other bases reuse their own panel buffers.
+    /// The default shares the calling thread's idle panel buffers with
+    /// elimination, and with ordinary panel products under an explicit
+    /// positive retention bound.
     /// See [`crate::field::panel_gemm::release_thread_scratch`] for the
     /// capacity rule, tuning override, and idle memory bounds.
     #[cfg(not(verify_lean))]

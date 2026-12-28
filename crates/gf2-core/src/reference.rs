@@ -690,13 +690,13 @@ pub fn trtrm<F: FiniteField>(routes: Routes, l: MatViewMut<'_, F>, u: MatView<'_
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 pub fn parallel_base_products<B: FiniteField>(
     choice: Routes,
-    pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
+    products: &mut [crate::field::panel_gemm::PanelProduct<'_, B>],
     record_observations: bool,
     parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
 ) -> Vec<FieldMatrix<B>> {
     crate::field::panel_gemm::parallel_base_products_dispatch(
         choice,
-        pairs,
+        products,
         record_observations,
         parts,
     )

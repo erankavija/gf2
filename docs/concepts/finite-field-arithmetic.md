@@ -94,9 +94,12 @@ The unmarked type uses `Ordinary`. The marker leaves the polynomial basis and
 field identity unchanged. `Rebound::rebound` changes the marker explicitly,
 and `convert_element` uses the destination's policy.
 
-The policy excludes ordinary workspace buffers and compile-time constants
-such as Barrett reducers from its scope. Workspace retention limits and
-`release_thread_scratch` govern idle buffers independently. Newton–John
+Compile-time constants such as Barrett reducers are outside the policy's
+scope. So are workspace buffers, with one exception: under `Prohibit`,
+matrix products over an extension field free the coefficient planes and
+packing buffers of their panel route before the operation returns. The
+retention limits and release of all other idle buffers are described at
+`gf2_core::field::panel_gemm::release_thread_scratch`. Newton–John
 rows are operand-dependent scratch. The wide carrier declines the
 Newton–John route under `Prohibit` along with its other byte hooks.
 

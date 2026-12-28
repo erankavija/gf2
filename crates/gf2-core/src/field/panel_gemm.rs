@@ -25,13 +25,15 @@
 //! `try_panel_gemm`.
 
 #[cfg(not(verify_lean))]
-use crate::field::expr::{add_slices, sub_slices};
+use crate::field::expr::{add_slices, extend_with_sums, sub_slices};
 #[cfg(not(verify_lean))]
 use crate::field::matrix::{
     gemm_nonempty_into, FieldMatrix, MatViewMut, QuietObservations, RecordObservations,
 };
 #[cfg(not(verify_lean))]
 use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
+#[cfg(not(verify_lean))]
+use crate::field::resources::ResourcePolicy;
 #[cfg(not(verify_lean))]
 use crate::field::resources::{PackedTable, StoredTable};
 #[cfg(not(verify_lean))]
@@ -41,6 +43,8 @@ use crate::field::FiniteField;
 use crate::matrix_like::MatrixLike;
 #[cfg(not(verify_lean))]
 use crate::reference::Routes;
+#[cfg(not(verify_lean))]
+use std::borrow::Cow;
 
 /// Whole-product dispatch information returned by [`crate::field::FiniteField::gemm_capability`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,8 +104,8 @@ pub struct CompactResidues<B> {
     /// `dest ← left · rightᵀ mod p` for row-major `m × k` left and `n × k`
     /// right residues, given as `(left, right, (m, k, n), dest)`.
     pub multiply: CompactMultiply,
-    /// Runs the closure with the field's retained byte and `u16` scratch
-    /// buffers, using those of the lent part when one is given.
+    /// Runs the closure with the byte and `u16` buffers of the lent part, or
+    /// with the thread's when none is given.
     pub buffers: CompactBuffers,
     /// The elements whose scaled residues are the given sums modulo `p`.
     pub decode: fn(&[u16], &mut [B]),
@@ -213,14 +217,43 @@ pub enum PanelAlgorithm {
     EvaluationInterpolation,
 }
 
-/// Computes one base GEMM per operand pair and returns results in pair order.
-/// The flag enables dispatch observations for the individual products. With
-/// lent parts, one per pair, each product runs on its own parts alone.
+/// One product of a [`PanelProductBatch`] and the storage it may use.
+#[doc(hidden)]
+#[cfg(not(verify_lean))]
+#[derive(Debug)]
+pub struct PanelProduct<'a, B: FiniteField> {
+    /// The left factor. The batch may take the storage of an owned factor
+    /// for a result, leaving an empty matrix.
+    pub left: Cow<'a, FieldMatrix<B>>,
+    /// The right factor, under the same rule.
+    pub right: Cow<'a, FieldMatrix<B>>,
+    /// Storage of any shape for a result, taken by the batch.
+    pub out: Option<FieldMatrix<B>>,
+    /// Storage of any shape for the transposed right factor, kept by the batch.
+    pub transpose: Option<FieldMatrix<B>>,
+}
+
+#[cfg(not(verify_lean))]
+impl<'a, B: FiniteField> PanelProduct<'a, B> {
+    /// The product of two borrowed factors, without storage.
+    pub fn new(left: &'a FieldMatrix<B>, right: &'a FieldMatrix<B>) -> Self {
+        Self {
+            left: Cow::Borrowed(left),
+            right: Cow::Borrowed(right),
+            out: None,
+            transpose: None,
+        }
+    }
+}
+
+/// Computes one base GEMM per product and returns results in order. The flag
+/// enables dispatch observations for the individual products. With lent
+/// parts, one per product, each product runs on its own parts alone.
 #[doc(hidden)]
 #[cfg(not(verify_lean))]
 pub type PanelProductBatch<B> = fn(
     Routes,
-    &[(&FieldMatrix<B>, &FieldMatrix<B>)],
+    &mut [PanelProduct<'_, B>],
     bool,
     Option<&mut [ProductParts]>,
 ) -> Vec<FieldMatrix<B>>;
@@ -663,11 +696,13 @@ fn compact_pays<F: PanelCarrier>(
     saved >= vector(evaluation.saturating_add(recombination.saturating_mul(m.saturating_mul(n))))
 }
 
-/// Reusable products and the serial base kernel's right transpose.
+/// Reusable planes and the right transposes of the base kernels, one for the
+/// serial products and one per product of the widest batch.
 #[cfg(not(verify_lean))]
 struct PanelBuffers<B: FiniteField> {
     free: Vec<FieldMatrix<B>>,
     transpose: Option<FieldMatrix<B>>,
+    batch_transposes: Vec<Option<FieldMatrix<B>>>,
 }
 
 #[cfg(not(verify_lean))]
@@ -676,22 +711,76 @@ impl<B: FiniteField> Default for PanelBuffers<B> {
         Self {
             free: Vec::new(),
             transpose: None,
+            batch_transposes: Vec::new(),
         }
     }
 }
 
 #[cfg(not(verify_lean))]
 impl<B: FiniteField> PanelBuffers<B> {
-    fn take(&mut self, rows: usize, cols: usize) -> Option<FieldMatrix<B>> {
-        if let Some(i) = self.free.iter().rposition(|p| p.shape() == (rows, cols)) {
-            return Some(self.free.swap_remove(i));
+    /// Runs `multiply` with idle planes as its result and transpose storage
+    /// and reclaims the owned factors and storage it leaves.
+    fn batch<'a>(
+        &mut self,
+        choice: Routes,
+        multiply: PanelProductBatch<B>,
+        factors: impl ExactSizeIterator<Item = PanelProduct<'a, B>>,
+        record_observations: bool,
+        parts: Option<&mut [ProductParts]>,
+    ) -> Vec<FieldMatrix<B>> {
+        if self.batch_transposes.len() < factors.len() {
+            self.batch_transposes.resize_with(factors.len(), || None);
         }
-        // Recursive elimination visits different Schur shapes on every call.
-        self.free.pop()
+        let mut products: Vec<_> = factors.collect();
+        for (i, product) in products.iter_mut().enumerate() {
+            product.out = self.take(product.left.rows(), product.right.cols());
+            product.transpose = self.batch_transposes[i].take();
+        }
+        let results = multiply(choice, &mut products, record_observations, parts);
+        for (product, slot) in products.into_iter().zip(&mut self.batch_transposes) {
+            *slot = product.transpose;
+            self.free.extend(product.out);
+            for factor in [product.left, product.right] {
+                match factor {
+                    Cow::Owned(plane) if !plane.is_empty() => self.free.push(plane),
+                    _ => {}
+                }
+            }
+        }
+        results
+    }
+
+    /// The smallest idle plane that holds `rows × cols` entries, otherwise the
+    /// largest one, so that repeating the products of a call regrows none.
+    fn take(&mut self, rows: usize, cols: usize) -> Option<FieldMatrix<B>> {
+        let need = rows * cols * size_of::<B>();
+        let fits = self.free.iter_mut().enumerate().rev().map(|(i, plane)| {
+            let bytes = plane.allocated_bytes();
+            // A plane of the same shape keeps cells that own storage.
+            let reshaped = plane.shape() != (rows, cols);
+            ((bytes < need, bytes.abs_diff(need), reshaped), i)
+        });
+        let (_, i) = fits.min_by_key(|(fit, _)| *fit)?;
+        Some(self.free.swap_remove(i))
     }
 
     fn sum(&mut self, x: &FieldMatrix<B>, y: Option<&FieldMatrix<B>>) -> FieldMatrix<B> {
-        let mut out = if let Some(mut out) = self.take(x.rows(), x.cols()) {
+        let (rows, cols) = x.shape();
+        let spare = self.take(rows, cols);
+        // The assigning path preserves whole-operand policies and can reuse cell storage.
+        if let Some(y) = y.filter(|_| !std::mem::needs_drop::<B>() && B::zero_hint().is_some()) {
+            assert_eq!(x.shape(), y.shape(), "panel sum: operand shape mismatch");
+            let (left, right) = (x.as_data_slice(), y.as_data_slice());
+            return if let Some(mut out) = spare {
+                extend_with_sums(out.scratch_cells(rows, cols), left, right);
+                out
+            } else {
+                let mut data = FieldVec::with_capacity(left.len());
+                extend_with_sums(data.backing_mut(), left, right);
+                FieldMatrix::from_raw_parts(rows, cols, data)
+            };
+        }
+        let mut out = if let Some(mut out) = spare {
             if out.shape() == x.shape() {
                 out.as_data_mut_slice().clone_from_slice(x.as_data_slice());
             } else {
@@ -730,10 +819,15 @@ impl<B: FiniteField> PanelBuffers<B> {
 
 /// Reusable panel storage for [`panel_gemm`]: the `d` coefficient panels of
 /// each operand, the Karatsuba sums and product planes, transposed right operands,
-/// evaluated operands, reduced result panels, and one output cell. The
-/// evaluation/interpolation map and its byte residues are cached for the
-/// workspace's modulus. Compact byte residues and `u16` sums use the base
-/// field's retained GEMM scratch.
+/// evaluated operands, reduced result panels, one output cell, and the packing
+/// buffers of the base products, one set for the serial products and one per
+/// pair of a concurrent batch. Compact byte residues and `u16` sums use the
+/// serial set. The evaluation/interpolation map and its byte residues are
+/// cached for the workspace's modulus.
+///
+/// The workspace owns these buffers on whichever thread or pool uses it, and
+/// frees them when dropped. A product that panics drops the packing buffers;
+/// the next one allocates them again.
 #[cfg(not(verify_lean))]
 pub struct PanelWorkspace<B: FiniteField> {
     a_panels: Vec<FieldMatrix<B>>,
@@ -746,6 +840,24 @@ pub struct PanelWorkspace<B: FiniteField> {
     evaluated_b: Vec<FieldMatrix<B>>,
     buffers: PanelBuffers<B>,
     coefficients: Vec<FieldMatrix<B>>,
+    loan: BaseLoan,
+    /// Whether a product first frees the buffers it does not use.
+    exact: bool,
+    needs: Option<PanelNeeds>,
+    route: Option<(PanelAlgorithm, bool, bool)>,
+}
+
+/// The inputs that size the buffers of a panel product, beside its route:
+/// algorithm, compact residues and concurrent batch.
+#[cfg(not(verify_lean))]
+#[derive(Clone, Copy, PartialEq)]
+struct PanelNeeds {
+    choice: Routes,
+    degree: usize,
+    shape: (usize, usize, usize),
+    workers: usize,
+    /// A runtime base selects its kernel by its degree and handle.
+    base: (usize, GemmCapability),
 }
 
 #[cfg(not(verify_lean))]
@@ -773,7 +885,53 @@ impl<B: FiniteField> PanelWorkspace<B> {
             evaluated_b: Vec::new(),
             buffers: PanelBuffers::default(),
             coefficients: Vec::new(),
+            loan: BaseLoan::default(),
+            exact: false,
+            needs: None,
+            route: None,
         }
+    }
+
+    /// Frees every buffer if a product with `needs` follows one with others.
+    fn keep_for(&mut self, needs: PanelNeeds, loan: Option<&mut BaseLoan>) {
+        if self.needs.is_some_and(|last| last != needs) {
+            *self = Self {
+                algorithm: self.algorithm,
+                exact: self.exact,
+                ..Self::new()
+            };
+            if let Some(loan) = loan {
+                *loan = BaseLoan::default();
+            }
+        }
+        self.needs = Some(needs);
+    }
+
+    /// Frees all but the gathered operands if the route differs from the last.
+    fn keep_for_route(&mut self, route: (PanelAlgorithm, bool, bool), loan: Option<&mut BaseLoan>) {
+        if self.route.is_some_and(|last| last != route) {
+            self.evaluation = None;
+            if !route.1 {
+                self.compact = None;
+            }
+            self.evaluated_a = Vec::new();
+            self.evaluated_b = Vec::new();
+            self.buffers = PanelBuffers::default();
+            self.coefficients = Vec::new();
+            if let Some(loan) = loan {
+                *loan = BaseLoan::default();
+            }
+        }
+        self.route = Some(route);
+    }
+
+    /// Lends the base products' parts to `product` and takes them back when it
+    /// returns. A panic drops them.
+    fn with_loan<R>(&mut self, product: impl FnOnce(&mut Self, &mut BaseLoan) -> R) -> R {
+        let mut loan = std::mem::take(&mut self.loan);
+        let result = product(self, &mut loan);
+        self.loan = loan;
+        result
     }
 
     /// Overrides the base-product algorithm of [`panel_gemm`]. `None`
@@ -799,6 +957,15 @@ thread_local! {
     // Retention across callers is tracked by @/issue/7faf5f78.
     static RETAINED_WORKSPACE: std::cell::RefCell<Option<Box<StoredPart>>> =
         const { std::cell::RefCell::new(None) };
+    // The buffers of the thread's last ordinary panel product, empty while one
+    // runs. Time of repeated products relative to call-local buffers (quiet
+    // run of 28 December 2026, Ryzen 9 5900X, median of seven paired ratios;
+    // harness and full table in @/issue/1ee97e73): with four workers 0.54 for
+    // GF(7^2) at order 512, 0.93 at 2048, and 0.97 for GF((2^31-1)^2) at 2048;
+    // with one worker 0.97 and 0.98 at 2048, and 1.01 to 1.02 for GF(7^2) at
+    // orders 128 to 512 and GF(251^3) at 256.
+    static KEPT_PANELS: std::cell::Cell<Option<Box<StoredPart>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 // The thread's base-prime GEMM buffers, outside the retention bound: one set
@@ -810,7 +977,12 @@ thread_local! {
     // (CORE-11, @/issue/7556f4cf). Integer panels and compact evaluation
     // are separate roles covered by @/issue/a272ba22.
     static PRIME_GEMM_SCRATCH: std::cell::Cell<Option<WorkspacePart>> =
-        const { std::cell::Cell::new(Some(WorkspacePart { storage: None })) };
+        const {
+            std::cell::Cell::new(Some(WorkspacePart {
+                storage: None,
+                from_idle: false,
+            }))
+        };
 }
 
 // A Rayon wait can run a sibling on this thread. Expose the replacement
@@ -828,25 +1000,42 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 }
 
 /// Releases the calling thread's idle elimination, panel, field, prime GEMM,
-/// prime matvec and wide split-product buffers. A call with no idle
-/// workspace does nothing.
+/// prime matvec and wide split-product buffers. A call with no idle workspace
+/// does nothing.
 ///
-/// A cold call or a growing shape allocates its live scratch on demand.
-/// Each call checks out its elimination and panel buffers by type. Nested
-/// products reuse idle buffers of their own type. If all buffers of the
-/// requested type are in use, the call starts cold. On return, the thread keeps
-/// its elimination, panel and field parts in that order while they fit the
+/// By default a thread keeps the coefficient planes and packing buffers that
+/// its last ordinary panel product used, one whose caller passes no
+/// [`PanelWorkspace`], without a limit. A repeated product of the same shape,
+/// base field, relative degree, route and pool width then allocates only its
+/// result. Another product first frees the buffers it does not use. A square
+/// quadratic product leaves about four times the bytes of its result
+/// resident, plus the packing buffers of its base products. They stay
+/// until this function runs on that thread, another ordinary panel product
+/// replaces them, or the thread ends. In a pool, the worker that called the
+/// product holds them, so `rayon::broadcast(|_| release_thread_scratch())`
+/// frees them for the whole pool. A panic frees the buffers of the unwound
+/// product. The rest of this section describes the other buffers, and under an
+/// explicit
+/// [`gemm.panel_workspace_retention_bytes`](crate::tuning::GemmSelectors::with_panel_workspace_retention_bytes)
+/// also those of ordinary panel products.
+///
+/// A cold call or a growing shape allocates its live scratch on demand. Each
+/// automatic call checks out its elimination and panel buffers by type. If all
+/// buffers of the requested type are in use, the call starts cold. The parts
+/// those buffers lend to nested products, and every buffer of a caller's
+/// [`PanelWorkspace`], stay with their owner. On return, the thread keeps its
+/// elimination, panel and field parts in that order while they fit the
 /// per-thread bound `B`. Older idle parts are evicted as needed to keep the
-/// total at or below `B`. The charge includes spare capacity, matrix descriptors,
-/// the evaluation plan and storage for the parts themselves. A panel part
-/// includes the charge for the panel and field parts it lends to its base
-/// products, serial and concurrent, so an elimination keeps its nested panel
-/// products' buffers and its base fields' GEMM buffers inside its own parts.
-/// Repeated compatible
-/// calls reuse the large temporaries of every kept part. Elimination drops
-/// heap-owning cells before keeping their backing arrays. Returned outputs
-/// belong to the caller. The field's [packed powers](crate::field::resources::ResourcePolicy)
-/// live outside `B` and remain available after scratch release.
+/// total at or below `B`. The charge includes spare capacity, matrix
+/// descriptors, the evaluation plan and storage for the parts themselves. A
+/// panel part includes the charge for the panel and field parts it lends to
+/// its base products, serial and concurrent, so an elimination keeps its
+/// nested panel products' buffers and its base fields' GEMM buffers inside its
+/// own parts. Repeated compatible calls reuse the large temporaries of every
+/// kept part. Elimination drops heap-owning cells before keeping their backing
+/// arrays. Returned outputs belong to the caller. The field's [packed
+/// powers](crate::field::resources::ResourcePolicy) live outside `B` and
+/// remain available after scratch release.
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
 /// defaults to `B = floor(C / W)`, for at most `C` idle bytes in these parts
@@ -857,26 +1046,33 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// An unknown cache budget uses the detected L2 size or its conservative
 /// 256 KiB fallback. Independent pools add their own bounds.
 /// [`gemm.panel_workspace_retention_bytes`](crate::tuning::GemmSelectors::with_panel_workspace_retention_bytes)
-/// overrides the per-thread bound. Zero disables retention of these parts.
+/// overrides the per-thread bound and applies it to ordinary panel products
+/// too. Zero disables retention of these parts: an ordinary panel product
+/// frees its planes and packing buffers on every thread before it returns.
+/// It does so under any bound when its field or base field carries
+/// [`ResourcePolicy::Prohibit`]. An operation that runs several panel products
+/// under this policy, such as an elimination or the evaluation of a polynomial
+/// at a matrix, frees their planes and packing buffers before it returns.
 ///
 /// Small- and word-prime matvec buffers and the wide Karatsuba buffer each
 /// have a separate allowance. Their first use resolves tuning. The default
 /// uses the current pool share or the per-core share outside a pool, without
 /// starting a global pool. A change of pool width takes effect on reuse.
 ///
-/// The pack and output buffers of base-prime products outside an elimination
-/// (lone products, the nested panel products and parallel base-product tasks
-/// of a lone product, and medium-prime matrix-vector products) are one set per
-/// thread. Each retains its peak capacity outside `B` to avoid repeatedly
-/// faulting in fresh pages for nested products (@/issue/4681d2c3). At a
-/// bound of zero, an elimination or panel product releases an idle set
-/// before it runs. After release, the next use allocates and fills the
-/// buffers again. A product that runs while the thread's set is in use
-/// allocates its own buffers. Inside an elimination, every base product
-/// runs on the parts it lends, on whichever worker runs it. Outside an
-/// elimination a small-prime batch that splits its rows across the pool
-/// uses the submitter's byte buffers for all pairs. These grow to hold the
-/// combined left operands, right operands and outputs, one byte per entry.
+/// The pack and output buffers of base-prime products that run on no lent part
+/// are one set per thread. These are lone products, medium-prime matrix-vector
+/// products and, under a positive explicit bound, the base products of
+/// ordinary panel products. Each set retains its peak capacity outside `B` to
+/// avoid repeatedly faulting in fresh pages for nested products
+/// (@/issue/4681d2c3). At a bound of zero, an elimination or panel product
+/// releases an idle set before it runs. After release, the next use allocates
+/// and fills the buffers again. A product that runs while the thread's set is
+/// in use allocates its own buffers. Inside an elimination, a [`panel_gemm`]
+/// call or an ordinary panel product without an explicit positive bound, every
+/// base product runs on the parts its workspace lends, on whichever worker
+/// runs it. Elsewhere, a small-prime batch that splits its rows across the
+/// pool uses the submitter's byte buffers for all pairs. These grow to hold
+/// the combined left operands, right operands and outputs, one byte per entry.
 ///
 /// # Complexity
 ///
@@ -888,6 +1084,7 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 #[cfg(not(verify_lean))]
 pub fn release_thread_scratch() {
     release_idle(&RETAINED_WORKSPACE);
+    let _ = KEPT_PANELS.try_with(std::cell::Cell::take);
     // A running product holds the part, so its slot is empty and stays so.
     let _ = PRIME_GEMM_SCRATCH.try_with(|slot| {
         if slot.take().is_some() {
@@ -1056,17 +1253,22 @@ pub(crate) fn with_thread_buffers<B: BufferSet + 'static, R>(
     })
 }
 
-/// Sums the allocated bytes in the calling thread's idle workspace parts
-/// in time proportional to the number of parts.
+/// Sums the allocated bytes in the calling thread's idle workspace parts and
+/// the buffers of its last ordinary panel product, in time proportional to
+/// the number of parts.
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 #[must_use]
 pub fn retained_thread_scratch_bytes() -> usize {
-    RETAINED_WORKSPACE.with(|slot| {
+    let panels = KEPT_PANELS.take();
+    let panel_bytes = panels.as_ref().map_or(0, |part| part.bytes);
+    KEPT_PANELS.set(panels);
+    let idle_bytes: usize = RETAINED_WORKSPACE.with(|slot| {
         let idle = slot.borrow();
         std::iter::successors(idle.as_deref(), |part| part.next.as_deref())
             .map(|part| part.bytes)
             .sum()
-    })
+    });
+    panel_bytes + idle_bytes
 }
 
 /// Inspects an idle part without a checkout, reordering or eviction.
@@ -1081,7 +1283,7 @@ pub(crate) fn inspect_idle<W: RetainedWorkspace, T>(inspect: impl FnOnce(&W) -> 
 }
 
 #[cfg(not(verify_lean))]
-pub(crate) trait RetainedWorkspace: std::any::Any + Send {
+pub(crate) trait RetainedWorkspace: std::any::Any + Send + Sync {
     /// Releases heap-owning cells and returns the capacity of the remaining buffers.
     fn idle_buffer_bytes(&mut self) -> usize;
 }
@@ -1124,11 +1326,16 @@ pub(super) fn count_checkouts<R>(f: impl FnOnce() -> R) -> (R, usize) {
 // A public type in a private module: carrier hooks receive it, and no path
 // outside the crate names it.
 mod lent {
-    /// Typed storage lent to an elimination's panel products and field hooks.
+    /// Typed storage lent to panel products and field hooks. The default part
+    /// allocates its storage and belongs to its holder.
     #[derive(Default)]
     pub struct WorkspacePart {
         #[cfg(not(verify_lean))]
         pub(super) storage: Option<Box<super::StoredPart>>,
+        /// Whether an empty part first looks in the thread's idle list, and
+        /// the storage of a panel part returns to it.
+        #[cfg(not(verify_lean))]
+        pub(super) from_idle: bool,
     }
 
     impl std::fmt::Debug for WorkspacePart {
@@ -1157,31 +1364,45 @@ impl ProductParts {
     }
 }
 
+impl WorkspacePart {
+    /// A part of an automatic call, which starts from the thread's idle storage.
+    pub(crate) fn automatic() -> Self {
+        Self {
+            #[cfg(not(verify_lean))]
+            storage: None,
+            #[cfg(not(verify_lean))]
+            from_idle: true,
+        }
+    }
+}
+
 #[cfg(not(verify_lean))]
 impl WorkspacePart {
     /// Whether the part holds a `W`.
     #[inline]
     pub(crate) fn holds<W: RetainedWorkspace>(&self) -> bool {
-        self.storage
-            .as_deref()
-            .is_some_and(|part| part.workspace.type_id() == std::any::TypeId::of::<W>())
+        self.storage.as_deref().is_some_and(StoredPart::holds::<W>)
     }
 
     #[inline]
     pub(crate) fn get<W: RetainedWorkspace + Default>(&mut self) -> &mut W {
-        // Each lent part serves one field type throughout a checkout.
+        // The element type a part serves fixes its scratch type.
+        let from_idle = self.from_idle;
         let part = self.storage.get_or_insert_with(|| {
             #[cfg(test)]
             CHECKOUTS.set(CHECKOUTS.get() + 1);
-            RETAINED_WORKSPACE
-                .with(|slot| {
-                    if RETENTION_DISABLED.get() {
-                        return None;
-                    }
-                    slot.try_borrow_mut().ok().and_then(|mut idle| {
-                        StoredPart::take(&mut idle, std::any::TypeId::of::<W>())
+            from_idle
+                .then(|| {
+                    RETAINED_WORKSPACE.with(|slot| {
+                        if RETENTION_DISABLED.get() {
+                            return None;
+                        }
+                        slot.try_borrow_mut().ok().and_then(|mut idle| {
+                            StoredPart::take(&mut idle, std::any::TypeId::of::<W>())
+                        })
                     })
                 })
+                .flatten()
                 .unwrap_or_else(|| {
                     Box::new(StoredPart {
                         workspace: W::default(),
@@ -1195,12 +1416,6 @@ impl WorkspacePart {
             .expect("workspace part has the checkout's field type")
     }
 
-    /// The panel workspace over base `B` and the parts it lends to its base products.
-    pub(super) fn panel<B: FiniteField>(&mut self) -> (&mut PanelWorkspace<B>, &mut BaseLoan) {
-        let part = self.get::<RetainedPanelWorkspace<B>>();
-        (&mut part.workspace, &mut part.loan)
-    }
-
     fn idle_bytes(&mut self) -> usize {
         self.storage.as_deref_mut().map_or(0, StoredPart::charge)
     }
@@ -1208,16 +1423,32 @@ impl WorkspacePart {
 
 #[cfg(not(verify_lean))]
 impl StoredPart {
+    fn holds<W: RetainedWorkspace>(&self) -> bool {
+        self.workspace.type_id() == std::any::TypeId::of::<W>()
+    }
+
     fn charge(&mut self) -> usize {
         std::mem::size_of_val(self) + self.workspace.idle_buffer_bytes()
     }
 }
 
 #[cfg(not(verify_lean))]
-#[derive(Default)]
 pub(crate) struct ThreadWorkspace {
     elimination: WorkspacePart,
     base: ProductParts,
+}
+
+#[cfg(not(verify_lean))]
+impl Default for ThreadWorkspace {
+    fn default() -> Self {
+        Self {
+            elimination: WorkspacePart::automatic(),
+            base: ProductParts {
+                panels: WorkspacePart::automatic(),
+                fields: WorkspacePart::automatic(),
+            },
+        }
+    }
 }
 
 #[cfg(not(verify_lean))]
@@ -1268,7 +1499,12 @@ impl ThreadWorkspace {
     }
 
     fn retain(self, idle: &mut Option<Box<StoredPart>>, bound: usize) {
-        let parts = [self.elimination.storage, self.base.panels.storage];
+        let panels = self.base.panels;
+        let parts = [
+            self.elimination.storage,
+            // A prohibited product made this part local to the operation.
+            panels.storage.filter(|_| panels.from_idle),
+        ];
         // Most eliminations lend no field part; they keep the two-part walk.
         match self.base.fields.storage {
             None => retain_parts(parts, idle, bound),
@@ -1477,36 +1713,64 @@ pub(crate) fn with_panel_parts<B: FiniteField, R>(
 ) -> R {
     let bound = crate::tuning::active().gemm().panel_workspace_limit();
     with_retained_workspace(bound, |thread| {
-        let workspace = thread.panels().panel::<B>().0;
+        let workspace = thread.panels().get::<PanelWorkspace<B>>();
         workspace.set_algorithm(None);
         product(workspace)
     })
 }
 
+/// Runs an ordinary panel product, one whose caller lends no workspace, on
+/// the buffers of the thread's last one, and keeps those this one used. The
+/// buffers leave the thread for the call: a product nested in it starts
+/// cold, and a panic frees them. An explicit retention bound uses the idle
+/// list and the thread's prime scratch. A bound of zero, or
+/// [`ResourcePolicy::Prohibit`] as the `policy` of the resolved operands,
+/// frees the last product's buffers first and every buffer on return. Under
+/// a positive bound, a prohibited product leaves the idle list as it is.
 #[cfg(not(verify_lean))]
-struct RetainedPanelWorkspace<B: FiniteField> {
-    workspace: PanelWorkspace<B>,
-    loan: BaseLoan,
-}
-
-#[cfg(not(verify_lean))]
-impl<B: FiniteField> Default for RetainedPanelWorkspace<B> {
-    fn default() -> Self {
-        Self {
-            workspace: PanelWorkspace::new(),
-            loan: BaseLoan::default(),
-        }
+pub(super) fn with_ordinary_panels<B: FiniteField, R>(
+    policy: ResourcePolicy,
+    product: impl FnOnce(&mut PanelWorkspace<B>, Option<&mut BaseLoan>) -> R,
+) -> R {
+    let bound = crate::tuning::active()
+        .gemm()
+        .panel_workspace_retention_bytes();
+    let prohibited = policy == ResourcePolicy::Prohibit;
+    if !prohibited && bound.is_some_and(|bound| bound > 0) {
+        return with_panel_parts(|workspace| product(workspace, None));
     }
-}
-
-#[cfg(not(verify_lean))]
-impl<B: FiniteField> RetainedWorkspace for RetainedPanelWorkspace<B> {
-    fn idle_buffer_bytes(&mut self) -> usize {
-        self.workspace.idle_buffer_bytes() + self.loan.idle_bytes()
+    let product = |workspace: &mut PanelWorkspace<B>| {
+        workspace.with_loan(|workspace, loan| product(workspace, Some(loan)))
+    };
+    if bound == Some(0) {
+        return with_retained_workspace(0, |_| product(&mut PanelWorkspace::new()));
     }
+    if RETENTION_DISABLED.get() {
+        return product(&mut PanelWorkspace::new());
+    }
+    if prohibited {
+        let _ = KEPT_PANELS.try_with(std::cell::Cell::take);
+        return RETENTION_DISABLED
+            .with(|flag| scoped(flag, true, |_| product(&mut PanelWorkspace::new())));
+    }
+    let kept = KEPT_PANELS.try_with(std::cell::Cell::take).ok().flatten();
+    let mut part = WorkspacePart {
+        // A workspace over another base is freed here.
+        storage: kept.filter(|kept| kept.holds::<PanelWorkspace<B>>()),
+        from_idle: false,
+    };
+    let workspace = part.get::<PanelWorkspace<B>>();
+    workspace.exact = true;
+    workspace.set_algorithm(None);
+    let result = product(workspace);
+    if let Some(mut kept) = part.storage {
+        kept.bytes = kept.charge();
+        let _ = KEPT_PANELS.try_with(|slot| slot.set(Some(kept)));
+    }
+    result
 }
 
-/// The parts a lent panel part passes to its base products: one set for the
+/// The parts a panel workspace lends to its base products: one set for the
 /// serial products, which run one at a time, and one set per pair of the
 /// widest concurrent batch, which each pool task takes to its worker.
 #[cfg(not(verify_lean))]
@@ -1548,7 +1812,7 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
             v.capacity() * size_of::<T>()
         }
 
-        let mut total = bytes(&self.cell);
+        let mut total = bytes(&self.cell) + self.loan.idle_bytes();
         for planes in [
             &mut self.a_panels,
             &mut self.b_panels,
@@ -1563,7 +1827,9 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
                 .map(FieldMatrix::idle_bytes)
                 .sum::<usize>();
         }
-        if let Some(transpose) = &mut self.buffers.transpose {
+        total += bytes(&self.buffers.batch_transposes);
+        let serial = self.buffers.transpose.iter_mut();
+        for transpose in serial.chain(self.buffers.batch_transposes.iter_mut().flatten()) {
             total += transpose.idle_bytes();
         }
         if let Some(plan) = &mut self.evaluation {
@@ -1635,7 +1901,7 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// operations. Compact evaluation holds $d(mk + kn)$ operand residues,
 /// $(2d-3)kn$ right evaluations and $mk + mn$ work bytes, plus $d\,mn$ `u16`
 /// output sums and one `u16` evaluation chunk per interior point and row block
-/// in the base field's retained GEMM scratch. For a base field with a concurrent
+/// in the workspace's packing buffers. For a base field with a concurrent
 /// batch kernel, evaluation and degree-two Karatsuba use the caller's Rayon pool
 /// when the smaller of its worker count and the independent product count reaches
 /// [`crate::tuning::GemmSelectors::panel_parallel_min_products`] (at least two).
@@ -1667,14 +1933,15 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// `r - 1` extra operand pairs and results relative to streaming, or
 /// `(r - 1)(mk + kn + mn)` base elements. Quadratic Karatsuba shares the
 /// gathered operands and holds the same sum pair and three results as the
-/// sequential path. Both routes can additionally have up to
-/// `min(workers, r) - 1` extra base-kernel workspaces live (`r = 3` for
-/// quadratic Karatsuba), each holding the right operand in the layout
-/// required by the selected kernel; a small-prime batch that splits its rows
-/// holds one per product in any pool. Recursive Karatsuba stages
-/// operand pairs for one terminal group, subject to the batch cap. Every
-/// concurrent base product allocates its result. The submitter consumes
-/// results in pair order.
+/// sequential path. Recursive Karatsuba stages operand pairs for one terminal
+/// group, subject to the batch cap. At most `min(workers, w)` products of a
+/// batch of `w` run at once (`w = r`, `3` for quadratic Karatsuba, or the
+/// staged pairs), while the workspace keeps storage for all `w` in any pool:
+/// one set of base-kernel buffers, which holds the right operand in the
+/// layout of the selected kernel, and one transposed right operand per
+/// product, beside the sums and results. A small-prime batch that splits its
+/// rows places a result without workspace storage in a Karatsuba sum with at
+/// least as many entries. The submitter consumes results in pair order.
 #[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
@@ -1684,15 +1951,17 @@ pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> +
     out: &mut MatViewMut<'_, F>,
     workspace: &mut PanelWorkspace<F::Base>,
 ) {
-    panel_gemm_with_observations(
-        Routes::AUTOMATIC,
-        (alpha, beta),
-        (a, b),
-        out,
-        (workspace, None),
-        true,
-        false,
-    );
+    workspace.with_loan(|workspace, loan| {
+        panel_gemm_with_observations(
+            Routes::AUTOMATIC,
+            (alpha, beta),
+            (a, b),
+            out,
+            (workspace, Some(loan)),
+            true,
+            false,
+        );
+    });
 }
 
 #[cfg(not(verify_lean))]
@@ -1792,8 +2061,26 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     ),
     scatter: impl FnOnce(&[FieldMatrix<F::Base>], &mut Vec<F::Base>) -> R,
 ) -> R {
-    let (workspace, loan) = workspace;
+    let (workspace, mut loan) = workspace;
     let d = template.relative_degree();
+    if workspace.exact {
+        #[cfg(feature = "parallel")]
+        let workers = rayon::current_num_threads();
+        #[cfg(not(feature = "parallel"))]
+        let workers = 1;
+        let base = template.coefficient(0);
+        let needs = PanelNeeds {
+            choice,
+            degree: d,
+            shape: (m, k, n),
+            workers,
+            base: (
+                base.extension_degree(),
+                base.gemm_capability_for(choice, m, k, n),
+            ),
+        };
+        workspace.keep_for(needs, loan.as_deref_mut());
+    }
     let base_zero = template.coefficient(0).zero_like();
     // Gathering each operand right after sizing its planes is measurably
     // faster than sizing both operands first.
@@ -1818,6 +2105,10 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     // Compact evaluation fuses its products with the transforms of their rows.
     let batch = concurrent_kernel::<F::Base>(choice, gemm, d, algorithm, (m, k, n))
         .filter(|_| compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2));
+    if workspace.exact {
+        let route = (algorithm, compact.is_some(), batch.is_some());
+        workspace.keep_for_route(route, loan.as_deref_mut());
+    }
     let use_signed_fold = owned
         && algorithm == PanelAlgorithm::Karatsuba
         && choice.karatsuba_fold == crate::reference::KaratsubaFold::Automatic;
@@ -1827,18 +2118,11 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
         None
     };
     let mut base_products = 0;
-    let mut batch_coefficients = Vec::new();
     let coefficients = match (algorithm, &compact) {
         (PanelAlgorithm::Karatsuba, _) => {
-            // Batch results and intermediate sums die after recombination.
-            let mut local = PanelBuffers::default();
-            let (buffers, coefficients) = if batch.is_some() {
-                (&mut local, &mut batch_coefficients)
-            } else {
-                let buffers = &mut workspace.buffers;
-                buffers.free.append(&mut workspace.coefficients);
-                (buffers, &mut workspace.coefficients)
-            };
+            let buffers = &mut workspace.buffers;
+            let coefficients = &mut workspace.coefficients;
+            buffers.free.append(coefficients);
             karatsuba(
                 choice,
                 (&workspace.a_panels, &workspace.b_panels),
@@ -2008,10 +2292,15 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
         );
     };
     if let Some(lent) = lent {
-        let (workspace, loan) = lent.panel();
-        product(workspace, Some(loan));
+        if lent.from_idle && sample.resource_policy() == ResourcePolicy::Prohibit {
+            // The operation's later products reuse this part, and it is freed
+            // with the operation.
+            *lent = WorkspacePart::default();
+        }
+        lent.get::<PanelWorkspace<F::Base>>()
+            .with_loan(|workspace, loan| product(workspace, Some(loan)));
     } else {
-        with_panel_parts::<F::Base, _>(|workspace| product(workspace, None));
+        with_ordinary_panels::<F::Base, _>(sample.resource_policy(), product);
     }
     true
 }
@@ -2424,8 +2713,12 @@ impl<B: FiniteField> EvaluationPlan<B> {
         }
     }
 
+    /// Whether the plan serves `sample`'s modulus and base policy. Products
+    /// with the weights carry that policy into the result, and equality of
+    /// elements ignores it.
     fn matches<F: PanelCarrier<Base = B>>(&self, sample: &F) -> bool {
         self.modulus.len() == sample.relative_degree()
+            && self.modulus[0].resource_policy() == sample.coefficient(0).resource_policy()
             && self
                 .modulus
                 .iter()
@@ -2601,11 +2894,11 @@ fn evaluation_product<F: PanelCarrier>(
                 &mut scratch,
             );
         }
-        let values = multiply_evaluated(
+        let factors = workspace.evaluated_a.iter().zip(&workspace.evaluated_b);
+        let values = workspace.buffers.batch(
             choice,
-            &workspace.evaluated_a,
-            &workspace.evaluated_b,
             batch,
+            factors.map(|(a, b)| PanelProduct::new(a, b)),
             record_observations,
             loan.map(|loan| loan.batch(r)),
         );
@@ -2613,6 +2906,7 @@ fn evaluation_product<F: PanelCarrier>(
         for (j, product) in values.iter().enumerate() {
             fold_point(j, product, &mut scratch);
         }
+        workspace.buffers.free.extend(values);
     } else {
         for (j, weights) in plan.evaluation.iter().enumerate() {
             evaluate_point(
@@ -2634,19 +2928,6 @@ fn evaluation_product<F: PanelCarrier>(
         }
     }
     record_executed_panel_evaluation(record_observations, false);
-}
-
-#[cfg(not(verify_lean))]
-fn multiply_evaluated<B: FiniteField>(
-    choice: Routes,
-    a: &[FieldMatrix<B>],
-    b: &[FieldMatrix<B>],
-    batch: PanelProductBatch<B>,
-    record_observations: bool,
-    parts: Option<&mut [ProductParts]>,
-) -> Vec<FieldMatrix<B>> {
-    let pairs: Vec<_> = a.iter().zip(b).collect();
-    batch(choice, &pairs, record_observations, parts)
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
@@ -2673,11 +2954,11 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField>(
                 evaluate(b, &workspace.b_panels, weights, zero, &mut scratch);
             });
     });
-    let values = multiply_evaluated(
+    let factors = workspace.evaluated_a.iter().zip(&workspace.evaluated_b);
+    let values = workspace.buffers.batch(
         choice,
-        &workspace.evaluated_a,
-        &workspace.evaluated_b,
         batch,
+        factors.map(|(a, b)| PanelProduct::new(a, b)),
         record_observations,
         parts,
     );
@@ -2698,7 +2979,9 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField>(
                 }
             });
     });
-    values.len()
+    let products = values.len();
+    workspace.buffers.free.extend(values);
+    products
 }
 
 /// Canonical residues of an [`EvaluationPlan`] for the modulus residues
@@ -3160,32 +3443,22 @@ fn terminal_products<B: FiniteField, const N: usize>(
         let sums: Vec<_> = wave
             .iter()
             .map(|&(i, j)| {
-                (i != j).then(|| {
-                    (
-                        buffers.sum(&a[i], Some(&a[j])),
-                        buffers.sum(&b[i], Some(&b[j])),
-                    )
-                })
+                let mut product = PanelProduct::new(&a[i], &b[i]);
+                if i != j {
+                    product.left = Cow::Owned(buffers.sum(&a[i], Some(&a[j])));
+                    product.right = Cow::Owned(buffers.sum(&b[i], Some(&b[j])));
+                }
+                product
             })
             .collect();
-        let operands: Vec<_> = wave
-            .iter()
-            .zip(&sums)
-            .map(|(&(i, _), sum)| {
-                sum.as_ref()
-                    .map_or((&a[i], &b[i]), |(left, right)| (left, right))
-            })
-            .collect();
-        let parts = loan.as_deref_mut().map(|loan| loan.batch(operands.len()));
-        values.extend((batch.multiply)(
+        let parts = loan.as_deref_mut().map(|loan| loan.batch(wave.len()));
+        values.extend(buffers.batch(
             choice,
-            &operands,
+            batch.multiply,
+            sums.into_iter(),
             record_observations,
             parts,
         ));
-        for (left, right) in sums.into_iter().flatten() {
-            buffers.free.extend([left, right]);
-        }
     }
     values.try_into().expect("one output per base product")
 }
@@ -3393,30 +3666,38 @@ pub fn parallel_base_products<B: FiniteField>(
     record_observations: bool,
     parts: Option<&mut [ProductParts]>,
 ) -> Vec<FieldMatrix<B>> {
-    parallel_base_products_dispatch(Routes::AUTOMATIC, pairs, record_observations, parts)
+    let mut products: Vec<_> = pairs.iter().map(|(a, b)| PanelProduct::new(a, b)).collect();
+    parallel_base_products_dispatch(Routes::AUTOMATIC, &mut products, record_observations, parts)
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 pub(crate) fn parallel_base_products_dispatch<B: FiniteField>(
     choice: Routes,
-    pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
+    products: &mut [PanelProduct<'_, B>],
     record_observations: bool,
     parts: Option<&mut [ProductParts]>,
 ) -> Vec<FieldMatrix<B>> {
     use rayon::prelude::*;
 
     let pool = rayon::current_num_threads();
-    let workers = (pool / pairs.len().max(1)).max(1);
+    let workers = (pool / products.len().max(1)).max(1);
     let prime_multi_wave = cfg!(feature = "simd")
         && B::CONCURRENT_PANEL_PRODUCTS.is_some()
-        && (2..pairs.len()).contains(&pool);
+        && (2..products.len()).contains(&pool);
     #[cfg(test)]
     let omit_loan = super::matrix::gemm_loan_is_omitted();
-    let product = |(&(a, b), parts): (
-        &(&FieldMatrix<B>, &FieldMatrix<B>),
-        Option<&mut ProductParts>,
-    )| {
-        let multiply = || multiply_base(choice, a, b, None, &mut None, record_observations, parts);
+    let run = |(product, parts): (&mut PanelProduct<'_, B>, Option<&mut ProductParts>)| {
+        let multiply = || {
+            multiply_base(
+                choice,
+                &product.left,
+                &product.right,
+                product.out.take(),
+                &mut product.transpose,
+                record_observations,
+                parts,
+            )
+        };
         #[cfg(test)]
         let multiply = || super::matrix::with_gemm_loan_mode(omit_loan, multiply);
         // Nested extension products check out no idle part of the worker:
@@ -3425,13 +3706,13 @@ pub(crate) fn parallel_base_products_dispatch<B: FiniteField>(
     };
     let batch = || match parts {
         Some(parts) => {
-            assert_eq!(parts.len(), pairs.len(), "one lent part per pair");
-            let tasks = pairs.par_iter().zip(parts.par_iter_mut().map(Some));
-            crate::field::matrix::map_pool_tasks(tasks, product)
+            assert_eq!(parts.len(), products.len(), "one lent part per product");
+            let tasks = products.par_iter_mut().zip(parts.par_iter_mut().map(Some));
+            crate::field::matrix::map_pool_tasks(tasks, run)
         }
         None => {
-            let tasks = pairs.par_iter().map(|pair| (pair, None));
-            crate::field::matrix::map_pool_tasks(tasks, product)
+            let tasks = products.par_iter_mut().map(|product| (product, None));
+            crate::field::matrix::map_pool_tasks(tasks, run)
         }
     };
     #[cfg(any(test, feature = "test-support"))]
@@ -4538,8 +4819,14 @@ mod tests {
         };
     }
 
+    /// Whether an explicit product left packing buffers in `workspace`.
+    fn holds_loan<B: FiniteField>(workspace: &PanelWorkspace<B>) -> bool {
+        workspace.loan.serial.fields.storage.is_some() || !workspace.loan.concurrent.is_empty()
+    }
+
     /// A foreign operand, scalar factor or destination entry stops the product,
-    /// an overwritten destination entry included.
+    /// an overwritten destination entry included. The unwound call drops the
+    /// loan, and the workspace serves the next product.
     #[test]
     fn a_foreign_entry_stops_the_panel_product() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -4571,9 +4858,27 @@ mod tests {
             let [a, b, mut out] = operands;
             let mut workspace = PanelWorkspace::default();
             workspace.set_algorithm(Some(algorithm));
+            // The unwound product starts from a warm loan.
+            let clean = |workspace: &mut PanelWorkspace<Fp<13>>| {
+                let mut out = matrix(m, n);
+                panel_gemm(
+                    &own(3),
+                    &matrix(m, k),
+                    &matrix(k, n),
+                    &own(4),
+                    &mut out.submat_mut(.., ..),
+                    workspace,
+                );
+                assert!(holds_loan(workspace), "{algorithm:?}");
+                out
+            };
+            let expected = clean(&mut workspace);
             let mut out = out.submat_mut(.., ..);
             let product = || panel_gemm(&alpha, &a, &b, &beta, &mut out, &mut workspace);
-            catch_unwind(AssertUnwindSafe(product)).is_err()
+            let stopped = catch_unwind(AssertUnwindSafe(product)).is_err();
+            assert_eq!(holds_loan(&workspace), !stopped, "{algorithm:?} {place:?}");
+            assert_eq!(clean(&mut workspace), expected, "{algorithm:?} {place:?}");
+            stopped
         };
         for algorithm in [
             PanelAlgorithm::Karatsuba,
@@ -4673,13 +4978,13 @@ mod tests {
             PanelThreshold::EvaluationInterpolation,
         );
         assert_eq!(local, default);
-        RETAINED_WORKSPACE.with(|slot| {
-            assert_eq!(
-                slot.borrow().is_some(),
-                bytes + size_of::<StoredPart<RetainedPanelWorkspace<Fp<11>>>>()
-                    <= crate::tuning::active().gemm().panel_workspace_limit()
-            );
-        });
+        // The ordinary product keeps its buffers outside the bounded idle list.
+        RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+        assert_eq!(
+            retained_thread_scratch_bytes(),
+            bytes + size_of::<StoredPart<PanelWorkspace<Fp<11>>>>()
+        );
+        release_thread_scratch();
         let bytes = with_retained_panels(usize::MAX, |w| {
             assert_eq!(product(w, 4), local);
             w.idle_buffer_bytes()
@@ -4738,7 +5043,7 @@ mod tests {
         let exercise = |w: &mut ThreadWorkspace| {
             let (elim, panels, _) = w.elimination();
             elim.ple.block.copy_from_matrix(&input);
-            let panel = panels.panel::<Fp<11>>().0;
+            let panel = panels.get::<PanelWorkspace<Fp<11>>>();
             panel.cell.reserve_exact(64);
             let elim_bytes = elim.idle_buffer_bytes();
             let panel_bytes = panel.idle_buffer_bytes();
@@ -4751,11 +5056,11 @@ mod tests {
         with_retained_workspace(bound, |w| {
             let (elim, panels, _) = w.elimination::<F>();
             assert_eq!(elim.ple.block, input);
-            assert!(panels.panel::<Fp<11>>().0.cell.capacity() >= 64);
+            assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.capacity() >= 64);
             with_retained_workspace(bound, |inner| {
                 let (elim, panels, _) = inner.elimination::<F>();
                 assert!(elim.ple.block.is_empty());
-                assert!(panels.panel::<Fp<11>>().0.cell.is_empty());
+                assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.is_empty());
             });
         });
         RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_some()));
@@ -4765,7 +5070,7 @@ mod tests {
         with_retained_workspace(bound, |w| {
             let (elim, panels, _) = w.elimination::<F>();
             assert_eq!(elim.ple.block, input);
-            assert!(panels.panel::<Fp<11>>().0.cell.is_empty());
+            assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.is_empty());
         });
         with_retained_workspace(0, |w| assert_eq!(exercise(w), buffers));
         RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
@@ -4838,6 +5143,59 @@ mod tests {
         assert_eq!(unlent(), before + pairs.len());
     }
 
+    /// A held workspace lends its parts to serial base products and to each
+    /// pair of a concurrent batch, in whichever pool runs the call.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn held_workspace_lends_every_base_product() {
+        type F = ConstQuotient<2, Dense<7>>;
+        type Prime = Fp<7>;
+        let n = 64;
+        let entry = |x: usize| F::new([coordinate(x as u64), coordinate(x as u64 + 11)]);
+        let a = FieldMatrix::from_row_major(n, n, (0..n * n).map(entry).collect());
+        let expected =
+            crate::field::matrix::gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic);
+        for algorithm in [
+            PanelAlgorithm::Karatsuba,
+            PanelAlgorithm::EvaluationInterpolation,
+        ] {
+            for workers in [1, 4] {
+                let mut workspace = PanelWorkspace::<Prime>::new();
+                workspace.set_algorithm(Some(algorithm));
+                let mut held = None;
+                // The second pool has cold worker stores.
+                for _ in 0..2 {
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(workers)
+                        .build()
+                        .unwrap();
+                    let mut out = FieldMatrix::new(n, n, F::new([Prime::new(0); 2]));
+                    let (zero, one) = (a.get(0, 0).zero_like(), a.get(0, 0).one_like());
+                    pool.install(|| {
+                        let mut out = out.submat_mut(.., ..);
+                        panel_gemm(&one, &a, &a, &zero, &mut out, &mut workspace);
+                    });
+                    assert_eq!(out, expected, "{algorithm:?} on {workers} workers");
+                    let stores = pool.broadcast(|_| {
+                        (unlent_prime_gemm_calls(), retained_thread_scratch_bytes())
+                    });
+                    assert!(
+                        stores.iter().all(|&store| store == (0, 0)),
+                        "{algorithm:?} on {workers} workers: {stores:?}"
+                    );
+                    let bytes = workspace.loan.idle_bytes();
+                    assert!(bytes > 0);
+                    assert_eq!(*held.get_or_insert(bytes), bytes, "{algorithm:?}");
+                }
+                assert_eq!(
+                    workspace.loan.concurrent.is_empty(),
+                    workers == 1 || algorithm == PanelAlgorithm::EvaluationInterpolation,
+                    "{algorithm:?} on {workers} workers"
+                );
+            }
+        }
+    }
+
     #[cfg(feature = "parallel")]
     #[test]
     fn retention_limit_follows_the_calling_pool() {
@@ -4898,6 +5256,60 @@ mod tests {
             );
             assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
         }
+    }
+
+    /// A product nested in an ordinary one starts cold, the outer one's buffers
+    /// replace its own, and a panic leaves none.
+    #[test]
+    fn ordinary_panels_leave_the_thread_for_the_call() {
+        type F = ConstQuotient<2, Dense<7>>;
+        let matrix = |n: usize| {
+            let cell = |x: usize| F::new([coordinate(x as u64), coordinate(x as u64 + 11)]);
+            FieldMatrix::from_row_major(n, n, (0..n * n).map(cell).collect())
+        };
+        let product = |n: usize| {
+            let a = matrix(n);
+            let forced =
+                |threshold| crate::field::matrix::gemm_with_panel_threshold(&a, &a, threshold);
+            assert_eq!(
+                forced(PanelThreshold::Karatsuba),
+                forced(PanelThreshold::Generic)
+            );
+        };
+        release_thread_scratch();
+        product(33);
+        let inner = retained_thread_scratch_bytes();
+        assert!(inner > 0);
+        // The second call settles the length of the list of idle planes.
+        let settled = |n| [(); 2].iter().for_each(|()| product(n));
+        settled(65);
+        let outer = retained_thread_scratch_bytes();
+        assert!(outer > inner);
+        for unwinds in [false, true] {
+            settled(65);
+            let call = || {
+                with_ordinary_panels::<Fp<7>, _>(ResourcePolicy::Ordinary, |workspace, loan| {
+                    assert!(!workspace.a_panels.is_empty() && loan.is_some());
+                    assert_eq!(retained_thread_scratch_bytes(), 0);
+                    if unwinds {
+                        std::panic::resume_unwind(Box::new(()));
+                    }
+                    product(33);
+                    assert_eq!(retained_thread_scratch_bytes(), inner);
+                })
+            };
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err();
+            assert_eq!(stopped, unwinds);
+            assert_eq!(
+                retained_thread_scratch_bytes(),
+                if unwinds { 0 } else { outer }
+            );
+        }
+        // The next products rebuild what the unwound one dropped.
+        settled(65);
+        assert_eq!(retained_thread_scratch_bytes(), outer);
+        release_thread_scratch();
+        assert_eq!(retained_thread_scratch_bytes(), 0);
     }
 
     #[test]
@@ -5089,13 +5501,16 @@ mod tests {
 
         fn record(
             _: Routes,
-            pairs: &[(&FieldMatrix<Base>, &FieldMatrix<Base>)],
+            products: &mut [PanelProduct<'_, Base>],
             record_observations: bool,
             _: Option<&mut [ProductParts]>,
         ) -> Vec<FieldMatrix<Base>> {
             assert!(!record_observations);
-            WIDTHS.lock().unwrap().push(pairs.len());
-            pairs.iter().map(|(a, b)| naive_product(a, b)).collect()
+            WIDTHS.lock().unwrap().push(products.len());
+            products
+                .iter()
+                .map(|p| naive_product(&p.left, &p.right))
+                .collect()
         }
 
         for (degree, limit, minimum, widths) in [
@@ -5318,6 +5733,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn operand_sums_match_scalar_addition() {
+        use crate::gf2m::{Gf256, Gf2mField, Poly11b};
+
+        fn check<F: FiniteField>(element: impl Fn(usize) -> F) {
+            let past_l1 = crate::tuning::host_caches().l1d / size_of::<F>() + 1;
+            let matrix = |len: usize, seed: usize| {
+                FieldMatrix::from_row_major(
+                    1,
+                    len,
+                    (0..len)
+                        .map(|i| element(i * (2 * seed + 1) + seed))
+                        .collect(),
+                )
+            };
+            for len in [0, 1, 63, 64, 65, past_l1] {
+                let (x, y) = (matrix(len, 0), matrix(len, 1));
+                let mut expected = x.clone();
+                for (cell, rhs) in expected
+                    .as_data_mut_slice()
+                    .iter_mut()
+                    .zip(y.as_data_slice())
+                {
+                    *cell += rhs;
+                }
+                for (rhs, expected) in [(None, &x), (Some(&y), &expected)] {
+                    let mut buffers = PanelBuffers::default();
+                    assert_eq!(&buffers.sum(&x, rhs), expected, "fresh, length {len}");
+                    for donor_len in [len, len / 2, len + 1] {
+                        buffers.free.push(matrix(donor_len, 2));
+                        assert_eq!(
+                            &buffers.sum(&x, rhs),
+                            expected,
+                            "length {len}, donor length {donor_len}"
+                        );
+                    }
+                }
+            }
+        }
+
+        check(|i| Fp::<7>::new(i as u64));
+        check(|i| Fp::<251>::new(i as u64));
+        check(|i| Fp::<{ (1 << 31) - 1 }>::new((i as u64).wrapping_mul(0x9e37_79b9)));
+        check(|i| Fp::<2>::new((i ^ (i >> 1)) as u64));
+        check(|i| Gf256::<Poly11b>::new(i as u8));
+        let binary = Gf2mField::new(8, 0x11b);
+        check(|i| binary.element(u64::from(i as u8)));
     }
 
     #[cfg(not(verify_lean))]

@@ -290,7 +290,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         Self::from_raw_parts(rows, cols, data)
     }
 
-    pub(super) fn empty_scratch() -> Self {
+    pub(crate) fn empty_scratch() -> Self {
         Self::from_raw_parts(0, 0, FieldVec::new())
     }
 
@@ -342,9 +342,15 @@ impl<F: FiniteField> FieldMatrix<F> {
         });
     }
 
+    /// Whether `cells` cells fit without a new allocation.
+    #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+    pub(crate) fn holds(&mut self, cells: usize) -> bool {
+        self.data.backing_mut().capacity() >= cells
+    }
+
     /// Shapes the cells for a full overwrite. Stale cells stay in place, so
     /// only cells beyond the previous length are filled first.
-    fn overwrite_cells(
+    pub(crate) fn overwrite_cells(
         &mut self,
         rows: usize,
         cols: usize,
@@ -2214,8 +2220,10 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// reconstructed elements directly. Owned Karatsuba products reduce by moduli whose
 /// lower coefficients lie in `{0, ±1}` with base-field sums and differences.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
-/// per-cell route. Automatic panel products obtain their scratch through
-/// [`FiniteField::with_panel_workspace`], which bounds idle storage per thread.
+/// per-cell route. The calling thread keeps the scratch of its last automatic
+/// panel product, whose size and release
+/// [`release_thread_scratch`](crate::field::panel_gemm::release_thread_scratch)
+/// states.
 ///
 /// For one-word binary extensions of degree `d` from 9 through 64,
 /// [`Gf2mWide`](crate::gf2m::Gf2mWide) and the [`u64` runtime carrier](crate::gf2m::Gf2mElement)

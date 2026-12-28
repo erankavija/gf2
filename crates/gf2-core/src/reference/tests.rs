@@ -5,7 +5,7 @@ use crate::field::matrix::{
     gemm as ordinary, gemm_into_view_with_panel_threshold, gemm_with_panel_threshold, observe_gemm,
 };
 use crate::field::panel_gemm::{
-    last_panel_observation, reset_panel_observation, PanelRoute, PanelThreshold,
+    last_panel_observation, reset_panel_observation, PanelProduct, PanelRoute, PanelThreshold,
 };
 use crate::field::ConstField;
 use crate::gfp::Fp;
@@ -126,10 +126,10 @@ fn flat_owned_panels_preserve_scoped_kernel_and_fold() {
 #[test]
 fn parallel_panel_batch_forwards_routes() {
     let [a, b] = tower_fields::batch_product();
-    let pairs = [(&a, &b), (&b, &a)];
+    let mut pairs = [(&a, &b), (&b, &a)].map(|(a, b)| PanelProduct::new(a, b));
     let product: crate::field::panel_gemm::PanelProductBatch<_> = parallel_base_products;
     for (routes, signed) in [(Routes::AUTOMATIC, true), (GENERAL, false)] {
-        let (_, observed) = observe_gemm(|| product(routes, &pairs, true, None));
+        let (_, observed) = observe_gemm(|| product(routes, &mut pairs, true, None));
         assert_eq!(observed.signed_fold, Some(signed));
     }
 }

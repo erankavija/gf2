@@ -1222,13 +1222,26 @@ mod small_prime_rows {
     use super::*;
     use gf2_core::compute::field::run_in_dedicated_parallel_pool;
     use gf2_core::field::matrix::force_gemm_task_rows;
-    use gf2_core::field::panel_gemm::{parallel_base_products, with_prime_gemm_scratch_borrowed};
+    use gf2_core::field::panel_gemm::{
+        parallel_base_products, with_prime_gemm_scratch_borrowed, PanelProduct,
+    };
     use gf2_core::reference::BytePrimeBatch;
+    use std::borrow::Cow;
     use std::num::NonZeroUsize;
 
     type Shape = (usize, usize, usize);
 
     const WORKERS: [usize; 6] = [1, 2, 3, 4, 5, 7];
+
+    /// The storage a batch receives beside its factors.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Storage {
+        Fresh,
+        /// Owned factors, whose storage the batch may take for results.
+        Factors,
+        /// Idle planes for results and transposes.
+        Offered,
+    }
 
     /// The row tasks a batch over `shapes` runs in a pool of `workers`
     /// under the forced `grain`, or `None` when it keeps one task per
@@ -1300,9 +1313,38 @@ mod small_prime_rows {
         let mut staged = 0;
         for shapes in shapes_list {
             let operands = operands::<P>(shapes);
-            let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
+            let cells = shapes.iter().map(|s| s.0 * s.2).max().unwrap();
+            let large = operands
+                .iter()
+                .flat_map(|(a, b)| [a, b])
+                .filter(|x| x.rows() * x.cols() >= cells)
+                .count();
+            let pairs = |storage: Storage| -> Vec<_> {
+                let mut pairs: Vec<_> = operands
+                    .iter()
+                    .map(|(a, b)| PanelProduct::new(a, b))
+                    .collect();
+                for (i, product) in pairs.iter_mut().enumerate() {
+                    let (m, n) = (product.left.rows(), product.right.cols());
+                    match storage {
+                        Storage::Fresh => {}
+                        Storage::Factors => {
+                            product.left = Cow::Owned(product.left.clone().into_owned());
+                            product.right = Cow::Owned(product.right.clone().into_owned());
+                        }
+                        // Stale cells in larger, smaller and missing planes.
+                        Storage::Offered => {
+                            let stale = |m, n| FieldMatrix::new(m, n, Fp::new(1));
+                            product.out =
+                                [Some(stale(m + 1, n + 1)), Some(stale(1, 1)), None][i % 3].take();
+                            product.transpose = Some(stale(n, 1));
+                        }
+                    }
+                }
+                pairs
+            };
             let expected = run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
-                batch(Routes::AUTOMATIC, &pairs, false, None)
+                batch(Routes::AUTOMATIC, &mut pairs(Storage::Fresh), false, None)
             });
             for ((a, b), product) in operands.iter().zip(&expected) {
                 if a.rows() * a.cols() * b.cols() <= 65 * 65 * 65 {
@@ -1322,9 +1364,29 @@ mod small_prime_rows {
                         if route == BytePrimeBatch::Automatic {
                             automatic = usize::from(tasks.is_some());
                         }
-                        for record in [true, false] {
+                        for (record, storage) in [
+                            (true, Storage::Fresh),
+                            (false, Storage::Fresh),
+                            (true, Storage::Factors),
+                            (true, Storage::Offered),
+                        ] {
+                            let mut pairs = pairs(storage);
                             let (products, _observed) =
-                                observe_gemm(|| batch(routes, &pairs, record, None));
+                                observe_gemm(|| batch(routes, &mut pairs, record, None));
+                            // Only owned factors of a row split give up their storage.
+                            let spent = pairs
+                                .iter()
+                                .zip(&operands)
+                                .flat_map(|(p, (a, b))| [(&p.left, a), (&p.right, b)])
+                                .filter(|(after, before)| after.as_ref() != *before)
+                                .inspect(|(after, _)| assert!(after.is_empty()))
+                                .count();
+                            let reused = if storage == Storage::Factors && tasks.is_some() {
+                                large.min(shapes.len())
+                            } else {
+                                0
+                            };
+                            assert_eq!(spent, reused, "{shapes:?}, {workers} workers, {route:?}");
                             assert_eq!(
                                 products, expected,
                                 "{shapes:?}, {workers} workers, {route:?}"
@@ -3036,31 +3098,109 @@ fn characteristic_two_supplies_exactly_two_finite_points() {
     );
 }
 
+/// One workspace serves the runtime fields of one element type in turn, across
+/// shapes and both algorithms, with the generic route's results.
+fn held_workspace_serves<F: PanelCarrier>(fields: &[(F, &dyn Fn(u64) -> F)]) {
+    let mut workspace = PanelWorkspace::new();
+    for algorithm in [
+        PanelAlgorithm::EvaluationInterpolation,
+        PanelAlgorithm::Karatsuba,
+    ] {
+        workspace.set_algorithm(Some(algorithm));
+        for (m, k, n) in [(3, 7, 5), (65, 64, 63), (3, 7, 5), (1, 65, 2)] {
+            for (zero, element) in fields.iter().chain(&fields[..1]) {
+                let a = matrix(m, k, 81, zero, element);
+                let b = matrix(k, n, 82, zero, element);
+                let mut got = FieldMatrix::new(m, n, zero.clone());
+                panel_gemm(
+                    &zero.one_like(),
+                    &a,
+                    &b,
+                    zero,
+                    &mut got.submat_mut(.., ..),
+                    &mut workspace,
+                );
+                assert_eq!(
+                    got,
+                    gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
+                    "{algorithm:?} {m}×{k}×{n}"
+                );
+                // Equality ignores the policy each coefficient carries.
+                let policy = FiniteField::resource_policy(zero.coefficient(0));
+                for cell in (0..m * n).map(|cell| got.get(cell / n, cell % n)) {
+                    for i in 0..cell.relative_degree() {
+                        let got = FiniteField::resource_policy(cell.coefficient(i));
+                        assert!(got == policy, "{algorithm:?} {m}×{k}×{n}: {got:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The evaluation plan of one modulus follows the policy of its base.
 #[test]
-fn reused_evaluation_workspace_tracks_runtime_modulus_changes() {
+fn reused_workspace_tracks_policy_changes() {
+    use gf2_core::field::resources::ResourcePolicy;
+    use gf2_core::gf2m::Gf2mField;
+
+    let [first, second] = [ResourcePolicy::Prohibit, ResourcePolicy::Ordinary].map(|policy| {
+        let base = Gf2mField::new(2, 0b111).with_resources(policy);
+        // x^2 + x + w, without a root in GF(4).
+        let modulus = vec![base.element(2), base.one(), base.one()];
+        let field = QuotientField::new(base.zero(), FieldPoly::new(modulus)).unwrap();
+        let zero = field.element(vec![]).unwrap();
+        let element = move |x: u64| {
+            field
+                .element(vec![base.element(mix(x) & 3), base.element(mix(!x) & 3)])
+                .unwrap()
+        };
+        (zero, element)
+    });
+    held_workspace_serves(&[(first.0, &first.1), (second.0, &second.1)]);
+}
+
+#[test]
+fn reused_workspace_tracks_runtime_modulus_changes() {
     let first = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
     let second = runtime_field(vec![Fp::<5>::new(1), Fp::new(2), Fp::new(0), Fp::new(1)]);
-    let mut workspace = PanelWorkspace::new();
-    workspace.set_algorithm(Some(PanelAlgorithm::EvaluationInterpolation));
-    for field in [&first, &second, &first] {
+    held_workspace_serves(&[
+        (first.element(vec![]).unwrap(), &runtime_element(&first, 3)),
+        (
+            second.element(vec![]).unwrap(),
+            &runtime_element(&second, 3),
+        ),
+    ]);
+}
+
+/// The base products of the two binary bases draw different buffers of the
+/// scratch type their element type shares.
+#[test]
+fn reused_workspace_tracks_binary_base_changes() {
+    use gf2_core::gf2m::Gf2mField;
+
+    let [first, second] = [(8, 0x11b), (12, 0x1053)].map(|(m, modulus)| {
+        let base = Gf2mField::new(m, modulus);
+        // The first irreducible x^2 + x + c.
+        let field = (1..)
+            .find_map(|c| {
+                let modulus = vec![base.element(c), base.one(), base.one()];
+                QuotientField::new(base.zero(), FieldPoly::new(modulus)).ok()
+            })
+            .unwrap();
         let zero = field.element(vec![]).unwrap();
-        let element = runtime_element(field, 3);
-        let a = matrix(3, 7, 81, &zero, &element);
-        let b = matrix(7, 5, 82, &zero, &element);
-        let mut got = FieldMatrix::new(3, 5, zero.clone());
-        panel_gemm(
-            &zero.one_like(),
-            &a,
-            &b,
-            &zero,
-            &mut got.submat_mut(.., ..),
-            &mut workspace,
-        );
-        assert_eq!(
-            got,
-            gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
-        );
-    }
+        let element = move |x: u64| {
+            let mask = (1 << m) - 1;
+            field
+                .element(vec![
+                    base.element(mix(x) & mask),
+                    base.element(mix(!x) & mask),
+                ])
+                .unwrap()
+        };
+        (zero, element)
+    });
+    held_workspace_serves(&[(first.0, &first.1), (second.0, &second.1)]);
 }
 
 #[path = "support/core_tuning.rs"]
@@ -3920,7 +4060,7 @@ fn scoped_general_fold_matches_signed_product() {
 #[cfg(feature = "parallel")]
 #[test]
 fn external_panel_batch_opt_in_forwards_routes() {
-    use gf2_core::field::panel_gemm::{parallel_base_products, PanelProductBatch};
+    use gf2_core::field::panel_gemm::{parallel_base_products, PanelProduct, PanelProductBatch};
 
     const fn opt_in<B: FiniteField>() -> Option<PanelProductBatch<B>> {
         Some(reference::parallel_base_products)
@@ -3930,9 +4070,10 @@ fn external_panel_batch_opt_in_forwards_routes() {
     let [a, b] = tower_fields::batch_product();
     let pairs = [(&a, &b), (&b, &a)];
     let automatic = parallel_base_products(&pairs, true, None);
+    let mut pairs = pairs.map(|(a, b)| PanelProduct::new(a, b));
     assert_eq!(automatic, [b.clone(), b.clone()]);
     let general = Routes::AUTOMATIC.with_karatsuba_fold(KaratsubaFold::General);
     for routes in [Routes::AUTOMATIC, general] {
-        assert_eq!(PRODUCT(routes, &pairs, true, None), automatic);
+        assert_eq!(PRODUCT(routes, &mut pairs, true, None), automatic);
     }
 }

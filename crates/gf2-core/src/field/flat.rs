@@ -402,32 +402,35 @@ where
                 };
                 let len = m.checked_mul(n).expect("matrix size overflow");
                 let mut result = Vec::with_capacity(len);
-                super::panel_gemm::with_panel_parts::<Fp<P, R>, _>(|workspace| {
-                    workspace.set_algorithm(Some(algorithm));
-                    super::panel_gemm::panel_product(
-                        choice,
-                        &zero,
-                        (m, k, n),
-                        (workspace, None),
-                        true,
-                        true,
-                        (
-                            |left: &mut [_]| gather(a, left),
-                            |right: &mut [_]| gather(b, right),
-                        ),
-                        |planes, _| {
-                            let planes = leave.map(|i| planes[i].as_data_slice());
-                            result.extend((0..len).map(|i| {
-                                let mut value = T::zero();
-                                writer.decode_prime(
-                                    &mut value,
-                                    &planes.map(|p| Rebound::<Ordinary>::rebound(p[i])),
-                                );
-                                value
-                            }));
-                        },
-                    );
-                });
+                super::panel_gemm::with_ordinary_panels::<Fp<P, R>, _>(
+                    witness.resource_policy(),
+                    |workspace, loan| {
+                        workspace.set_algorithm(Some(algorithm));
+                        super::panel_gemm::panel_product(
+                            choice,
+                            &zero,
+                            (m, k, n),
+                            (workspace, loan),
+                            true,
+                            true,
+                            (
+                                |left: &mut [_]| gather(a, left),
+                                |right: &mut [_]| gather(b, right),
+                            ),
+                            |planes, _| {
+                                let planes = leave.map(|i| planes[i].as_data_slice());
+                                result.extend((0..len).map(|i| {
+                                    let mut value = T::zero();
+                                    writer.decode_prime(
+                                        &mut value,
+                                        &planes.map(|p| Rebound::<Ordinary>::rebound(p[i])),
+                                    );
+                                    value
+                                }));
+                            },
+                        );
+                    },
+                );
                 return FieldMatrix::from_row_major(m, n, result.into());
             }
         }

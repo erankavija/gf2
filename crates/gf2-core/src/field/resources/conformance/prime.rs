@@ -6,7 +6,7 @@ use super::{Ordinary, Prepare, Prohibit, Rebound, ResourceMarker, ResourcePolicy
 use crate::core_tuning as support;
 use crate::field::axiom_tests::{fp_strategy, test_const_field_axioms};
 use crate::field::matrix::{gemm, gemm_with_panel_threshold, observe_gemm, FieldMatrix};
-use crate::field::panel_gemm::{PanelThreshold, ProductParts};
+use crate::field::panel_gemm::{PanelProduct, PanelThreshold, ProductParts};
 use crate::field::runtime_prime::RuntimePrime;
 use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::{ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PlePanelLane};
@@ -336,11 +336,14 @@ fn observe_batch<const P: u64, M: ResourceMarker>(
     }
     assert_eq!(pool.current_num_threads(), 2);
     let elements = operands(Fp::<P, M>::new);
-    let pairs: Vec<_> = elements.iter().map(|[a, b]| (a, b)).collect();
+    let mut pairs: Vec<_> = elements
+        .iter()
+        .map(|[a, b]| PanelProduct::new(a, b))
+        .collect();
     let batch = Fp::<P, M>::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
     let ((products, _gemm), counts) = operations::observe(pool, || {
         let routes = Routes::AUTOMATIC.with_byte_prime_batch(schedule);
-        observe_gemm(|| batch(routes, &pairs, true, parts))
+        observe_gemm(|| batch(routes, &mut pairs, true, parts))
     });
     assert_eq!(products.len(), BATCH);
     let oracle = operands(|v| RuntimePrime::new(P, v).unwrap());
@@ -353,7 +356,7 @@ fn observe_batch<const P: u64, M: ResourceMarker>(
     #[cfg(feature = "simd")]
     {
         use crate::gfp::simd_ops::PrimeGemmRoute::{ByteLaneBaseline, ScalarByte};
-        let (a, b) = pairs[0];
+        let [a, b] = &elements[0];
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
         let route = reference::prime_gemm_route::<Fp<P, M>>(Routes::AUTOMATIC, m, k, n);
         let byte = matches!(route, ByteLaneBaseline | ScalarByte);

@@ -1304,14 +1304,20 @@ impl GemmSelectors {
     }
 
     /// Sets the per-thread idle byte limit for panel products and elimination.
-    /// `None` divides the last-level cache by the pool width, or by the global
-    /// pool width outside a pool (the per-core share without `parallel`).
-    /// Unknown cache budgets use private L2.
+    /// `None` leaves the buffers of a thread's last ordinary panel product
+    /// without a limit. A square quadratic product keeps about four times the
+    /// bytes of its result, plus the packing buffers, until
+    /// [`release_thread_scratch`](crate::field::panel_gemm::release_thread_scratch)
+    /// or another ordinary panel product on that thread frees them.
+    /// For elimination and field buffers, `None` divides the last-level cache
+    /// by the pool width, or by the global pool width outside a pool (the
+    /// per-core share without `parallel`). Unknown cache budgets use private L2.
     /// The same limit applies separately to each small- and word-prime
     /// matvec buffer and to wide split-product scratch. Outside a pool these
     /// use the per-core share. Zero disables retention for these buffers
-    /// and the shared workspace. The separate base-prime GEMM store is
-    /// uncapped. See [`crate::field::panel_gemm::release_thread_scratch`].
+    /// and the shared workspace, and an ordinary panel product then also frees
+    /// its packing buffers before it returns. The separate base-prime GEMM
+    /// store is uncapped. See [`crate::field::panel_gemm::release_thread_scratch`].
     #[must_use]
     pub fn with_panel_workspace_retention_bytes(mut self, bytes: Option<usize>) -> Self {
         self.panel_workspace_retention_bytes = bytes;

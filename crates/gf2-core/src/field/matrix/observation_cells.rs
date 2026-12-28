@@ -208,6 +208,7 @@ mod tests {
         "MUL_COUNT",               // Local arithmetic tally for serial batch tests.
         "BASE_BATCH",              // Scoped input to base product dispatch.
         "PRIME_GEMM_SCRATCH",      // Reusable base-prime GEMM and matvec buffers.
+        "KEPT_PANELS",             // Buffers of the last ordinary panel product.
         "RETAINED_WORKSPACE",      // Retained panel buffers and packed-power cache.
         "RETENTION_DISABLED",      // Scoped input for a zero workspace retention limit.
         "SCRATCH",                 // Reusable wide Karatsuba workspace.
