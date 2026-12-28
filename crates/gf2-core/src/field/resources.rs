@@ -158,6 +158,7 @@ pub enum ResourcePolicy {
     /// Admit optional tables and allow explicit preparation before first use.
     Prepare,
     /// Neither construct nor read optional tables, even during preparation.
+    /// An operation frees the buffers of its panel products before it returns.
     Prohibit,
 }
 

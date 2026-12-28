@@ -2220,8 +2220,10 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// reconstructed elements directly. Owned Karatsuba products reduce by moduli whose
 /// lower coefficients lie in `{0, ±1}` with base-field sums and differences.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
-/// per-cell route. Automatic panel products obtain their scratch through
-/// [`FiniteField::with_panel_workspace`], which bounds idle storage per thread.
+/// per-cell route. The calling thread keeps the scratch of its last automatic
+/// panel product, whose size and release
+/// [`release_thread_scratch`](crate::field::panel_gemm::release_thread_scratch)
+/// states.
 ///
 /// For one-word binary extensions of degree `d` from 9 through 64,
 /// [`Gf2mWide`](crate::gf2m::Gf2mWide) and the [`u64` runtime carrier](crate::gf2m::Gf2mElement)

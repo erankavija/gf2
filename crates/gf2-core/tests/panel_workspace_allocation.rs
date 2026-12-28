@@ -4,13 +4,14 @@ use gf2_core::field::panel_gemm::{
     panel_gemm, prime_gemm_scratch_bytes, release_thread_scratch, retained_thread_scratch_bytes,
     PanelAlgorithm, PanelCarrier, PanelThreshold, PanelWorkspace,
 };
-use gf2_core::field::{ConstField, FiniteField};
-use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf256, Poly11d};
+use gf2_core::field::resources::{Ordinary, Prepare, Prohibit, ResourceMarker, ResourcePolicy};
+use gf2_core::field::{ConstField, FieldPoly, FiniteField};
+use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf256, Gf2mElement, Gf2mField, Poly11d};
 use gf2_core::gfp::Fp;
-use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
+use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
 use gf2_core::reference::Routes;
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
-use thread_allocations::{count, CountingAllocator};
+use thread_allocations::{count, count_process, CountingAllocator, Counts};
 
 #[path = "support/carrier_families.rs"]
 mod carriers;
@@ -194,7 +195,7 @@ fn held_product<F: PanelCarrier + ConstField>(
     a: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
     workspace: &mut PanelWorkspace<F::Base>,
-) -> thread_allocations::Counts {
+) -> Counts {
     let mut out = out.submat_mut(.., ..);
     count(|| panel_gemm(&F::one(), a, a, &F::zero(), &mut out, workspace)).1
 }
@@ -208,7 +209,7 @@ fn held_workspace_owns_its_packing<F: PanelCarrier + ConstField>(
     metadata: usize,
 ) {
     let field = std::any::type_name::<F>();
-    let reuses = |requests: thread_allocations::Counts| {
+    let reuses = |requests: Counts| {
         requests.reallocations == 0
             && requests.allocations == requests.deallocations
             && requests.bytes <= metadata as u64
@@ -298,6 +299,407 @@ impl ConstQuotientConfig<2> for M31Quadratic {
 }
 type QuadraticM31 = ConstQuotient<2, M31Quadratic>;
 
+/// Bytes the calling thread keeps for panel products and base packing.
+fn kept_bytes() -> usize {
+    retained_thread_scratch_bytes() + prime_gemm_scratch_bytes()
+}
+
+/// Runs `test` in pools of one and four workers under the default selectors
+/// with the given retention setting, or once without a pool.
+fn on_pools(retention: Option<usize>, test: impl Fn() + Sync) {
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors
+        .gemm
+        .with_panel_workspace_retention_bytes(retention);
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    #[cfg(feature = "parallel")]
+    for workers in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap();
+        pool.install(&test);
+    }
+    #[cfg(not(feature = "parallel"))]
+    test();
+}
+
+/// `f` on every thread of the current pool.
+fn on_every_thread<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
+    #[cfg(feature = "parallel")]
+    return rayon::broadcast(|_| f());
+    #[cfg(not(feature = "parallel"))]
+    vec![f()]
+}
+
+/// Bytes of the panel workspaces over `B` in the idle lists of the pool. Leaves
+/// an empty one on threads without.
+fn idle_panel_bytes<B: FiniteField>() -> usize {
+    let on_thread = || {
+        let idle = retained_thread_scratch_bytes();
+        B::with_panel_workspace(|_| idle - retained_thread_scratch_bytes())
+    };
+    on_every_thread(on_thread).iter().sum()
+}
+
+fn release_every_thread() {
+    on_every_thread(release_thread_scratch);
+    assert!(on_every_thread(kept_bytes).iter().all(|&bytes| bytes == 0));
+}
+
+fn filled<F: ConstField>(m: usize, n: usize, entry: &impl Fn(u64) -> F) -> FieldMatrix<F> {
+    let cells: Vec<_> = (0..m * n).map(|i| entry((i * i + 31 * i) as u64)).collect();
+    FieldMatrix::from_row_major(m, n, cells.into())
+}
+
+/// Requests of at least this size are planes, packs or results.
+const STORAGE: usize = 4096;
+
+/// A repeated ordinary product requests its result and small task metadata
+/// from the allocator, counted over all threads of the pool.
+fn repeats_allocate_only_the_result<F: PanelCarrier + ConstField>(
+    n: usize,
+    entry: impl Fn(u64) -> F,
+) {
+    let field = std::any::type_name::<F>();
+    let (a, b) = (filled(n, n, &entry), filled(n, n, &|x| entry(x + 5)));
+    let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    release_every_thread();
+    let result = n * n * size_of::<F>();
+    let (cold, requests) = count_process(STORAGE, || gemm(&a, &b));
+    assert!(requests.allocations > 1, "cold over {field}: {requests:?}");
+    assert_eq!(cold, expected, "{field}");
+    for call in [2, 3] {
+        let (warm, requests) = count_process(STORAGE, || gemm(&a, &b));
+        assert_eq!(warm, expected, "{field}");
+        assert_eq!(
+            (
+                requests.allocations,
+                requests.reallocations,
+                requests.deallocations,
+                requests.bytes
+            ),
+            (1, 0, 0, result as u64),
+            "call {call} at order {n} over {field}"
+        );
+    }
+    let kept = kept_bytes();
+    let (_, all) = count_process(1, || gemm(&a, &b));
+    assert!(
+        all.bytes < (result + result / 8) as u64,
+        "order {n} over {field}: {all:?} for a result of {result} bytes"
+    );
+    assert_eq!(kept_bytes(), kept, "{field}");
+    release_every_thread();
+}
+
+fn small(x: u64) -> tower_fields::Fq2Small {
+    tower_fields::Fq2Small::new(Fp::new(x % 7), Fp::new((x >> 3) % 7))
+}
+
+/// A square matrix over a runtime quadratic extension of `base`.
+fn binary_quadratic(n: usize, base: Gf2mField) -> FieldMatrix<QuotientElement<Gf2mElement>> {
+    // The first irreducible x^2 + x + c.
+    let field = (1..)
+        .find_map(|c| {
+            let modulus = vec![base.element(c), base.one(), base.one()];
+            QuotientField::new(base.zero(), FieldPoly::new(modulus)).ok()
+        })
+        .unwrap();
+    let mask = (1 << base.extension_degree()) - 1;
+    let entry = |x: u64| {
+        let coefficients = vec![base.element(x & mask), base.element((x >> 5) & mask)];
+        field.element(coefficients).unwrap()
+    };
+    let cells: Vec<_> = (0..(n * n) as u64).map(|i| entry(i * i + 31 * i)).collect();
+    FieldMatrix::from_row_major(n, n, cells.into())
+}
+
+/// $\mathbb{F}_{49}$ over the prime field with resource marker `M`.
+struct Marked<M>(std::marker::PhantomData<M>);
+impl<M: ResourceMarker> ConstQuotientConfig<2> for Marked<M> {
+    type BaseField = Fp<7, M>;
+    const MODULUS: [Fp<7, M>; 2] = [Fp::new(4), Fp::new(0)];
+}
+fn marked<M: ResourceMarker>(x: u64) -> ConstQuotient<2, Marked<M>> {
+    ConstQuotient::new([Fp::new(x % 7), Fp::new((x >> 3) % 7)])
+}
+
+fn quadratic_m31(x: u64) -> QuadraticM31 {
+    let base = |x: u64| Fp::new(x.wrapping_mul(0x9e37_79b9) % 2_147_483_647);
+    QuadraticM31::new([base(x), base(x + 3)])
+}
+
+fn cubic251(x: u64) -> Cubic251 {
+    Cubic251::new(std::array::from_fn(|i| Fp::new((x * 7 + i as u64) % 251)))
+}
+
+fn repeated_ordinary_products() {
+    on_pools(None, || {
+        repeats_allocate_only_the_result(128, small);
+        repeats_allocate_only_the_result(128, |x| {
+            tower_fields::Fq6Small::new(small(x), small(x + 5), small(x + 9))
+        });
+        // Without the packed route the per-cell kernel requests small vectors.
+        if m31_lent_route(128) {
+            repeats_allocate_only_the_result(128, quadratic_m31);
+        }
+        for n in [64, 256] {
+            repeats_allocate_only_the_result(n, cubic251);
+        }
+    });
+}
+
+/// After each product of a sequence, the thread keeps what the same product
+/// leaves on a thread without scratch.
+fn each_product_replaces_the_last() {
+    on_pools(None, || {
+        type Case<'a> = (&'a str, &'a dyn Fn());
+        fn product<F: PanelCarrier + ConstField>(
+            (m, k, n): (usize, usize, usize),
+            entry: impl Fn(u64) -> F,
+        ) {
+            let (a, b) = (filled(m, k, &entry), filled(k, n, &entry));
+            assert_eq!(
+                gemm(&a, &b),
+                gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+            );
+        }
+        // Two routes of one field and shape.
+        let forced = |threshold| {
+            let cubic = carriers::const_quotient::<3, carriers::Gf343>(|x| Fp::new(x % 7));
+            let a = filled(64, 64, &cubic);
+            assert_eq!(
+                gemm_with_panel_threshold(&a, &a, threshold),
+                gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic)
+            );
+        };
+        // Two kernels of one runtime element type, shape and outer route.
+        let binary = |degree: usize, modulus: u64| {
+            let a = binary_quadratic(64, Gf2mField::new(degree, modulus));
+            assert_eq!(
+                gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba),
+                gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic)
+            );
+        };
+        let cases: [Case<'_>; 10] = [
+            ("(2^8)^2 at 64", &|| binary(8, 0x11b)),
+            ("(2^12)^2 at 64", &|| binary(12, 0x1053)),
+            ("7^3 Karatsuba", &|| forced(PanelThreshold::Karatsuba)),
+            ("7^3 evaluation", &|| {
+                forced(PanelThreshold::EvaluationInterpolation)
+            }),
+            ("7^2 at 128", &|| product((128, 128, 128), small)),
+            ("7^2 at 65", &|| product((65, 64, 63), small)),
+            ("7^2 narrow", &|| product((128, 33, 128), small)),
+            ("M31^2 at 96", &|| product((96, 96, 96), quadratic_m31)),
+            ("251^3 at 64", &|| product((64, 64, 64), cubic251)),
+            ("7^6 at 64", &|| {
+                product((64, 64, 64), |x| {
+                    tower_fields::Fq6Small::new(small(x), small(x + 5), small(x + 9))
+                })
+            }),
+        ];
+        let fresh = cases.map(|(name, product)| {
+            release_every_thread();
+            product();
+            let kept = kept_bytes();
+            assert!(kept > 0, "{name}");
+            kept
+        });
+        for (i, (from, first)) in cases.iter().enumerate() {
+            for (j, (to, second)) in cases.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                release_every_thread();
+                for _ in 0..2 {
+                    first();
+                    second();
+                    assert_eq!(kept_bytes(), fresh[j], "{from}, then {to}");
+                }
+                let elsewhere: usize = on_every_thread(kept_bytes).iter().sum();
+                assert_eq!(elsewhere, fresh[j], "{from}, then {to}, on the pool");
+            }
+        }
+        release_every_thread();
+    });
+}
+
+/// Ordinary products inside pool work return their results, and release
+/// empties every thread that ran one.
+#[cfg(feature = "parallel")]
+fn products_inside_pool_work() {
+    use rayon::prelude::*;
+    on_pools(None, || {
+        let shapes = [(64, 64, 64), (65, 64, 63), (96, 33, 64), (64, 64, 64)];
+        let operands = shapes.map(|(m, k, n)| (filled(m, k, &small), filled(k, n, &small)));
+        let expected: Vec<_> = operands
+            .iter()
+            .map(|(a, b)| gemm_with_panel_threshold(a, b, PanelThreshold::Generic))
+            .collect();
+        for _ in 0..4 {
+            let products: Vec<_> = (0..16usize)
+                .into_par_iter()
+                .map(|i| gemm(&operands[i % 4].0, &operands[i % 4].1))
+                .collect();
+            for (i, product) in products.iter().enumerate() {
+                assert_eq!(product, &expected[i % 4]);
+            }
+        }
+        assert!(on_every_thread(kept_bytes).iter().any(|&bytes| bytes > 0));
+        release_every_thread();
+    });
+}
+
+/// With retention prohibited, a product frees every plane and pack on every
+/// thread before it returns.
+fn prohibited_products_keep_nothing() {
+    on_pools(Some(0), || {
+        fn check<F: PanelCarrier + ConstField>(entry: impl Fn(u64) -> F) {
+            let a = filled(128, 128, &entry);
+            for _ in 0..2 {
+                let (_product, requests) = count_process(STORAGE, || gemm(&a, &a));
+                assert!(requests.allocations > 4, "{requests:?}");
+                assert_eq!(requests.allocations, requests.deallocations + 1);
+                assert!(on_every_thread(kept_bytes).iter().all(|&bytes| bytes == 0));
+            }
+        }
+        check(small);
+        check(quadratic_m31);
+        check(cubic251);
+    });
+}
+
+/// A product under `Prohibit`, set by the marker or by the runtime handle of
+/// the base field, keeps no buffers under any retention bound. It frees those
+/// of the last ordinary product, which an explicit bound holds in the bounded
+/// list shared with elimination instead. `Prepare` keeps its buffers.
+fn prohibited_fields_keep_nothing(retention: Option<usize>) {
+    let bounded = retention.is_some();
+    fn check<F: PanelCarrier>(
+        bounded: bool,
+        name: &str,
+        keeps: bool,
+        a: &FieldMatrix<F>,
+        b: &FieldMatrix<F>,
+    ) {
+        let expected = gemm_with_panel_threshold(a, b, PanelThreshold::Generic);
+        release_every_thread();
+        let on_pool = || on_every_thread(kept_bytes).iter().sum::<usize>();
+        if !keeps {
+            let last = filled(128, 128, &small);
+            gemm(&last, &last);
+            assert!(on_pool() > 0);
+        }
+        let before = on_pool();
+        for call in 0..2 {
+            // Keep the result alive: it is the one allocation left.
+            let (product, requests) = count_process(STORAGE, || {
+                gemm_with_panel_threshold(a, b, PanelThreshold::Karatsuba)
+            });
+            assert_eq!(product, expected, "{name}");
+            let kept = on_pool();
+            if keeps {
+                assert!(kept > 0, "{name}");
+            } else {
+                assert_eq!(kept, if bounded { before } else { 0 }, "{name}");
+            }
+            if !keeps && call == 1 {
+                assert!(requests.allocations > 4, "{name}: {requests:?}");
+                assert_eq!(
+                    requests.allocations,
+                    requests.deallocations + 1,
+                    "{name}: {requests:?}"
+                );
+            }
+        }
+        let idle = idle_panel_bytes::<F::Base>();
+        assert_eq!(idle > 0, keeps && bounded, "{name}: {idle} idle bytes");
+        release_every_thread();
+    }
+
+    on_pools(retention, || {
+        let a = filled(128, 128, &marked::<Prohibit>);
+        check(bounded, "prohibited marker", false, &a, &a);
+        let a = filled(128, 128, &marked::<Prepare>);
+        check(bounded, "prepared marker", true, &a, &a);
+
+        let runtime =
+            |policy| binary_quadratic(128, Gf2mField::new(8, 0x11b).with_resources(policy));
+        let [ordinary, prepared, prohibited] = [
+            ResourcePolicy::Ordinary,
+            ResourcePolicy::Prepare,
+            ResourcePolicy::Prohibit,
+        ]
+        .map(runtime);
+        check(bounded, "ordinary handle", true, &ordinary, &ordinary);
+        check(bounded, "prepared handle", true, &prepared, &prepared);
+        check(
+            bounded,
+            "prohibited handle",
+            false,
+            &prohibited,
+            &prohibited,
+        );
+        check(
+            bounded,
+            "prohibited left handle",
+            false,
+            &prohibited,
+            &ordinary,
+        );
+        check(
+            bounded,
+            "prohibited right handle",
+            false,
+            &ordinary,
+            &prohibited,
+        );
+    });
+}
+
+/// An operation that lends one panel workspace to all its products returns it
+/// to the calling thread, unless the field prohibits retention.
+fn prohibited_operations_keep_no_panels() {
+    fn check<M: ResourceMarker>() {
+        let keeps = M::POLICY != ResourcePolicy::Prohibit;
+        let a = filled(128, 128, &marked::<M>);
+        let panels = idle_panel_bytes::<Fp<7, M>>;
+        let regular = elimination_loans::dense(128, marked::<M>);
+        let p = FieldPoly::new((1..4).map(marked::<M>).collect::<Vec<_>>());
+        let square = gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic);
+        let expected = FieldMatrix::from_row_major(
+            128,
+            128,
+            (0..128 * 128)
+                .map(|cell| {
+                    let (i, j) = (cell / 128, cell % 128);
+                    let constant = if i == j { marked(1) } else { marked(0) };
+                    marked::<M>(3) * square.get(i, j) + marked::<M>(2) * a.get(i, j) + constant
+                })
+                .collect(),
+        );
+        for _ in 0..2 {
+            release_every_thread();
+            assert_eq!(p.eval_at_matrix(&a), expected);
+            assert_eq!(panels() > 0, keeps, "Horner under {:?}", M::POLICY);
+            release_every_thread();
+            let inverse = PANELS.on(&regular).inv().expect("an invertible matrix");
+            assert_eq!(panels() > 0, keeps, "inverse under {:?}", M::POLICY);
+            assert_eq!(gemm(&regular, &inverse), FieldMatrix::identity(128));
+        }
+        release_every_thread();
+    }
+    on_pools(Some(usize::MAX), || {
+        check::<Prohibit>();
+        check::<Ordinary>();
+    });
+}
+
 /// Without retention, each automatic product allocates its planes and frees
 /// them before it returns, and leaves a held workspace's buffers alone.
 fn automatic_products_free_their_planes() {
@@ -318,14 +720,13 @@ fn automatic_products_free_their_planes() {
                 count(|| gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba));
             assert_eq!(product, out);
             assert!(requests.bytes >= output + planes, "{requests:?}");
-            // Only the returned matrix outlives the call. The prime store the
-            // previous call left is freed on entry and drawn again.
+            // Only the returned matrix outlives the call.
             assert_eq!(
                 requests.allocations,
                 requests.deallocations + 1,
                 "{requests:?}"
             );
-            assert_eq!(retained_thread_scratch_bytes(), 0);
+            assert_eq!(kept_bytes(), 0);
             let held = held_product(&a, &mut out, &mut workspace);
             assert!(held.is_zero(), "held workspace: {held:?}");
         }
@@ -909,19 +1310,12 @@ fn elimination_call_allocations_are_independent_of_pool_width() {
     }
 }
 
-// At global pool width one the external default is the whole last-level
-// cache, so a product whose workspace fits keeps it between calls. The cold
-// call's requests bound the workspace from above.
+// A thread outside a pool keeps the buffers of its last product.
 fn external_default_retains() {
-    let llc = tuning::host_caches().last_level_size();
     release_thread_scratch();
     let a = FieldMatrix::new(64, 64, ConstQuotient::<5, carriers::Gf243>::one());
-    let (_, cold) = count(|| gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba));
-    let width_one =
-        cfg!(feature = "parallel") && std::env::var("RAYON_NUM_THREADS").as_deref() == Ok("1");
-    if width_one && cold.bytes <= llc as u64 {
-        assert!(retained_thread_scratch_bytes() > 0);
-    }
+    gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba);
+    assert!(retained_thread_scratch_bytes() > 0);
 }
 
 #[test]
@@ -1048,6 +1442,35 @@ support::fresh_tuning_test!(
     {
         #[cfg(feature = "parallel")]
         concurrent_workspace::keeps_its_storage(usize::MAX);
+    },
+    repeated_ordinary_products_allocate_only_their_results,
+    {
+        repeated_ordinary_products();
+    },
+    each_ordinary_product_replaces_the_kept_buffers,
+    {
+        each_product_replaces_the_last();
+    },
+    ordinary_products_inside_pool_work,
+    {
+        #[cfg(feature = "parallel")]
+        products_inside_pool_work();
+    },
+    prohibited_ordinary_products_keep_nothing_on_any_thread,
+    {
+        prohibited_products_keep_nothing();
+    },
+    prohibited_fields_keep_nothing_by_default,
+    {
+        prohibited_fields_keep_nothing(None);
+    },
+    prohibited_fields_keep_nothing_under_a_bound,
+    {
+        prohibited_fields_keep_nothing(Some(usize::MAX));
+    },
+    prohibited_operations_keep_no_panel_workspace,
+    {
+        prohibited_operations_keep_no_panels();
     },
     zero_retention_frees_automatic_planes_within_the_call,
     {
@@ -1299,17 +1722,17 @@ mod concurrent_workspace {
             let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
             let mut out = FieldMatrix::zeros(m, n);
             for call in 1..=4 {
-                pool.broadcast(|_| thread_allocations::start());
-                let (route, _observed) = pool.install(|| {
-                    let mut out = out.submat_mut(.., ..);
-                    let (one, zero) = (F::<D, C>::one(), F::<D, C>::zero());
-                    let ((), observed) =
-                        observe_gemm(|| panel_gemm(&one, &a, &b, &zero, &mut out, &mut workspace));
-                    (last_panel_observation(), observed)
+                // Counted inside the pool: entering it can allocate a queue block.
+                let ((route, _observed), Counts { bytes, largest, .. }) = pool.install(|| {
+                    count_process(0, || {
+                        let mut out = out.submat_mut(.., ..);
+                        let (one, zero) = (F::<D, C>::one(), F::<D, C>::zero());
+                        let ((), observed) = observe_gemm(|| {
+                            panel_gemm(&one, &a, &b, &zero, &mut out, &mut workspace)
+                        });
+                        (last_panel_observation(), observed)
+                    })
                 });
-                let requests = pool.broadcast(|_| thread_allocations::finish());
-                let bytes: u64 = requests.iter().map(|worker| worker.bytes).sum();
-                let largest = requests.iter().map(|worker| worker.largest).max().unwrap();
                 let label = format!(
                     "{}, {algorithm:?}, {m}x{k}x{n}, call {call}",
                     std::any::type_name::<F<D, C>>()
@@ -1400,7 +1823,7 @@ mod elimination_loans {
         fused_panel_route, panel_route, unlent_prime_gemm_calls, PanelRoute,
     };
 
-    fn dense<F: ConstField>(n: usize, entry: impl Fn(u64) -> F) -> FieldMatrix<F> {
+    pub(super) fn dense<F: ConstField>(n: usize, entry: impl Fn(u64) -> F) -> FieldMatrix<F> {
         let mut a = FieldMatrix::new(n, n, F::zero());
         for i in 0..n {
             for j in 0..n {
@@ -1664,7 +2087,6 @@ mod elimination_loans {
 #[test]
 fn view_hook_refused_byte_gathers_only_right() {
     use gf2_core::field::matrix::gemm_into_view_with_panel_threshold;
-    use gf2_core::field::resources::Prohibit;
     use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
     struct Quartic;
     impl Gf2mWideConfig<1> for Quartic {
@@ -1690,7 +2112,6 @@ fn view_hook_refused_byte_gathers_only_right() {
 }
 
 fn check_horner<const P: u64>() {
-    use gf2_core::field::FieldPoly;
     let mut a = FieldMatrix::<Fp<P>>::zeros(16, 16);
     for i in 0..16 {
         a.set(i, i, Fp::new(2));
@@ -1722,7 +2143,6 @@ fn view_hook_horner_with_whole_product() {
 
 #[test]
 fn horner_returns_the_borrowed_panel_workspace() {
-    use gf2_core::field::FieldPoly;
     install_bound(usize::MAX);
     on_serial_worker(|| {
         let n = 64;
