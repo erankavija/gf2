@@ -280,8 +280,9 @@ minimum of one. Once $mkn$ reaches $\lceil LE/d^2\rceil$, the owning
 product gathers each operand into one base-field matrix per coefficient.
 The kernel width is the vector lane count, the number of
 output cells in a scalar register block, or one for per-cell scalar work.
-View products and fused updates also require a whole-product kernel or a
-panel route in $B$ under the default policy.
+View products and fused updates require the extension carrier to advertise
+coefficient panels. Under the default policy, $B$ must also offer a kernel
+width greater than one, a classical whole-product kernel, or its own panel route.
 [`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
 
 The panels use evaluation and interpolation when $d \ge 3$, the prime
@@ -417,9 +418,8 @@ and the $q-1$ decoded powers for field order $q$. `prepare_resources` on a
 matrix, or a field under `Prepare`, removes the logs of that input from the
 count. Logs retained by earlier products leave the selection unchanged. The
 carrier's arithmetic is the fallback when the table route is unavailable.
-Sparse RREF uses direct field products up to a
-configured absolute extension degree and offers the batch scaling hook
-above it.
+Sparse RREF offers the batch scaling hook at absolute degree one and above
+the configured direct-product cutoff. Other degrees use direct field products.
 [`field::sparse_matrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
 
 [Tune extension-field matrix routes](../how-to/select-acceleration.md#tune-extension-field-matrix-routes)
