@@ -1710,24 +1710,28 @@ fn byte_row_panel_width(cols: usize, group: usize, n: usize) -> usize {
 #[cfg(any(feature = "simd", feature = "test-support"))]
 const FP_SMALL_AVX2_COLUMN_GROUP: usize = 4;
 
-/// The two factors of one base product.
+/// One base product over `Fp<P, M>`.
 #[cfg(all(feature = "parallel", not(verify_lean)))]
-type BasePair<'a, const P: u64, M> = crate::field::panel_gemm::PanelPair<'a, Fp<P, M>>;
+type BaseProduct<'a, const P: u64, M> = crate::field::panel_gemm::PanelProduct<'a, Fp<P, M>>;
 
 /// [`FiniteField::CONCURRENT_PANEL_PRODUCTS`] of `Fp<P, M>`. Small-prime
 /// byte lanes can share the pool across the combined rows of all products.
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 pub(super) fn fp_base_products<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    pairs: &mut [BasePair<'_, P, M>],
+    products: &mut [BaseProduct<'_, P, M>],
     record_observations: bool,
     parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
 ) -> Vec<FieldMatrix<Fp<P, M>>> {
     #[cfg(feature = "simd")]
-    if let Some((residues, grain)) = staged_batch::<P, M>(choice, pairs) {
+    if let Some((residues, grain)) = staged_batch::<P, M>(choice, products) {
         #[cfg(any(test, feature = "test-support"))]
-        let (m, k, n) = (pairs[0].0.rows(), pairs[0].0.cols(), pairs[0].1.cols());
-        let (products, _tasks) = fp_small_staged_sweep::<P, M>(pairs, parts, &residues, grain);
+        let (m, k, n) = (
+            products[0].left.rows(),
+            products[0].left.cols(),
+            products[0].right.cols(),
+        );
+        let (results, _tasks) = fp_small_staged_sweep::<P, M>(products, parts, &residues, grain);
         #[cfg(any(test, feature = "test-support"))]
         if record_observations {
             let route = prime_gemm_select::<P>(choice, m, k, n);
@@ -1741,11 +1745,11 @@ pub(super) fn fp_base_products<const P: u64, M: ResourceMarker>(
                 observation.base_task_rows = Some(grain);
             });
         }
-        return products;
+        return results;
     }
     crate::field::panel_gemm::parallel_base_products_dispatch(
         choice,
-        pairs,
+        products,
         record_observations,
         parts,
     )
@@ -1757,25 +1761,27 @@ pub(super) fn fp_base_products<const P: u64, M: ResourceMarker>(
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
 fn staged_batch<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    pairs: &[BasePair<'_, P, M>],
+    products: &[BaseProduct<'_, P, M>],
 ) -> Option<(crate::field::panel_gemm::CompactResidues<Fp<P, M>>, usize)> {
-    let (first, b) = pairs.first()?;
-    let (k, n) = (first.cols(), b.cols());
-    let residues = fp_compact_residues::<P, M>(choice, first.rows(), k, n)?;
+    use crate::field::panel_gemm::PanelProduct;
+    let first = products.first()?;
+    let (k, n) = (first.left.cols(), first.right.cols());
+    let residues = fp_compact_residues::<P, M>(choice, first.left.rows(), k, n)?;
     let mut rows = 0;
-    for (a, b) in pairs {
-        if a.cols() != k || b.shape() != (k, n) {
+    for PanelProduct { left, right, .. } in products {
+        if left.cols() != k || right.shape() != (k, n) {
             return None;
         }
         // One lane width names one kernel.
-        if fp_compact_residues::<P, M>(choice, a.rows(), k, n)?.lane_width != residues.lane_width {
+        if fp_compact_residues::<P, M>(choice, left.rows(), k, n)?.lane_width != residues.lane_width
+        {
             return None;
         }
-        rows += a.rows();
+        rows += left.rows();
     }
     let requested = crate::field::matrix::forced_gemm_task_rows();
     let grain = staged_row_grain(
-        pairs.len(),
+        products.len(),
         rows,
         (k, n),
         requested,
@@ -1821,13 +1827,14 @@ fn staged_row_grain(
     (grain < rows).then_some(grain)
 }
 
-/// Encodes the operands of every pair concurrently, then sweeps the
+/// Encodes the operands of every product concurrently, then sweeps the
 /// concatenated output rows through the serial kernel's L2 column blocks.
-/// Encoding is the last read of the operands, so owned ones with at least as
-/// many entries as the largest product become outputs. Returns the products and the number of row tasks.
+/// A result takes the storage offered for it. The others take owned operands
+/// of sufficient size, which nothing reads once they are encoded, and fresh
+/// storage last. Returns the results and the number of row tasks.
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
 fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
-    pairs: &mut [BasePair<'_, P, M>],
+    products: &mut [BaseProduct<'_, P, M>],
     parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
     residues: &crate::field::panel_gemm::CompactResidues<Fp<P, M>>,
     grain: usize,
@@ -1837,50 +1844,57 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
     use rayon::prelude::*;
     use std::borrow::Cow;
 
-    let (k, n) = (pairs[0].0.cols(), pairs[0].1.cols());
-    let rows: Vec<_> = pairs.iter().map(|(a, _)| a.rows()).collect();
+    let count = products.len();
+    let (k, n) = (products[0].left.cols(), products[0].right.cols());
+    let rows: Vec<_> = products.iter().map(|p| p.left.rows()).collect();
     let cells = n * rows.iter().max().expect("a staged batch has products");
-    let holds_output = |operand: &Cow<'_, FieldMatrix<Fp<P, M>>>| match operand {
+    let holds_result = |operand: &Cow<'_, FieldMatrix<Fp<P, M>>>| match operand {
         Cow::Owned(plane) => plane.as_data_slice().len() >= cells,
         Cow::Borrowed(_) => false,
     };
-    let reused = pairs
+    let mut spent = products
         .iter()
-        .flat_map(|(a, b)| [a, b])
-        .filter(|operand| holds_output(operand))
+        .flat_map(|p| [&p.left, &p.right])
+        .filter(|operand| holds_result(operand))
         .count();
-    // Workers fill, and so first touch, the outputs that need fresh storage.
-    let encode = |i: usize, (a, b): &BasePair<'_, P, M>, [left, right, _]: &mut [&mut [u8]; 3]| {
-        (residues.encode_left)(a.as_data_slice(), left);
-        (residues.encode_right)(b.as_data_slice(), k, n, right);
-        (i >= reused).then(|| FieldMatrix::new(a.rows(), n, Fp::<P, M>::new(0)))
+    let fresh: Vec<_> = products
+        .iter_mut()
+        .zip(&rows)
+        .map(|(product, &rows)| {
+            product.out.take_if(|out| !out.holds(rows * n));
+            let waits = product.out.is_none() && spent > 0;
+            spent -= usize::from(waits);
+            product.out.is_none() && !waits
+        })
+        .collect();
+    // Workers fill, and so first touch, the results that need fresh storage.
+    let encode = |product: &mut BaseProduct<'_, P, M>,
+                  fresh: bool,
+                  [left, right, _]: &mut [&mut [u8]; 3]| {
+        (residues.encode_left)(product.left.as_data_slice(), left);
+        (residues.encode_right)(product.right.as_data_slice(), k, n, right);
+        if fresh {
+            product.out = Some(FieldMatrix::new(product.left.rows(), n, Fp::new(0)));
+        }
     };
-    type Encoded<'a, F> = ([&'a mut [u8]; 3], Option<FieldMatrix<F>>);
-    let sweep = |encoded: Vec<Encoded<'_, Fp<P, M>>>, pairs: &mut [BasePair<'_, P, M>]| {
-        let mut spent = pairs
+    let sweep = |buffers: Vec<[&mut [u8]; 3]>, products: &mut [BaseProduct<'_, P, M>]| {
+        let offered: Vec<_> = products.iter_mut().map(|p| p.out.take()).collect();
+        let mut spent = products
             .iter_mut()
-            .flat_map(|(a, b)| [a, b])
-            .filter(|operand| holds_output(operand))
+            .flat_map(|p| [&mut p.left, &mut p.right])
+            .filter(|operand| holds_result(operand))
             .map(|operand| std::mem::replace(operand.to_mut(), FieldMatrix::empty_scratch()));
-        let (buffers, fresh): (Vec<_>, Vec<_>) = encoded.into_iter().unzip();
-        let mut outputs: Vec<_> = fresh
+        let mut results: Vec<_> = offered
             .into_iter()
-            .zip(&rows)
-            .map(|(fresh, &rows)| {
-                fresh.unwrap_or_else(|| {
-                    let mut plane = spent.next().expect("one spent operand per reused output");
-                    plane.overwrite_cells(rows, n, || Fp::new(0));
-                    plane
-                })
-            })
+            .map(|out| out.unwrap_or_else(|| spent.next().expect("a spent operand per result")))
             .collect();
-        let mut operands = Vec::with_capacity(outputs.len());
-        let mut segments = Vec::with_capacity(outputs.len());
-        for ([left, right, raw], out) in buffers.into_iter().zip(&mut outputs) {
+        let mut operands = Vec::with_capacity(count);
+        let mut segments = Vec::with_capacity(count);
+        for (([left, right, raw], out), &rows) in buffers.into_iter().zip(&mut results).zip(&rows) {
             operands.push((&*left, &*right));
             segments.push(RowSegment {
-                rows: out.rows(),
-                out: out.as_data_mut_slice(),
+                rows,
+                out: out.overwrite_cells(rows, n, || Fp::new(0)),
                 raw,
             });
         }
@@ -1891,29 +1905,29 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
             (residues.multiply)(left, right, (rows, k, n), dest);
             unpack_small_prime_storage(out, dest);
         });
-        (outputs, tasks)
+        (results, tasks)
     };
     if let Some(parts) = parts {
-        assert_eq!(parts.len(), pairs.len(), "one lent part per pair");
-        let tasks = pairs.par_iter().zip(parts.par_iter_mut()).enumerate();
-        let encoded = map_pool_tasks(tasks, |(i, (pair, parts))| {
+        assert_eq!(parts.len(), count, "one lent part per product");
+        let tasks = products.par_iter_mut().zip(parts.par_iter_mut()).zip(fresh);
+        let buffers = map_pool_tasks(tasks, |((product, parts), fresh)| {
             let scratch =
                 with_base_batch(false, 1, move || lent_gemm_buffers::<P, M>(parts.fields()));
-            let mut buffers = scratch.byte_panels(pair.0.rows(), k, n, 1);
-            let out = encode(i, pair, &mut buffers);
-            (buffers, out)
+            let mut buffers = scratch.byte_panels(product.left.rows(), k, n, 1);
+            encode(product, fresh, &mut buffers);
+            buffers
         });
-        return sweep(encoded, pairs);
+        return sweep(buffers, products);
     }
     // Move the submitter's part out of its thread-local slot for the sweep.
     // A sibling running here during a pool wait can use a fresh part.
     with_prime_gemm_part::<PrimeGemmScratch, _>(Some(Default::default()), |part| {
         with_gemm_buffers::<P, M, _>(part, |scratch| {
-            let total = rows.iter().sum();
-            let [mut left, mut right, mut dest] = scratch.byte_panels(total, k, n, pairs.len());
+            let [mut left, mut right, mut dest] =
+                scratch.byte_panels(rows.iter().sum(), k, n, count);
             let buffers: Vec<_> = rows
                 .iter()
-                .map(|&rows| {
+                .map(|rows| {
                     [
                         left.split_off_mut(..rows * k).unwrap(),
                         right.split_off_mut(..n * k).unwrap(),
@@ -1921,12 +1935,12 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
                     ]
                 })
                 .collect();
-            let tasks = pairs.par_iter().zip(buffers.into_par_iter()).enumerate();
-            let encoded = map_pool_tasks(tasks, |(i, (pair, mut buffers))| {
-                let out = encode(i, pair, &mut buffers);
-                (buffers, out)
+            let tasks = products.par_iter_mut().zip(buffers).zip(fresh);
+            let buffers = map_pool_tasks(tasks, |((product, mut buffers), fresh)| {
+                encode(product, fresh, &mut buffers);
+                buffers
             });
-            sweep(encoded, pairs)
+            sweep(buffers, products)
         })
     })
 }
@@ -4778,11 +4792,10 @@ mod tests {
 
         fn borrowed(
             operands: &[(FieldMatrix<F>, FieldMatrix<F>)],
-        ) -> Vec<BasePair<'_, 7, Ordinary>> {
-            use std::borrow::Cow::Borrowed;
+        ) -> Vec<BaseProduct<'_, 7, Ordinary>> {
             operands
                 .iter()
-                .map(|(a, b)| (Borrowed(a), Borrowed(b)))
+                .map(|(a, b)| BaseProduct::new(a, b))
                 .collect()
         }
 

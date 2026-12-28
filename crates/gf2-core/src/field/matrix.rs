@@ -342,6 +342,11 @@ impl<F: FiniteField> FieldMatrix<F> {
         });
     }
 
+    /// Whether `cells` cells fit without a new allocation.
+    pub(crate) fn holds(&mut self, cells: usize) -> bool {
+        self.data.backing_mut().capacity() >= cells
+    }
+
     /// Shapes the cells for a full overwrite. Stale cells stay in place, so
     /// only cells beyond the previous length are filled first.
     pub(crate) fn overwrite_cells(

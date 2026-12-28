@@ -11,7 +11,6 @@
 //! with every lower coefficient nonzero, two irreducible moduli of one degree,
 //! nested towers, quotients over extension bases and relative degree 1.
 
-use std::borrow::Cow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[path = "support/byte_products.rs"]
@@ -1223,13 +1222,26 @@ mod small_prime_rows {
     use super::*;
     use gf2_core::compute::field::run_in_dedicated_parallel_pool;
     use gf2_core::field::matrix::force_gemm_task_rows;
-    use gf2_core::field::panel_gemm::{parallel_base_products, with_prime_gemm_scratch_borrowed};
+    use gf2_core::field::panel_gemm::{
+        parallel_base_products, with_prime_gemm_scratch_borrowed, PanelProduct,
+    };
     use gf2_core::reference::BytePrimeBatch;
+    use std::borrow::Cow;
     use std::num::NonZeroUsize;
 
     type Shape = (usize, usize, usize);
 
     const WORKERS: [usize; 6] = [1, 2, 3, 4, 5, 7];
+
+    /// The storage a batch receives beside its factors.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Storage {
+        Fresh,
+        /// Owned factors, whose storage the batch may take for results.
+        Factors,
+        /// Idle planes for results and transposes.
+        Offered,
+    }
 
     /// The row tasks a batch over `shapes` runs in a pool of `workers`
     /// under the forced `grain`, or `None` when it keeps one task per
@@ -1307,21 +1319,32 @@ mod small_prime_rows {
                 .flat_map(|(a, b)| [a, b])
                 .filter(|x| x.rows() * x.cols() >= cells)
                 .count();
-            let pairs = |owned: bool| -> Vec<_> {
-                let operand = |x| {
-                    if owned {
-                        Cow::Owned(Clone::clone(x))
-                    } else {
-                        Cow::Borrowed(x)
-                    }
-                };
-                operands
+            let pairs = |storage: Storage| -> Vec<_> {
+                let mut pairs: Vec<_> = operands
                     .iter()
-                    .map(|(a, b)| (operand(a), operand(b)))
-                    .collect()
+                    .map(|(a, b)| PanelProduct::new(a, b))
+                    .collect();
+                for (i, product) in pairs.iter_mut().enumerate() {
+                    let (m, n) = (product.left.rows(), product.right.cols());
+                    match storage {
+                        Storage::Fresh => {}
+                        Storage::Factors => {
+                            product.left = Cow::Owned(product.left.clone().into_owned());
+                            product.right = Cow::Owned(product.right.clone().into_owned());
+                        }
+                        // Stale cells in larger, smaller and missing planes.
+                        Storage::Offered => {
+                            let stale = |m, n| FieldMatrix::new(m, n, Fp::new(1));
+                            product.out =
+                                [Some(stale(m + 1, n + 1)), Some(stale(1, 1)), None][i % 3].take();
+                            product.transpose = Some(stale(n, 1));
+                        }
+                    }
+                }
+                pairs
             };
             let expected = run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
-                batch(Routes::AUTOMATIC, &mut pairs(false), false, None)
+                batch(Routes::AUTOMATIC, &mut pairs(Storage::Fresh), false, None)
             });
             for ((a, b), product) in operands.iter().zip(&expected) {
                 if a.rows() * a.cols() * b.cols() <= 65 * 65 * 65 {
@@ -1341,19 +1364,24 @@ mod small_prime_rows {
                         if route == BytePrimeBatch::Automatic {
                             automatic = usize::from(tasks.is_some());
                         }
-                        for (record, owned) in [(true, false), (false, false), (true, true)] {
-                            let mut pairs = pairs(owned);
+                        for (record, storage) in [
+                            (true, Storage::Fresh),
+                            (false, Storage::Fresh),
+                            (true, Storage::Factors),
+                            (true, Storage::Offered),
+                        ] {
+                            let mut pairs = pairs(storage);
                             let (products, _observed) =
                                 observe_gemm(|| batch(routes, &mut pairs, record, None));
-                            // Only owned operands of a row split give up their storage.
+                            // Only owned factors of a row split give up their storage.
                             let spent = pairs
                                 .iter()
                                 .zip(&operands)
-                                .flat_map(|((a, b), (x, y))| [(a, x), (b, y)])
+                                .flat_map(|(p, (a, b))| [(&p.left, a), (&p.right, b)])
                                 .filter(|(after, before)| after.as_ref() != *before)
                                 .inspect(|(after, _)| assert!(after.is_empty()))
                                 .count();
-                            let reused = if owned && tasks.is_some() {
+                            let reused = if storage == Storage::Factors && tasks.is_some() {
                                 large.min(shapes.len())
                             } else {
                                 0
@@ -4002,7 +4030,7 @@ fn scoped_general_fold_matches_signed_product() {
 #[cfg(feature = "parallel")]
 #[test]
 fn external_panel_batch_opt_in_forwards_routes() {
-    use gf2_core::field::panel_gemm::{parallel_base_products, PanelProductBatch};
+    use gf2_core::field::panel_gemm::{parallel_base_products, PanelProduct, PanelProductBatch};
 
     const fn opt_in<B: FiniteField>() -> Option<PanelProductBatch<B>> {
         Some(reference::parallel_base_products)
@@ -4012,7 +4040,7 @@ fn external_panel_batch_opt_in_forwards_routes() {
     let [a, b] = tower_fields::batch_product();
     let pairs = [(&a, &b), (&b, &a)];
     let automatic = parallel_base_products(&pairs, true, None);
-    let mut pairs = pairs.map(|(a, b)| (Cow::Borrowed(a), Cow::Borrowed(b)));
+    let mut pairs = pairs.map(|(a, b)| PanelProduct::new(a, b));
     assert_eq!(automatic, [b.clone(), b.clone()]);
     let general = Routes::AUTOMATIC.with_karatsuba_fold(KaratsubaFold::General);
     for routes in [Routes::AUTOMATIC, general] {
