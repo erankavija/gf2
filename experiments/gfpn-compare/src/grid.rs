@@ -305,6 +305,10 @@ pub enum Operation {
 }
 
 impl Operation {
+    pub(crate) fn is_forward_sparse(self) -> bool {
+        matches!(self, Self::SparseMatvec | Self::SparseMatmat)
+    }
+
     /// Describes the output used by reference eligibility checks.
     pub fn output_contract(self) -> &'static str {
         match self {

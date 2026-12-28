@@ -77,9 +77,9 @@ cargo run --release -p gfpn-compare --bin gfpn-gf2-arm -- \
 The arm emits one JSON line with `cell`, `calls`, `total_ns`, `ns_per_call`,
 `workers` (its pool's `rayon::current_num_threads()`) and
 [`calling_thread`](#calling-thread).
-The default `--min-sample-ms 0` runs exactly once. Otherwise the first output
-is written, and calls repeat until their accumulated measured duration reaches
-the requested minimum. `--workers N` builds a Rayon pool with N positive
+The arm writes the first call's output. `--min-sample-ms 0` is the default
+and runs exactly once. Positive floors follow the [sample timing rules](#sample-timing).
+`--workers N` builds a Rayon pool with N positive
 workers; absent that option, gf2 uses its global default pool. CPU affinity is
 the invoking driver's responsibility. A stated performance result needs a
 quiet host, which the caller arranges; any other run is an indication.
@@ -128,11 +128,9 @@ outputs. Reference checks compare the canonical R payload, which determines
 the rank.
 The arm calls `gemm`, `ple`, `rref`, `inv`, `solve`, `charpoly`, `minpoly`, or
 the sparse `matvec`, `matmat`, `matmul`, `rref` directly.
-For forward sparse matvec and matmat, `cold_ns` times the first public call,
-including any CSR packing. For positive sample floors, `calls`, `total_ns`
-and `ns_per_call` cover subsequent calls on that matrix. Each call includes
-RHS packing and result decoding. The route report names the sparse product
-and the bytes of packed CSR values.
+For forward sparse matvec and matmat, first use includes any CSR packing
+inside the gf2 call. Each gf2 call includes RHS packing and result decoding.
+The route report names the sparse product and the bytes of packed CSR values.
 
 Outputs consist only of the payload files below, using the fixture encoding;
 there is no output manifest or per-file digest. The driver derives shapes and
@@ -202,7 +200,7 @@ commands in `arms.json` expand `${GF2_EXT_ROOT}`, so set it before any
 measures a fresh unit, labels its printed ratio `indication`, prints its
 completed paired-round count, and has a 60 s wall deadline, including fixture
 generation and checking; `--deadline-s N` sets another. If timing reaches the deadline after at least one
-complete round, the indication reports the median ratio over completed rounds
+complete round, the indication reports ratios over completed rounds
 and writes an incomplete unit that a window will not reuse. Before one complete
 round of timing, it prints `ratio=none` and exits nonzero. With no installed
 reference, the ratio is `none`. It requires prebuilt release binaries and
@@ -243,7 +241,7 @@ The frozen dense RREF workloads also time `A.rref_with_transform()` as the
 informative arm `gf2-rref-with-transform`. The call returns (X,R) with XA = R
 and the arm writes R for validation. Its median is recorded under that arm name
 and printed with the reduced-to-transform time ratio. It is comparable to the
-`gf2` median from a baseline that timed the transform form. Both gf2 arms
+`gf2` median from a baseline that times the transform form. Both gf2 arms
 use the same fixtures, rotation and worker budget.
 
 ### Calling thread
@@ -271,7 +269,7 @@ lower guard of the reference tie margin. Every recorded window and indication co
 
 - The entries are counted for one call on six workers from the main thread. A
   cell without entries or without a count of its own is off the list.
-- A cell of the scaling grid uses its fastest recorded six-worker gf2 time.
+- A cell of the scaling grid uses its fastest recorded six-worker gf2 first-use time.
 - A cell is also listed when the time of its counting run meets the threshold.
 - A cell without a recorded median uses the time of its counting run, divided by
   the largest ratio of such a time to a recorded median among the cells of the same
@@ -279,13 +277,13 @@ lower guard of the reference tie margin. Every recorded window and indication co
   place on the list is provisional. These are the full-rank `rref` cells over
   `2^128` at orders 256 and 1024.
 
-A cell under `core-set` passes only when both its readings are at or below 0.95,
-and a cell under `scaling` only when it passes under charter D-49 from both
-calling threads (@/issue/47c1538f, REQ-07, REQ-13 and REQ-15). The run records of
-the core-set cells hold the main-thread reading in `unit.ratio`. The first
-report line of the cell adds `both_readings`: `pass`, `fail`, or `missing` when a
-reading is absent. A line for each `-pool-worker` arm gives its ratio, and every
-line names its `calling_thread`.
+A cell under `core-set` passes a reading when both calling-thread ratios for
+that reading are at or below 0.95. A cell under `scaling` passes when both
+threads pass under charter D-49 (@/issue/47c1538f, REQ-07, REQ-13 and REQ-15).
+Each recorded ratio is the main-thread reading on core-set cells. That report
+line gives `both_readings` as `pass`, `fail`, or `missing` when a ratio is absent.
+The `-pool-worker` line gives its ratio. Both lines state the timing and calling
+thread.
 
 A client that does not report its thread is recorded by its invocation, as in
 the table; one that reports another thread fails its call. A record without
@@ -294,7 +292,12 @@ cells enter the run configuration as `both_threads`.
 
 `scaling-curves.py` times gf2 from the main thread at every worker count and
 adds the arm `gf2-pool-worker` on the cells under `scaling` in the same file.
-Each row of `timings.jsonl` states `calling_thread`. `scaling-verdict.py` reduces the two
+Each scaling measurement is one call in a fresh process. Rows in `timings.jsonl`
+and `curves.csv` state `timing_kind` as `first-use`, and the scaling verdict
+starts with a `timing-kind` line. Earlier journal rows have the same first-use
+basis. The closed verdicts of @/issue/24499dc6 are first-use verdicts.
+@/issue/8b072229 tracks steady-state scaling. The journals also state
+`calling_thread`. `scaling-verdict.py` reduces the two
 contexts separately against the same references, prefixes the lines of the
 second with `pool-worker-`, and names each cell whose verdicts differ in a
 `threads-disagree` line. A cell under `scaling` counts as `pass` only when both
@@ -500,8 +503,8 @@ reference's `arm`, `checks` with the ranking check first, and `median`) and
 `pruned` (each pruned reference's `arm` and median `check_elapsed`).
 
 The off-grid run uses five paired rounds and prints each gf2 arm's ratio over
-the fastest selected reference median, the reference's name and the completed
-round count. The check record and summary include packed-power table admission
+the fastest selected reference median for each reading, the reference's name
+and the completed round count. The check record and summary include packed-power table admission
 and, for GEMM, the algorithm and base-product count from `panel_route`.
 
 ## Reference arm protocol
@@ -553,8 +556,8 @@ omitting it leaves the applied count unknown.
 An unsupported cell instead prints one JSON line with `cell` and
 `ineligible` (a reason string), and exits zero. Other exit statuses or invalid
 stdout are failures. Diagnostics belong on stderr. A check uses
-`--min-sample-ms 0`; timed samples use `100`. Calls repeat until their total
-measured call time reaches the sample floor, or one call already exceeds it.
+`--min-sample-ms 0` for one call. Timed samples use `100`. A forward sparse
+matvec or matmat reply also requires positive `cold_ns`.
 
 Before timing, the driver creates a fixture, checks gf2's output, then processes
 the reference checks. Non-PLE outputs must match gf2's payload bytes and
@@ -580,15 +583,38 @@ unit.
 Other units continue until the deadline; any failed unit makes the run exit
 nonzero. A failure during timing leaves the unit incomplete for a later rerun.
 
-Each unit runs five paired rounds, reduced to three if any pre-timing call
+### Sample timing
+
+The grid driver sets a 100 ms sample floor and starts a fresh process for every
+sample. The clients write the first call's output, and the driver checks
+canonical output before admitting an arm to the paired rounds.
+
+| Workload | gf2 and reference rule |
+|---|---|
+| Forward sparse matvec and matmat | `cold_ns` reports first use. With a positive floor, `calls`, `total_ns` and `ns_per_call` describe steady state and cover calls after the first until their measured duration reaches the floor. A zero floor reports the first call in both `cold_ns` and the one-call totals. |
+| Every other operation, including sparse matmul and sparse RREF | The first call counts toward the floor. A one-call sample is first use. A repeated sample is the mean including the first call. |
+
+Both arms construct their matrices before the timer. In the references, this
+includes LinBox import and finalization and FFLAS `sparse_init`. First use
+includes work performed inside the first call, including gf2's lazy CSR
+packing and any in-call conversion in the reference.
+
+Each frozen unit runs five paired rounds, reduced to three if any pre-timing call
 reports more than ten seconds per call. Every eligible variant appears in every
 round. Round r rotates the list `[gf2, eligible references in configuration and
-variant order]` left by r. The statistic is the median `ns_per_call` per arm.
-The denominator is the reference with the smallest median; ties use arm order.
-The printed ratio is gf2's median divided by that denominator. Its kind is the
-selected configuration's `native` or `fallback`, or `none` with no eligible
-reference. Checking, fixture generation, process startup, file IO and result
-projection remain outside the arms' measured public-call times.
+variant order]` left by r. The driver takes each arm's median across all
+completed rounds. For forward sparse matvec and matmat, `timing=steady-state`
+uses `ns_per_call` and `timing=first-use` uses `cold_ns`. Each has its own
+fastest reference and ratio. For every other operation,
+`timing=including-first-call` uses `ns_per_call` across all completed rounds.
+The report lists `first-use-arms` whose samples all have `calls == 1`.
+
+For each reading, the denominator is the smallest eligible reference median,
+with ties in arm order. The ratio divides the gf2 median by that denominator.
+The denominator kind is `native` or `fallback` according to the selected
+configuration, or `none` when no reference qualifies. Checking, fixture
+generation, process startup, file IO and result projection are outside the
+arms' measured public-call times.
 
 ## Execution log and resume
 
@@ -619,8 +645,8 @@ Records are JSON objects with the `event` discriminant, without a schema version
 |---|---|
 | `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`, optional `units_sha256`, and `gf2_core_features`: the sorted feature lists of the distinct gf2-core units in the timed arm's build, the build script's unit included. A record without this member does not state the features. |
 | `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, optional `calling_thread`, off-grid gf2 `routes` and off-grid reference `check_elapsed`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, `mismatch` + `location`, or off-grid `not-reached`). A dominated outcome includes `dominance` with `fastest_check`, `bound`, and `output_verified`. Check durations have integer `secs` and `nanos` members. |
-| `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`, optional `calling_thread`. |
-| `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`, and off-grid `pruning`. |
+| `sample` | `cell`, `budget`, `sample` with zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, `timing_kind`, first-use `cold_ns` for forward sparse matvec and matmat, optional applied `workers`, and optional `calling_thread`. |
+| `unit` | `unit` with `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` by arm, `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`, and off-grid `pruning`. For forward sparse matvec and matmat the top-level summary is steady state. The `first_use` member holds the same four summary fields for first use. |
 | `reuse` | `cell`, `budget`, `identity`: a completed unit is reused without executing arms. |
 
 `cell` is the serialized grid workload (field, operation, rows, columns, regime);
@@ -652,19 +678,32 @@ after selection and before the timing rounds. Per-unit arrays repeat the check
 and sample events so a renderer can read completed units directly. Streaming
 events preserve progress when interruption precedes the unit record.
 
+Sample `timing_kind` labels `ns_per_call`. It is `steady-state` for forward
+sparse matvec and matmat, `first-use` for other one-call samples, and
+`including-first-call` for other repeated samples. Earlier forward sparse
+units lack `first_use`. The renderer shows their medians with the label
+“gf2 first call excluded, reference first call included” and omits the ratio
+and verdict. Those units supply no minimum. For other earlier units, the
+renderer uses the stored summary and identifies single-call arms from
+`calls`.
+
+A change to the driver, arm or fixture executable digest prevents grid reuse,
+and the minimum command requires equal reference build identities.
+
 ## Reading the minimum across logs
 
 ```sh
 target/release/gfpn-compare minimum LOG...
 ```
 
-reads execution logs and prints one tab-separated line per cell and budget:
-the cell, the budget, the smallest reference median in milliseconds over every
-complete unit of every log, the reference configuration that set it
-(`<name>/workers-N/variant-K`) and the log it came from. Equal medians keep the
-earlier log. The command exits nonzero when a log has no `run` record or when
-the reference build identities (`references` of the `run` and `unit` records)
-differ between or within logs, so a minimum never mixes reference builds.
+reads execution logs and prints tab-separated cell, budget, timing, smallest
+reference median in milliseconds, reference configuration
+(`<name>/workers-N/variant-K`), and source log. It uses complete units and
+prints one line per cell and budget for `including-first-call`, or one line
+each for `steady-state` and `first-use` for forward sparse matvec and matmat
+when reference medians exist. Equal medians keep the earlier log. The command
+requires a `run` record in each log and matching `references` identities
+across the `run` and `unit` records.
 
 ## Dense reference builds and verification
 
@@ -886,8 +925,10 @@ instantiate for that coefficient type.
 LinBox times `SparseMatrix::apply` for matrix-vector products,
 TPL `applyLeft` for sparse-times-dense products, and
 `MatrixDomain::axpyin` into a zero SparseSeq for sparse-times-sparse products.
-FFLAS times CSR `fspmv` and `fspmm`. Native import and TPL finalization precede
-the timer. LinBox sparse matmul has a weaker timed output contract because
+FFLAS times CSR `fspmv` and `fspmm`. For serial and parallel clients,
+LinBox native import and TPL finalization and FFLAS COO-to-CSR `sparse_init`
+are matrix construction before the timer. The gf2 arm also constructs
+its sparse matrix before timing. LinBox sparse matmul has a weaker timed output contract because
 export sorts columns and drops zeros after the timer. The gf2 call returns
 canonical CSR within its timer. C++ clients set the OpenMP and OpenBLAS worker pools to the
 requested count, check their agreement and report the applied count; the
@@ -922,8 +963,8 @@ with `GFPN_PARALLEL_ENTRY`:
 | `fflas-sparse-parallel-{gfq32,gfq64}-system` | CSR `pfspmv` and `pfspmm` | `fflas_sparse_arm-parallel` |
 
 They serve `sparse-matvec` and `sparse-matmat`; LinBox's sparse-times-sparse
-`axpyin` has no parallel form. The fastest arm of a unit is its reference, whether
-it is threaded or not.
+`axpyin` has no parallel form. The fastest reference for each reading sets
+its denominator.
 
 Like every reference, each arm runs with one worker and with the set size under
 `core-set`, and with one worker under `one-core`. The exception is
@@ -962,21 +1003,25 @@ python3 -B experiments/gfpn-compare/render.py \
 
 Each frozen `result-<budget>.svg` shows gf2 median time divided by reference
 median time on a log scale. Parity is 1.0 and the gate is at or below 0.95.
-The first and last snapshot use the supplied cross-window minimum. Intermediate
-snapshots use their own verified references. Without `--reference-minimum`,
-every snapshot uses its own window. `--provisional` labels an interim reading.
+The first and last snapshot use the supplied cross-window minimum.
+A forward sparse reading without a corresponding minimum uses its own window.
+Intermediate snapshots and renders without `--reference-minimum` use the
+same-window reference. `--provisional` labels an interim reading.
 
 Numbered cells follow grid order and resolve to workload IDs in `cells.md`.
-Marker shapes identify fallback references, absent measurements, failed units,
-missing references and identity conflicts. A partial snapshot keeps its place
-beside complete snapshots. `cells.md` states the calling thread of each gf2
-median and, for a cell timed from both threads, the pool-worker median and ratio
-beside it, and whether both readings pass. Its detail column says when the two ratios fall on different sides of the
-gate or parity. The result figure draws the pool-worker ratio as an open circle.
-For each square dense GEMM, full-rank PLE and dense
-characteristic polynomial series, `series-<operation>-<budget>.svg` shows
-complete matrix operations per second against order. Each snapshot's dashed
-line gives its corresponding fastest reference throughput.
+For forward sparse matvec and matmat, the main markers show steady state and
+square markers show first use. Open markers show pool-worker ratios.
+`cells.md` gives one row per cell and an adjacent first-use row for forward
+sparse matvec and matmat. Each row states its timing and calling thread, with
+pool-worker figures beside main-thread figures when present. The
+`First-use arms` column names arms with only single-call samples in an
+`including-first-call` row. The detail column identifies calling-thread
+ratios on different sides of the gate or parity.
+
+For each square dense GEMM, full-rank PLE and dense characteristic polynomial
+series, `series-<operation>-<budget>.svg` shows complete matrix operations per
+second against order using the including-first-call medians. Each snapshot's
+dashed line gives its corresponding fastest reference throughput.
 
 For off-grid figures, supply the matching `--list-json --grid offgrid` output
 and a single closure log, with the corresponding minimum and window date. The

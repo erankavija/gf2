@@ -11,12 +11,13 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
-SPEC = importlib.util.spec_from_file_location("gfpn_render", ROOT / "experiments/gfpn-compare/render.py")
+RENDERER = ROOT / "experiments/gfpn-compare/render.py"
+sys.path.insert(0, str(RENDERER.parent))
+SPEC = importlib.util.spec_from_file_location("gfpn_render", RENDERER)
 MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules["gfpn_render"] = MODULE
 SPEC.loader.exec_module(MODULE)
 GRID = ROOT / "experiments/gfpn-compare/tests/fixtures/render/grid.json"
-RENDERER = ROOT / "experiments/gfpn-compare/render.py"
 OUTPUTS = ("result-one-core.svg", "result-core-set.svg", "series-gemm-one-core.svg", "series-ple-one-core.svg",
            "series-charpoly-core-set.svg", "cells.md")
 DATES = ("2026-11-27", "2026-12-01")
@@ -95,6 +96,54 @@ def render(output: Path, paths: list[Path], *flags: str) -> dict[str, bytes]:
 
 
 class RenderTests(unittest.TestCase):
+    def test_sparse_rendering_keeps_legacy_and_both_new_timings_separate(self):
+        workload = {**GEMM, "operation": "sparse-matvec"}
+        cell = "7^2/sparse-matvec/n64"
+        legacy = unit(workload, "one-core", 2, 20)
+        current = unit(workload, "one-core", 2, 4, digit="b")
+        current["unit"]["first_use"] = {
+            "medians_ns": {"gf2": 20, "reference-other": 10},
+            "denominator_arm": "reference-other", "denominator_kind": "native", "ratio": 2,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            grid = json.loads(GRID.read_text())
+            grid["cells"] = [{"id": cell, "workload": workload}]
+            grid_path = root / "grid.json"
+            grid_path.write_text(json.dumps(grid))
+            paths = write(root, {"earlier": [run("earlier"), legacy], "current": [run("current"), legacy, current]})
+            minima = root / "minima.tsv"
+            minima.write_text(f"{cell}\tone-core\tfirst-use\t0.000010\treference-other\t{paths[1]}\n"
+                              f"{cell}\tone-core\tsteady-state\t0.000004\treference-fast\t{paths[1]}\n"
+                              f"{cell}\tone-core\t0.000020\treference-fast\t{paths[0]}\n")
+            MODULE.render(grid_path, paths, root / "out", DATES, minimum=minima)
+            lines = (root / "out/cells.md").read_text().splitlines()
+            one_core = [line for line in lines if f"| {cell} | one-core |" in line]
+            self.assertEqual(len(one_core), 3)
+            self.assertIn("gf2 first call excluded, reference first call included", one_core[0])
+            self.assertIn("| 2.000 | 20.000 | — |", one_core[0])
+            self.assertIn("| 2.000 | 4.000 | 0.5000 | reference-fast |", one_core[1])
+            self.assertIn("| steady-state |", one_core[1])
+            self.assertIn("| 20.000 | 10.000 | 2.0000 | reference-other |", one_core[2])
+            self.assertIn("| first-use |", one_core[2])
+
+    def test_earlier_inclusive_record_uses_its_stored_medians_and_names_single_call_arms(self):
+        record = unit(GEMM, "one-core", 110, 150)
+        record["unit"]["samples"] = [
+            {"arm": "gf2", "calls": 2, "ns_per_call": 60},
+            {"arm": "gf2", "calls": 1, "ns_per_call": 110},
+            {"arm": "reference-fast", "calls": 1, "ns_per_call": 150},
+            {"arm": "reference-fast", "calls": 1, "ns_per_call": 150},
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            outputs = render(root / "out", write(root, {"earlier": [run("earlier"), record]}))
+            lines = outputs["cells.md"].decode().splitlines()
+            rows = [line for line in lines if "| 7^2/gemm/n64 | one-core |" in line]
+            self.assertEqual(len(rows), 1)
+            self.assertIn("| 110.000 | 150.000 | 0.7333 |", rows[0])
+            self.assertIn("| including-first-call | reference-fast |", rows[0])
+
     def test_shuffled_records_render_byte_identical_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

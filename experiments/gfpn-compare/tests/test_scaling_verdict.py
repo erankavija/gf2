@@ -181,6 +181,7 @@ class Fixture(unittest.TestCase):
     def test_counts(self):
         counts = {f[0]: int(f[1]) for f in self.rows["count"]}
         self.assertEqual(counts, {"pass": 5, "fail (time)": 1, "milestone work": 2, "open": 3, "within": 1})
+        self.assertEqual(self.rows["timing-kind"], [["first-use"]])
 
 
 class CallingThreads(unittest.TestCase):

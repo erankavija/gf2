@@ -90,7 +90,7 @@ template<class F> static int run(const arm_args &a, const F &field, int workers)
                     B.setEntry(r, c, b[r * width + c]);
     }
     LinBox::MatrixDomain<F> domain(field);
-    uint64_t calls = 0, total = 0;
+    arm_sample sample{};
     do {
         // axpyin adds into a fresh zero SparseSeq; never accumulate prior calls.
         Sparse product(field, a.rows, a.cols);
@@ -106,9 +106,7 @@ template<class F> static int run(const arm_args &a, const F &field, int workers)
             block.applyLeft(C, B);
         else
             domain.axpyin(product, A, right);
-        uint64_t elapsed = now_ns() - start;
-        total += elapsed ? elapsed : 1;
-        if (++calls == 1) {
+        if (record_call(&a, &sample, now_ns() - start)) {
             output_dir(&a);
             if (operation_is(&a, ARM_SPARSE_MATMUL))
                 export_sparse(product, field, a);
@@ -120,8 +118,8 @@ template<class F> static int run(const arm_args &a, const F &field, int workers)
                 close_file(f);
             }
         }
-    } while (total < a.minimum_ns);
-    reply(&a, calls, total, workers);
+    } while (sample.total_ns < a.minimum_ns);
+    reply_with_first_use(&a, sample.calls, sample.total_ns, workers, sample.cold_ns);
     return 0;
 }
 int main(int argc, char **argv) {

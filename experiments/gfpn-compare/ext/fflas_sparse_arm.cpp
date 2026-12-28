@@ -24,7 +24,7 @@ template<class F> static int run(const arm_args &a, const F &field, int workers)
     auto B = sparse_dense_input(field, width == 1 ? "b.bin" : "B.bin", a.cols * width, a);
     // fflas_new supplies the alignment required by the sparse block kernels.
     auto C = FFLAS::fflas_new(field, a.rows * width);
-    uint64_t total = 0, calls = 0;
+    arm_sample sample{};
     do {
         uint64_t start = now_ns();
 #ifdef GFPN_PARALLEL_ENTRY
@@ -42,17 +42,15 @@ template<class F> static int run(const arm_args &a, const F &field, int workers)
         else
             FFLAS::fspmm(field, A, width, B.data(), width, field.zero, C, width);
 #endif
-        uint64_t elapsed = now_ns() - start;
-        total += elapsed ? elapsed : 1;
-        if (++calls == 1) {
+        if (record_call(&a, &sample, now_ns() - start)) {
             output_dir(&a);
             FILE *f = file_at(a.out, width == 1 ? "y.bin" : "C.bin", "wb");
             for (size_t i = 0; i < a.rows * width; ++i)
                 SparseCoordinates<F>::write(f, field, C[i], a);
             close_file(f);
         }
-    } while (total < a.minimum_ns);
-    reply(&a, calls, total, workers);
+    } while (sample.total_ns < a.minimum_ns);
+    reply_with_first_use(&a, sample.calls, sample.total_ns, workers, sample.cold_ns);
     FFLAS::fflas_delete(C);
     FFLAS::sparse_delete(A);
     return 0;

@@ -38,6 +38,8 @@ import math
 import sys
 from pathlib import Path
 
+from timing_kind import FIRST_USE
+
 HERE = Path(__file__).resolve().parent
 EVIDENCE = ("none", "estimate", "evidenced")
 REMEDY = ("none", "filed", "landed")
@@ -276,6 +278,7 @@ def main(argv=None):
             return INCOMPLETE
         return pooled_verdict[cell]
 
+    print("timing-kind", FIRST_USE, sep="\t")
     show(main_thread, [(*row[:4], joint(row[0], row[4]), *row[5:]) for row in result], "")
     for cell in sorted({entry[:3] for entry in causes} - {row[0] for row in result}):
         print(f"scaling-verdict: cause entry for unreduced cell {cell}", file=sys.stderr)

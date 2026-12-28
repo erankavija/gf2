@@ -421,6 +421,59 @@ fn fixture_reproducibility_digests_and_repetition() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_sample_separates_the_first_call_of_forward_sparse_only() -> Result<()> {
+    let ns = Duration::from_nanos;
+    for (split_first, minimum, calls, total) in [
+        (true, 0, 1, 17),
+        (true, 10, 2, 10),
+        (false, 0, 1, 17),
+        (false, 10, 1, 17),
+        (false, 20, 2, 21),
+    ] {
+        let mut elapsed = [17, 4, 6].into_iter();
+        let sample = sample(split_first, ns(minimum), || Ok(ns(elapsed.next().unwrap())))?;
+        let cold = split_first.then_some(ns(17));
+        let expected = Repeated {
+            calls,
+            total: ns(total),
+            cold,
+        };
+        assert_eq!(sample, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn forward_sparse_writes_first_output_with_either_sample_floor() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for operation in [Operation::SparseMatvec, Operation::SparseMatmat] {
+        let cell = small_cells(Field::F7D2)
+            .into_iter()
+            .find(|cell| cell.operation == operation)
+            .unwrap();
+        let fixture = root.path().join(operation.name());
+        let once = fixture.join("once");
+        let repeated = fixture.join("repeated");
+        crate::write_fixture(cell, &fixture)?;
+        let first = run_cell(cell, &fixture, &once, Some(1), Duration::ZERO)?;
+        let steady = run_cell(cell, &fixture, &repeated, Some(1), Duration::from_nanos(1))?;
+        assert_eq!(first.calls, 1);
+        assert_eq!(first.cold_ns, Some(first.total_ns));
+        assert!(steady.cold_ns.is_some());
+        assert!(steady.calls > 0);
+        assert_eq!(
+            steady.ns_per_call,
+            steady.total_ns as f64 / steady.calls as f64
+        );
+        let payload = Payload::for_cell(cell, &once)?;
+        for file in payload.files() {
+            assert_eq!(fs::read(once.join(&file))?, fs::read(repeated.join(&file))?);
+        }
+    }
+    Ok(())
+}
+
 struct EncodingCheck;
 impl FieldTask for EncodingCheck {
     type Output = ();
