@@ -559,6 +559,7 @@ fn byte_hooks_validate_all_handles_before_binding() {
                 assert_registry_access(allowed);
                 assert_eq!(
                     F::try_triangular_leaf::<true>(
+                        Routes::AUTOMATIC,
                         &a.submat(..8, ..8),
                         &mut b.submat_mut(56.., ..),
                         None,

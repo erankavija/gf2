@@ -10,6 +10,7 @@ use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, 
 use crate::field::resources::Resolution;
 use crate::field::triangular::{TriangularBlocks, TriangularOp};
 use crate::field::FiniteField;
+use crate::reference::FusedAdmission;
 use gf2_kernels_simd::gf256_region::{Gf256RegionFns, SplitTable};
 
 /// Byte conversion is valid after the carrier admits its degree and width.
@@ -207,6 +208,7 @@ fn pack<F: ByteCarrier>(
 }
 
 pub(super) fn schur<F: ByteCarrier>(
+    admission: FusedAdmission,
     w: F::Witness<'_>,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
@@ -216,7 +218,15 @@ pub(super) fn schur<F: ByteCarrier>(
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if !F::ELIGIBLE
         || panel_lane::<F>().is_none()
-        || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
+        || !admission.admits((m, k, n), || {
+            // Compare field multiply/add pairs with packed strip updates.
+            // A scalar tail still visits every byte. Charge packing both
+            // panels, selecting each table, clearing and scattering the result.
+            let strip = crate::gf256_region(false).gemm_strip;
+            let visits = (n / strip + n % strip) as u128;
+            let (m, k, n) = (m as u128, k as u128, n as u128);
+            2 * m * k * n > m * k * (visits + 2) + k * n + 2 * m * n
+        })
     {
         return false;
     }
@@ -366,6 +376,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
 /// Solves an admitted triangular leaf with one pack of its right-hand sides.
 /// The polynomial-basis codec supplies the same byte numbering as the panels.
 pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
+    admission: FusedAdmission,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: &mut Scratch<F>,
@@ -377,9 +388,15 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     let degree = F::cardinality_log2_hint()? as usize;
     if !matches!(degree, 4 | 8)
         || F::simd_ple_panel_lane(None) != Some(PlePanelLane::Byte)
-        || m == 0
-        || n == 0
-        || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
+        || !admission.admits((m, m, n), || {
+            // Dense strict triangle. Price each encoded coefficient and
+            // strip update, both RHS passes and a cold decode buffer.
+            let strip = crate::gf256_region(false).gemm_strip;
+            let visits = if n < strip { n } else { n.div_ceil(strip) };
+            let (m, n) = (m as u128, n as u128);
+            let terms = m * (m - 1) / 2;
+            2 * terms * n > terms * (1 + visits as u128) + 2 * m * n + 256 + (1 << degree)
+        })
     {
         return None;
     }
@@ -548,6 +565,7 @@ fn accumulate<F: ByteCarrier, const UPPER: bool>(
 
 /// What the blocks of one packed operation share.
 struct PackedTriangle<'s> {
+    admission: FusedAdmission,
     solve: bool,
     tables: &'static Gf256SplitTables,
     diagonal: UnitDiag,
@@ -643,8 +661,7 @@ impl PackedTriangle<'_> {
     }
 
     /// `out += a · rows` on packed rows, which in characteristic two also
-    /// subtracts. The active volume threshold selects the whole product or a
-    /// direct loop, as in an update of field elements.
+    /// subtracts.
     fn update<F: ByteCarrier>(
         &mut self,
         a: &MatView<'_, F>,
@@ -654,7 +671,16 @@ impl PackedTriangle<'_> {
     ) {
         let (m, k) = (a.rows(), a.cols());
         let region = crate::gf256_region(false);
-        if gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm {
+        if !self.admission.admits((m, k, n), || {
+            gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+        }) {
+            // The vector kernel falls back on every short row. Select its
+            // portable body once for the entire off-diagonal update.
+            let region = if n < region.gemm_strip {
+                crate::gf256_region(true)
+            } else {
+                region
+            };
             for (i, row) in out.chunks_exact_mut(n).enumerate() {
                 add_multiples(a.row_slice(i), rows, row, self.tables, region);
             }
@@ -682,27 +708,34 @@ impl PackedTriangle<'_> {
     }
 }
 
+#[inline]
+pub(crate) fn admits_triangle(admission: FusedAdmission, m: usize, n: usize) -> bool {
+    admission.admits((m, m, n), || {
+        // Reuse the checked triangle across RHS columns. Estimate one
+        // coefficient read per term against validating the triangle and
+        // validating, packing and scattering the right-hand sides.
+        let (m, n) = (m as u128, n as u128);
+        let terms = m * (m - 1) / 2;
+        terms * n > terms + m + 3 * m * n
+    })
+}
+
 /// Applies `op` to `b` over the GF(2^8) carrier whose field `w` identifies,
 /// with one pack of `b` and direct loops on the diagonal blocks that `blocks`
 /// leaves whole. An implicit `diagonal` applies to solves only. Declines before any
 /// write or table read unless `b` and the triangle of `a` the operation reads
 /// lie in that field.
 pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
+    admission: FusedAdmission,
     w: F::Witness<'_>,
-    op: TriangularOp,
+    (op, diagonal): (TriangularOp, UnitDiag),
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: &mut Scratch<F>,
-    diagonal: UnitDiag,
     blocks: TriangularBlocks,
 ) -> bool {
     let (m, n) = (a.rows(), b.cols());
-    if !F::ELIGIBLE
-        || panel_lane::<F>().is_none()
-        || m == 0
-        || n == 0
-        || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
-    {
+    if !F::ELIGIBLE || panel_lane::<F>().is_none() || !admits_triangle(admission, m, n) {
         return false;
     }
     // Row `i` of `a` contributes its diagonal entry when stored, and its
@@ -731,6 +764,7 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     }
     let [_, product, aligned] = &mut scratch.bytes;
     PackedTriangle {
+        admission,
         solve: op == TriangularOp::Solve,
         tables: F::tables(w),
         diagonal,

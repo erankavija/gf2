@@ -1714,7 +1714,8 @@ fn gemm_tile_pair(l2: usize, element_bytes: usize, m: usize, k: usize, n: usize)
 
 /// Conservative default for the tuning-profile field
 /// `gemm.axpy_fast_path_min_volume`: the smallest work volume `m · k · n` at
-/// which [`gemm_axpy_with_workspace`] takes the classical whole-GEMM fast path.
+/// which fused and overwrite views and packed triangle inner updates offer a
+/// whole-product kernel.
 pub(crate) const GEMM_AXPY_FAST_PATH_THRESHOLD: usize = 16 * 16 * 16;
 
 /// The selected volume arm of the crate-private `gemm_axpy_with_workspace`
@@ -1745,8 +1746,8 @@ pub fn fused_gemm_axpy_route<F: PanelCarrier>(
     }
 }
 
-/// Reports the whole-GEMM volume arm for fused and overwrite views
-/// for an `m × k` by `k × n` product.
+/// Reports the whole-GEMM volume arm for fused and overwrite views and
+/// packed triangle inner updates for an `m × k` by `k × n` product.
 ///
 /// The work volume `m · k · n` is compared without overflow against the active
 /// `gemm.axpy_fast_path_min_volume` threshold. Field capability remains a separate
@@ -5979,7 +5980,7 @@ pub(crate) mod tests {
             assert_eq!(
                 used,
                 available
-                    && crate::gfp::simd_ops::schur_route_admits::<P>(Routes::AUTOMATIC, m, k, n,)
+                    && crate::gfp::simd_ops::schur_depth::<P>(Routes::AUTOMATIC, m, k, n).is_some()
             );
         }
         #[cfg(not(feature = "simd"))]

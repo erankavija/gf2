@@ -264,9 +264,7 @@ fn check_reach<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
 /// A fused update `c ← c − a·b` of 512 columns. The `f32` tiles read the
 /// tables once per update for a byte prime whose policy admits them.
 fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
-    let (m, n) = (8, 512);
-    let volume = crate::tuning::active().gemm().axpy_fast_path_min_volume();
-    let k = volume.div_ceil(m * n).max(1);
+    let (m, k, n) = (8, 1, 512);
     let matrix = |m: usize, n: usize, seed: usize| {
         let entries: Vec<_> = (seed..seed + m * n)
             .map(|i| Fp::<P, M>::new((i * i + i / 3) as u64))

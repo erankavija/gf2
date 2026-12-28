@@ -1093,11 +1093,13 @@ fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
     let mut rhs = a.clone();
     let mut leaves = |rhs: &mut FieldMatrix<F>| {
         F::try_triangular_leaf::<true>(
+            gf2_core::reference::Routes::AUTOMATIC,
             &upper.submat(.., ..),
             &mut rhs.submat_mut(.., ..),
             Some(&mut part),
             UnitDiag::Stored,
         ) && F::try_triangular_leaf::<false>(
+            gf2_core::reference::Routes::AUTOMATIC,
             &lower.submat(.., ..),
             &mut rhs.submat_mut(.., ..),
             Some(&mut part),

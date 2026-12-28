@@ -1577,7 +1577,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// polynomial), so separately constructed equal fields stay packed.
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
-        _: crate::reference::Routes,
+        choice: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -1596,7 +1596,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         if !super::elimination::view_in_field(sample, &out.as_view()) {
             return false;
         }
-        super::newton_john::try_schur(sample, a, b, out, scratch)
+        super::newton_john::try_schur(choice.fused_admission, sample, a, b, out, scratch)
     }
 
     /// Declines, before writing, unless `b` and the triangle of `a` the solve
@@ -1604,6 +1604,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// panel hook.
     #[cfg(not(verify_lean))]
     fn try_triangular_leaf<const UPPER: bool>(
+        choice: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
@@ -1624,12 +1625,21 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                 leaf: a.rows(),
                 panel: 0,
             };
-            triangular_carrier::<_, UPPER>(w, Solve, a, b, s, diagonal, whole)
+            triangular_carrier::<_, UPPER>(
+                choice.fused_admission,
+                w,
+                (Solve, diagonal),
+                a,
+                b,
+                s,
+                whole,
+            )
         })
     }
 
     #[cfg(not(verify_lean))]
     fn try_packed_triangular<const UPPER: bool>(
+        choice: crate::reference::Routes,
         op: crate::field::triangular::TriangularOp,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -1643,7 +1653,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         with_scratch(scratch, &a.row_slice(0)[0], |w, s| {
-            triangular_carrier::<_, UPPER>(w, op, a, b, s, Stored, blocks)
+            triangular_carrier::<_, UPPER>(choice.fused_admission, w, (op, Stored), a, b, s, blocks)
         })
     }
 

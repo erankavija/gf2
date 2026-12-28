@@ -821,6 +821,7 @@ pub(super) fn try_gemm<F: PackedResidue>(
 
 #[cfg(not(verify_lean))]
 pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
+    admission: crate::reference::FusedAdmission,
     w: F::Witness<'_>,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
@@ -828,18 +829,25 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
     scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
     use super::elimination::{schur, view_in_field, with_scratch, Scratch};
-    use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
 
     let mut options = tuning::active().gemm().skinny_output();
     if F::degree(w) == 8 && options.route != SkinnyOutputRoute::ForceSkinny {
-        return with_scratch(scratch, w, |w, s| schur(w, a, b, out, s));
+        return with_scratch(scratch, w, |w, s| schur(admission, w, a, b, out, s));
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if options.route == SkinnyOutputRoute::Baseline
-        || m == 0
-        || k == 0
-        || n == 0
-        || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
+        || !admission.admits((m, k, n), || {
+            // Each packed right word builds the coefficient table once
+            // for all rows. Narrow quartics index the left operand in place.
+            let degree = F::degree(w);
+            let words = n.div_ceil(slots_per_word(degree)) as u128;
+            let narrow = degree == 4 && n <= u32::BITS as usize / degree;
+            let (m, k, n) = (m as u128, k as u128, n as u128);
+            let build = (1_u128 << degree) + degree as u128;
+            let left = if narrow { 0 } else { m * k };
+            options.route == SkinnyOutputRoute::ForceSkinny
+                || m * k * n > k * words * (build + m) + left + k * n + m * n
+        })
     {
         return false;
     }

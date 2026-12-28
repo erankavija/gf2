@@ -712,6 +712,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
     fn try_triangular_leaf<const UPPER: bool>(
+        _: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         _scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,

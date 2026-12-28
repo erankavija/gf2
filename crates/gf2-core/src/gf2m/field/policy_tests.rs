@@ -1273,23 +1273,50 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
         }),
         ("upper leaf", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
-            Gf2mElement::try_triangular_leaf::<true>(&a.submat(.., ..), out, None, Stored)
+            Gf2mElement::try_triangular_leaf::<true>(
+                Routes::AUTOMATIC,
+                &a.submat(.., ..),
+                out,
+                None,
+                Stored,
+            )
         }),
         ("lower leaf", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
-            Gf2mElement::try_triangular_leaf::<false>(&a.submat(.., ..), out, None, Stored)
+            Gf2mElement::try_triangular_leaf::<false>(
+                Routes::AUTOMATIC,
+                &a.submat(.., ..),
+                out,
+                None,
+                Stored,
+            )
         }),
         ("upper solve", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
-            Gf2mElement::try_packed_triangular::<true>(Solve, &a.submat(.., ..), out, None, BLOCKS)
+            Gf2mElement::try_packed_triangular::<true>(
+                Routes::AUTOMATIC,
+                Solve,
+                &a.submat(.., ..),
+                out,
+                None,
+                BLOCKS,
+            )
         }),
         ("lower solve", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
-            Gf2mElement::try_packed_triangular::<false>(Solve, &a.submat(.., ..), out, None, BLOCKS)
+            Gf2mElement::try_packed_triangular::<false>(
+                Routes::AUTOMATIC,
+                Solve,
+                &a.submat(.., ..),
+                out,
+                None,
+                BLOCKS,
+            )
         }),
         ("upper product", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
             Gf2mElement::try_packed_triangular::<true>(
+                Routes::AUTOMATIC,
                 Multiply,
                 &a.submat(.., ..),
                 out,
@@ -1300,6 +1327,7 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
         ("lower product", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
             Gf2mElement::try_packed_triangular::<false>(
+                Routes::AUTOMATIC,
                 Multiply,
                 &a.submat(.., ..),
                 out,
@@ -1309,7 +1337,14 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
         }),
         ("unit lower product", [true, false, true], |a, _, out| {
             let (a, out) = (&a.submat(.., ..), &mut out.submat_mut(.., ..));
-            Gf2mElement::try_packed_triangular::<true>(MultiplyUnitLower, a, out, None, BLOCKS)
+            Gf2mElement::try_packed_triangular::<true>(
+                Routes::AUTOMATIC,
+                MultiplyUnitLower,
+                a,
+                out,
+                None,
+                BLOCKS,
+            )
         }),
         ("panel", [false, false, true], |_, _, out| {
             let (rows, cols) = (out.rows(), out.cols());

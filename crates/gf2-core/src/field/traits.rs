@@ -436,6 +436,7 @@ pub trait FiniteField:
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_triangular_leaf<const UPPER: bool>(
+        _: Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
@@ -457,6 +458,7 @@ pub trait FiniteField:
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_packed_triangular<const UPPER: bool>(
+        _: Routes,
         op: crate::field::triangular::TriangularOp,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
