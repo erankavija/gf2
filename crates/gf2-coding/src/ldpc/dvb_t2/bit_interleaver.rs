@@ -207,9 +207,6 @@ impl InterleaverConfig {
 #[derive(Clone)]
 pub struct DvbT2BitInterleaver {
     config: InterleaverConfig,
-    /// Forward permutation: `forward[i]` is the output index for input
-    /// bit `i`.  Size = Nc × Nr.
-    forward: Vec<usize>,
     /// Inverse permutation: `inverse[j]` is the input index for output
     /// bit `j`.  Size = Nc × Nr.
     inverse: Vec<usize>,
@@ -219,14 +216,14 @@ impl std::fmt::Debug for DvbT2BitInterleaver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DvbT2BitInterleaver")
             .field("config", &self.config)
-            .field("len", &self.forward.len())
+            .field("len", &self.inverse.len())
             .finish_non_exhaustive()
     }
 }
 
 impl DvbT2BitInterleaver {
-    /// Precomputes the forward and inverse permutation tables for `modcod`
-    /// in O(Nc · Nr) time and space; both are the identity for QPSK.
+    /// Precomputes the permutation for `modcod` in O(Nc · Nr) time and space.
+    /// QPSK uses the identity permutation.
     ///
     /// # Errors
     ///
@@ -238,11 +235,9 @@ impl DvbT2BitInterleaver {
 
         // §6.1.3 covers "16-QAM, 64-QAM and 256-QAM" only.
         if modcod.modulation == DvbT2Modulation::Qpsk {
-            let identity: Vec<usize> = (0..n).collect();
             return Ok(DvbT2BitInterleaver {
                 config,
-                forward: identity.clone(),
-                inverse: identity,
+                inverse: (0..n).collect(),
             });
         }
 
@@ -273,16 +268,7 @@ impl DvbT2BitInterleaver {
             })
             .collect();
 
-        let mut forward = vec![0usize; n];
-        for (out, &src) in inverse.iter().enumerate() {
-            forward[src] = out;
-        }
-
-        Ok(DvbT2BitInterleaver {
-            config,
-            forward,
-            inverse,
-        })
+        Ok(DvbT2BitInterleaver { config, inverse })
     }
 
     /// Total number of bits in one FECFRAME (Nc × Nr).
@@ -320,13 +306,17 @@ impl DvbT2BitInterleaver {
             n,
             bits.len()
         );
-        let mut out = BitVec::zeros(n);
-        for (i, &out_idx) in self.forward.iter().enumerate() {
-            if bits.get(i) {
-                out.set(out_idx, true);
-            }
-        }
-        out
+        let words = self
+            .inverse
+            .chunks(64)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .enumerate()
+                    .fold(0, |word, (i, &src)| word | (u64::from(bits.get(src)) << i))
+            })
+            .collect();
+        BitVec::from_words(words, n)
     }
 
     /// De-interleaves a bit vector (inverse of [`interleave`](Self::interleave)).
@@ -561,13 +551,21 @@ mod tests {
             let il = DvbT2BitInterleaver::new(modcod).unwrap();
             let n = il.frame_bits();
 
-            let original: Vec<Llr> = (0..n).map(|i| Llr::new((i % 127) as f32 - 63.0)).collect();
-
-            let mut interleaved = vec![Llr::zero(); n];
-            for (i, &dst) in il.forward.iter().enumerate() {
-                interleaved[dst] = original[i];
+            // Transmit one bit of each source index at a time to recover
+            // the entire permutation without looking inside the interleaver.
+            let mut indices = vec![0usize; n];
+            for bit in 0..=n.ilog2() {
+                let input = bitvec_from_bools((0..n).map(|i| (i >> bit) & 1 != 0));
+                let sent = il.interleave(&input);
+                for (j, index) in indices.iter_mut().enumerate() {
+                    *index |= usize::from(sent.get(j)) << bit;
+                }
             }
 
+            let original: Vec<_> = (0..n)
+                .map(|i| Llr::new(i as f32 - n as f32 / 2.0))
+                .collect();
+            let interleaved: Vec<_> = indices.iter().map(|&i| original[i]).collect();
             let recovered = il.deinterleave_llrs(&interleaved);
             for (i, (&exp, &got)) in original.iter().zip(recovered.iter()).enumerate() {
                 assert_eq!(

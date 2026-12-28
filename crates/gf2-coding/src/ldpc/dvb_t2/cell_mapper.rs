@@ -142,10 +142,18 @@ impl DvbT2CellDemux {
     pub fn demux(&self, v: &BitVec) -> BitVec {
         self.assert_frame(v.len(), "demux");
         let mut y = BitVec::zeros(self.frame_bits);
-        for di in 0..self.frame_bits {
-            if v.get(di) {
-                y.set(self.cell_word_index(di), true);
+        // A window holds complete Table 13 rows. Move matching bit
+        // positions in all of them together, including five 12-bit rows.
+        let width = self.row.len();
+        let span = 64 / width * width;
+        let lanes = (0..span).step_by(width).fold(0u64, |m, i| m | (1 << i));
+        for base in (0..self.frame_bits).step_by(span) {
+            let block = gf2_core::packed_window(v.words(), base);
+            let mut word = 0;
+            for (i, &dst) in self.row.iter().enumerate() {
+                word |= ((block >> i) & lanes) << dst;
             }
+            y.write_bits(base, &[word], span.min(self.frame_bits - base));
         }
         y
     }
@@ -346,6 +354,15 @@ mod tests {
             })
     }
 
+    #[test]
+    fn demux_rejects_partial_and_overlong_frames() {
+        let demux = DvbT2CellDemux::new(all_modcods().next().unwrap());
+        let n = demux.frame_bits();
+        for len in [0, 1, 63, 64, 65, n - 1, n + 1] {
+            assert!(std::panic::catch_unwind(|| demux.demux(&BitVec::zeros(len))).is_err());
+        }
+    }
+
     /// Table 12: `Nsubstreams` is `2 η_mod`, except `η_mod` for QPSK and
     /// short-frame 256-QAM; every Table 13 row is a permutation of it.
     #[test]
@@ -378,6 +395,11 @@ mod tests {
 
             let y = mapper.demux().demux(&v);
             assert_eq!(mapper.demux().mux(&y), v, "{modcod:?}");
+            let mut expected = BitVec::zeros(n);
+            for di in 0..n {
+                expected.set(mapper.demux().cell_word_index(di), v.get(di));
+            }
+            assert_eq!(y.words(), expected.words(), "{modcod:?}");
 
             let cells = mapper.num_cells();
             let (mut i, mut q) = (vec![0.0; cells], vec![0.0; cells]);
