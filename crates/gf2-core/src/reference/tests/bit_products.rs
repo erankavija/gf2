@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::alg::m4rm::{
-    m4rm_effective_schedule_observation, reset_m4rm_effective_schedule_observation,
-    M4rmEffectiveScheduleObservation as Observed,
+    m4rm_effective_schedule_observation, m4rm_row_strips_observation,
+    reset_m4rm_effective_schedule_observation, M4rmEffectiveScheduleObservation as Observed,
 };
 use crate::gf2m::{
     take_last_gf256_gemm_route, DvbT2Degree16, Gf256, Gf256GemmRoute, Gf2mField, Gf2mWide, Poly11b,
@@ -95,6 +95,119 @@ fn check_bit_products() {
 #[test]
 fn products_take_the_forced_table_geometry() {
     check_bit_products();
+}
+
+#[test]
+fn products_take_the_forced_row_strips() {
+    let shape = M4rmShape::AUTOMATIC
+        .with_table_width(exactly(1))
+        .with_table_count(exactly(1));
+    let routes = Routes::AUTOMATIC.with_m4rm(shape);
+    on_pool(4, || {
+        // The intermediate minimum needs 16 rows in each strip. A second
+        // minimum needs 22, so a taller 22-row strip cannot admit three
+        // strips when the shortest has only 21 rows.
+        for (m, k, n, at_16_rows) in [
+            (0, 0, 0, 0),
+            (0, 65, 65, 0),
+            (65, 0, 65, 0),
+            (65, 65, 0, 0),
+            (1, 1, 1, 1),
+            (63, 63, 63, 3),
+            (64, 64, 65, 4),
+            (65, 65, 65, 4),
+            (63, 1, 65, 3),
+            (65, 1, 1, 4),
+            (63, 65, 1, 3),
+        ] {
+            let a = BitMatrix::random_seeded(m, k, 61);
+            let b = BitMatrix::random_seeded(k, n, 67);
+            let expected = a.mul_row_xor_for_test(&b);
+            let passes = if k == 1 { 1 } else { 2 * k };
+            let bytes_per_row = (passes * n.div_ceil(64) * size_of::<u64>()).max(1);
+            for (minimum, strips) in [
+                (1, m.min(4)),
+                (16 * bytes_per_row, at_16_rows),
+                (22 * bytes_per_row, (m / 22).max(1)),
+                (usize::MAX, 1),
+            ] {
+                let choice = M4rmSplit::AtLeastWorkerBytes(NonZeroUsize::new(minimum).unwrap());
+                reset_m4rm_effective_schedule_observation();
+                let product = routes.with_m4rm_split(choice).on(&a) * &b;
+                let case = format!("{m}x{k}x{n}, {choice:?}");
+                assert_eq!(product, expected, "{case}");
+                let nonempty = m != 0 && k != 0 && n != 0;
+                let strips = if cfg!(feature = "parallel") {
+                    strips
+                } else {
+                    1
+                };
+                assert_eq!(
+                    m4rm_row_strips_observation(),
+                    nonempty.then_some(strips),
+                    "{case}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn skinny_parity_precedes_the_forced_row_split() {
+    let routes =
+        Routes::AUTOMATIC.with_m4rm_split(M4rmSplit::AtLeastWorkerBytes(NonZeroUsize::MIN));
+    on_pool(4, || {
+        for (order, cols) in [(64, 64), (65, 1)] {
+            let a = BitMatrix::random_seeded(order, order, 61);
+            let b = BitMatrix::random_seeded(order, cols, 67);
+            let expected = a.mul_row_xor_for_test(&b);
+            reset_m4rm_effective_schedule_observation();
+            assert_eq!(routes.on(&a) * &b, expected);
+            assert_eq!(m4rm_effective_schedule_observation(), Observed::Parity);
+            assert_eq!(m4rm_row_strips_observation(), Some(1));
+        }
+    });
+}
+
+#[test]
+fn automatic_row_strips_match_with_conservative_profile() {
+    let observe = |installed| -> [Option<usize>; 3] {
+        tuning_campaign_support::transport::run_libtest_child(
+            module_path!(),
+            "automatic_row_strips_child",
+            &installed,
+            &[],
+        )
+        .unwrap()
+    };
+    assert_eq!(observe(false), observe(true));
+}
+
+#[test]
+fn automatic_row_strips_child() {
+    use tuning_campaign_support::transport;
+    let Some(install) = transport::child_case::<bool>().unwrap() else {
+        return;
+    };
+    if install {
+        tuning::install(support::prepared_core(CoreTuning::CONSERVATIVE)).unwrap();
+    }
+    let strips = on_pool(4, || {
+        [(65, 1, 65), (65, 65, 65), (4096, 8, 128)].map(|(m, k, n)| {
+            let a = BitMatrix::random_seeded(m, k, 61);
+            let b = BitMatrix::random_seeded(k, n, 67);
+            let expected = a.mul_row_xor_for_test(&b);
+            reset_m4rm_effective_schedule_observation();
+            assert_eq!(&a * &b, expected);
+            let ordinary = m4rm_row_strips_observation();
+            assert!(ordinary.is_some());
+            reset_m4rm_effective_schedule_observation();
+            assert_eq!(Routes::AUTOMATIC.on(&a) * &b, expected);
+            assert_eq!(m4rm_row_strips_observation(), ordinary);
+            ordinary
+        })
+    });
+    transport::write_result_line(std::io::stdout(), &strips).unwrap();
 }
 
 #[test]
