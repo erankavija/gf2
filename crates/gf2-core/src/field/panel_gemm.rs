@@ -1782,16 +1782,15 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// `r - 1` extra operand pairs and results relative to streaming, or
 /// `(r - 1)(mk + kn + mn)` base elements. Quadratic Karatsuba shares the
 /// gathered operands and holds the same sum pair and three results as the
-/// sequential path. Both routes can additionally have up to
-/// `min(workers, r) - 1` extra base-kernel workspaces live (`r = 3` for
-/// quadratic Karatsuba), each holding the right operand in the layout
-/// required by the selected kernel; a small-prime batch that splits its rows
-/// holds one per product in any pool. Recursive Karatsuba stages
-/// operand pairs for one terminal group, subject to the batch cap. The
-/// workspace keeps the sums, results and transposed right operands of a
-/// batch. A small-prime batch that splits its rows places a result without
-/// workspace storage in a Karatsuba sum with at least as many entries. The
-/// submitter consumes results in pair order.
+/// sequential path. Recursive Karatsuba stages operand pairs for one terminal
+/// group, subject to the batch cap. At most `min(workers, w)` products of a
+/// batch of `w` run at once (`w = r`, `3` for quadratic Karatsuba, or the
+/// staged pairs), while the workspace keeps storage for all `w` in any pool:
+/// one set of base-kernel buffers, which holds the right operand in the
+/// layout of the selected kernel, and one transposed right operand per
+/// product, beside the sums and results. A small-prime batch that splits its
+/// rows places a result without workspace storage in a Karatsuba sum with at
+/// least as many entries. The submitter consumes results in pair order.
 #[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
