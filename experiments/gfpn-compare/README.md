@@ -1015,7 +1015,8 @@ square markers show first use. Open markers show pool-worker ratios.
 sparse matvec and matmat. Each row states its timing and calling thread, with
 pool-worker figures beside main-thread figures when present. The
 `First-use arms` column names arms with only single-call samples in an
-`including-first-call` row. The detail column identifies calling-thread
+`including-first-call` row. A cross-window reference is classified by the
+samples of its own window. The detail column identifies calling-thread
 ratios on different sides of the gate or parity.
 
 For each square dense GEMM, full-rank PLE and dense characteristic polynomial

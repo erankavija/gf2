@@ -285,12 +285,13 @@ def minimum_readings(path, cells, budgets):
         units = sources[source].get((cell, budget), [])
         if timing == INCLUDING_FIRST_CALL and units and forward_sparse(units[0]["cell"]):
             continue
-        summaries = [u["first_use"] if timing == FIRST_USE else u
+        summaries = [(u["first_use"] if timing == FIRST_USE else u, u)
                      for u in units if u["complete"] and u["failure"] is None
                      and (timing == INCLUDING_FIRST_CALL or "first_use" in u)]
-        winners = [summary for summary in summaries if arm in summary["medians_ns"]]
-        winner = min(winners, key=lambda u: u["medians_ns"][arm])
-        readings.setdefault((cell, budget), {})[timing] = (arm, winner["medians_ns"][arm], winner["denominator_kind"])
+        winners = [pair for pair in summaries if arm in pair[0]["medians_ns"]]
+        winner, unit = min(winners, key=lambda pair: pair[0]["medians_ns"][arm])
+        readings.setdefault((cell, budget), {})[timing] = (
+            arm, winner["medians_ns"][arm], winner["denominator_kind"], arm in first_use_arms(unit))
     return readings
 
 
@@ -315,7 +316,7 @@ def first_use_arms(unit):
     for sample in unit["samples"]:
         arm = sample["arm"]
         arms[arm] = arms.get(arm, True) and sample.get("calls") == 1
-    return ", ".join(sorted(arm for arm, single in arms.items() if single))
+    return {arm for arm, single in arms.items() if single}
 
 
 def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threads):
@@ -325,6 +326,7 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
     ref_ns = medians.get(arm)
     gf2_ns = medians.get(gf2_arm)
     runtime_ns = medians.get("gf2-runtime")
+    single_call = first_use_arms(unit) if timing == INCLUDING_FIRST_CALL and unit else set()
     if timing == LEGACY_SPARSE:
         status = "historical" if status == "measured" else status
     elif status == "measured":
@@ -334,7 +336,11 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
             status = "no-reference"
         else:
             if minimum is not None and (timing in minimum or timing == INCLUDING_FIRST_CALL):
-                arm, ref_ns, kind = minimum[timing]
+                arm, ref_ns, kind, reference_single_call = minimum[timing]
+                # Only gf2 is read from this window.
+                single_call = {name for name in single_call if name.split("-")[0] == "gf2"}
+                if timing == INCLUDING_FIRST_CALL and reference_single_call:
+                    single_call.add(arm)
             status = "fallback" if kind == "fallback" else "measured"
     details = [detail] if detail else []
     paired = status in {"measured", "fallback"}
@@ -357,7 +363,7 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
         if check["arm"] in {gf2_arm, "gf2-runtime"} and outcome["status"] == "ineligible":
             details.append(f"{check['arm']} {outcome['reason']}")
     return {
-        "timing": timing, "first_use_arms": first_use_arms(unit) if timing == INCLUDING_FIRST_CALL and unit else "",
+        "timing": timing, "first_use_arms": ", ".join(sorted(single_call)),
         "status": status, "detail": ", ".join(details), "gf2_ns": gf2_ns, "ref_ns": ref_ns,
         "ref_arm": arm, "kind": kind, "ratio": ratio,
         "thread": calling_thread(unit, gf2_arm) if gf2_ns is not None else "—",

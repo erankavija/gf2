@@ -254,6 +254,23 @@ class RenderTests(unittest.TestCase):
                              "gf2 / reference", "missing", "no-reference", "failed", "fallback"):
                 self.assertIn(expected, text)
 
+    def test_reference_minimum_brings_its_own_single_call_classification(self) -> None:
+        for shown, fastest, expected in ((2, 1, "gf2, reference-fast"), (1, 2, "gf2")):
+            with self.subTest(shown=shown, fastest=fastest), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                window, best = unit(GEMM, "one-core", 95, 200), unit(GEMM, "one-core", 95, 100)
+                for record, calls in ((window, shown), (best, fastest)):
+                    record["unit"]["samples"] = [{"arm": "gf2", "calls": 1}, {"arm": "reference-fast", "calls": calls}]
+                paths = write(root, {"baseline": [run("baseline"), window]})
+                source, = write(root, {"reference": [run("reference"), best]})
+                minima = root / "minima.tsv"
+                minima.write_text(f"7^2/gemm/n64\tone-core\tincluding-first-call\t0.000100\treference-fast\t{source}\n")
+                MODULE.render(GRID, paths, root / "out", DATES, minimum=minima)
+                row, = [line for line in (root / "out/cells.md").read_text().splitlines()
+                        if "| 7^2/gemm/n64 | one-core |" in line]
+                self.assertIn("| 95.000 | 100.000 | 0.9500 |", row)
+                self.assertIn(f"| including-first-call | {expected} |", row)
+
     def test_reference_minimum_uses_exact_winner_for_baseline_and_closure(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
