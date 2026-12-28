@@ -190,8 +190,62 @@ fn conformance<F: FieldIdentity>(zero: F, fixed: bool) {
     conformance_with(Routes::AUTOMATIC, zero, fixed);
 }
 
+fn csr_conformance<F: FieldIdentity>(routes: Routes, zero: &F) {
+    let one = zero.one_like();
+    assert_eq!(
+        SpFieldMatrix::<F>::from_csr(1, 1, vec![0, 0], vec![], vec![]),
+        SpFieldMatrix::zeros(1, 1)
+    );
+    for rows in ORDERS {
+        for cols in ORDERS {
+            // Separate two populated rows with empty rows on both sides and between them.
+            let entries = (0..rows)
+                .filter(|&r| rows == 1 || r == 1 || r + 2 == rows)
+                .flat_map(|r| {
+                    (0..cols)
+                        .filter(|&c| c == 0 || c + 1 == cols)
+                        .map(move |c| (r, c))
+                })
+                .map(|(r, c)| (r, c, if c == 0 { one.clone() } else { -one.clone() }));
+            let coo = SpFieldMatrix::from_coo(rows, cols, entries);
+            let (row_ptr, col_idx, values) = coo.as_raw_parts();
+            let (row_ptr, col_idx, values) = (row_ptr.to_vec(), col_idx.to_vec(), values.to_vec());
+            let storage = (row_ptr.as_ptr(), col_idx.as_ptr(), values.as_ptr());
+            let csr = SpFieldMatrix::from_csr(rows, cols, row_ptr, col_idx, values);
+            assert_eq!(csr, coo);
+            let (row_ptr, col_idx, values) = csr.as_raw_parts();
+            assert_eq!(
+                storage,
+                (row_ptr.as_ptr(), col_idx.as_ptr(), values.as_ptr())
+            );
+
+            let sparse_rhs =
+                SpFieldMatrix::from_coo(cols, 2, (0..cols).map(|r| (r, r % 2, one.clone())));
+            assert_eq!(
+                routes.on(&csr).matmul(&sparse_rhs),
+                routes.on(&coo).matmul(&sparse_rhs)
+            );
+            if csr.nnz() > 0 {
+                let rhs = FieldMatrix::new(cols, 2, one.clone());
+                let right = FieldVec::from(vec![one.clone(); cols]);
+                let left = FieldVec::from(vec![one.clone(); rows]);
+                assert_eq!(routes.on(&csr).matmat(&rhs), routes.on(&coo).matmat(&rhs));
+                assert_eq!(
+                    routes.on(&csr).matvec(&right),
+                    routes.on(&coo).matvec(&right)
+                );
+                assert_eq!(
+                    routes.on(&csr).matvec_transpose(&left),
+                    routes.on(&coo).matvec_transpose(&left)
+                );
+            }
+        }
+    }
+}
+
 fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
     coordinate_conformance(&zero, fixed);
+    csr_conformance(routes, &zero);
     matmul_conformance(routes, &zero);
 
     // A square CSR with one long row, one singleton and empty trailing rows.
@@ -498,6 +552,78 @@ fn runtime_quotient_sparse_products() {
 #[test]
 fn large_field_sparse_products() {
     conformance(tower_fields::Fq2Large::zero(), false);
+}
+
+mod invalid_csr {
+    use super::*;
+
+    type F = Fp<7>;
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: rows + 1 overflows usize")]
+    fn row_count_overflow() {
+        SpFieldMatrix::<F>::from_csr(usize::MAX, 0, vec![], vec![], vec![]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: row_ptr length must equal rows + 1")]
+    fn row_ptr_length() {
+        SpFieldMatrix::<F>::from_csr(0, 0, vec![], vec![], vec![]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: row_ptr must start at 0")]
+    fn row_ptr_start() {
+        SpFieldMatrix::from_csr(1, 1, vec![1, 1], vec![0], vec![F::one()]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: row_ptr decreases")]
+    fn row_ptr_decreases() {
+        SpFieldMatrix::from_csr(3, 1, vec![0, 1, 0, 1], vec![0], vec![F::one()]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: row_ptr exceeds nnz")]
+    fn intermediate_offset_exceeds_nnz() {
+        SpFieldMatrix::from_csr(2, 1, vec![0, 2, 1], vec![0], vec![F::one()]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: row_ptr must end at nnz")]
+    fn row_ptr_end() {
+        SpFieldMatrix::from_csr(1, 1, vec![0, 0], vec![0], vec![F::one()]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: col_idx and values lengths differ")]
+    fn entry_lengths() {
+        SpFieldMatrix::from_csr(1, 1, vec![0, 1], vec![], vec![F::one()]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: col 1 out of bounds")]
+    fn column_out_of_bounds() {
+        SpFieldMatrix::from_csr(1, 1, vec![0, 1], vec![1], vec![F::one()]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: columns must be strictly ascending")]
+    fn columns_descend() {
+        SpFieldMatrix::from_csr(1, 2, vec![0, 2], vec![1, 0], vec![F::one(); 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: columns must be strictly ascending")]
+    fn duplicate_columns() {
+        SpFieldMatrix::from_csr(1, 2, vec![0, 2], vec![1, 1], vec![F::one(); 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SpFieldMatrix::from_csr: stored zero")]
+    fn stored_zero() {
+        SpFieldMatrix::from_csr(1, 1, vec![0, 1], vec![0], vec![F::zero()]);
+    }
 }
 
 /// Rows of these products span several reduction chunks, and the base of the

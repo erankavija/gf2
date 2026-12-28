@@ -184,30 +184,15 @@ pub(crate) struct CompressedRows<F> {
 }
 
 impl<F: FieldIdentity> CompressedRows<F> {
-    /// Moves the values out. The index arrays stay with the caller, whose
-    /// release of them is no part of the construction.
+    /// Moves the values into `SpFieldMatrix::from_csr` and converts the index
+    /// words to `usize`. The original index arrays stay with the caller.
     pub(crate) fn take_matrix(&mut self) -> SpFieldMatrix<F> {
-        let Self {
-            rows,
-            columns,
-            ref offsets,
-            ref indices,
-            ref mut values,
-        } = *self;
-        let values = std::mem::take(values);
-        // The public COO constructor accepts an iterator, so move values without
-        // allocating an intermediate triplet array.
-        let coordinates = offsets.windows(2).enumerate().flat_map(|(row, bounds)| {
-            indices[bounds[0] as usize..bounds[1] as usize]
-                .iter()
-                .map(move |&col| (row, col as usize))
-        });
-        SpFieldMatrix::from_coo(
-            rows,
-            columns,
-            coordinates
-                .zip(values)
-                .map(|((row, col), value)| (row, col, value)),
+        SpFieldMatrix::from_csr(
+            self.rows,
+            self.columns,
+            self.offsets.iter().map(|&offset| offset as usize).collect(),
+            self.indices.iter().map(|&col| col as usize).collect(),
+            std::mem::take(&mut self.values),
         )
     }
 }

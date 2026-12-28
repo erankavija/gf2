@@ -622,11 +622,11 @@ For forward sparse products, each arm starts with the same compressed rows in
 memory. Row offsets and sorted column indices are 64-bit words. Stored values
 are native field elements in row order. The field, its tables and the dense
 right-hand side are ready when the timer starts.
-gf2 constructs `SpFieldMatrix` through the public COO iterator constructor
-and packs its rows lazily during the product. LinBox constructs its sparse
-matrix, calls `setEntry` and finalizes. FFLAS expands the row numbers for
-`sparse_init` and initializes its CSR matrix. Each arm allocates its first
-output inside the timer and stops timing when the first product finishes.
+gf2 converts the index words to `usize` and constructs the matrix with
+`SpFieldMatrix::from_csr`. It packs the rows lazily during the product. LinBox
+constructs its sparse matrix, calls `setEntry` and finalizes. FFLAS expands the
+row numbers for `sparse_init` and initializes its CSR matrix. Each arm allocates
+its first output inside the timer and stops timing when the first product finishes.
 With a positive floor the reference clients reuse that output buffer for later
 calls, and gf2's public methods return a new owned output each time.
 The first output is written after the timer and supplies the correctness check.

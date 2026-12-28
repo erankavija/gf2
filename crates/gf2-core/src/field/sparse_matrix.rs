@@ -1847,6 +1847,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// (field arithmetic), entries that are or sum to zero are dropped, and
     /// column indices are sorted ascending within each row.
     ///
+    /// Use [`Self::from_csr`] for canonical CSR arrays.
     /// Elements the algorithm does not read are not validated.
     ///
     /// # Panics
@@ -1912,6 +1913,89 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 }
             }
             row_ptr.push(values.len());
+        }
+
+        Self {
+            prepared: false,
+            one_handle: Default::default(),
+            products: Default::default(),
+            rows,
+            cols,
+            row_ptr,
+            col_idx,
+            values,
+        }
+    }
+
+    /// Builds a matrix using the supplied CSR arrays as storage, the inverse
+    /// of [`Self::as_raw_parts`]. Use [`Self::from_coo`] for unordered entries.
+    /// Construction does not check whether values belong to different runtime fields.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless `row_ptr` has length `rows + 1` (which must fit in `usize`),
+    /// starts at zero, is nondecreasing, and ends at `nnz`. The `col_idx` and
+    /// `values` arrays must both have length `nnz`. Within each row, columns must
+    /// be strictly ascending and less than `cols`, and values must be nonzero.
+    ///
+    /// # Complexity
+    ///
+    /// O(rows + nnz) comparisons.
+    pub fn from_csr(
+        rows: usize,
+        cols: usize,
+        row_ptr: Vec<usize>,
+        col_idx: Vec<usize>,
+        values: Vec<F>,
+    ) -> Self {
+        let offsets = rows
+            .checked_add(1)
+            .expect("SpFieldMatrix::from_csr: rows + 1 overflows usize");
+        assert!(
+            row_ptr.len() == offsets,
+            "SpFieldMatrix::from_csr: row_ptr length must equal rows + 1"
+        );
+        assert!(
+            row_ptr[0] == 0,
+            "SpFieldMatrix::from_csr: row_ptr must start at 0"
+        );
+        let nnz = values.len();
+        assert!(
+            col_idx.len() == nnz,
+            "SpFieldMatrix::from_csr: col_idx and values lengths differ"
+        );
+        assert!(
+            row_ptr[rows] == nnz,
+            "SpFieldMatrix::from_csr: row_ptr must end at nnz"
+        );
+
+        for (row, bounds) in row_ptr.windows(2).enumerate() {
+            let start = bounds[0];
+            let end = bounds[1];
+            assert!(
+                start <= end,
+                "SpFieldMatrix::from_csr: row_ptr decreases at row {row}"
+            );
+            assert!(
+                end <= nnz,
+                "SpFieldMatrix::from_csr: row_ptr exceeds nnz at row {row}"
+            );
+            let mut min_col = 0;
+            for (&col, value) in col_idx[start..end].iter().zip(&values[start..end]) {
+                assert!(
+                    col < cols,
+                    "SpFieldMatrix::from_csr: col {col} out of bounds (cols={cols})"
+                );
+                assert!(
+                    col >= min_col,
+                    "SpFieldMatrix::from_csr: columns must be strictly ascending in row {row}"
+                );
+                assert!(
+                    !value.is_zero(),
+                    "SpFieldMatrix::from_csr: stored zero at ({row}, {col})"
+                );
+                min_col = col + 1;
+            }
         }
 
         Self {
