@@ -46,24 +46,26 @@ impl Caller {
     /// `work * (total - heaviest) / total > h * workers * l1d`.
     ///
     /// `work` is the cost of the operation as the bytes of L1d reads that take
-    /// the same time. An operation that reads tables passes the bytes it reads;
-    /// one that computes more per byte states its factor from its own operation
-    /// count. The heaviest strip carries `heaviest` of the `total` weight; `n`
-    /// strips of equal weight are `total = n`, `heaviest = 1`. The right side is
-    /// a model of the cost of using the pool: one L1d of reads per worker for
-    /// each of the `h` hand-overs the call pays, see [`Self::hand_overs`].
+    /// the same time. For a fractional charge, both `work` and `l1d` are scaled
+    /// by its denominator. The heaviest strip carries `heaviest` of the `total`
+    /// weight. With `n` strips of equal weight, `total = n` and `heaviest = 1`.
+    /// Using the pool costs one L1d of reads per worker for each of the `h`
+    /// hand-overs the call pays, see [`Self::hand_overs`].
     ///
-    /// Requires `heaviest <= total`. Both sides are scaled by `total`; operands
-    /// that fit in memory bound the products far below `u128`.
+    /// Requires `heaviest <= total` and `h * workers * l1d * total < u128::MAX`.
+    /// The Rayon pool bounds the worker and strip counts below 2^16. An L1d
+    /// size fits in 64 bits, and M4RM lookup charges have denominators below
+    /// 2^30. With `h < 4` the right side fits, so saturation on the left
+    /// preserves the strict comparison.
     pub(crate) fn split_pays(
         self,
         work: u128,
         total: u128,
         heaviest: u128,
         workers: usize,
-        l1d: usize,
+        l1d: u128,
     ) -> bool {
-        let hand_over = self.hand_overs() * workers as u128 * l1d as u128;
-        work * (total - heaviest) > hand_over * total
+        let hand_over = self.hand_overs() * workers as u128 * l1d;
+        work.saturating_mul(total - heaviest) > hand_over * total
     }
 }
