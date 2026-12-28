@@ -343,6 +343,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     /// Whether `cells` cells fit without a new allocation.
+    #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
     pub(crate) fn holds(&mut self, cells: usize) -> bool {
         self.data.backing_mut().capacity() >= cells
     }
