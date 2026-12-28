@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run one resumable, at most 14-minute indication on the inherited physical cores."""
+"""Run one resumable, at most 14-minute indication on the inherited physical cores.
+
+--timing first-use times one call of each fresh process. --timing steady-state makes one untimed
+warm-up call in each process, then timed calls until their total reaches the floor, and records the
+mean. The output of the last timed call equals that of the first, which agrees with gf2's."""
 import argparse
 import csv
 import hashlib
@@ -14,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from timing_kind import FIRST_USE
+from timing_kind import FIRST_USE, STEADY_STATE
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -30,6 +34,8 @@ EXACT_BINARY_GEMM_ARMS = tuple(f"m4rie/{label}/sliced-blm-direct" for label in B
 GF2_THREADS = {"gf2": "main", "gf2-pool-worker": "pool-worker"}
 SEED = 0xC0FFEE
 MAX_BUDGET_SECONDS = 820
+# The summed duration of timed calls at which a steady-state sample of any arm stops.
+STEADY_FLOOR_MS = 1000
 
 
 def physical_cpus():
@@ -106,11 +112,12 @@ def build(name, ext, helper, commands):
     return stage / "stage" / label / "m4rie_bench", images[label]
 
 
-def m4rie(driver, image, method, op, n, cpus, remaining, directory):
-    args = (["--rect-binary", "285", *[str(n)] * 3, str(SEED), str(SEED + 1),
-             "--rect-config", method, "--warmup", "0", "--iters", "1"] if op == "gemm" else
+def m4rie(driver, image, method, op, n, cpus, remaining, directory, steady):
+    floor = ["--steady-ms", str(STEADY_FLOOR_MS)]
+    args = (["--rect-binary", "285", *[str(n)] * 3, str(SEED), str(SEED + 1), "--rect-config", method,
+             *(floor if steady else ["--warmup", "0", "--iters", "1"])] if op == "gemm" else
             ["--dense-cell", {"ple": "pluq", "inv": "invert"}[op], "285", str(n),
-             "--seed", str(SEED)])
+             "--seed", str(SEED), *(floor if steady else [])])
     mask = ",".join(map(str, cpus))
     command = ["podman", "run", "--rm", "--pull=never", "--network=none", "--read-only",
                "--timeout", str(max(1, int(remaining) - 2)),
@@ -128,7 +135,12 @@ def best_reference(rows, expected, point):
     return min((rows[(*point, name)], name) for name in names)
 
 
-def summary(rows, expected, out, seed_times):
+def output_files(directory):
+    return {path.name: path.read_bytes() for path in directory.iterdir()
+            if path.is_file() and path.name != "cid"}
+
+
+def summary(rows, expected, out, seed_times, kind):
     with (out / "curves.csv").open("w") as stream:
         writer = csv.writer(stream)
         writer.writerow(["field", "operation", "order", "workers", "gf2_ms", "gf2_speedup",
@@ -157,7 +169,7 @@ def summary(rows, expected, out, seed_times):
                              fixed / 1e6 if fixed else "",
                              fixed_one / fixed if fixed and fixed_one else "", ",".join(pending),
                              pooled / 1e6 if pooled else "",
-                             pooled_one / pooled if pooled and pooled_one else "", FIRST_USE])
+                             pooled_one / pooled if pooled and pooled_one else "", kind])
 
 
 def main():
@@ -179,10 +191,13 @@ def main():
                         help="JSON file whose scaling member lists the cells that gf2 calls "
                              "from the main thread and from a pool worker")
     parser.add_argument("--list", action="store_true", help="print the selected cells and arms")
+    parser.add_argument("--timing", choices=(FIRST_USE, STEADY_STATE), default=FIRST_USE,
+                        help="one call of a fresh process, or repeated calls after a warm-up")
     args = parser.parse_args()
     if not 1 <= args.budget_seconds <= MAX_BUDGET_SECONDS:
         parser.error(f"--budget-seconds must be between 1 and {MAX_BUDGET_SECONDS}")
     fixed = args.arm in ("fixed", "fixed-reference")
+    steady = args.timing == STEADY_STATE
     if args.winners_from and not fixed:
         parser.error("--winners-from requires --arm fixed or fixed-reference")
     stop = time.monotonic() + args.budget_seconds
@@ -220,6 +235,8 @@ def main():
         with args.winners_from.open() as stream:
             for line in stream:
                 row = json.loads(line)
+                if row.get("timing_kind", FIRST_USE) != args.timing:
+                    parser.error(f"--winners-from is not a {args.timing} screen")
                 key = tuple(row["key"])
                 if key[3] == 1 and key[4] not in GF2_THREADS:
                     seeds[key] = row
@@ -269,6 +286,8 @@ def main():
     walls = {}
     for line in journal.read_text().splitlines() if journal.exists() else []:
         r = json.loads(line)
+        if r.get("timing_kind", FIRST_USE) != args.timing:
+            parser.error("use a separate output directory for another timing kind")
         if r["host"] != socket.gethostname() or r["cpus"] != pool[:r["key"][3]]:
             parser.error("use a separate output directory for another host or affinity")
         name = r["key"][-1]
@@ -278,6 +297,7 @@ def main():
         rows[tuple(r["key"])] = r["ns"]
         walls[tuple(r["key"])] = r["wall_s"]
     completed = 0
+    binary_checks = {}
     try:
         for point, names in selected.items():
             field, op, n, w = point
@@ -310,15 +330,17 @@ def main():
                     thread = GF2_THREADS.get(name, "main")
                     if name in GF2_THREADS:
                         command = [helper, "run", field, op, str(n), fixture, directory,
+                                   *(["steady", str(STEADY_FLOOR_MS)] if steady else []),
                                    *([thread] if thread != "main" else [])]
                     elif field == "2^8":
                         method = name.split("/")[-1]
                         command = m4rie(binary, image_id, method, op, n, cpus,
-                                        stop - time.monotonic(), directory)
+                                        stop - time.monotonic(), directory, steady)
                     else:
                         command = [binary, *commands[name][1:]]
                         command += ["--cell", cell_id(field, op, n), "--fixture", fixture, "--out", directory,
-                                    "--workers", str(w), "--min-sample-ms", "0"]
+                                    "--workers", str(w), "--min-sample-ms",
+                                    *([str(STEADY_FLOOR_MS), "--warmup", "1"] if steady else ["0"])]
                     print(*key, flush=True)
                     wall = time.monotonic()
                     start_ns = time.time_ns()
@@ -327,6 +349,8 @@ def main():
                     if image_id:
                         row, = csv.reader(output.splitlines())
                         ns = int(row[8])
+                        if steady:
+                            data = dict(calls=int(row[10]), cold_ns=int(row[11]), output_check=int(row[12]))
                     else:
                         data = json.loads(output)
                         if data["workers"] != w:
@@ -336,12 +360,36 @@ def main():
                         ns = data["ns_per_call"]
                     if ns <= 0:
                         raise ValueError(f"{key}: nonpositive timing")
+                    # GF(2^8) arms write no file: each compares its own outputs and prints a check.
+                    if steady and field == "2^8":
+                        if (op, n) not in binary_checks:
+                            reference = timed([helper, "run", field, op, str(n), fixture, directory,
+                                               "steady", "1"], cpus, stop, out / "frequency.jsonl", key)
+                            binary_checks[op, n] = json.loads(reference)["output_check"]
+                        if data["output_check"] != binary_checks[op, n]:
+                            raise ValueError(f"{key}: output differs from gf2's")
+                    elif steady:
+                        first = output_files(Path(directory))
+                        if not first or output_files(Path(directory) / "last") != first:
+                            raise ValueError(f"{key}: the last output differs from the first")
+                        expected_dir = out / "expected" / f"{field}-{op}-{n}"
+                        cell = [field, op, str(n), fixture]
+                        if not expected_dir.is_dir():
+                            expected_dir.parent.mkdir(exist_ok=True)
+                            with tempfile.TemporaryDirectory(dir=expected_dir.parent) as temp:
+                                ready = Path(temp) / "expected"
+                                timed([helper, "run", *cell, ready], cpus, stop, out / "frequency.jsonl", key)
+                                ready.rename(expected_dir)
+                        timed([helper, "check", *cell, directory, expected_dir], cpus, stop,
+                              out / "frequency.jsonl", key)
                     walls[key] = time.monotonic() - wall
                     record(journal, dict(key=key, ns=ns, wall_s=walls[key],
                                          start_ns=start_ns, end_ns=end_ns,
                                          host=socket.gethostname(), cpus=cpus, image=image_id,
                                          sha256=executable_digest(binary), calling_thread=thread,
-                                         timing_kind=FIRST_USE,
+                                         timing_kind=args.timing,
+                                         **(dict(calls=data["calls"], warmup_ns=data["cold_ns"])
+                                            if steady else {}),
                                          **(dict(gf2_core_features=gf2_build["gf2_core_features"])
                                             if name in GF2_THREADS else {})))
                     rows[key] = ns
@@ -350,7 +398,7 @@ def main():
         print("Stretch ended. Resume the same command in the next stretch.", file=sys.stderr)
         return 3
     finally:
-        summary(rows, expected, out, seed_times)
+        summary(rows, expected, out, seed_times, args.timing)
     return 0
 
 

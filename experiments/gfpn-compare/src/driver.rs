@@ -2297,6 +2297,18 @@ fn unfinished(failed: &[String], resumable: &str) -> String {
     text
 }
 
+/// The paired driver's check of the outputs in `out` against gf2's in
+/// `expected`: equal payload bytes, or for PLE an equal rank and a
+/// factorization that reconstructs the fixture's matrix.
+///
+/// # Errors
+/// Returns the first difference or an unreadable or invalid output.
+pub fn check_output(cell: Cell, fixture: &Path, out: &Path, expected: &Path) -> Result<()> {
+    check::validate(cell, fixture, out, Some(expected)).map_err(|problem| match problem {
+        check::Problem::Mismatch(reason) | check::Problem::Invalid(reason) => reason.into(),
+    })
+}
+
 /// Runs the paired comparison CLI with deadline-bounded child processes and
 /// writes its report lines to `out`.
 /// `verify --order N [--arm NAME] [--grid frozen|offgrid]` checks scaled workloads without samples

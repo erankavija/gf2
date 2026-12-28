@@ -28,6 +28,9 @@ only when both contexts pass under D-49, whose bar is the reference time; the 0.
 core-set cells of the frozen and off-grid comparisons. Its verdict and count are those of the pool
 worker where the main thread passes, and "incomplete" where a pool-worker reading is absent at one of
 the worker counts. The arm takes the digest of "gf2" unless the selection declares its own.
+A journal row states its timing kind, first-use where it has none. All journals share one kind,
+which the "timing-kind" line gives.
+
 "calling-thread" lines count the observations of each arm by recorded thread, "unrecorded" where a
 journal row does not state it.
 """
@@ -70,7 +73,8 @@ def load_journals(paths):
                 fail(f"{name}: duplicate observation {key}")
             observations[name, key] = dict(ns=float(row["ns"]), sha=row["sha256"], journal=name,
                                            thread=row.get("calling_thread", "unrecorded"),
-                                           rank=len(names) - 1, series=name)
+                                           rank=len(names) - 1, series=name,
+                                           kind=row.get("timing_kind", FIRST_USE))
     return names, observations
 
 
@@ -258,6 +262,9 @@ def main(argv=None):
     missing = sorted({index[-1][4] for index in observations} - set(declared_digests(selection)))
     if missing:
         fail("selection file declares no digest for arm(s): " + ", ".join(missing))
+    kinds = sorted({obs["kind"] for obs in observations.values()})
+    if len(kinds) > 1:
+        fail("journals mix timing kinds: " + ", ".join(kinds))
     excluded = apply_selection(selection, observations)
     mismatched = apply_digests(selection, observations)
     threads = collections.Counter((index[-1][4], obs["thread"]) for index, obs in observations.items())
@@ -278,7 +285,7 @@ def main(argv=None):
             return INCOMPLETE
         return pooled_verdict[cell]
 
-    print("timing-kind", FIRST_USE, sep="\t")
+    print("timing-kind", *kinds, sep="\t")
     show(main_thread, [(*row[:4], joint(row[0], row[4]), *row[5:]) for row in result], "")
     for cell in sorted({entry[:3] for entry in causes} - {row[0] for row in result}):
         print(f"scaling-verdict: cause entry for unreduced cell {cell}", file=sys.stderr)

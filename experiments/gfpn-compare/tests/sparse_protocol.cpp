@@ -24,6 +24,30 @@ int main() {
             assert(sample.cold_ns == (op == ARM_SPARSE_MATMUL ? 0 : 17));
         }
     }
+    /* A warm-up is kept out of the mean and followed by at least one timed call, on any
+       operation and however long the calls are against the floor. */
+    for (arm_operation op : {ARM_GEMM, ARM_INV, ARM_SPARSE_MATVEC}) {
+        struct {
+            uint64_t elapsed[4];
+            size_t timed;
+            uint64_t total;
+        } cases[] = {{{17, 4, 4, 4}, 3, 12}, {{100, 50}, 1, 50}, {{1, 10}, 1, 10}};
+        for (auto &c : cases) {
+            arm_args args{};
+            args.operation = op;
+            args.warmup = 1;
+            args.minimum_ns = 10;
+            arm_sample sample{};
+            size_t calls = 0, outputs = 0;
+            do {
+                if (record_call(&args, &sample, c.elapsed[calls++]))
+                    ++outputs;
+            } while (sample.total_ns < args.minimum_ns);
+            assert(outputs == 1 && calls == c.timed + 1);
+            assert(sample.calls == c.timed && sample.total_ns == c.total);
+            assert(sample.cold_ns == c.elapsed[0]);
+        }
+    }
     arm_args matmul{};
     matmul.operation = ARM_SPARSE_MATMUL;
     matmul.minimum_ns = 10;

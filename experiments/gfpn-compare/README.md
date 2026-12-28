@@ -292,11 +292,25 @@ cells enter the run configuration as `both_threads`.
 
 `scaling-curves.py` times gf2 from the main thread at every worker count and
 adds the arm `gf2-pool-worker` on the cells under `scaling` in the same file.
-Each scaling measurement is one call in a fresh process. Rows in `timings.jsonl`
-and `curves.csv` state `timing_kind` as `first-use`, and the scaling verdict
-starts with a `timing-kind` line. Earlier journal rows have the same first-use
-basis. The closed verdicts of @/issue/24499dc6 are first-use verdicts.
-@/issue/8b072229 tracks steady-state scaling. The journals also state
+Under `--timing first-use`, the default, each scaling measurement is one call in
+a fresh process. Under `--timing steady-state`, each process of either arm makes
+one untimed warm-up call, then timed calls until their total reaches the floor
+(`STEADY_FLOOR_MS`), at least one. The FLINT client takes this as `--warmup 1`
+beside `--min-sample-ms`, `scaling-cell` as `steady <floor-ms>` and
+`m4rie_bench` as `--steady-ms <floor-ms>`. No arm times the release of a result.
+`ns` is their mean, and the row also holds `calls` and the warm-up's duration
+`warmup_ns`. Cells, worker counts and calling threads are those of first use.
+Outside the timed region, the output of the last timed call must equal that of the first. The first output of
+each arm must agree with gf2's: the paired driver's check for the fields with
+output files, and for GF(2^8), whose arms compare their outputs in process, a
+checksum of the product or inverse, or the rank of a factorization that each arm
+multiplies back to the input.
+
+Rows in `timings.jsonl` and `curves.csv` state `timing_kind`, and a row without
+one is first use. An output directory and `--winners-from` hold one kind, so the
+reference of a steady-state curve comes from a steady-state screen. The scaling
+verdict refuses mixed input and starts with a `timing-kind` line. The closed
+verdicts of @/issue/24499dc6 are first-use verdicts. The journals also state
 `calling_thread`. `scaling-verdict.py` reduces the two
 contexts separately against the same references, prefixes the lines of the
 second with `pool-worker-`, and names each cell whose verdicts differ in a
