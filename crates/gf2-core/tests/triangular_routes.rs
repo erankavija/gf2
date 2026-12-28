@@ -180,7 +180,6 @@ fn forced_leaves_bound_direct_columns_and_packed_rows() {
                     let product = take_last_gf256_gemm_route().is_some();
                     assert_eq!(route, expected(n, leaf), "{cols} columns");
                     assert_eq!(got, want, "order {n}, {cols} columns");
-                    // Smaller orders stay below the volume of packed rows.
                     if (leaf, cols) == (16, 64) {
                         assert_eq!(product, packs_bytes() && n > leaf, "order {n}");
                     }
@@ -195,7 +194,7 @@ fn forced_leaves_bound_direct_columns_and_packed_rows() {
 }
 
 /// Blocks of the forced leaf run whole, and larger ones are divided by a
-/// product. The update between the blocks stays below the product's volume.
+/// product. The last single row uses direct updates.
 #[test]
 fn forced_leaves_divide_the_blocks_of_packed_solves() {
     type Blocked<F> = fn(Routes, MatView<'_, F>, MatViewMut<'_, F>, usize);

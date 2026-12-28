@@ -89,6 +89,7 @@ fn check<F: FiniteField + FieldIdentity + std::fmt::Debug>(zero: F) {
                 let run = |b: &mut FieldMatrix<F>, loan| {
                     if upper {
                         F::try_triangular_leaf::<true>(
+                            gf2_core::reference::Routes::AUTOMATIC,
                             &tri.submat(.., ..),
                             &mut b.submat_mut(.., ..),
                             loan,
@@ -96,6 +97,7 @@ fn check<F: FiniteField + FieldIdentity + std::fmt::Debug>(zero: F) {
                         )
                     } else {
                         F::try_triangular_leaf::<false>(
+                            gf2_core::reference::Routes::AUTOMATIC,
                             &tri.submat(.., ..),
                             &mut b.submat_mut(.., ..),
                             loan,

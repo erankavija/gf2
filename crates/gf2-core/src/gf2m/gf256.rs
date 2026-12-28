@@ -285,7 +285,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
 
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
-        _: crate::reference::Routes,
+        choice: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -294,18 +294,27 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }
-        super::newton_john::try_schur(TypeWitness::new(), a, b, out, scratch)
+        super::newton_john::try_schur(
+            choice.fused_admission,
+            TypeWitness::new(),
+            a,
+            b,
+            out,
+            scratch,
+        )
     }
 
     #[cfg(not(verify_lean))]
     fn try_triangular_leaf<const UPPER: bool>(
+        choice: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
         super::elimination::with_scratch(scratch, (), |(), s| {
-            super::elimination::triangular::<_, UPPER>(a, b, s, diagonal).is_some()
+            super::elimination::triangular::<_, UPPER>(choice.fused_admission, a, b, s, diagonal)
+                .is_some()
         })
     }
 

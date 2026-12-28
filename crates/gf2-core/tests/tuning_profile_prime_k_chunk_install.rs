@@ -82,6 +82,14 @@ fn install(body: &str) {
 const F64_WIDTH: usize = 512;
 
 support::fresh_tuning_test!(
+    schur_charges_each_panel_reduction,
+    {
+        #[cfg(feature = "simd")]
+        {
+            install(r#"{"prime_route":{"f64_k_chunk_cap":1}}"#);
+            assert_eq!(schur_depths::<65521>(3, 32, F64_WIDTH), None);
+        }
+    },
     installed_f64_cap_bounds_products_and_schur_updates,
     {
         let f64_cap = 5;

@@ -24,11 +24,16 @@ use gf2_core::gf2m::{
     Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
 use gf2_core::gf2m::{take_last_word_dot_lane, WordDotLane};
+use gf2_core::reference::{FusedAdmission, Routes};
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 use proptest::prelude::*;
+use std::num::NonZeroUsize;
 
 #[path = "support/core_tuning.rs"]
 mod support;
+
+const FORCE_FUSED: Routes =
+    Routes::AUTOMATIC.with_fused_admission(FusedAdmission::MinVolume(NonZeroUsize::MIN));
 
 struct BinaryModulus<const DEGREE: usize, const LOW: u64>;
 
@@ -152,27 +157,30 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
         assert_eq!(to_scalar(&trailing), expected);
 
         if (2..=7).contains(&C::M) {
-            let mut schur = b.clone();
-            let used = Gf2mWide::try_simd_schur_update(
-                gf2_core::reference::Routes::AUTOMATIC,
-                &a.submat(.., ..),
-                &b.submat(.., ..),
-                &mut schur.submat_mut(.., ..),
-                None,
-            );
-            let enabled = n != 0
-                && tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline
-                && gemm_axpy_route(n, n, n) == GemmAxpyRoute::WholeGemm;
-            assert_eq!(
-                used,
-                enabled,
-                "Schur update over degree {}, order {n}",
-                C::M
-            );
-            if used {
-                assert_eq!(to_scalar(&schur), expected);
-            } else {
-                assert_eq!(schur, b);
+            let eligible = n != 0
+                && tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline;
+            for routes in [Routes::AUTOMATIC, FORCE_FUSED] {
+                let mut schur = b.clone();
+                let used = Gf2mWide::try_simd_schur_update(
+                    routes,
+                    &a.submat(.., ..),
+                    &b.submat(.., ..),
+                    &mut schur.submat_mut(.., ..),
+                    None,
+                );
+                if routes == FORCE_FUSED || !eligible {
+                    assert_eq!(
+                        used,
+                        eligible,
+                        "Schur update over degree {}, order {n}",
+                        C::M
+                    );
+                }
+                if used {
+                    assert_eq!(to_scalar(&schur), expected);
+                } else {
+                    assert_eq!(schur, b);
+                }
             }
         }
 
@@ -350,11 +358,10 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
         let forced_words: Vec<Gf2mWide<1, ScalarDispatch<C>>> =
             (0..n * n).map(|i| Gf2mWide::from_u64(word(i))).collect();
         let forced = FieldMatrix::from_row_major(n, n, forced_words.iter().copied().collect());
-        let enabled = tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline
-            && gemm_axpy_route(n, n, n) == GemmAxpyRoute::WholeGemm;
+        let enabled = tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline;
         let mut out = a.clone();
         let used = Gf2mWide::try_simd_schur_update(
-            gf2_core::reference::Routes::AUTOMATIC,
+            FORCE_FUSED,
             &a.submat(.., ..),
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
@@ -365,7 +372,7 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
         let mut forced_out = forced.clone();
         assert!(
             !Gf2mWide::try_simd_schur_update(
-                gf2_core::reference::Routes::AUTOMATIC,
+                FORCE_FUSED,
                 &forced.submat(.., ..),
                 &forced.submat(.., ..),
                 &mut forced_out.submat_mut(.., ..),
@@ -741,9 +748,8 @@ fn check_runtime_declines<F: FiniteField>(sample: F) {
     let n = 65;
     let a = FieldMatrix::new(n, n, sample);
     let mut out = a.clone();
-    assert_eq!(gemm_axpy_route(n, n, n), GemmAxpyRoute::WholeGemm);
     assert!(!F::try_simd_schur_update(
-        gf2_core::reference::Routes::AUTOMATIC,
+        FORCE_FUSED,
         &a.submat(.., ..),
         &a.submat(.., ..),
         &mut out.submat_mut(.., ..),
@@ -768,7 +774,13 @@ fn leaf<F: FiniteField, const UPPER: bool>(
     b: &mut FieldMatrix<F>,
     diagonal: UnitDiag,
 ) -> bool {
-    F::try_triangular_leaf::<UPPER>(&a.submat(.., ..), &mut b.submat_mut(.., ..), None, diagonal)
+    F::try_triangular_leaf::<UPPER>(
+        FORCE_FUSED,
+        &a.submat(.., ..),
+        &mut b.submat_mut(.., ..),
+        None,
+        diagonal,
+    )
 }
 
 /// A seeded `n × n` matrix over GF(2^8) whose diagonal is nonzero, or zero in
@@ -814,8 +826,10 @@ fn check_runtime_leaf<const UPPER: bool>(
     let n = a.rows();
     let context = format!("upper {UPPER}, order {n}, {diagonal:?}");
     assert_eq!(runtime, constant, "{context}");
-    if n == 65 && !runtime.as_ref().is_err() {
-        assert_eq!(runtime.as_ref().map(|r| r.0), Ok(true), "{context}");
+    let singular = diagonal == UnitDiag::Stored && (0..n).any(|i| a.get(i, i).is_zero());
+    assert_eq!(runtime.is_err(), singular, "{context}");
+    if let Ok((used, _)) = &runtime {
+        assert_eq!(*used, n != 0, "{context}");
     }
     if let Ok((false, x)) = &runtime {
         assert_eq!(x, &bytes(b, |v| v.value()));
@@ -930,7 +944,6 @@ fn runtime_triangular_leaf_declines_interior_foreign_context() {
 
 fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
     let n = 65;
-    assert_eq!(gemm_axpy_route(n, n, n), GemmAxpyRoute::WholeGemm);
     let a = field_matrix_from_seed(&field.element(0), n + 2, n + 3, 0x13);
     let b = field_matrix_from_seed(&field.element(0), n + 2, n + 3, 0x31);
     let mut out = FieldMatrix::new(n + 2, n + 3, field.element(5));
@@ -958,7 +971,7 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
     }
     assert_eq!(
         Gf2mElement::try_simd_schur_update(
-            gf2_core::reference::Routes::AUTOMATIC,
+            FORCE_FUSED,
             &av,
             &bv,
             &mut out.submat_mut(rows.clone(), cols.clone()),
@@ -976,7 +989,7 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
                 let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
                 [&mut a, &mut b, &mut out][operand].set(n, 2, cell);
                 let used = Gf2mElement::try_simd_schur_update(
-                    gf2_core::reference::Routes::AUTOMATIC,
+                    FORCE_FUSED,
                     &a.submat(rows.clone(), cols.clone()),
                     &b.submat(rows.clone(), cols.clone()),
                     &mut out.submat_mut(rows.clone(), cols.clone()),
@@ -1013,7 +1026,7 @@ fn runtime_schur_declines_interior_foreign_context() {
                 let expected = out.clone();
                 assert!(
                     !Gf2mElement::try_simd_schur_update(
-                        gf2_core::reference::Routes::AUTOMATIC,
+                        FORCE_FUSED,
                         &a.submat(.., ..),
                         &b.submat(.., ..),
                         &mut out.submat_mut(.., ..),
@@ -1252,11 +1265,6 @@ mod forced_skinny_foreign {
             .unwrap();
             with_gf256_classical_for_test(false, || {
                 let field = Gf2mField::new(8, 0x12b);
-                // The whole-GEMM bound is `m * k * n >= axpy_fast_path_min_volume`
-                // (16^3 by default): 16 is the smallest admitted order, 15 the
-                // order below it.
-                assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
-                assert_eq!(gemm_axpy_route(15, 15, 15), GemmAxpyRoute::PerCell);
                 for n in [65, 16, 15] {
                     let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
                     let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
@@ -1279,7 +1287,7 @@ mod forced_skinny_foreign {
                             let expected = out.clone();
                             assert!(
                                 !Gf2mElement::try_simd_schur_update(
-                                    gf2_core::reference::Routes::AUTOMATIC,
+                                    FORCE_FUSED,
                                     &a.submat(.., ..),
                                     &b.submat(.., ..),
                                     &mut out.submat_mut(.., ..),
@@ -1418,7 +1426,7 @@ fn scalar_byte_hooks_decline() {
         );
         let view = a.submat(.., ..);
         assert!(!F::try_simd_schur_update(
-            gf2_core::reference::Routes::AUTOMATIC,
+            FORCE_FUSED,
             &view,
             &view,
             &mut out.submat_mut(.., ..),
@@ -1426,12 +1434,14 @@ fn scalar_byte_hooks_decline() {
         ));
         for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
             assert!(!F::try_triangular_leaf::<true>(
+                FORCE_FUSED,
                 &view,
                 &mut out.submat_mut(.., ..),
                 None,
                 diagonal
             ));
             assert!(!F::try_triangular_leaf::<false>(
+                FORCE_FUSED,
                 &view,
                 &mut out.submat_mut(.., ..),
                 None,

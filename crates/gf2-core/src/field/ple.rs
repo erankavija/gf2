@@ -3899,6 +3899,7 @@ mod tests {
         if n > 0 {
             let l_full = pad_l_to_full(&l, m, a);
             crate::field::triangular::trsm_lower_base(
+                crate::reference::Routes::AUTOMATIC,
                 &l_full.submat(.., ..),
                 &mut x.submat_mut(.., ..),
                 None,

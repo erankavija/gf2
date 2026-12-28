@@ -218,6 +218,37 @@ pub enum EliminationUpdate {
     MaxBaseProducts(usize),
 }
 
+/// Admission of fused Schur updates, packed triangular operations and
+/// their inner products. Backend, field and resource requirements still apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FusedAdmission {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Admit each eligible product of volume at least the given minimum.
+    /// A triangle of order `m` with `n` right-hand sides counts as `m × m × n`.
+    /// Its updates use their own dimensions.
+    MinVolume(NonZeroUsize),
+}
+
+#[cfg(not(verify_lean))]
+impl FusedAdmission {
+    #[inline]
+    pub(crate) fn admits(
+        self,
+        (m, k, n): (usize, usize, usize),
+        automatic: impl FnOnce() -> bool,
+    ) -> bool {
+        m != 0
+            && k != 0
+            && n != 0
+            && match self {
+                Self::Automatic => automatic(),
+                Self::MinVolume(min) => m.saturating_mul(k).saturating_mul(n) >= min.get(),
+            }
+    }
+}
+
 /// Per-call algorithm choices for tests and comparisons.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -237,6 +268,7 @@ pub struct Routes {
     pub(crate) triangular_panel: TriangularPanel,
     pub(crate) back_substitution: BackSubstitution,
     pub(crate) elimination_update: EliminationUpdate,
+    pub(crate) fused_admission: FusedAdmission,
 }
 
 impl Routes {
@@ -256,6 +288,7 @@ impl Routes {
         triangular_panel: TriangularPanel::Automatic,
         back_substitution: BackSubstitution::Automatic,
         elimination_update: EliminationUpdate::Automatic,
+        fused_admission: FusedAdmission::Automatic,
     };
 
     /// Select the tower presentation, including nested products.
@@ -367,6 +400,13 @@ impl Routes {
     #[must_use]
     pub const fn with_elimination_update(mut self, route: EliminationUpdate) -> Self {
         self.elimination_update = route;
+        self
+    }
+
+    /// Select fused admission throughout this operation, including nested updates.
+    #[must_use]
+    pub const fn with_fused_admission(mut self, route: FusedAdmission) -> Self {
+        self.fused_admission = route;
         self
     }
 

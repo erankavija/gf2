@@ -170,6 +170,7 @@ fn declined_byte_hooks_leave_output_untouched() {
             None
         ));
         assert!(!Plain::<C>::try_triangular_leaf::<true>(
+            Routes::AUTOMATIC,
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
             None,

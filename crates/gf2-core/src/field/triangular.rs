@@ -20,14 +20,14 @@ use crate::field::matrix::{
     gemm_sub_with_workspace, FieldMatrix, MatView, MatViewMut, ObservationPolicy,
     RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
 };
-#[cfg(not(verify_lean))]
-use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
 use crate::field::panel_gemm::WorkspacePart;
 use crate::field::resources::{
     assert_one_field, mixed_operands, one_handle, rebind_all, ResourcePolicy, StoredEntries,
 };
 use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
+#[cfg(not(verify_lean))]
+use crate::gf2m::elimination::admits_triangle;
 use crate::matrix_like::MatrixLike;
 use crate::reference::{Routes, TriangularLeaf, TriangularPanel};
 use crate::tuning;
@@ -578,6 +578,7 @@ fn update_route_is_forced<F: FiniteField>(sample: &F, m: usize, blocks: Triangul
 /// route taken at the direct order of `blocks`.
 #[cfg(not(verify_lean))]
 fn try_packed<F: FiniteField, const UPPER: bool>(
+    choice: Routes,
     op: TriangularOp,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
@@ -589,13 +590,13 @@ fn try_packed<F: FiniteField, const UPPER: bool>(
     }
     if op == TriangularOp::MultiplyUnitLower && n != m
         || F::simd_ple_panel_lane(Some(&a.row_slice(0)[0])) != Some(super::PlePanelLane::Byte)
-        || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
+        || !admits_triangle(choice.fused_admission, m, n)
         || update_route_is_forced(&a.row_slice(0)[0], m, blocks)
     {
         return None;
     }
     let ran = super::ple::EliminationWorkspace::<F>::with(|_, u| {
-        F::try_packed_triangular::<UPPER>(op, a, b, Some(&mut *u.fields), blocks)
+        F::try_packed_triangular::<UPPER>(choice, op, a, b, Some(&mut *u.fields), blocks)
     });
     #[cfg(any(test, feature = "test-support"))]
     PACKED_TRIANGULAR_RUNS.set(PACKED_TRIANGULAR_RUNS.get() + usize::from(ran));
@@ -603,7 +604,7 @@ fn try_packed<F: FiniteField, const UPPER: bool>(
 }
 
 /// The routes of a runtime field that need no policy scan. One column takes the
-/// word sums, and several the packed rows where the field and volume admit them.
+/// word sums, and several the packed rows when packing amortizes across columns.
 fn try_solve_unscanned<F: FiniteField, const UPPER: bool>(
     choice: Routes,
     op: &str,
@@ -622,6 +623,7 @@ fn try_solve_unscanned<F: FiniteField, const UPPER: bool>(
     {
         let leaf = trsm_base_max_dim(choice, a, b.cols());
         if let Some(route) = try_packed::<F, UPPER>(
+            choice,
             TriangularOp::Solve,
             a,
             b,
@@ -660,7 +662,7 @@ fn try_blocked_unscanned<F: FiniteField, const UPPER: bool>(
             leaf,
             panel: block_size,
         };
-        if let Some(route) = try_packed::<F, UPPER>(TriangularOp::Solve, a, b, blocks) {
+        if let Some(route) = try_packed::<F, UPPER>(choice, TriangularOp::Solve, a, b, blocks) {
             RecordObservations::trsm_panel_rows(block_size);
             RecordObservations::triangular_route(leaf, route);
             return true;
@@ -696,7 +698,9 @@ fn try_multiply_unscanned<F: FiniteField, const UPPER: bool>(
         } else {
             TriangularOp::Multiply
         };
-        if let Some(route) = try_packed::<F, UPPER>(op, a, b, TriangularBlocks { leaf, panel: 0 }) {
+        if let Some(route) =
+            try_packed::<F, UPPER>(choice, op, a, b, TriangularBlocks { leaf, panel: 0 })
+        {
             return Some(route);
         }
     }
@@ -1369,7 +1373,7 @@ fn trsm_upper_inner<F: FiniteField, O: ObservationPolicy>(
     }
     if triangular_route_resolved(base_case_max_dim, m) == TriangularRoute::BaseCase {
         let mut b_mut = b;
-        trsm_upper_base(&a, &mut b_mut, updates.map(|u| &mut *u.fields));
+        trsm_upper_base(choice, &a, &mut b_mut, updates.map(|u| &mut *u.fields));
         return;
     }
     let h = m / 2;
@@ -1403,18 +1407,19 @@ fn trsm_upper_inner<F: FiniteField, O: ObservationPolicy>(
 }
 
 fn trsm_upper_base<F: FiniteField>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: Option<&mut WorkspacePart>,
 ) {
     #[cfg(not(verify_lean))]
     if super::panel_gemm::with_lent_fields::<F, _>(scratch, |part| {
-        F::try_triangular_leaf::<true>(a, b, part, UnitDiag::Stored)
+        F::try_triangular_leaf::<true>(choice, a, b, part, UnitDiag::Stored)
     }) {
         return;
     }
     #[cfg(verify_lean)]
-    let _ = scratch;
+    let _ = (choice, scratch);
     trsm_upper_cells(a, b);
 }
 
@@ -1459,7 +1464,13 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     }
     if triangular_route_resolved(base_case_max_dim, m) == TriangularRoute::BaseCase {
         let mut b_mut = b;
-        trsm_lower_base(&a, &mut b_mut, updates.map(|u| &mut *u.fields), diagonal);
+        trsm_lower_base(
+            choice,
+            &a,
+            &mut b_mut,
+            updates.map(|u| &mut *u.fields),
+            diagonal,
+        );
         return;
     }
     // On identity RHS, columns in later groups are zero throughout the top
@@ -1508,6 +1519,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
 }
 
 pub(super) fn trsm_lower_base<F: FiniteField>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: Option<&mut WorkspacePart>,
@@ -1515,12 +1527,12 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
 ) {
     #[cfg(not(verify_lean))]
     if super::panel_gemm::with_lent_fields::<F, _>(scratch, |part| {
-        F::try_triangular_leaf::<false>(a, b, part, diagonal)
+        F::try_triangular_leaf::<false>(choice, a, b, part, diagonal)
     }) {
         return;
     }
     #[cfg(verify_lean)]
-    let _ = scratch;
+    let _ = (choice, scratch);
     let m = a.rows();
     for i in 0..m {
         let mut runtime_unit = None;
@@ -2542,8 +2554,8 @@ mod tests {
         }
     }
 
-    /// The orders surround the direct leaf, the volume threshold of the packed
-    /// rows and a kernel strip. The expected entries come from the definition.
+    /// The orders surround the direct leaf, packed row admission
+    /// and a kernel strip. The expected entries come from the definition.
     #[test]
     fn unscanned_products_agree_with_the_definition() {
         use crate::field::resources::ResourcePolicy::Ordinary;
@@ -2668,10 +2680,10 @@ mod tests {
         }
     }
 
-    /// Packed rows run exactly where the volume and the field admit them. One
+    /// Packed rows run exactly where the field and reuse admit them. One
     /// column and a scalar request never take them.
     #[test]
-    fn packed_rows_run_where_the_volume_admits_them() {
+    fn packed_rows_reuse_the_triangle_across_columns() {
         let field = Gf2mField::gf256();
         let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one()));
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
@@ -2680,11 +2692,13 @@ mod tests {
         }
         let expected = |packed: bool| usize::from(packed && lane.is_some());
         for (n, cols, packed) in [
-            (8, 63, false),
+            (8, 9, false),
+            (8, 10, true),
+            (8, 63, true),
             (8, 64, true),
-            (15, 15, false),
+            (15, 15, true),
             (16, 16, true),
-            (17, 14, false),
+            (17, 14, true),
             (17, 15, true),
             (64, 1, false),
             (65, 1, false),
@@ -2717,13 +2731,14 @@ mod tests {
         let field = Gf2mField::gf256();
         let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
         type Blocked = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>, usize);
-        let solves: [(Run, Blocked); 2] = [
-            (trsm_lower, trsm_lower_blocked),
-            (trsm_upper, trsm_upper_blocked),
+        type Forced = fn(Routes, MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>, usize);
+        let solves: [(Run, Blocked, Forced); 2] = [
+            (trsm_lower, trsm_lower_blocked, trsm_lower_blocked_dispatch),
+            (trsm_upper, trsm_upper_blocked, trsm_upper_blocked_dispatch),
         ];
         for (n, cols) in [(8, 256), (17, 64), (33, 65), (64, 64)] {
             let [a, b] = runtime_operands(&field, n, cols, false);
-            for (solve, blocked) in solves {
+            for (solve, blocked, forced) in solves {
                 let mut expected = b.clone();
                 solve(a.submat(.., ..), expected.submat_mut(.., ..));
                 for block in [0, 1, 4, 7, 16, n - 1, n, n + 1] {
@@ -2737,8 +2752,25 @@ mod tests {
                     assert_eq!(take_packed_triangular_runs(), usize::from(lane), "{at}");
                     assert_eq!(last_effective_trsm_panel_rows(), Some(block), "{at}");
                     if n == 8 && [0, 4, 8].contains(&block) {
-                        let product = take_last_gf256_gemm_route().is_some();
-                        assert_eq!(product, lane && block == 4, "{at}");
+                        // The 4 × 4 × 256 update meets the default threshold exactly.
+                        let product = lane && block == 4;
+                        assert_eq!(take_last_gf256_gemm_route().is_some(), product, "{at}");
+                        for (min, expected_product) in [(1, product), (n * n * cols, false)] {
+                            let routes = Routes::AUTOMATIC.with_fused_admission(
+                                crate::reference::FusedAdmission::MinVolume(
+                                    std::num::NonZeroUsize::new(min).unwrap(),
+                                ),
+                            );
+                            let mut y = b.clone();
+                            forced(routes, a.submat(.., ..), y.submat_mut(.., ..), block);
+                            assert_eq!(y, expected, "{at}, minimum {min}");
+                            assert_eq!(take_packed_triangular_runs(), usize::from(lane), "{at}");
+                            assert_eq!(
+                                take_last_gf256_gemm_route().is_some(),
+                                expected_product,
+                                "{at}, minimum {min}"
+                            );
+                        }
                     }
                 }
             }
@@ -2777,7 +2809,14 @@ mod tests {
             for (multiply, expected) in products.iter().zip(multiplied) {
                 let mut x = b.clone();
                 let (a, mut out) = (a.submat(.., ..), x.submat_mut(.., ..));
-                let ran = multiply(TriangularOp::Multiply, &a, &mut out, None, blocks);
+                let ran = multiply(
+                    Routes::AUTOMATIC,
+                    TriangularOp::Multiply,
+                    &a,
+                    &mut out,
+                    None,
+                    blocks,
+                );
                 assert_eq!(ran, lane);
                 assert!(!ran || x == expected);
             }
@@ -2937,7 +2976,13 @@ mod tests {
         ) {
             let solve = |a: &FieldMatrix<F>, b: &mut FieldMatrix<F>| {
                 let b = &mut b.submat_mut(.., ..);
-                trsm_lower_base(&a.submat(.., ..), b, None, UnitDiag::Stored);
+                trsm_lower_base(
+                    Routes::AUTOMATIC,
+                    &a.submat(.., ..),
+                    b,
+                    None,
+                    UnitDiag::Stored,
+                );
             };
             let rejects = |a: &FieldMatrix<F>, b: &FieldMatrix<F>| {
                 let mut b = b.clone();

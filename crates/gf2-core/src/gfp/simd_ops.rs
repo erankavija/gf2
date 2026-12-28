@@ -1204,22 +1204,27 @@ impl<const P: u64, M: ResourceMarker> RightOperand<'_, Fp<P, M>> {
     }
 }
 
-/// Whether the fused Schur update takes an `m × k` by `k × n` update,
-/// before kernel detection. A byte-lane Schur update can consume row-major
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(crate) struct SchurDepth {
+    packed: usize,
+    exact: usize,
+}
+
+/// Panel and reduction depths of an admitted Schur update,
+/// before detecting the Schur kernel. A byte-lane Schur update can consume row-major
 /// B even when ordinary GEMM prefers its integer dot. GF(251) takes the
 /// update from [`SCHUR_F32_MIN_COLS`] columns, or from one full column tile once
 /// two complete row tiles reuse the packed right panel, wherever ordinary
 /// GEMM runs a vector byte kernel and skinny outputs are not forced.
 #[cfg(all(feature = "simd", not(verify_lean)))]
-pub(crate) fn schur_route_admits<const P: u64>(
+pub(crate) fn schur_depth<const P: u64>(
     choice: crate::reference::Routes,
     m: usize,
     k: usize,
     n: usize,
-) -> bool {
-    use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+) -> Option<SchurDepth> {
     use crate::tuning::SkinnyOutputRoute;
-    use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
+    use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
 
     let route = prime_gemm_select::<P>(choice, m, k, n);
     let admitted = if P == 251 {
@@ -1240,7 +1245,30 @@ pub(crate) fn schur_route_admits<const P: u64>(
         (P < 251 && route == PrimeGemmRoute::ByteLaneBaseline)
             || route == PrimeGemmRoute::F64Cascade
     };
-    admitted && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+    if !admitted {
+        return None;
+    }
+    let exact = max_schur_depth(P as u16);
+    let packed = if P <= 251 {
+        k.min(f32_k_chunk_cap())
+    } else {
+        k.min(f64_k_chunk_cap()).min(exact)
+    };
+    choice
+        .fused_admission
+        .admits((m, k, n), || {
+            // Each packed panel reduces its own tail. Count one write per
+            // padded lane and one AVX2 operation per vector at each step
+            // and reduction, against one field product per live entry.
+            let reductions = k / packed * packed.div_ceil(exact) + (k % packed).div_ceil(exact);
+            let lanes = if P <= 251 { 8 } else { 4 };
+            let rows = m.div_ceil(M_R) as u128 * M_R as u128;
+            let cols = n.div_ceil(N_R) as u128 * N_R as u128;
+            let vectors = rows * (cols / lanes);
+            let k = k as u128;
+            m as u128 * n as u128 * k > (rows + cols + vectors) * k + vectors * reductions as u128
+        })
+        .then_some(SchurDepth { packed, exact })
 }
 
 /// Pack the two factors directly into the register kernel's k-major panels.
@@ -1257,29 +1285,25 @@ pub(super) fn fp_try_schur_update<const P: u64, M: ResourceMarker>(
     out: &mut crate::field::matrix::MatViewMut<'_, Fp<P, M>>,
     scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
-    use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
+    use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
 
     if !fp_small_enabled::<P>() && !fp_medium_eligible::<P>() {
         return false;
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    if !schur_route_admits::<P>(choice, m, k, n) {
+    let Some(SchurDepth {
+        packed: depth,
+        exact,
+    }) = schur_depth::<P>(choice, m, k, n)
+    else {
         return false;
-    }
+    };
     let Some(kernel) = crate::simd::maybe_fp_small_f32() else {
         return false;
     };
     assert_eq!(b.rows(), k);
     assert_eq!((out.rows(), out.cols()), (m, n));
 
-    // Byte panels can span several exact tiles, each reducing into the
-    // destination residues of the last.
-    let exact = max_schur_depth(P as u16);
-    let depth = if P <= 251 {
-        k.min(f32_k_chunk_cap())
-    } else {
-        k.min(f64_k_chunk_cap()).min(exact)
-    };
     // A group of exact tiles makes the packed right operand wider than a
     // single tile's working set. Reuse each strip across half an L2 of rows.
     let row_tiles = if depth > exact {

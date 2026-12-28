@@ -5,7 +5,6 @@ use gf2_core::field::{matrix::FieldMatrix, FiniteField};
 use gf2_core::gfp::simd_ops::{force_gf251_gemm_route, PrimeGemmRoute};
 use gf2_core::gfp::Fp;
 use gf2_core::reference::{self, Routes};
-use gf2_core::tuning::CoreTuning;
 
 #[path = "support/fresh_case.rs"]
 mod support;
@@ -38,10 +37,7 @@ fn check_route(forced: Option<PrimeGemmRoute>) {
         );
     }
     let m = 2 * gf2_kernels_simd::fp_small_f32::M_R;
-    let k = CoreTuning::CONSERVATIVE
-        .gemm()
-        .axpy_fast_path_min_volume()
-        .div_ceil(m);
+    let k = 512;
     let a = FieldMatrix::<Fp<251>>::zeros(m, k);
     for n in [1, 128, 256] {
         let b = FieldMatrix::zeros(k, n);
