@@ -242,12 +242,14 @@ impl<F: FiniteField> EliminationWorkspace<F> {
         Self::with_local(f)
     }
 
+    /// Runs `f` on elimination buffers the call frees, with parts that may
+    /// start from the thread's idle storage and are freed with them.
     pub(super) fn with_local<R>(
         f: impl FnOnce(&mut PleWorkspace<F>, &mut UpdateWorkspace<'_, F>) -> R,
     ) -> R {
         Self::default().run(
-            &mut WorkspacePart::default(),
-            &mut WorkspacePart::default(),
+            &mut WorkspacePart::automatic(),
+            &mut WorkspacePart::automatic(),
             f,
         )
     }

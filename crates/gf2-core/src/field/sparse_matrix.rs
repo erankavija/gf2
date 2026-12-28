@@ -79,7 +79,7 @@ impl<F> Default for RrefWorkspace<F> {
 }
 
 #[cfg(not(verify_lean))]
-impl<F: 'static + Send> super::panel_gemm::RetainedWorkspace for RrefWorkspace<F> {
+impl<F: 'static + Send + Sync> super::panel_gemm::RetainedWorkspace for RrefWorkspace<F> {
     fn idle_buffer_bytes(&mut self) -> usize {
         self.merged.clear();
         self.products.clear();

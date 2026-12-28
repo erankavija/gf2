@@ -43,8 +43,8 @@ pub enum PlePanelLane {
 /// matrices; a field defined at run time owns or shares its tables, as
 /// [`QuotientElement`](crate::gfpn::QuotientElement) shares its parameters
 /// through an `Arc`, instead of borrowing them. Elements are `Send` and `Sync`
-/// because the workspace parts an elimination lends hold them and move to the
-/// Rayon workers that run its concurrent base products.
+/// because the workspace parts an elimination or a panel product lends hold
+/// them and move to the Rayon workers that run its concurrent base products.
 pub trait FiniteField:
     Sized
     + 'static

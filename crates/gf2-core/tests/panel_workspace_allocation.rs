@@ -1,7 +1,8 @@
 //! Heap requests on repeated panel products and elimination calls.
 use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix, UnitDiag};
 use gf2_core::field::panel_gemm::{
-    release_thread_scratch, retained_thread_scratch_bytes, PanelThreshold, PanelWorkspace,
+    panel_gemm, prime_gemm_scratch_bytes, release_thread_scratch, retained_thread_scratch_bytes,
+    PanelAlgorithm, PanelCarrier, PanelThreshold, PanelWorkspace,
 };
 use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf256, Poly11d};
@@ -162,8 +163,6 @@ fn m31_lent_route(n: usize) -> bool {
 }
 
 fn warm_public_panel_product() {
-    use gf2_core::field::panel_gemm::{panel_gemm, PanelAlgorithm};
-
     type F = ConstQuotient<3, Gf251Cubic>;
     install_bound(usize::MAX);
     on_serial_worker(|| {
@@ -188,6 +187,156 @@ fn warm_public_panel_product() {
         assert!(requests.is_zero(), "warm public panel_gemm: {requests:?}");
         assert_eq!(out, a);
     });
+}
+
+/// Requests of `out ← a · a` through `workspace`.
+fn held_product<F: PanelCarrier + ConstField>(
+    a: &FieldMatrix<F>,
+    out: &mut FieldMatrix<F>,
+    workspace: &mut PanelWorkspace<F::Base>,
+) -> thread_allocations::Counts {
+    let mut out = out.submat_mut(.., ..);
+    count(|| panel_gemm(&F::one(), a, a, &F::zero(), &mut out, workspace)).1
+}
+
+/// A held workspace owns every buffer of a serial product: releasing the
+/// thread's scratch and moving the workspace to another thread cost no request
+/// beyond `metadata` bytes of row-block slices, freed within the call.
+fn held_workspace_owns_its_packing<F: PanelCarrier + ConstField>(
+    entry: impl Fn(u64) -> F,
+    algorithm: PanelAlgorithm,
+    metadata: usize,
+) {
+    let field = std::any::type_name::<F>();
+    let reuses = |requests: thread_allocations::Counts| {
+        requests.reallocations == 0
+            && requests.allocations == requests.deallocations
+            && requests.bytes <= metadata as u64
+    };
+    let matrix = |n: usize| {
+        let mut a = FieldMatrix::new(n, n, F::zero());
+        for i in 0..n {
+            for j in 0..n {
+                a.set(i, j, entry((i * 31 + j * 7 + i * j) as u64));
+            }
+        }
+        a
+    };
+    let a = matrix(64);
+    let expected = gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic);
+    let mut out = FieldMatrix::zeros(64, 64);
+    let mut workspace = PanelWorkspace::new();
+    workspace.set_algorithm(Some(algorithm));
+    release_thread_scratch();
+    let cold = held_product(&a, &mut out, &mut workspace);
+    assert!(cold.allocations > 0, "cold product over {field}: {cold:?}");
+    // The second product returns the first one's coefficients to the free
+    // list, whose vector of descriptors then has its final length.
+    held_product(&a, &mut out, &mut workspace);
+    release_thread_scratch();
+    let warm = held_product(&a, &mut out, &mut workspace);
+    assert!(reuses(warm), "after release over {field}: {warm:?}");
+    assert_eq!(out, expected, "{field}");
+    // The workspace leaves nothing on the thread.
+    assert_eq!(retained_thread_scratch_bytes(), 0, "{field}");
+    assert_eq!(prime_gemm_scratch_bytes(), 0, "{field}");
+
+    std::thread::scope(|scope| {
+        let moved = scope.spawn(|| {
+            on_serial_worker(|| {
+                let requests = held_product(&a, &mut out, &mut workspace);
+                assert_eq!(out, expected, "{field}");
+                requests
+            })
+        });
+        let moved = moved.join().unwrap();
+        assert!(reuses(moved), "after migration over {field}: {moved:?}");
+    });
+
+    for n in [63, 65, 1, 64] {
+        let a = matrix(n);
+        let expected = gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic);
+        let mut out = FieldMatrix::zeros(n, n);
+        release_thread_scratch();
+        held_product(&a, &mut out, &mut workspace);
+        assert_eq!(out, expected, "order {n} over {field}");
+        let warm = held_product(&a, &mut out, &mut workspace);
+        assert!(reuses(warm), "order {n} over {field}: {warm:?}");
+        assert_eq!(out, expected, "order {n} over {field}");
+    }
+}
+
+fn held_workspace_cells() {
+    // The conformance results come from the generic route, whose own scratch
+    // the bound of zero keeps off the thread.
+    install_bound(0);
+    let fp7 = |x: u64| Fp::<7>::new(x % 7);
+    let small = move |x: u64| tower_fields::Fq2Small::new(fp7(x), fp7(x >> 3));
+    let nested = move |x: u64| tower_fields::Fq6Small::new(small(x), small(x + 5), small(x + 9));
+    on_serial_worker(|| {
+        held_workspace_owns_its_packing(small, PanelAlgorithm::Karatsuba, 0);
+        held_workspace_owns_its_packing(nested, PanelAlgorithm::Karatsuba, 0);
+        let gf343 = carriers::const_quotient::<3, carriers::Gf343>(fp7);
+        held_workspace_owns_its_packing(&gf343, PanelAlgorithm::Karatsuba, 0);
+        held_workspace_owns_its_packing(
+            &gf343,
+            PanelAlgorithm::EvaluationInterpolation,
+            compact_block_metadata::<3, Fp<7>>(),
+        );
+        let m31 = |x: u64| Fp::<2_147_483_647>::new(x.wrapping_mul(0x9e37_79b9) % 2_147_483_647);
+        let quadratic = move |x: u64| QuadraticM31::new([m31(x), m31(x + 3)]);
+        if m31_lent_route(64) {
+            held_workspace_owns_its_packing(quadratic, PanelAlgorithm::Karatsuba, 0);
+        }
+    });
+}
+
+struct M31Quadratic;
+impl ConstQuotientConfig<2> for M31Quadratic {
+    type BaseField = Fp<2_147_483_647>;
+    const MODULUS: [Fp<2_147_483_647>; 2] = [Fp::new(1), Fp::new(0)];
+}
+type QuadraticM31 = ConstQuotient<2, M31Quadratic>;
+
+/// Without retention, each automatic product allocates its planes and frees
+/// them before it returns, and leaves a held workspace's buffers alone.
+fn automatic_products_free_their_planes() {
+    install_bound(0);
+    on_serial_worker(|| {
+        type F = tower_fields::Fq2Small;
+        let n = 64;
+        let a = FieldMatrix::new(n, n, F::new(Fp::new(3), Fp::new(5)));
+        let output = (n * n * size_of::<F>()) as u64;
+        // Four operand planes, before any sum or product.
+        let planes = (4 * n * n * size_of::<Fp<7>>()) as u64;
+        let mut out = FieldMatrix::zeros(n, n);
+        let mut workspace = PanelWorkspace::new();
+        held_product(&a, &mut out, &mut workspace);
+        gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba);
+        for _ in 0..2 {
+            let (product, requests) =
+                count(|| gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba));
+            assert_eq!(product, out);
+            assert!(requests.bytes >= output + planes, "{requests:?}");
+            // Only the returned matrix outlives the call. The prime store the
+            // previous call left is freed on entry and drawn again.
+            assert_eq!(
+                requests.allocations,
+                requests.deallocations + 1,
+                "{requests:?}"
+            );
+            assert_eq!(retained_thread_scratch_bytes(), 0);
+            let held = held_product(&a, &mut out, &mut workspace);
+            assert!(held.is_zero(), "held workspace: {held:?}");
+        }
+    });
+}
+
+/// Bytes of the plane iterators and row-block slices of a serial compact product.
+fn compact_block_metadata<const D: usize, B: FiniteField>() -> usize {
+    D * size_of::<std::slice::ChunksMut<'static, B>>()
+        + size_of::<Vec<&mut [B]>>()
+        + D * size_of::<&mut [B]>()
 }
 
 fn check<const D: usize, C: ConstQuotientConfig<D>>(
@@ -216,10 +365,7 @@ fn check<const D: usize, C: ConstQuotientConfig<D>>(
         );
         if exact_compact_request {
             // The one output is joined by the plane iterators and row-block slices.
-            let block_metadata_bytes =
-                D * size_of::<std::slice::ChunksMut<'static, C::BaseField>>()
-                    + size_of::<Vec<&mut [C::BaseField]>>()
-                    + D * size_of::<&mut [C::BaseField]>();
+            let block_metadata_bytes = compact_block_metadata::<D, C::BaseField>();
             assert_eq!(
                 (
                     requests.allocations,
@@ -888,6 +1034,14 @@ support::fresh_tuning_test!(
     warm_public_panel_gemm_keeps_its_allocation_budget,
     {
         warm_public_panel_product();
+    },
+    held_workspace_owns_its_packing_buffers,
+    {
+        held_workspace_cells();
+    },
+    zero_retention_frees_automatic_planes_within_the_call,
+    {
+        automatic_products_free_their_planes();
     },
     warm_dense_ple_requests_only_its_outputs,
     {

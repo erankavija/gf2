@@ -1552,7 +1552,8 @@ type Loan<'a> = Option<&'a mut crate::field::panel_gemm::WorkspacePart>;
 
 /// Runs `f` on the GEMM buffers of the lent `part`, or on fresh buffers that
 /// the call frees. The thread's prime GEMM store serves as the part it lent,
-/// and an elimination's part holds them in its [`FpScratch`]; the part is
+/// and an elimination's or panel workspace's part holds them in its
+/// [`FpScratch`]; the part is
 /// drawn only here, after the route's eligibility checks.
 #[inline]
 pub(super) fn with_gemm_buffers<const P: u64, M: ResourceMarker, R>(
@@ -1568,8 +1569,8 @@ pub(super) fn with_gemm_buffers<const P: u64, M: ResourceMarker, R>(
     f(&mut PrimeGemmScratch::default())
 }
 
-/// The GEMM buffers of a lent part: the thread's prime GEMM store, or an
-/// elimination's [`FpScratch`].
+/// The GEMM buffers of a lent part: the thread's prime GEMM store, or the
+/// [`FpScratch`] of an elimination or a panel workspace.
 #[cfg(not(verify_lean))]
 #[inline]
 fn lent_gemm_buffers<const P: u64, M: ResourceMarker>(

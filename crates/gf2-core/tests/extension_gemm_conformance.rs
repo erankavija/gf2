@@ -3036,31 +3036,79 @@ fn characteristic_two_supplies_exactly_two_finite_points() {
     );
 }
 
+/// One workspace serves the runtime fields of one element type in turn, across
+/// shapes and both algorithms, with the generic route's results.
+fn held_workspace_serves<F: PanelCarrier>(fields: &[(F, &dyn Fn(u64) -> F)]) {
+    let mut workspace = PanelWorkspace::new();
+    for algorithm in [
+        PanelAlgorithm::EvaluationInterpolation,
+        PanelAlgorithm::Karatsuba,
+    ] {
+        workspace.set_algorithm(Some(algorithm));
+        for (m, k, n) in [(3, 7, 5), (65, 64, 63), (3, 7, 5), (1, 65, 2)] {
+            for (zero, element) in fields.iter().chain(&fields[..1]) {
+                let a = matrix(m, k, 81, zero, element);
+                let b = matrix(k, n, 82, zero, element);
+                let mut got = FieldMatrix::new(m, n, zero.clone());
+                panel_gemm(
+                    &zero.one_like(),
+                    &a,
+                    &b,
+                    zero,
+                    &mut got.submat_mut(.., ..),
+                    &mut workspace,
+                );
+                assert_eq!(
+                    got,
+                    gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
+                    "{algorithm:?} {m}×{k}×{n}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
-fn reused_evaluation_workspace_tracks_runtime_modulus_changes() {
+fn reused_workspace_tracks_runtime_modulus_changes() {
     let first = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
     let second = runtime_field(vec![Fp::<5>::new(1), Fp::new(2), Fp::new(0), Fp::new(1)]);
-    let mut workspace = PanelWorkspace::new();
-    workspace.set_algorithm(Some(PanelAlgorithm::EvaluationInterpolation));
-    for field in [&first, &second, &first] {
+    held_workspace_serves(&[
+        (first.element(vec![]).unwrap(), &runtime_element(&first, 3)),
+        (
+            second.element(vec![]).unwrap(),
+            &runtime_element(&second, 3),
+        ),
+    ]);
+}
+
+/// The base products of the two binary bases draw different buffers of the
+/// scratch type their element type shares.
+#[test]
+fn reused_workspace_tracks_binary_base_changes() {
+    use gf2_core::gf2m::Gf2mField;
+
+    let [first, second] = [(8, 0x11b), (12, 0x1053)].map(|(m, modulus)| {
+        let base = Gf2mField::new(m, modulus);
+        // The first irreducible x^2 + x + c.
+        let field = (1..)
+            .find_map(|c| {
+                let modulus = vec![base.element(c), base.one(), base.one()];
+                QuotientField::new(base.zero(), FieldPoly::new(modulus)).ok()
+            })
+            .unwrap();
         let zero = field.element(vec![]).unwrap();
-        let element = runtime_element(field, 3);
-        let a = matrix(3, 7, 81, &zero, &element);
-        let b = matrix(7, 5, 82, &zero, &element);
-        let mut got = FieldMatrix::new(3, 5, zero.clone());
-        panel_gemm(
-            &zero.one_like(),
-            &a,
-            &b,
-            &zero,
-            &mut got.submat_mut(.., ..),
-            &mut workspace,
-        );
-        assert_eq!(
-            got,
-            gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
-        );
-    }
+        let element = move |x: u64| {
+            let mask = (1 << m) - 1;
+            field
+                .element(vec![
+                    base.element(mix(x) & mask),
+                    base.element(mix(!x) & mask),
+                ])
+                .unwrap()
+        };
+        (zero, element)
+    });
+    held_workspace_serves(&[(first.0, &first.1), (second.0, &second.1)]);
 }
 
 #[path = "support/core_tuning.rs"]
