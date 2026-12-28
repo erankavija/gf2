@@ -748,12 +748,18 @@ impl<B: FiniteField> PanelBuffers<B> {
         results
     }
 
+    /// The smallest idle plane that holds `rows × cols` entries, otherwise the
+    /// largest one, so that repeating the products of a call regrows none.
     fn take(&mut self, rows: usize, cols: usize) -> Option<FieldMatrix<B>> {
-        if let Some(i) = self.free.iter().rposition(|p| p.shape() == (rows, cols)) {
-            return Some(self.free.swap_remove(i));
-        }
-        // Recursive elimination visits different Schur shapes on every call.
-        self.free.pop()
+        let need = rows * cols * size_of::<B>();
+        let fits = self.free.iter_mut().enumerate().rev().map(|(i, plane)| {
+            let bytes = plane.allocated_bytes();
+            // A plane of the same shape keeps cells that own storage.
+            let reshaped = plane.shape() != (rows, cols);
+            ((bytes < need, bytes.abs_diff(need), reshaped), i)
+        });
+        let (_, i) = fits.min_by_key(|(fit, _)| *fit)?;
+        Some(self.free.swap_remove(i))
     }
 
     fn sum(&mut self, x: &FieldMatrix<B>, y: Option<&FieldMatrix<B>>) -> FieldMatrix<B> {
@@ -2792,7 +2798,9 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField>(
                 }
             });
     });
-    values.len()
+    let products = values.len();
+    workspace.buffers.free.extend(values);
+    products
 }
 
 /// Canonical residues of an [`EvaluationPlan`] for the modulus residues
