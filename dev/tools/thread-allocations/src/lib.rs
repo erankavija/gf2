@@ -13,6 +13,7 @@ thread_local! {
     static REALLOCATIONS: Cell<u64> = const { Cell::new(0) };
     static DEALLOCATIONS: Cell<u64> = const { Cell::new(0) };
     static BYTES: Cell<u64> = const { Cell::new(0) };
+    static LARGEST: Cell<u64> = const { Cell::new(0) };
     static TRACING: Cell<bool> = const { Cell::new(false) };
     static FIRST_SITE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -25,6 +26,11 @@ fn counting() -> bool {
 
 fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>, by: u64) {
     let _ = counter.try_with(|cell| cell.set(cell.get() + by));
+}
+
+fn record_bytes(size: usize) {
+    bump(&BYTES, size as u64);
+    let _ = LARGEST.try_with(|cell| cell.set(cell.get().max(size as u64)));
 }
 
 /// Records the backtrace of the first request inside [`count_traced`].
@@ -55,7 +61,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if counting() {
             bump(&ALLOCATIONS, 1);
-            bump(&BYTES, layout.size() as u64);
+            record_bytes(layout.size());
             trace_first_request();
         }
         // SAFETY: forwarded unchanged.
@@ -65,7 +71,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if counting() {
             bump(&ALLOCATIONS, 1);
-            bump(&BYTES, layout.size() as u64);
+            record_bytes(layout.size());
             trace_first_request();
         }
         // SAFETY: forwarded unchanged.
@@ -83,7 +89,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if counting() {
             bump(&REALLOCATIONS, 1);
-            bump(&BYTES, new_size as u64);
+            record_bytes(new_size);
             trace_first_request();
         }
         // SAFETY: forwarded unchanged.
@@ -98,6 +104,8 @@ pub struct Counts {
     pub reallocations: u64,
     pub deallocations: u64,
     pub bytes: u64,
+    /// Bytes of the largest single request.
+    pub largest: u64,
 }
 
 impl Counts {
@@ -109,19 +117,36 @@ impl Counts {
 /// Runs `body` with this thread's counters recording, and returns its value
 /// beside them.
 pub fn count<T>(body: impl FnOnce() -> T) -> (T, Counts) {
-    for counter in [&ALLOCATIONS, &REALLOCATIONS, &DEALLOCATIONS, &BYTES] {
+    start();
+    let value = body();
+    (value, finish())
+}
+
+/// Resets this thread's counters and starts recording. With [`finish`], it
+/// counts the requests of a pool whose workers each call both.
+pub fn start() {
+    for counter in [
+        &ALLOCATIONS,
+        &REALLOCATIONS,
+        &DEALLOCATIONS,
+        &BYTES,
+        &LARGEST,
+    ] {
         counter.with(|cell| cell.set(0));
     }
     COUNTING.with(|flag| flag.set(true));
-    let value = body();
+}
+
+/// Stops recording on this thread and returns the requests since [`start`].
+pub fn finish() -> Counts {
     COUNTING.with(|flag| flag.set(false));
-    let counts = Counts {
+    Counts {
         allocations: ALLOCATIONS.with(Cell::get),
         reallocations: REALLOCATIONS.with(Cell::get),
         deallocations: DEALLOCATIONS.with(Cell::get),
         bytes: BYTES.with(Cell::get),
-    };
-    (value, counts)
+        largest: LARGEST.with(Cell::get),
+    }
 }
 
 /// [`count`], also returning the backtrace of the section's first allocation

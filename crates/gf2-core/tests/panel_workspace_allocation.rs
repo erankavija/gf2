@@ -1039,6 +1039,16 @@ support::fresh_tuning_test!(
     {
         held_workspace_cells();
     },
+    held_workspace_keeps_the_storage_of_concurrent_products,
+    {
+        #[cfg(feature = "parallel")]
+        concurrent_workspace::keeps_its_storage(0);
+    },
+    held_workspace_keeps_concurrent_storage_with_streamed_evaluation,
+    {
+        #[cfg(feature = "parallel")]
+        concurrent_workspace::keeps_its_storage(usize::MAX);
+    },
     zero_retention_frees_automatic_planes_within_the_call,
     {
         automatic_products_free_their_planes();
@@ -1237,6 +1247,147 @@ mod nested_tower {
             let (_, saved) = saved_by_warming(&matrix(n, flat));
             assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
         });
+    }
+}
+
+/// Requests of concurrent base products through a held workspace, summed over
+/// the workers of the pool.
+#[cfg(feature = "parallel")]
+mod concurrent_workspace {
+    use super::*;
+    use gf2_core::field::matrix::observe_gemm;
+    use gf2_core::field::panel_gemm::{last_panel_observation, PanelRoute};
+
+    const WORKERS: usize = 4;
+
+    /// Bytes of call-local vectors allowed per base product.
+    const METADATA_PER_PRODUCT: usize = 1536;
+
+    /// `split_order` is an order at which the base products split their rows.
+    fn check<const D: usize, C: ConstQuotientConfig<D>>(
+        coordinate: fn(u64) -> C::BaseField,
+        algorithm: PanelAlgorithm,
+        split_order: Option<usize>,
+        failures: &mut Vec<String>,
+    ) where
+        ConstQuotient<D, C>: PanelCarrier<Base = C::BaseField>,
+    {
+        type F<const D: usize, C> = ConstQuotient<D, C>;
+        let entry = carriers::const_quotient::<D, C>(coordinate);
+        let matrix = |m: usize, n: usize, salt: u64| {
+            let cells = (0..(m * n) as u64).map(|i| entry(salt + i * i));
+            FieldMatrix::from_row_major(m, n, cells.collect())
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(WORKERS)
+            .build()
+            .unwrap();
+        let mut workspace = PanelWorkspace::new();
+        workspace.set_algorithm(Some(algorithm));
+        let order = split_order.unwrap_or(128);
+        // Plane sizes that grow, shrink and trade places between the operands
+        // and the result.
+        for (m, k, n) in [
+            (64, 65, 96),
+            (64, 128, 96),
+            (127, 96, 65),
+            (128, 65, 127),
+            (order, order, order),
+            (65, 128, 64),
+        ] {
+            let (a, b) = (matrix(m, k, 3), matrix(k, n, 5));
+            let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+            let mut out = FieldMatrix::zeros(m, n);
+            for call in 1..=4 {
+                pool.broadcast(|_| thread_allocations::start());
+                let (route, _observed) = pool.install(|| {
+                    let mut out = out.submat_mut(.., ..);
+                    let (one, zero) = (F::<D, C>::one(), F::<D, C>::zero());
+                    let ((), observed) =
+                        observe_gemm(|| panel_gemm(&one, &a, &b, &zero, &mut out, &mut workspace));
+                    (last_panel_observation(), observed)
+                });
+                let requests = pool.broadcast(|_| thread_allocations::finish());
+                let bytes: u64 = requests.iter().map(|worker| worker.bytes).sum();
+                let largest = requests.iter().map(|worker| worker.largest).max().unwrap();
+                let label = format!(
+                    "{}, {algorithm:?}, {m}x{k}x{n}, call {call}",
+                    std::any::type_name::<F<D, C>>()
+                );
+                assert_eq!(out, expected, "{label}");
+                let Some(PanelRoute::Panels {
+                    concurrent: true,
+                    base_products,
+                    ..
+                }) = route
+                else {
+                    panic!("{label}: {route:?}");
+                };
+                #[cfg(feature = "simd")]
+                if split_order == Some(m) {
+                    assert!(_observed.base_row_tasks().is_some(), "{label}");
+                }
+                // Each call describes its products, their storage, tasks and
+                // observations in short vectors, whose lengths depend on the
+                // number of products and not on the shape. No single one
+                // reaches the smallest operand packed to a byte per entry.
+                let metadata = (METADATA_PER_PRODUCT * base_products) as u64;
+                let operand = (k * m.min(n)) as u64;
+                if call > 1 && (bytes > metadata || largest >= operand) {
+                    failures.push(format!(
+                        "{label}: {bytes} bytes of {metadata}, largest {largest} of {operand}"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Products after the first of a shape allocate no plane, transpose or
+    /// packing buffer on any worker. `evaluation_bytes` is the operand size
+    /// from which the pool evaluates the operands.
+    pub(super) fn keeps_its_storage(evaluation_bytes: usize) {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        // A grain of zero makes the recursive products concurrent at any
+        // cache size. A bound of zero keeps the reference products' scratch
+        // off the workers.
+        selectors.gemm = selectors
+            .gemm
+            .with_panel_parallel_min_vector_chunks(Some(0))
+            .with_panel_evaluation_min_operand_bytes(Some(evaluation_bytes))
+            .with_panel_workspace_retention_bytes(Some(0));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        type P62 = Fp<{ (1 << 62) - 57 }>;
+        struct Dense<B>(std::marker::PhantomData<B>);
+        impl ConstQuotientConfig<3> for Dense<P62> {
+            type BaseField = P62;
+            const MODULUS: [P62; 3] = [Fp::new(2), Fp::new(3), Fp::new(4)];
+        }
+        impl ConstQuotientConfig<2> for Dense<P62> {
+            type BaseField = P62;
+            const MODULUS: [P62; 2] = [Fp::new(2), Fp::new(3)];
+        }
+        let wide = |x: u64| P62::new(x.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 2);
+        let small = |x: u64| Fp::<7>::new(x % 7);
+        let ternary = |x: u64| Fp::<3>::new(x % 3);
+        // Three products split their rows from four chunks on, each of the
+        // rows whose product with the right operand's entries fills L2.
+        let l2 = tuning::host_caches().l2;
+        let split = (64_usize..)
+            .step_by(64)
+            .find(|n| 4 * l2.div_ceil(n * n) <= 3 * n)
+            .unwrap();
+        let mut failures = Vec::new();
+        let karatsuba = PanelAlgorithm::Karatsuba;
+        let evaluation = PanelAlgorithm::EvaluationInterpolation;
+        check::<2, carriers::Gf49A>(small, karatsuba, Some(split), &mut failures);
+        check::<2, Dense<P62>>(wide, karatsuba, None, &mut failures);
+        check::<3, carriers::Gf343>(small, karatsuba, None, &mut failures);
+        check::<5, carriers::Gf243>(ternary, karatsuba, None, &mut failures);
+        check::<3, Dense<P62>>(wide, evaluation, None, &mut failures);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
 
