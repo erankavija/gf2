@@ -331,11 +331,11 @@ typedef struct {
     int cutoff;
 } product_call;
 
-/* Releasing the previous product is timed, as each timed product releases its own. */
+/* Releasing the previous product is not timed, as in the gf2 arm. */
 static uint64_t call_product(void* context, call_result* result) {
     const product_call* c = context;
-    const uint64_t start = monotonic_ns();
     result_clear(result);
+    const uint64_t start = monotonic_ns();
     if (c->As) result->sliced = sliced_product(c->config, c->As, c->Bs, c->map);
     else result->packed = packed_product(c->config, c->A, c->B, c->cutoff);
     return monotonic_ns() - start;

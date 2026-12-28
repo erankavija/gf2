@@ -297,10 +297,10 @@ a fresh process. Under `--timing steady-state`, each process of either arm makes
 one untimed warm-up call, then timed calls until their total reaches the floor
 (`STEADY_FLOOR_MS`), at least one. The FLINT client takes this as `--warmup 1`
 beside `--min-sample-ms`, `scaling-cell` as `steady <floor-ms>` and
-`m4rie_bench` as `--steady-ms <floor-ms>`. `ns` is their mean, and the row also holds `calls` and the
-warm-up's duration `warmup_ns`. Cells, worker counts and calling threads are
-those of first use. Outside the timed region, the
-output of the last timed call must equal that of the first. The first output of
+`m4rie_bench` as `--steady-ms <floor-ms>`. No arm times the release of a result.
+`ns` is their mean, and the row also holds `calls` and the warm-up's duration
+`warmup_ns`. Cells, worker counts and calling threads are those of first use.
+Outside the timed region, the output of the last timed call must equal that of the first. The first output of
 each arm must agree with gf2's: the paired driver's check for the fields with
 output files, and for GF(2^8), whose arms compare their outputs in process, a
 checksum of the product or inverse and the rank of the factorization.
