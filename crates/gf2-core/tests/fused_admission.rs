@@ -75,26 +75,27 @@ fn byte_schur_prices_packing() {
     });
 }
 
+struct Quartic;
+
+impl Gf2mWideConfig<1> for Quartic {
+    const M: usize = 4;
+    const MODULUS: [u64; 1] = [3];
+}
+
 #[test]
 fn coefficient_tables_amortize_across_rows() {
-    struct Quartic;
-    impl Gf2mWideConfig<1> for Quartic {
-        const M: usize = 4;
-        const MODULUS: [u64; 1] = [3];
-    }
     for (m, pays) in [(2, false), (8, true)] {
         check_schur(Gf2mByte::<Quartic>::new(1), (m, 7, 8), true, pays);
         check_schur(Gf2mByte::<Quartic>::new(1), (m, 7, 9), true, pays);
     }
 }
 
-#[test]
-fn byte_leaf_pays_for_the_codec() {
-    type F = Gf256<Poly11d>;
+fn check_triangular_leaf<F: FiniteField>(one: F, widths: &[(usize, bool)]) {
     with_gf256_classical_for_test(true, || {
-        let a = FieldMatrix::new(8, 8, F::new(1));
-        for (n, pays) in [(8, false), (48, true), (64, true)] {
-            let b = FieldMatrix::new(8, n, F::new(1));
+        let zero = one.zero_like();
+        let a = FieldMatrix::new(8, 8, one.clone());
+        for &(n, pays) in widths {
+            let b = FieldMatrix::new(8, n, one.clone());
             for (route, want) in [
                 (Routes::AUTOMATIC, pays),
                 (forced(1), true),
@@ -109,17 +110,32 @@ fn byte_leaf_pays_for_the_codec() {
                         None,
                         UnitDiag::Stored
                     ),
-                    want
+                    want,
+                    "8 by {n}, {route:?}"
                 );
                 for i in 0..8 {
-                    assert!(out
-                        .row(i)
-                        .iter()
-                        .all(|v| *v == F::new(u8::from(!want || i == 0))));
+                    let expected = if !want || i == 0 { &one } else { &zero };
+                    assert!(out.row(i).iter().all(|v| v == expected));
                 }
             }
         }
     });
+}
+
+#[test]
+fn byte_leaf_pays_for_the_codec() {
+    check_triangular_leaf(
+        Gf256::<Poly11d>::new(1),
+        &[(8, false), (48, true), (64, true)],
+    );
+}
+
+#[test]
+fn quartic_leaf_pays_for_the_codec() {
+    check_triangular_leaf(
+        Gf2mByte::<Quartic>::new(1),
+        &[(25, false), (26, true), (32, true)],
+    );
 }
 
 #[test]
