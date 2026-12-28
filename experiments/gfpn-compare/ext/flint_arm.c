@@ -87,7 +87,11 @@ typedef enum { PRODUCT_AUTO, PRODUCT_KS, PRODUCT_CLASSICAL } product;
         T##_init(coeff, ctx);                                                                      \
         slong *perm = (slong *)flint_malloc(sizeof(slong) * m);                                    \
         uint64_t *inverse = (uint64_t *)flint_malloc(sizeof(uint64_t) * m);                        \
-        uint64_t calls = 0, total = 0;                                                             \
+        arm_sample sample = {0, 0, 0};                                                             \
+        char *last_dir = (char *)arm_alloc(strlen(a->out) + sizeof "/last", 1);                    \
+        sprintf(last_dir, "%s/last", a->out);                                                      \
+        arm_args last = *a;                                                                        \
+        last.out = last_dir;                                                                       \
         do {                                                                                       \
             if (ple || operation_is(a, ARM_RREF))                                                  \
                 T##_mat_set(W, A, ctx);                                                            \
@@ -104,7 +108,7 @@ typedef enum { PRODUCT_AUTO, PRODUCT_KS, PRODUCT_CLASSICAL } product;
                 T##_mat_init(L, m, rank, ctx);                                                     \
                 T##_mat_init(E, rank, n, ctx);                                                     \
                 for (slong i = 0; i < m; ++i) {                                                    \
-                    /* LU permutes A; P in A = P L E is its inverse. */                         \
+                    /* LU permutes A; P in A = P L E is its inverse. */                            \
                     inverse[perm[i]] = (uint64_t)i;                                                \
                     for (slong j = 0; j < rank; ++j) {                                             \
                         if (i == j)                                                                \
@@ -129,22 +133,23 @@ typedef enum { PRODUCT_AUTO, PRODUCT_KS, PRODUCT_CLASSICAL } product;
             else                                                                                   \
                 T##_mat_minpoly(poly, A, ctx);                                                     \
             uint64_t elapsed = now_ns() - start;                                                   \
-            total += elapsed ? elapsed : 1;                                                        \
-            ++calls;                                                                               \
-            if (calls == 1) {                                                                      \
-                output_dir(a);                                                                     \
+            int first = record_call(a, &sample, elapsed);                                          \
+            /* A warm-up sample also writes its last output, for comparison with the first. */     \
+            if (first || (a->warmup && sample.total_ns >= a->minimum_ns)) {                        \
+                const arm_args *to = first ? a : &last;                                            \
+                output_dir(to);                                                                    \
                 if (ple) {                                                                         \
-                    FILE *f = file_at(a->out, "rank.txt", "w");                                    \
+                    FILE *f = file_at(to->out, "rank.txt", "w");                                   \
                     fprintf(f, "%ld\n", rank);                                                     \
                     close_file(f);                                                                 \
-                    f = file_at(a->out, "P.bin", "wb");                                            \
+                    f = file_at(to->out, "P.bin", "wb");                                           \
                     for (slong i = 0; i < m; ++i)                                                  \
                         write_word(f, inverse[i]);                                                 \
                     close_file(f);                                                                 \
-                    T##_write(L, "L.bin", a, ctx);                                                 \
-                    T##_write(E, "E.bin", a, ctx);                                                 \
+                    T##_write(L, "L.bin", to, ctx);                                                \
+                    T##_write(E, "E.bin", to, ctx);                                                \
                 } else if (operation_is(a, ARM_CHARPOLY) || operation_is(a, ARM_MINPOLY)) {        \
-                    FILE *f = file_at(a->out, "coefficients.bin", "wb");                           \
+                    FILE *f = file_at(to->out, "coefficients.bin", "wb");                          \
                     for (slong i = 0; i < T##_poly_length(poly, ctx); ++i) {                       \
                         T##_poly_get_coeff(coeff, poly, i, ctx);                                   \
                         T##_write_element(f, coeff, a, ctx);                                       \
@@ -156,14 +161,15 @@ typedef enum { PRODUCT_AUTO, PRODUCT_KS, PRODUCT_CLASSICAL } product;
                               : solve                    ? "x.bin"                                 \
                               : operation_is(a, ARM_INV) ? "inverse.bin"                           \
                                                          : "R.bin",                                \
-                              a, ctx);                                                             \
+                              to, ctx);                                                            \
             }                                                                                      \
             if (ple) {                                                                             \
                 T##_mat_clear(L, ctx);                                                             \
                 T##_mat_clear(E, ctx);                                                             \
             }                                                                                      \
-        } while (total < a->minimum_ns);                                                           \
-        reply(a, calls, total, applied_workers());                                             \
+        } while (sample.total_ns < a->minimum_ns);                                                 \
+        reply_with_first_use(a, sample.calls, sample.total_ns, applied_workers(), sample.cold_ns); \
+        free(last_dir);                                                                            \
         T##_clear(coeff, ctx);                                                                     \
         T##_poly_clear(poly, ctx);                                                                 \
         flint_free(perm);                                                                          \

@@ -292,11 +292,24 @@ cells enter the run configuration as `both_threads`.
 
 `scaling-curves.py` times gf2 from the main thread at every worker count and
 adds the arm `gf2-pool-worker` on the cells under `scaling` in the same file.
-Each scaling measurement is one call in a fresh process. Rows in `timings.jsonl`
-and `curves.csv` state `timing_kind` as `first-use`, and the scaling verdict
-starts with a `timing-kind` line. Earlier journal rows have the same first-use
-basis. The closed verdicts of @/issue/24499dc6 are first-use verdicts.
-@/issue/8b072229 tracks steady-state scaling. The journals also state
+Under `--timing first-use`, the default, each scaling measurement is one call in
+a fresh process. Under `--timing steady-state`, each process of either arm makes
+one untimed warm-up call, then timed calls until their total reaches the floor
+(`STEADY_FLOOR_MS`, or `--steady-floor-ms`), at least one. The FLINT client takes
+this as `--warmup 1` beside `--min-sample-ms`, and `scaling-cell` as
+`steady <floor-ms>`. `ns` is their mean, and the row also holds `calls` and the
+warm-up's duration `warmup_ns`. Cells, worker counts and calling threads are
+those of first use. Outside the timed region, the
+output of the last timed call must equal that of the first. The GF(2^8) gf2
+helper writes no file and compares its outputs in process. The harness has no
+steady-state command for the `m4rie_bench` reference of GF(2^8) and refuses to
+time it in that mode.
+
+Rows in `timings.jsonl` and `curves.csv` state `timing_kind`, and a row without
+one is first use. An output directory and `--winners-from` hold one kind, so the
+reference of a steady-state curve comes from a steady-state screen. The scaling
+verdict refuses mixed input and starts with a `timing-kind` line. The closed
+verdicts of @/issue/24499dc6 are first-use verdicts. The journals also state
 `calling_thread`. `scaling-verdict.py` reduces the two
 contexts separately against the same references, prefixes the lines of the
 second with `pool-worker-`, and names each cell whose verdicts differ in a

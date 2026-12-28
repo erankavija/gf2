@@ -149,7 +149,7 @@ typedef struct {
     const char *cell, *fixture, *out, *repr, *mul, *type;
     uint64_t p, *modulus, minimum_ns;
     size_t degree, rows, cols;
-    int workers;
+    int workers, warmup;
     arm_operation operation;
 } arm_args;
 
@@ -200,6 +200,10 @@ static arm_args parse_args(int argc, char **argv) {
             if (!n || n > INT32_MAX)
                 die("invalid workers");
             a.workers = (int)n;
+        } else if (!strcmp(k, "--warmup")) {
+            if (integer(v) != 1)
+                die("expected --warmup 1");
+            a.warmup = 1;
         } else if (!strcmp(k, "--min-sample-ms")) {
             uint64_t n = integer(v);
             if (n > UINT64_MAX / 1000000)
@@ -210,6 +214,8 @@ static arm_args parse_args(int argc, char **argv) {
     }
     if (!a.cell || !a.fixture || !a.out)
         die("missing cell, fixture or out");
+    if (a.warmup && !a.minimum_ns)
+        die("--warmup needs a positive --min-sample-ms");
     const char *op = strchr(a.cell, '/');
     if (!op)
         die("invalid cell");
@@ -302,11 +308,14 @@ typedef struct {
     uint64_t calls, total_ns, cold_ns;
 } arm_sample;
 
-/* Returns whether this is the call whose output the client writes. */
+/* Returns whether this is the call whose output the client writes. The first call of a warm-up
+   or of a forward sparse product is kept apart in cold_ns; with a positive floor it stays out of
+   the mean. A client repeats while total_ns is below the floor. */
 static inline int record_call(const arm_args *a, arm_sample *sample, uint64_t elapsed) {
     int first = sample->calls == 0 && sample->cold_ns == 0;
     elapsed = elapsed ? elapsed : 1;
-    if (first && (operation_is(a, ARM_SPARSE_MATVEC) || operation_is(a, ARM_SPARSE_MATMAT))) {
+    if (first && (a->warmup || operation_is(a, ARM_SPARSE_MATVEC) ||
+                  operation_is(a, ARM_SPARSE_MATMAT))) {
         sample->cold_ns = elapsed;
         if (a->minimum_ns)
             return first;

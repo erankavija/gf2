@@ -309,34 +309,58 @@ fn write_output<F: FieldIdentity>(
     Ok(())
 }
 
+/// The calls of one sample.
 #[derive(Debug, PartialEq)]
-struct Repeated {
-    calls: u64,
-    total: Duration,
-    cold: Option<Duration>,
+pub struct Sample {
+    /// Calls in the mean.
+    pub calls: u64,
+    /// Sum of their durations.
+    pub total: Duration,
+    /// Duration of the first call, when it is reported apart.
+    pub cold: Option<Duration>,
 }
 
-/// The rule of `record_call` in `ext/protocol.h`.
-fn sample(
+/// Repeats `call`, which returns its output and its duration, until the
+/// counted durations reach `minimum`; `first` takes the first output. Returns
+/// the output of the last later call, each earlier one being dropped before
+/// its successor runs.
+///
+/// The first call counts toward the mean unless `split_first` is set, which
+/// reports it as `cold` and, with a positive `minimum`, keeps it out of the
+/// mean: then it is an untimed warm-up followed by at least one counted call.
+/// This is the rule of `record_call` in `ext/protocol.h`.
+///
+/// # Errors
+/// Returns the first error of `call` or `first`.
+pub fn sample<T>(
     split_first: bool,
     minimum: Duration,
-    mut call: impl FnMut() -> Result<Duration>,
-) -> Result<Repeated> {
-    let mut call = || -> Result<Duration> { Ok(call()?.max(Duration::from_nanos(1))) };
-    let first = call()?;
-    let mut sample = Repeated {
+    mut call: impl FnMut() -> Result<(T, Duration)>,
+    first: impl FnOnce(T) -> Result<()>,
+) -> Result<(Sample, Option<T>)> {
+    let mut call = || -> Result<(T, Duration)> {
+        let (output, elapsed) = call()?;
+        Ok((output, elapsed.max(Duration::from_nanos(1))))
+    };
+    let (output, elapsed) = call()?;
+    first(output)?;
+    let mut sample = Sample {
         calls: 1,
-        total: first,
-        cold: split_first.then_some(first),
+        total: elapsed,
+        cold: split_first.then_some(elapsed),
     };
     if split_first && !minimum.is_zero() {
         (sample.calls, sample.total) = (0, Duration::ZERO);
     }
+    let mut last = None;
     while sample.total < minimum {
-        sample.total += call()?;
+        drop(last.take());
+        let (output, elapsed) = call()?;
+        last = Some(output);
+        sample.total += elapsed;
         sample.calls += 1;
     }
-    Ok(sample)
+    Ok((sample, last))
 }
 
 struct Run<'a> {
@@ -344,6 +368,7 @@ struct Run<'a> {
     fixture: &'a Path,
     out: &'a Path,
     minimum: Duration,
+    warmup: bool,
     order: CoordinateOrder,
     rref_mode: RrefMode,
 }
@@ -368,14 +393,15 @@ impl RuntimeFieldTask for Run<'_> {
     fn run_with<F: FieldIdentity>(self, witness: F) -> Result<Timing> {
         let inputs = load(self.cell, self.fixture, self.order, &witness)?;
         let forward_sparse = self.cell.operation.is_forward_sparse();
-        let mut first = true;
-        let sample = sample(forward_sparse, self.minimum, || {
-            let (output, elapsed) = call(self.cell.operation, &inputs, self.rref_mode)?;
-            if std::mem::take(&mut first) {
-                write_output(self.out, output, self.order)?;
-            }
-            Ok(elapsed)
-        })?;
+        let (sample, last) = sample(
+            self.warmup || forward_sparse,
+            self.minimum,
+            || call(self.cell.operation, &inputs, self.rref_mode),
+            |output| write_output(self.out, output, self.order),
+        )?;
+        if let Some(output) = last.filter(|_| self.warmup) {
+            write_output(&self.out.join("last"), output, self.order)?;
+        }
         // Characteristic-2 carriers take no prime-field route.
         let routes = (self.cell.field.spec().p != 2
             && (forward_sparse || Grid::for_field(self.cell.field) == Grid::OffGrid))
@@ -424,6 +450,34 @@ pub fn run_cell(
     )
 }
 
+/// The steady-state form of [`run_cell`] on the current thread and its pool:
+/// one untimed warm-up call, reported as `cold_ns`, then timed calls until
+/// their total reaches `floor`, at least one. The last output is written to
+/// `out/last`, outside the timed region.
+///
+/// # Errors
+/// As [`run_cell`], and on a zero `floor`.
+///
+/// # Panics
+/// As [`run_cell`].
+pub fn run_cell_steady(cell: Cell, fixture: &Path, out: &Path, floor: Duration) -> Result<Timing> {
+    if floor.is_zero() {
+        return Err("the steady-state floor must be positive".into());
+    }
+    dispatch(
+        cell.field,
+        Run {
+            cell,
+            fixture,
+            out,
+            minimum: floor,
+            warmup: true,
+            order: CoordinateOrder::Power,
+            rref_mode: RrefMode::Reduced,
+        },
+    )
+}
+
 pub(crate) fn run_cell_variant(
     cell: Cell,
     fixture: &Path,
@@ -448,6 +502,7 @@ pub(crate) fn run_cell_variant(
             fixture,
             out,
             minimum,
+            warmup: false,
             rref_mode,
             order: match carrier {
                 Carrier::Tower => CoordinateOrder::Tower,

@@ -432,12 +432,52 @@ fn a_sample_separates_the_first_call_of_forward_sparse_only() -> Result<()> {
         (false, 20, 2, 21),
     ] {
         let mut elapsed = [17, 4, 6].into_iter();
-        let sample = sample(split_first, ns(minimum), || Ok(ns(elapsed.next().unwrap())))?;
+        let (sample, _) = sample(
+            split_first,
+            ns(minimum),
+            || Ok(((), ns(elapsed.next().unwrap()))),
+            Ok,
+        )?;
         let cold = split_first.then_some(ns(17));
-        let expected = Repeated {
+        let expected = Sample {
             calls,
             total: ns(total),
             cold,
+        };
+        assert_eq!(sample, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_warmed_sample_times_at_least_one_call_and_returns_the_last_output() -> Result<()> {
+    let ns = Duration::from_nanos;
+    // (durations of the calls, calls in the mean, their total) under a floor of 10.
+    for (durations, calls, total) in [
+        (&[100, 4, 4, 4][..], 3, 12),
+        (&[100, 50][..], 1, 50),
+        (&[1, 10][..], 1, 10),
+    ] {
+        let mut made = 0;
+        let mut first = None;
+        let (sample, last) = sample(
+            true,
+            ns(10),
+            || {
+                made += 1;
+                Ok((made, ns(durations[made - 1])))
+            },
+            |output| {
+                first = Some(output);
+                Ok(())
+            },
+        )?;
+        assert_eq!(made, durations.len());
+        assert_eq!((first, last), (Some(1), Some(durations.len())));
+        let expected = Sample {
+            calls,
+            total: ns(total),
+            cold: Some(ns(durations[0])),
         };
         assert_eq!(sample, expected);
     }
