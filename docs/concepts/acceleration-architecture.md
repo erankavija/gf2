@@ -254,9 +254,23 @@ the caller exceeds the cost of the hand-over:
 
 $$W \cdot \frac{n - 1}{n} > h \cdot \text{workers} \cdot \text{L1d}$$
 
-$W$ is the output rows times the tables times the cache lines of an output
-row, in bytes. The right side is a model of using the pool, one L1 data cache of
-reads per worker for each hand-over the call pays before it gains. A caller on
+$W$ counts one lookup per output row and table, in equivalent bytes of
+cache reads. For an output row of $w$ words and a cache line of $L$ words,
+each lookup costs $\max(\lceil w/L\rceil, Q(w)/Q(L))$ lines. The first
+term counts lines read. The second accounts for the shift, mask and stride
+multiply used to locate an entry, then one access per vector and per
+remaining word (@/issue/072c2e63).
+
+$$Q(t) = 3 + \lfloor t/v(t)\rfloor + (t \bmod v(t))$$
+
+Here $v(t)$ is the selected vector width in words at stride $t$, or one
+for scalar execution. Direct row XOR and an explicit
+`bit_backend.simd_min_words` setting use the line count alone. The same
+fallback applies outside the supported cache geometry, which requires
+whole words per line and a line size in bytes that fits in 32 bits.
+
+The right side models the cost of using the pool. Each hand-over costs
+one L1 data cache of reads per worker. A caller on
 a worker of the current pool pays for waking the workers and for waiting for the
 last strip, $h = 2$. A caller outside the pool also pays for its own wake-up,
 $h = 3$. The cost grows with the pool, so a small product can run in
