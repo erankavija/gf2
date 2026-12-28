@@ -1134,6 +1134,57 @@ mod tests {
         }
     }
 
+    /// A 48 KiB L1d gives blocking widths off the multiples of 64 that the
+    /// bit-sliced schedule takes as orders.
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    mod bit_sliced_orders_at_48_kib_l1d {
+        use super::*;
+        use crate::core_tuning as support;
+        use crate::tuning::{self, CoreSelectors, CoreTuning};
+
+        fn blockings() -> [Gf256GemmBlocking; 2] {
+            [1280 << 10, 2 << 20].map(|l2| {
+                let caches = HostCaches {
+                    l1d: 48 << 10,
+                    l2,
+                    line: 64,
+                };
+                Gf256GemmBlocking::for_caches(caches, 32)
+            })
+        }
+
+        fn takes(n: usize, blocking: Gf256GemmBlocking) -> bool {
+            let shape = GemmShape { m: n, k: n, n };
+            crate::gf2m::gf256_karatsuba::takes_bit_sliced_route(&shape, blocking)
+        }
+
+        #[test]
+        fn the_default_declines_the_rounded_width_and_takes_its_double() {
+            crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
+                for blocking in blockings() {
+                    let order = blocking.width() / 64 * 64;
+                    assert!(!takes(order, blocking), "{blocking:?}");
+                    assert!(takes(2 * order, blocking), "{blocking:?}");
+                }
+            });
+        }
+
+        support::fresh_tuning_test!(an_installed_minimum_admits_the_rounded_width, {
+            let mut selectors = CoreSelectors::CONSERVATIVE;
+            selectors.gemm = selectors
+                .gemm
+                .with_sliced_karatsuba_min_order(NonZeroUsize::new(64));
+            tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                selectors,
+            )))
+            .unwrap();
+            for blocking in blockings() {
+                let order = blocking.width() / 64 * 64;
+                assert!(takes(order, blocking), "{blocking:?}");
+            }
+        });
+    }
+
     #[test]
     fn the_untranspose_is_the_same_at_every_tile() {
         for (k, n) in [

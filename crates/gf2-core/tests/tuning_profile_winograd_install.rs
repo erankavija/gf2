@@ -26,10 +26,16 @@ fn square(n: usize, salt: u64) -> FieldMatrix<Byte> {
     matrix
 }
 
-/// The route of a square at the byte blocking width, which the
-/// conservative bit-sliced schedule declines, with its product checked.
-fn route_at_blocking_width() -> WinogradRoute {
-    let n = Gf256GemmBlocking::structural().width();
+/// The byte blocking width rounded down to a multiple of 64, as the
+/// bit-sliced schedule takes no other order.
+fn blocking_order() -> usize {
+    Gf256GemmBlocking::structural().width() / 64 * 64
+}
+
+/// The route of a square at [`blocking_order`], which the conservative
+/// bit-sliced schedule declines, with its product checked.
+fn route_at_blocking_order() -> WinogradRoute {
+    let n = blocking_order();
     let (a, b) = (square(n, 1), square(n, 2));
     let (product, route) = gemm_winograd_observed(&a, &b);
     assert_eq!(product, gemm(&a, &b));
@@ -45,17 +51,17 @@ fn half_l2_admits(n: usize) -> bool {
 support::fresh_tuning_test!(
     conservative_profile_peels_where_the_half_l2_rule_admits,
     {
-        let n = Gf256GemmBlocking::structural().width();
+        let n = blocking_order();
         let expected = if half_l2_admits(n) {
             WinogradRoute::Winograd
         } else {
             WinogradRoute::Classical
         };
-        assert_eq!(route_at_blocking_width(), expected);
+        assert_eq!(route_at_blocking_order(), expected);
     },
     installed_karatsuba_order_keeps_the_square_whole,
     {
-        let n = Gf256GemmBlocking::structural().width();
+        let n = blocking_order();
         let mut selectors = CoreSelectors::CONSERVATIVE;
         selectors.gemm = selectors
             .gemm
@@ -64,6 +70,6 @@ support::fresh_tuning_test!(
             selectors,
         )))
         .unwrap();
-        assert_eq!(route_at_blocking_width(), WinogradRoute::Classical);
+        assert_eq!(route_at_blocking_order(), WinogradRoute::Classical);
     }
 );
