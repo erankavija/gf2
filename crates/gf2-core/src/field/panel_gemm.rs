@@ -322,7 +322,6 @@ fn pooled_evaluation<B>(
 #[cfg(not(verify_lean))]
 fn concurrent_kernel<B: FiniteField>(
     choice: Routes,
-    gemm: &crate::tuning::GemmSelectors,
     d: usize,
     algorithm: PanelAlgorithm,
     shape: (usize, usize, usize),
@@ -337,11 +336,9 @@ fn concurrent_kernel<B: FiniteField>(
             PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
             PanelAlgorithm::Karatsuba => terminal_group_width(d),
         };
-        let cap = if recursive {
-            gemm.panel_parallel_batch_cap()
-                .map_or(products, |cap| cap.get().min(products))
-        } else {
-            products
+        let cap = match choice.panel_batch_cap {
+            crate::reference::PanelBatchCap::AtMost(cap) if recursive => cap.get().min(products),
+            _ => products,
         };
         if cap < minimum {
             return None;
@@ -370,7 +367,7 @@ fn concurrent_kernel<B: FiniteField>(
             && minimum == 2
             && workers / products < 2
             && !workers.is_multiple_of(products)
-            && crate::gfp::simd_ops::m31_rows_fill_pool::<B>(choice, gemm, shape, workers)
+            && crate::gfp::simd_ops::m31_rows_fill_pool::<B>(choice, shape, workers)
         {
             return None;
         }
@@ -382,7 +379,7 @@ fn concurrent_kernel<B: FiniteField>(
     }
     #[cfg(not(feature = "parallel"))]
     {
-        let _ = (choice, gemm, d, algorithm, shape);
+        let _ = (choice, d, algorithm, shape);
         None
     }
 }
@@ -514,11 +511,9 @@ pub(crate) fn panel_route_with_policy<F: PanelCarrier>(
     let Selection { algorithm, compact } =
         select_algorithm(choice, sample, (m, k, n), forced, &mut None);
     let d = sample.relative_degree();
-    let tuning = crate::tuning::active();
-    let gemm = tuning.gemm();
     PanelRoute::Panels {
         relative_degree: d,
-        concurrent: concurrent_kernel::<F::Base>(choice, gemm, d, algorithm, (m, k, n)).is_some()
+        concurrent: concurrent_kernel::<F::Base>(choice, d, algorithm, (m, k, n)).is_some()
             && (compact.is_none() || pooled_evaluation::<F::Base>(choice, (m, k, n), l2)),
         base_products: match algorithm {
             PanelAlgorithm::Karatsuba => base_product_count(d),
@@ -1922,8 +1917,9 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// each running every point on its rows.
 /// Other Karatsuba products batch each terminal group of three or six
 /// independently. A base product needs one vector chunk per base element
-/// in private L2 by default. The recursive grain and batch cap are
-/// configurable through [`crate::reference::PanelSchedule`] and [`crate::tuning::GemmSelectors`], respectively.
+/// in private L2 by default. [`crate::reference::PanelSchedule`] sets the
+/// recursive grain. [`crate::reference::Routes::with_panel_batch_cap`] bounds
+/// the number of operand pairs staged per wave for a single call.
 /// A batch of small-prime byte-lane products splits its rows if the
 /// products leave a partial wave on the available workers and the combined
 /// output has more full chunks than products. Each chunk has
@@ -2122,10 +2118,8 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
         workspace.algorithm,
         &mut workspace.compact,
     );
-    let tuning = crate::tuning::active();
-    let gemm = tuning.gemm();
     // Compact evaluation fuses its products with the transforms of their rows.
-    let batch = concurrent_kernel::<F::Base>(choice, gemm, d, algorithm, (m, k, n))
+    let batch = concurrent_kernel::<F::Base>(choice, d, algorithm, (m, k, n))
         .filter(|_| compact.is_none() || pooled_evaluation::<F::Base>(choice, (m, k, n), l2));
     if workspace.exact {
         let route = (algorithm, compact.is_some(), batch.is_some());
@@ -4695,7 +4689,6 @@ mod tests {
         use crate::core_tuning as support;
         use crate::field::matrix::force_gemm_task_rows;
         use crate::gfp::simd_ops::fp_m31_gemm_classical_available;
-        use crate::tuning::CoreSelectors;
         use gf2_kernels_simd::mersenne::M31_GEMM_ROWS;
         use std::num::NonZeroUsize;
 
@@ -4706,7 +4699,6 @@ mod tests {
                 fp_m31_gemm_classical_available::<M31>(),
             )]);
             let depth = (crate::tuning::host_caches().l2 / size_of::<u32>()).max(1);
-            let selectors = CoreSelectors::CONSERVATIVE.gemm;
             for workers in [2, 4, 5] {
                 rayon::ThreadPoolBuilder::new()
                     .num_threads(workers)
@@ -4718,7 +4710,6 @@ mod tests {
                             force_gemm_task_rows(grain.and_then(NonZeroUsize::new));
                             concurrent_kernel::<Fp<M31>>(
                                 Routes::AUTOMATIC,
-                                &selectors,
                                 2,
                                 PanelAlgorithm::Karatsuba,
                                 (rows, depth, 1),
@@ -5423,7 +5414,6 @@ mod tests {
                     ((5, 2, 3), Some(usize::MAX), false),
                 ] {
                     let (m, k, n) = shape;
-                    let selectors = crate::tuning::CoreSelectors::CONSERVATIVE.gemm;
                     let choice = minimum.map_or(Routes::AUTOMATIC, |v| {
                         Routes::AUTOMATIC.with_panel_schedule(
                             crate::reference::PanelSchedule::AUTOMATIC.with_min_transform_bytes(
@@ -5433,7 +5423,7 @@ mod tests {
                             ),
                         )
                     });
-                    let batch = concurrent_kernel::<Base>(choice, &selectors, 4, algorithm, shape);
+                    let batch = concurrent_kernel::<Base>(choice, 4, algorithm, shape);
                     assert_eq!(batch.is_some(), workers > 1);
                     // The gate compact evaluation shares.
                     assert_eq!(
@@ -5539,22 +5529,63 @@ mod tests {
                 .collect()
         }
 
-        for (degree, limit, minimum, widths) in [
-            (5, 6, 2, &[6, 3, 6][..]),
-            (5, 4, 2, &[4, 2, 3, 4, 2]),
-            (5, 2, 2, &[2, 2, 2, 2, 1, 2, 2, 2]),
-            (5, 4, 4, &[4, 2, 4, 2]),
-            (4, 6, 2, &[3, 3, 3]),
-            (4, 4, 4, &[]),
-        ] {
-            let batch = ConcurrentProducts {
-                multiply: record,
-                limit,
-                minimum,
-            };
-            check_karatsuba(degree, (2, 3, 4), 41, Some(&batch));
-            assert_eq!(std::mem::take(&mut *WIDTHS.lock().unwrap()), widths);
-        }
+        let check = || {
+            let shape = (2, 3, 4);
+            for (degree, cap, minimum, widths) in [
+                (5, None, 2, &[6, 3, 6][..]),
+                (5, Some(1), 2, &[]),
+                (5, Some(2), 2, &[2, 2, 2, 2, 1, 2, 2, 2]),
+                (5, Some(3), 2, &[3, 3, 3, 3, 3]),
+                (5, Some(4), 2, &[4, 2, 3, 4, 2]),
+                (5, Some(5), 2, &[5, 1, 3, 5, 1]),
+                (5, Some(6), 2, &[6, 3, 6]),
+                (5, Some(4), 4, &[4, 2, 4, 2]),
+                (4, None, 2, &[3, 3, 3]),
+                (4, Some(4), 4, &[]),
+            ] {
+                #[cfg(feature = "parallel")]
+                let batch = {
+                    use crate::reference::{Extent, PanelBatchCap, PanelSchedule};
+                    use std::num::NonZeroUsize;
+
+                    let choice = Routes::AUTOMATIC.with_panel_batch_cap(
+                        cap.and_then(NonZeroUsize::new)
+                            .map_or(PanelBatchCap::Automatic, PanelBatchCap::AtMost),
+                    );
+                    let choice = choice.with_panel_schedule(
+                        PanelSchedule::AUTOMATIC
+                            .with_min_products(Extent::Exactly(NonZeroUsize::new(minimum).unwrap()))
+                            .with_recursive_grain(Extent::Exactly(NonZeroUsize::MIN)),
+                    );
+                    concurrent_kernel::<Base>(choice, degree, PanelAlgorithm::Karatsuba, shape).map(
+                        |batch| ConcurrentProducts {
+                            multiply: record,
+                            ..batch
+                        },
+                    )
+                };
+                #[cfg(not(feature = "parallel"))]
+                let batch = Some(ConcurrentProducts {
+                    multiply: record,
+                    limit: cap.unwrap_or(6),
+                    minimum,
+                });
+                check_karatsuba(degree, shape, 41, batch.as_ref());
+                assert_eq!(
+                    std::mem::take(&mut *WIDTHS.lock().unwrap()),
+                    widths,
+                    "degree {degree}, cap {cap:?}, minimum {minimum}",
+                );
+            }
+        };
+        #[cfg(feature = "parallel")]
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(6)
+            .build()
+            .unwrap()
+            .install(check);
+        #[cfg(not(feature = "parallel"))]
+        check();
     }
 
     fn modulus_polynomial<const R: usize, const P: u64>() -> FieldPoly<Fp<P>> {
