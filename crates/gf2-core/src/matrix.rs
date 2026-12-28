@@ -913,6 +913,28 @@ impl BitMatrix {
     /// Find the first row >= start_row that has a 1 in the given column.
     ///
     /// Returns `None` if no such row exists or an index is out of range.
+    ///
+    /// # Complexity
+    ///
+    /// Examines one word per row from `start_row` through the first match
+    /// or the end of the matrix. Uses constant extra space.
+    ///
+    /// # Examples
+    ///
+    /// Select a pivot below an already reduced first row.
+    ///
+    /// ```
+    /// use gf2_core::BitMatrix;
+    ///
+    /// let mut a = BitMatrix::zeros(3, 3);
+    /// a.set(0, 0, true);
+    /// a.set(0, 1, true);
+    /// a.set(2, 1, true);
+    /// let pivot = a.find_pivot_row(1, 1).unwrap();
+    /// a.swap_rows(1, pivot);
+    /// a.row_xor(0, 1);
+    /// assert_eq!(a.find_pivot_row(1, 0), Some(1));
+    /// ```
     pub fn find_pivot_row(&self, col: usize, start_row: usize) -> Option<usize> {
         if col >= self.cols || start_row >= self.rows {
             return None;
@@ -1115,6 +1137,10 @@ impl BitMatrix {
     /// Converts this dense matrix to a CSR SpBitMatrix.
     ///
     /// This scans all bits and records set columns per row.
+    ///
+    /// # Complexity
+    ///
+    /// See [`SpBitMatrix::from_dense`](crate::SpBitMatrix::from_dense).
     pub fn to_sparse(&self) -> crate::sparse::SpBitMatrix {
         crate::sparse::SpBitMatrix::from_dense(self)
     }

@@ -35,6 +35,7 @@ impl std::fmt::Debug for IraEncoder {
         f.debug_struct("IraEncoder")
             .field("n", &self.n)
             .field("k", &self.k)
+            .field("m", &self.m)
             .finish_non_exhaustive()
     }
 }
@@ -116,9 +117,13 @@ impl IraEncoder {
     pub(crate) fn encode_scalar_into(&self, info: &BitVec, codeword: &mut BitVec) {
         codeword.copy_bits(0, info, 0, self.k);
         let mut accumulated = false;
-        for (row, variables) in self.check_info_vars.iter().enumerate() {
-            accumulated ^= Self::info_syndrome(info, variables);
-            codeword.set(self.k + row, accumulated);
+        for (block, checks) in self.check_info_vars.chunks(64).enumerate() {
+            let mut word = 0;
+            for (bit, variables) in checks.iter().enumerate() {
+                accumulated ^= Self::info_syndrome(info, variables);
+                word |= u64::from(accumulated) << bit;
+            }
+            codeword.write_bits(self.k + block * 64, &[word], checks.len());
         }
     }
 
@@ -126,31 +131,6 @@ impl IraEncoder {
         variables
             .iter()
             .fold(false, |sum, &var| sum ^ info.get(var))
-    }
-
-    /// Writes the codeword of `info` into `codeword`, using `syndrome` and
-    /// `parity` as scratch, in O(nnz + n) without allocating.
-    ///
-    /// The caller supplies `info.len() == k`, `codeword.len() == n` and
-    /// `syndrome.len() == parity.len() == m`; other lengths panic or leave
-    /// unspecified bits.
-    pub(crate) fn encode_with(
-        &self,
-        info: &BitVec,
-        syndrome: &mut BitVec,
-        parity: &mut BitVec,
-        codeword: &mut BitVec,
-    ) {
-        for (p, vars) in self.check_info_vars.iter().enumerate() {
-            syndrome.set(p, Self::info_syndrome(info, vars));
-        }
-        let mut accumulated = false;
-        for p in 0..self.m {
-            accumulated ^= syndrome.get(p);
-            parity.set(p, accumulated);
-        }
-        codeword.copy_bits(0, info, 0, self.k);
-        codeword.copy_bits(self.k, parity, 0, self.m);
     }
 
     /// Returns the codeword length n.

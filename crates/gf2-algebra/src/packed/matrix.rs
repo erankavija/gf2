@@ -7,6 +7,11 @@ use super::PackedFieldVec;
 /// Rectangular `rows × cols` matrix over `Fp<P>`, stored column-major as one
 /// packed vector of length `rows` per column, so the column-iterating
 /// permanent kernels borrow a column without copying.
+///
+/// Equality compares both dimensions and the ordered columns. This
+/// distinguishes matrices with different row counts even when both have
+/// zero columns. Debug output shows the dimensions and each stored column
+/// using the vector type's formatter.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PackedMatrix<const P: u64, V> {
     /// One vector per column, each of length `rows`.

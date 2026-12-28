@@ -1545,7 +1545,7 @@ impl From<PreprocessError> for LdpcEncodeError {
 /// and worker-local scratch.
 ///
 /// Compatible with every code of equal parity-check content, however it was
-/// built. IRA scratch is the syndrome and accumulated parity, `m` bits each;
+/// built. IRA holds only the shared encoder.
 /// RREF scratch is an [`RuEncodeWorkspace`].
 #[derive(Clone)]
 pub struct LdpcEncodeWorkspace {
@@ -1557,8 +1557,6 @@ pub struct LdpcEncodeWorkspace {
 enum LdpcScratch {
     Ira {
         encoder: Arc<crate::ldpc::encoding::IraEncoder>,
-        syndrome: BitVec,
-        parity: BitVec,
     },
     Ru {
         matrices: Arc<RuEncodingMatrices>,
@@ -1571,7 +1569,7 @@ impl std::fmt::Debug for LdpcEncodeWorkspace {
         let mut fields = f.debug_struct("LdpcEncodeWorkspace");
         fields.field("fingerprint", &self.fingerprint);
         match &self.scratch {
-            LdpcScratch::Ira { syndrome, .. } => fields.field("ira_scratch_bits", &syndrome.len()),
+            LdpcScratch::Ira { encoder } => fields.field("ira", encoder),
             LdpcScratch::Ru { workspace, .. } => fields.field("ru", workspace),
         };
         fields.finish()
@@ -1601,15 +1599,12 @@ impl LdpcCode {
     /// Worker workspaces over one preparation; RREF workers share one backend.
     fn workspaces_from(
         prepared: &EncoderImpl,
-        m: usize,
         workers: NonZeroUsize,
     ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
         let scratch: Vec<LdpcScratch> = match &prepared.kind {
             EncoderKind::Ira(encoder) => (0..workers.get())
                 .map(|_| LdpcScratch::Ira {
                     encoder: encoder.clone(),
-                    syndrome: BitVec::zeros(m),
-                    parity: BitVec::zeros(m),
                 })
                 .collect(),
             EncoderKind::Ru(matrices) => matrices
@@ -1656,7 +1651,7 @@ impl BlockCode for LdpcCode {
 /// workspace accepts any code of equal parity-check content, which encodes
 /// with the workspace's preparation and never prepares itself. Validation
 /// costs O(b) for `b` messages.
-/// IRA encodes O(nnz(H) + n) per message with O(m) scratch bits and `_into`
+/// IRA encodes O(nnz(H) + n) per message with constant scratch and `_into`
 /// allocates nothing; RREF encoding is that of [`RuEncodingMatrices`]'
 /// [`BatchEncoder`] implementation, whose backend allocates parity storage.
 impl BatchEncoder for LdpcCode {
@@ -1674,7 +1669,7 @@ impl BatchEncoder for LdpcCode {
         workers: NonZeroUsize,
     ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
         let prepared = self.prepared_encoder()?;
-        Self::workspaces_from(prepared, self.m, workers)
+        Self::workspaces_from(prepared, workers)
     }
 
     /// Compares the workspace's fingerprint with the code's, without preparing the
@@ -1699,13 +1694,9 @@ impl BatchEncoder for LdpcCode {
         }
         validate_batch(self, messages, codewords)?;
         match &mut workspace.scratch {
-            LdpcScratch::Ira {
-                encoder,
-                syndrome,
-                parity,
-            } => {
+            LdpcScratch::Ira { encoder } => {
                 for (message, codeword) in messages.iter().zip(codewords) {
-                    encoder.encode_with(message, syndrome, parity, codeword);
+                    encoder.encode_scalar_into(message, codeword);
                 }
                 Ok(())
             }
@@ -1831,7 +1822,7 @@ impl BatchEncoder for LdpcEncoder {
         &self,
         workers: NonZeroUsize,
     ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
-        LdpcCode::workspaces_from(&self.impl_, self.code.m, workers)
+        LdpcCode::workspaces_from(&self.impl_, workers)
     }
 
     /// # Errors
@@ -3056,7 +3047,7 @@ mod encoder_preparation_tests {
 
     fn scratch_address(workspace: &LdpcEncodeWorkspace) -> *const () {
         match &workspace.scratch {
-            LdpcScratch::Ira { encoder, .. } => Arc::as_ptr(encoder).cast(),
+            LdpcScratch::Ira { encoder } => Arc::as_ptr(encoder).cast(),
             LdpcScratch::Ru { matrices, .. } => Arc::as_ptr(matrices).cast(),
         }
     }
