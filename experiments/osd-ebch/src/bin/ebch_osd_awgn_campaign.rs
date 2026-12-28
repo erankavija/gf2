@@ -37,10 +37,7 @@ use gf2_core::{BitMatrix, BitVec};
 use rand08::Rng;
 use rand_chacha08::ChaCha20Rng;
 
-use experiments_common::{
-    publish_atomic, ArtifactPath, RepositoryRoot, RngAlgorithm, RngIdentity, RunRecord,
-    Sha256Digest,
-};
+use experiments_common::{publish_atomic, CpuIdentity, GitRevision, RngAlgorithm, Sha256Digest};
 use osd_ebch::osd_campaign::ArtifactIdentity;
 use osd_ebch::osd_campaign::{
     BinomialIntervalMethod, BinomialIntervalSpec, OsdBlockContext, OsdBlockOutcome, OsdBlockStream,
@@ -56,6 +53,9 @@ const DEFAULT_MAX_SAMPLES: u64 = 100_000;
 const DEFAULT_TARGET_BLOCK_ERRORS: u64 = 100;
 
 const USAGE: &str = "Usage: ebch_osd_awgn_campaign --checkpoint PATH --receipt PATH [OPTIONS]
+
+Build with experiments/osd-ebch/build_campaign.py and keep the adjacent
+.build.json record with the executable when moving it.
 
 Pinned campaign:
   eBCH(128,64,22), BI-AWGN/BPSK, rate 1/2, BER vs Eb/N0 (dB)
@@ -134,7 +134,8 @@ fn run() -> Result<(), String> {
         println!("{USAGE}");
         return Ok(());
     };
-    let provenance = campaign_provenance(args.seed, args.invocation)?;
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let provenance = campaign_provenance(&executable, args.invocation)?;
     let campaign = pinned_campaign(args.seed, args.target_block_errors, provenance)
         .map_err(|error| error.to_string())?;
     let code = ebch_128_64();
@@ -405,93 +406,54 @@ fn simulate_frame(
     FrameResult { bit_errors, work }
 }
 
+#[derive(serde::Deserialize)]
+struct CampaignBuild {
+    sha256: Sha256Digest,
+    behavior_sha256: Sha256Digest,
+    git_revision: GitRevision,
+    deps_source_revision: GitRevision,
+    deps_source_dirty: bool,
+    compiler_version: String,
+    rng_version: String,
+    configuration: ArtifactIdentity,
+    measurement_behavior: ArtifactIdentity,
+}
+
 fn campaign_provenance(
-    seed: u64,
+    executable: &Path,
     invocation: Vec<String>,
 ) -> Result<OsdCampaignProvenance, String> {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let repository = RepositoryRoot::containing(directory).map_err(|error| error.to_string())?;
-    let configuration = artifact_identity(
-        &repository,
-        "dev/reference_data/osd_ebch_128_64_fossorier1994.md",
-    )?;
-    let measurement_behavior = artifact_identity(
-        &repository,
-        "experiments/osd-ebch/src/bin/ebch_osd_awgn_campaign.rs",
-    )?;
-    let record = RunRecord::observe(
-        &repository,
-        configuration.sha256.clone(),
-        seed,
-        RngIdentity {
-            algorithm: RngAlgorithm::ChaCha20,
-            version: "rand_chacha 0.3.1 (gf2-coding BPSK channel ABI)".to_owned(),
-        },
-    )
-    .map_err(|error| error.to_string())?;
-    let identity = record.identity;
+    let path = executable.with_added_extension("build.json");
+    let bytes = std::fs::read(&path).map_err(|error| {
+        format!("cannot read {} ({error}). Build the campaign with experiments/osd-ebch/build_campaign.py", path.display())
+    })?;
+    let build: CampaignBuild = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid OSD build record {} ({error})", path.display()))?;
+    let digest = Sha256Digest::of_file(executable).map_err(|error| error.to_string())?;
+    if build.sha256 != digest {
+        return Err("OSD executable digest differs from its build record. Rebuild with experiments/osd-ebch/build_campaign.py".to_owned());
+    }
+    let cpu = CpuIdentity::observe().map_err(|error| error.to_string())?;
     let runtime = Provenance {
-        git_revision: record.source_revision,
-        binary_sha256: Some(identity.executable_sha256),
-        deps_source_revision: Some(
-            source_context(directory, &["log", "-1", "--format=%H"])?
-                .parse()
-                .map_err(|error| format!("invalid source revision: {error}"))?,
-        ),
-        deps_source_dirty: Some(
-            !source_context(
-                directory,
-                &["status", "--porcelain", "--untracked-files=all"],
-            )?
-            .is_empty(),
-        ),
-        compiler_version: identity.toolchain_version,
-        rng_algorithm: identity.rng.algorithm,
-        rng_version: identity.rng.version,
+        git_revision: build.git_revision,
+        binary_sha256: Some(digest),
+        deps_source_revision: Some(build.deps_source_revision),
+        deps_source_dirty: Some(build.deps_source_dirty),
+        compiler_version: build.compiler_version,
+        rng_algorithm: RngAlgorithm::ChaCha20,
+        rng_version: build.rng_version,
         invocation,
         accelerator_runtime: Availability::NotPresent,
-        cpu_model: identity.host.cpu.model,
-        cpu_physical_cores: Some(identity.host.cpu.physical_cores),
-        cpu_logical_threads: Some(identity.host.cpu.logical_threads),
+        cpu_model: cpu.model,
+        cpu_physical_cores: Some(cpu.physical_cores),
+        cpu_logical_threads: Some(cpu.logical_threads),
         gpu_model: Availability::NotPresent,
     };
     Ok(OsdCampaignProvenance {
         runtime,
-        configuration,
-        measurement_behavior,
-    })
-}
-
-// Published source-closure fields are context in the OSD record format.
-fn source_context(directory: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new("git")
-        .current_dir(directory)
-        .args(arguments)
-        .args([
-            "--",
-            ":(top)crates/",
-            ":(top)experiments/",
-            ":(top)Cargo.lock",
-        ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-    }
-    String::from_utf8(output.stdout)
-        .map(|text| text.trim_end().to_owned())
-        .map_err(|error| error.to_string())
-}
-
-fn artifact_identity(repository: &RepositoryRoot, path: &str) -> Result<ArtifactIdentity, String> {
-    let path = path
-        .parse::<ArtifactPath>()
-        .map_err(|error| format!("invalid artifact path: {error}"))?;
-    Ok(ArtifactIdentity {
-        sha256: Sha256Digest::of_file(&repository.resolve(&path))
-            .map_err(|error| error.to_string())?,
-        path,
+        behavior_sha256: Some(build.behavior_sha256),
+        configuration: build.configuration,
+        measurement_behavior: build.measurement_behavior,
     })
 }
 
@@ -506,13 +468,20 @@ fn write_receipt(
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/campaign_build.rs"]
+mod campaign_build;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn order_two_target_matches_the_pinned_evidence() {
         let dir = gf2_core::test_scratch::scratch("osd-target-fixture");
-        let provenance = campaign_provenance(42, vec!["test".to_owned()]).unwrap();
+        let executable = dir.path().join("producer");
+        std::fs::write(&executable, "producer").unwrap();
+        campaign_build::attach(&executable);
+        let provenance = campaign_provenance(&executable, vec!["test".to_owned()]).unwrap();
         let campaign = pinned_campaign(42, 1_000_000, provenance).unwrap();
         let code = ebch_128_64();
         let receipt = osd_ebch::osd_campaign::run_osd_campaign(
@@ -540,16 +509,25 @@ mod tests {
     }
 
     #[test]
-    fn artifact_identity_records_the_repository_path_and_content_digest() {
-        let repository = RepositoryRoot::containing(Path::new(env!("CARGO_MANIFEST_DIR")))
-            .expect("find the repository root");
-        let identity = artifact_identity(&repository, "experiments/osd-ebch/Cargo.toml")
-            .expect("read the OSD package manifest");
-
-        assert_eq!(identity.path.as_str(), "experiments/osd-ebch/Cargo.toml");
-        assert_eq!(
-            identity.sha256,
-            Sha256Digest::of_file(&repository.resolve(&identity.path)).unwrap()
-        );
+    fn build_record_follows_the_executable_and_rejects_replacement() {
+        let dir = gf2_core::test_scratch::scratch("osd-build");
+        let directory = dir.path().join("original");
+        std::fs::create_dir(&directory).unwrap();
+        let executable = directory.join("producer");
+        std::fs::write(&executable, "producer").unwrap();
+        assert!(campaign_provenance(&executable, vec![])
+            .unwrap_err()
+            .contains("build_campaign.py"));
+        campaign_build::attach(&executable);
+        let original = campaign_provenance(&executable, vec![]).unwrap();
+        let moved = dir.path().join("moved");
+        std::fs::rename(directory, &moved).unwrap();
+        let executable = moved.join("producer");
+        std::fs::write(moved.join("campaign.rs"), "different source").unwrap();
+        assert_eq!(campaign_provenance(&executable, vec![]).unwrap(), original);
+        std::fs::write(&executable, "other producer").unwrap();
+        assert!(campaign_provenance(&executable, vec![])
+            .unwrap_err()
+            .contains("digest"));
     }
 }

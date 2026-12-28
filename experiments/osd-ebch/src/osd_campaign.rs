@@ -40,7 +40,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub use crate::provenance::ArtifactIdentity;
 use crate::provenance::{Availability, Provenance};
-use experiments_common::{RngAlgorithm, Sha256Digest};
+use experiments_common::{GitRevision, RngAlgorithm, Sha256Digest};
 use gf2_sim::checkpoint::{
     CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter, ConfigHash,
     HashAlgorithm,
@@ -406,26 +406,24 @@ pub struct BinomialConfidenceInterval {
 
 /// Mechanical provenance attached to an OSD campaign receipt.
 ///
-/// Composes the published [`crate::provenance::Provenance`] representation
-/// with OSD artifact identities. `runtime`
-/// records the git revision, compiler, invocation, and hardware observed by
-/// the producer; the two artifact identities bind the exact campaign
-/// configuration and the measurement behavior that gives prior receipts their
-/// validity.
+/// The runtime and raw artifacts describe a particular contributor. The
+/// build digest identifies the inputs that govern measurement behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OsdCampaignProvenance {
     /// Runtime-observed source, toolchain, invocation, RNG, and hardware.
     pub runtime: Provenance,
-    /// Committed configuration artifact used by this campaign.
+    /// Input digest of the producing build. Absent in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior_sha256: Option<Sha256Digest>,
+    /// Raw reference document retained for reproducibility.
     pub configuration: ArtifactIdentity,
-    /// Committed identity of the producer's measurement behavior.
+    /// Raw source of the campaign executable at build time.
     pub measurement_behavior: ArtifactIdentity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct ResumeRuntimeIdentity {
-    binary_sha256: Option<Sha256Digest>,
     compiler_version: String,
     rng_algorithm: RngAlgorithm,
     rng_version: String,
@@ -439,7 +437,6 @@ struct ResumeRuntimeIdentity {
 impl From<&Provenance> for ResumeRuntimeIdentity {
     fn from(runtime: &Provenance) -> Self {
         Self {
-            binary_sha256: runtime.binary_sha256.clone(),
             compiler_version: runtime.compiler_version.clone(),
             rng_algorithm: runtime.rng_algorithm,
             rng_version: runtime.rng_version.clone(),
@@ -455,16 +452,14 @@ impl From<&Provenance> for ResumeRuntimeIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct ResumeProvenanceIdentity {
     runtime: ResumeRuntimeIdentity,
-    configuration: ArtifactIdentity,
-    measurement_behavior: ArtifactIdentity,
+    behavior_sha256: Option<Sha256Digest>,
 }
 
 impl OsdCampaignProvenance {
     fn resume_identity(&self) -> ResumeProvenanceIdentity {
         ResumeProvenanceIdentity {
             runtime: ResumeRuntimeIdentity::from(&self.runtime),
-            configuration: self.configuration.clone(),
-            measurement_behavior: self.measurement_behavior.clone(),
+            behavior_sha256: self.behavior_sha256.clone(),
         }
     }
 }
@@ -490,6 +485,12 @@ struct CampaignCheckpointIdentity<'a> {
 pub struct OsdCampaignInvocation {
     /// Full runtime provenance observed for this invocation.
     pub provenance: Provenance,
+    /// Raw reference document at build time. Absent in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<ArtifactIdentity>,
+    /// Raw campaign source at build time. Absent in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement_behavior: Option<ArtifactIdentity>,
     /// Zero-based index of the first attempt contributed by this invocation.
     pub first_attempt_index: u64,
     /// Number of consecutive attempts contributed by this invocation.
@@ -947,10 +948,9 @@ impl OsdCampaign {
     /// Computes the checkpoint configuration identity.
     ///
     /// The hash covers the campaign seed, stopping rule, interval, explicit
-    /// cell grid, executable digest, toolchain/RNG/hardware observations,
-    /// committed configuration, and measurement behavior. Source revisions,
-    /// source dirty state, and invocation arguments remain recorded as
-    /// provenance but do not determine whether a checkpoint can resume.
+    /// cell grid, schema, toolchain/RNG/hardware observations and the build's
+    /// measurement inputs. The invocation history separately records raw file
+    /// and executable digests, source revisions, dirty state and arguments.
     ///
     /// # Errors
     ///
@@ -984,6 +984,13 @@ pub enum OsdCampaignError {
     },
     /// A present checkpoint failed its generic persistence envelope checks.
     Checkpoint(CheckpointLoadError),
+    /// The checkpoint lacks the build inputs needed to establish compatibility.
+    MissingBuildIdentity,
+    /// The checkpoint's build compiled other measurement inputs.
+    BuildMismatch {
+        /// Revision of the build that wrote the checkpoint.
+        recorded: GitRevision,
+    },
     /// A matching checkpoint contained inconsistent OSD payload state.
     InvalidCheckpoint(String),
     /// Checkpoint creation or persistence failed.
@@ -1004,7 +1011,15 @@ impl fmt::Display for OsdCampaignError {
                     "invalid result for OSD cell {cell_id}: {message}"
                 )
             }
+            Self::Checkpoint(error @ CheckpointLoadError::SchemaVersionMismatch { loaded, .. }) if *loaded < OSD_CAMPAIGN_SCHEMA_VERSION => write!(formatter, "OSD campaign checkpoint failed: {error}. Older checkpoints lack build identity. Use the original producer or start a new checkpoint."),
             Self::Checkpoint(error) => write!(formatter, "OSD campaign checkpoint failed: {error}"),
+            Self::MissingBuildIdentity => formatter.write_str(
+                "OSD checkpoint has no build identity. Preserve it and continue with the original producer or start a new checkpoint with the OSD build wrapper.",
+            ),
+            Self::BuildMismatch { recorded } => write!(
+                formatter,
+                "OSD checkpoint comes from a build with different measurement inputs. To continue, check out revision {recorded}, build it with experiments/osd-ebch/build_campaign.py and resume from that build.",
+            ),
             Self::InvalidCheckpoint(message) => {
                 write!(formatter, "invalid OSD campaign checkpoint: {message}")
             }
@@ -1024,6 +1039,8 @@ impl std::error::Error for OsdCampaignError {
             Self::Serialization(error) => Some(error),
             Self::InvalidConfiguration(_)
             | Self::InvalidCellResult { .. }
+            | Self::MissingBuildIdentity
+            | Self::BuildMismatch { .. }
             | Self::InvalidCheckpoint(_) => None,
         }
     }
@@ -1183,6 +1200,27 @@ where
     let mut checkpoint = match reader.load_payload() {
         Ok(Some(checkpoint)) => checkpoint,
         Ok(None) => new_checkpoint(campaign),
+        // The envelope checks its hash before deserializing. Inspect a
+        // mismatched payload only to explain a missing or different build.
+        Err(error @ CheckpointLoadError::ConfigHashMismatch { loaded, .. }) => {
+            let prior =
+                CheckpointReader::<OsdCampaignCheckpoint>::for_payload(checkpoint_path, loaded)
+                    .load_payload();
+            return Err(match prior {
+                Ok(Some(OsdCampaignCheckpoint { provenance, .. })) => {
+                    if provenance.behavior_sha256.is_none() {
+                        OsdCampaignError::MissingBuildIdentity
+                    } else if provenance.behavior_sha256 != campaign.provenance.behavior_sha256 {
+                        OsdCampaignError::BuildMismatch {
+                            recorded: provenance.runtime.git_revision,
+                        }
+                    } else {
+                        OsdCampaignError::Checkpoint(error)
+                    }
+                }
+                _ => OsdCampaignError::Checkpoint(error),
+            });
+        }
         Err(error) => return Err(OsdCampaignError::Checkpoint(error)),
     };
     validate_checkpoint(&checkpoint, campaign)?;
@@ -1221,9 +1259,11 @@ where
         let interrupted = matches!(&receipt.termination, OsdCellTermination::Interrupted);
         let terminal = receipt.termination.is_terminal();
         if !invocation_recorded {
-            checkpoint.provenance.runtime = campaign.provenance.runtime.clone();
+            checkpoint.provenance = campaign.provenance.clone();
             checkpoint.invocation_history.push(OsdCampaignInvocation {
                 provenance: campaign.provenance.runtime.clone(),
+                configuration: Some(campaign.provenance.configuration.clone()),
+                measurement_behavior: Some(campaign.provenance.measurement_behavior.clone()),
                 first_attempt_index,
                 attempt_count: 0,
             });
@@ -1284,6 +1324,11 @@ fn validate_cell(cell: &OsdCell) -> Result<(), OsdCampaignError> {
 }
 
 fn validate_runtime_provenance(runtime: &Provenance) -> Result<(), OsdCampaignError> {
+    if runtime.binary_sha256.is_none() {
+        return Err(OsdCampaignError::InvalidConfiguration(
+            "runtime provenance must identify the contributing executable".to_owned(),
+        ));
+    }
     if runtime.invocation.is_empty()
         || runtime.invocation[0].is_empty()
         || runtime.invocation.iter().any(|token| token.contains('\0'))
@@ -1332,6 +1377,11 @@ fn validate_campaign(campaign: &OsdCampaign) -> Result<(), OsdCampaignError> {
     if campaign.target_block_errors == 0 {
         return Err(OsdCampaignError::InvalidConfiguration(
             "target block errors must be positive".to_owned(),
+        ));
+    }
+    if campaign.provenance.behavior_sha256.is_none() {
+        return Err(OsdCampaignError::InvalidConfiguration(
+            "resumption requires a measurement build identity".to_owned(),
         ));
     }
     validate_runtime_provenance(&campaign.provenance.runtime)?;
@@ -1704,6 +1754,9 @@ fn validate_invocation_history(checkpoint: &OsdCampaignCheckpoint) -> Result<(),
     for (index, invocation) in checkpoint.invocation_history.iter().enumerate() {
         validate_runtime_provenance(&invocation.provenance)
             .map_err(|error| invalid(error.to_string()))?;
+        if invocation.configuration.is_none() || invocation.measurement_behavior.is_none() {
+            return Err(OsdCampaignError::MissingBuildIdentity);
+        }
         if invocation.attempt_count == 0 || invocation.first_attempt_index != next_attempt {
             return Err(invalid(format!(
                 "invocation {index} does not name a non-empty contiguous attempt range"
@@ -1752,6 +1805,9 @@ fn validate_checkpoint(
             "payload schema version {} differs from supported version {}",
             checkpoint.schema_version, OSD_CAMPAIGN_SCHEMA_VERSION
         )));
+    }
+    if checkpoint.provenance.behavior_sha256.is_none() {
+        return Err(OsdCampaignError::MissingBuildIdentity);
     }
     if checkpoint.campaign_seed != campaign.campaign_seed
         || checkpoint.cells != campaign.cells
