@@ -3577,19 +3577,20 @@ mod tests {
     #[test]
     fn progress_is_delivered_before_exit() {
         let directory = scratch("gf2-driver-progress");
-        let socket = directory.join("ack");
+        // A FIFO path, unlike a socket path, may be as long as TMPDIR makes it.
+        let ack = directory.join("ack");
         let mut command = Command::new("python3");
         command
             .args([
                 "-c",
-                "import os, socket, sys
-ack = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-ack.bind(sys.argv[1])
+                "import os, sys
+os.mkfifo(sys.argv[1])
 os.write(2, b'progress\\n')
-if ack.recv(1) == b'!':
-    os.write(1, b'done')",
+with open(sys.argv[1], 'rb') as ack:
+    if ack.read(1) == b'!':
+        os.write(1, b'done')",
             ])
-            .arg(&socket);
+            .arg(&ack);
         let mut progress = Vec::new();
         let result = run_process(
             command,
@@ -3600,7 +3601,7 @@ if ack.recv(1) == b'!':
             |bytes| {
                 progress.extend_from_slice(bytes);
                 if progress.ends_with(b"\n") {
-                    std::os::unix::net::UnixDatagram::unbound()?.send_to(b"!", &socket)?;
+                    fs::write(&ack, b"!")?;
                 }
                 Ok(())
             },
