@@ -55,11 +55,11 @@ pub fn max_effective_dot_chunk_len() -> usize {
 /// Result handles follow the rules in
 /// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
 #[derive(PartialEq, Eq, Debug)]
-pub struct FieldVec<F: FiniteField> {
+pub struct FieldVec<F> {
     data: Vec<F>,
 }
 
-impl<F: FiniteField> Clone for FieldVec<F> {
+impl<F: Clone> Clone for FieldVec<F> {
     fn clone(&self) -> Self {
         Self {
             data: clone_slice(&self.data, 0),

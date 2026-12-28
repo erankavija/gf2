@@ -214,7 +214,7 @@ mod sealed {
 
 /// Row-major storage selected by [`FiniteField::Cells`] for a [`FieldMatrix`].
 /// This trait is sealed. A field `F` uses [`FieldVec<F>`].
-pub trait CellStore<F: FiniteField>: sealed::Sealed<F> + Clone + fmt::Debug + Eq {
+pub trait CellStore<F>: sealed::Sealed<F> + Clone + fmt::Debug + Eq {
     #[doc(hidden)]
     fn from_vec(data: FieldVec<F>) -> Self;
     #[doc(hidden)]
@@ -225,9 +225,9 @@ pub trait CellStore<F: FiniteField>: sealed::Sealed<F> + Clone + fmt::Debug + Eq
     fn into_vec(self) -> FieldVec<F>;
 }
 
-impl<F: FiniteField> sealed::Sealed<F> for FieldVec<F> {}
+impl<F> sealed::Sealed<F> for FieldVec<F> {}
 
-impl<F: FiniteField> CellStore<F> for FieldVec<F> {
+impl<F: Clone + fmt::Debug + Eq> CellStore<F> for FieldVec<F> {
     #[inline(always)]
     fn from_vec(data: FieldVec<F>) -> Self {
         data
