@@ -848,7 +848,7 @@ pub struct PanelWorkspace<B: FiniteField> {
 /// The inputs that size the buffers of a panel product, beside its route:
 /// algorithm, compact residues and concurrent batch.
 #[cfg(not(verify_lean))]
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 struct PanelNeeds {
     choice: Routes,
     degree: usize,
@@ -856,6 +856,9 @@ struct PanelNeeds {
     workers: usize,
     /// A runtime base selects its kernel by its degree and handle.
     base: (usize, GemmCapability),
+    /// The presentation of a runtime base, whose own base field sizes the
+    /// buffers that nested products keep in the loan.
+    presentation: Option<super::FieldId>,
 }
 
 #[cfg(not(verify_lean))]
@@ -892,7 +895,7 @@ impl<B: FiniteField> PanelWorkspace<B> {
 
     /// Frees every buffer if a product with `needs` follows one with others.
     fn keep_for(&mut self, needs: PanelNeeds, loan: Option<&mut BaseLoan>) {
-        if self.needs.is_some_and(|last| last != needs) {
+        if self.needs.as_ref().is_some_and(|last| *last != needs) {
             *self = Self {
                 algorithm: self.algorithm,
                 exact: self.exact,
@@ -2096,6 +2099,13 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
                 base.extension_degree(),
                 base.gemm_capability_for(choice, m, k, n),
             ),
+            presentation: match F::Base::zero_hint() {
+                Some(_) => None,
+                None => {
+                    use super::PresentationCoordinates;
+                    base.presentation_coordinates().map(|c| c.field_id())
+                }
+            },
         };
         workspace.keep_for(needs, loan.as_deref_mut());
     }

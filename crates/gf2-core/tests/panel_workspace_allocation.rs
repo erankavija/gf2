@@ -5,7 +5,7 @@ use gf2_core::field::panel_gemm::{
     PanelAlgorithm, PanelCarrier, PanelThreshold, PanelWorkspace,
 };
 use gf2_core::field::resources::{Ordinary, Prepare, Prohibit, ResourceMarker, ResourcePolicy};
-use gf2_core::field::{ConstField, FieldPoly, FiniteField};
+use gf2_core::field::{ConstField, FieldIdentity, FieldPoly, FiniteField};
 use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf256, Gf2mElement, Gf2mField, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
@@ -412,6 +412,42 @@ fn binary_quadratic(n: usize, base: Gf2mField) -> FieldMatrix<QuotientElement<Gf
     FieldMatrix::from_row_major(n, n, cells.into())
 }
 
+/// The middle field has $2^{16}$ elements in both towers. Its quadratic
+/// extension has $2^{32}$.
+fn binary_tower(
+    n: usize,
+    d: usize,
+    prime: Gf2mField,
+) -> FieldMatrix<QuotientElement<QuotientElement<Gf2mElement>>> {
+    // The first irreducible x^r + x^(r-1) + ..., with low terms from `low`.
+    fn extension<F: FieldIdentity>(r: usize, low: impl Fn(u64) -> Vec<F>) -> QuotientField<F> {
+        (1..)
+            .find_map(|i| {
+                let mut modulus = low(i);
+                let (zero, one) = (modulus[0].zero_like(), modulus[0].one_like());
+                modulus.truncate(r - 1);
+                modulus.resize(r - 1, zero.clone());
+                modulus.extend([one.clone(), one]);
+                QuotientField::new(zero, FieldPoly::new(modulus)).ok()
+            })
+            .unwrap()
+    }
+    let bits = prime.extension_degree();
+    let digits = |x: u64| -> Vec<_> {
+        (0..d)
+            .map(|i| prime.element(x >> (i * bits) & ((1 << bits) - 1)))
+            .collect()
+    };
+    let middle = extension(d, digits);
+    let element = |x: u64| middle.element(digits(x)).unwrap();
+    let field = extension(2, |i| vec![element(i)]);
+    let cells = (0..(n * n) as u64).map(|i| {
+        let coefficients = vec![element(i * i + 31 * i), element(i * 77 + 5)];
+        field.element(coefficients).unwrap()
+    });
+    FieldMatrix::from_row_major(n, n, cells.collect())
+}
+
 /// $\mathbb{F}_{49}$ over the prime field with resource marker `M`.
 struct Marked<M>(std::marker::PhantomData<M>);
 impl<M: ResourceMarker> ConstQuotientConfig<2> for Marked<M> {
@@ -479,7 +515,22 @@ fn each_product_replaces_the_last() {
                 gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic)
             );
         };
-        let cases: [Case<'_>; 10] = [
+        // Two inner fields below one runtime base type, degree and kernel.
+        let tower = |d: usize, prime: Gf2mField| {
+            let a = binary_tower(32, d, prime);
+            let expected = gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic);
+            move || {
+                assert_eq!(
+                    gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba),
+                    expected
+                )
+            }
+        };
+        let over_bytes = tower(2, Gf2mField::new(8, 0x11b));
+        let over_nibbles = tower(4, Gf2mField::new(4, 0x13));
+        let cases: [Case<'_>; 12] = [
+            ("((2^8)^2)^2 at 32", &over_bytes),
+            ("((2^4)^4)^2 at 32", &over_nibbles),
             ("(2^8)^2 at 64", &|| binary(8, 0x11b)),
             ("(2^12)^2 at 64", &|| binary(12, 0x1053)),
             ("7^3 Karatsuba", &|| forced(PanelThreshold::Karatsuba)),
