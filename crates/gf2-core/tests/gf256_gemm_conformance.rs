@@ -29,8 +29,9 @@ use gf2_core::gf2m::{
     DvbT2Degree16, Gf256GemmRoute, Gf256TableLane, Gf2mElement, Gf2mElement_, Gf2mField,
     Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
-use gf2_core::reference::{self, Extent, Gf256Padding, Routes, SkinnyOutput, SlicedProduct};
-use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+use gf2_core::reference::{
+    self, Extent, Gf256Padding, Routes, SkinnyBytes, SkinnyOutput, SlicedProduct,
+};
 
 const FORCE: SkinnyOutput = SkinnyOutput::Force {
     tile_cols: Extent::Automatic,
@@ -321,15 +322,8 @@ fn wide_gemm<Cfg: Gf2mWideConfig<1>>(
     wide_bytes(&product)
 }
 
-fn install_byte_cap(bytes: usize) {
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors
-        .gemm
-        .with_skinny_output_max_bytes(NonZeroUsize::new(bytes));
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
+fn with_byte_cap(bytes: usize) -> Routes {
+    Routes::AUTOMATIC.with_skinny_bytes(SkinnyBytes::AtMost(NonZeroUsize::new(bytes).unwrap()))
 }
 
 fn byte_gemm_strip() -> usize {
@@ -340,8 +334,8 @@ fn byte_gemm_strip() -> usize {
     }
 }
 
-fn rectangular_route_conformance(route: SkinnyOutput) {
-    let routes = Routes::AUTOMATIC.with_skinny_output(route);
+fn rectangular_route_conformance(routes: Routes, route: SkinnyOutput) {
+    let routes = routes.with_skinny_output(route);
 
     let strip = byte_gemm_strip();
     let boundary = [1, 31, 32, 33];
@@ -589,26 +583,22 @@ fn binary_parity_matches_schoolbook() {
     }
 }
 
-support::fresh_tuning_test!(
-    forced_byte_row_grain_and_padding_preserve_the_product,
-    {
-        gf2_core::field::matrix::force_gemm_task_rows(NonZeroUsize::new(7));
-        check_byte_partitions(
-            Routes::AUTOMATIC
-                .with_gf256_padding(Gf256Padding::Lines(NonZeroUsize::new(3).unwrap())),
-        );
-    },
-    skinny_gemm_force_matches_the_schoolbook_product,
-    {
-        install_byte_cap(1);
-        rectangular_route_conformance(FORCE);
-    }
-);
+support::fresh_tuning_test!(forced_byte_row_grain_and_padding_preserve_the_product, {
+    gf2_core::field::matrix::force_gemm_task_rows(NonZeroUsize::new(7));
+    check_byte_partitions(
+        Routes::AUTOMATIC.with_gf256_padding(Gf256Padding::Lines(NonZeroUsize::new(3).unwrap())),
+    );
+});
+
+#[test]
+fn skinny_gemm_force_matches_the_schoolbook_product() {
+    rectangular_route_conformance(with_byte_cap(1), FORCE);
+}
 
 #[test]
 fn skinny_gemm_matches_the_schoolbook_product() {
     for route in [SkinnyOutput::Automatic, SkinnyOutput::Baseline] {
-        rectangular_route_conformance(route);
+        rectangular_route_conformance(Routes::AUTOMATIC, route);
     }
 }
 

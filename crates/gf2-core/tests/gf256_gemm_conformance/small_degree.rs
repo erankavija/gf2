@@ -8,7 +8,7 @@ use gf2_core::gf2m::{
     Poly11b, Poly11d, ScalarDispatch, SmallDegreeGemmRoute,
 };
 use gf2_core::reference::{Extent, Routes, SkinnyLimits, SkinnyOutput};
-use gf2_core::tuning;
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 use proptest::prelude::*;
 
 use super::{
@@ -519,10 +519,12 @@ support::fresh_tuning_test!(
             for n in [1025usize, 1024] {
                 let ones =
                     FieldMatrix::from_row_major(n, n, vec![Gf2mByte::<Cfg>::new(1); n * n].into());
-                let routes = Routes::AUTOMATIC.with_skinny_output(SkinnyOutput::Admit(
-                    SkinnyLimits::AUTOMATIC
-                        .with_slab_bytes(Extent::Exactly(NonZeroUsize::new(128 << 10).unwrap())),
-                ));
+                let routes =
+                    super::with_byte_cap(512 << 10).with_skinny_output(SkinnyOutput::Admit(
+                        SkinnyLimits::AUTOMATIC.with_slab_bytes(Extent::Exactly(
+                            NonZeroUsize::new(128 << 10).unwrap(),
+                        )),
+                    ));
                 let product = gf2_core::reference::gemm(routes, &ones, &ones);
                 assert_eq!(take_small_degree_gemm_route(), Some(route));
                 assert!(product
@@ -542,12 +544,11 @@ support::fresh_tuning_test!(
             assert_eq!(retained_thread_scratch_bytes(), 0);
         }
 
-        let mut selectors = super::CoreSelectors::CONSERVATIVE;
+        let mut selectors = CoreSelectors::CONSERVATIVE;
         selectors.gemm = selectors
             .gemm
-            .with_panel_workspace_retention_bytes(Some(usize::MAX))
-            .with_skinny_output_max_bytes(NonZeroUsize::new(512 << 10));
-        tuning::install(support::prepared_core(super::CoreTuning::from_selectors(
+            .with_panel_workspace_retention_bytes(Some(usize::MAX));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
             selectors,
         )))
         .unwrap();
@@ -558,8 +559,7 @@ support::fresh_tuning_test!(
     },
     pair_plan_uses_the_overridden_private_cache_budget,
     {
-        super::install_byte_cap(35 << 10);
-        let routes = Routes::AUTOMATIC.with_skinny_output(SkinnyOutput::Admit(
+        let routes = super::with_byte_cap(35 << 10).with_skinny_output(SkinnyOutput::Admit(
             SkinnyLimits::AUTOMATIC.with_min_rows(Extent::Exactly(NonZeroUsize::new(1).unwrap())),
         ));
         if tuning::host_caches().line == 64 {
@@ -589,8 +589,7 @@ support::fresh_tuning_test!(
     },
     quadratic_slab_override_selects_three_coefficients,
     {
-        super::install_byte_cap(32 << 10);
-        let routes = Routes::AUTOMATIC.with_skinny_output(SkinnyOutput::Admit(
+        let routes = super::with_byte_cap(32 << 10).with_skinny_output(SkinnyOutput::Admit(
             SkinnyLimits::AUTOMATIC
                 .with_slab_bytes(Extent::Exactly(NonZeroUsize::new(4 << 10).unwrap())),
         ));
