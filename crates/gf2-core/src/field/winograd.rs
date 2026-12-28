@@ -771,13 +771,13 @@ mod tests {
         }
     }
 
-    /// The bit-sliced Karatsuba schedule declines squares up to the byte
-    /// blocking width (1024 on a 512 KiB L2) and takes their double.
+    /// The bit-sliced Karatsuba schedule takes orders that are multiples of
+    /// 64. It declines the byte blocking width rounded down to one (1024 on a
+    /// 512 KiB L2) and takes its double.
     #[cfg(feature = "simd")]
     #[test]
     fn byte_elements_peel_below_the_bit_sliced_order_and_not_at_it() {
-        let width = crate::gf2m::Gf256GemmBlocking::structural().width();
-        assert_eq!(width % 64, 0);
+        let width = crate::gf2m::Gf256GemmBlocking::structural().width() / 64 * 64;
         one_worker(|| {
             let half_l2 = half_l2_order(1);
             let a = random_byte(width, width, 0x1024);
