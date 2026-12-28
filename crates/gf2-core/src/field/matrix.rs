@@ -886,6 +886,8 @@ impl<F: FiniteField> FieldMatrix<F> {
 
     /// Sum of the diagonal entries.
     ///
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     ///
     /// Panics if the matrix is empty.

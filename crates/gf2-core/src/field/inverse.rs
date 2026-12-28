@@ -174,8 +174,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// panels through both triangular solves while `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
     /// [resident order threshold](crate::tuning::PrimeRouteSelectors::resident_min_order).
     ///
+    /// A singular matrix can leave the right-hand side unused.
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     /// Panics if the matrix is not square or `b.len() != self.rows()`.
+    /// Also panics if arithmetic combines elements of different runtime fields.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
         self.solve_dispatch(Routes::AUTOMATIC, b)
     }
@@ -231,8 +235,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Solves `A · X = B` using one PLE for all columns. Returns `None`
     /// if singular. Costs `O(n³ + n² · k)` field operations for `k` columns.
     ///
+    /// A singular matrix can leave the right-hand side unused.
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     /// Panics if the matrix is not square or the row counts differ.
+    /// Also panics if arithmetic combines elements of different runtime fields.
     pub fn solve_batch(&self, b: &Self) -> Option<Self> {
         self.solve_batch_dispatch(Routes::AUTOMATIC, b)
     }
@@ -292,8 +300,12 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// Solves `A · x = b` in `O(n²)` field operations, or returns `None`
     /// for a singular matrix.
     ///
+    /// A singular matrix can leave the right-hand side unused.
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     /// Panics if the matrix is not square or the right-hand side has a different length.
+    /// Also panics if arithmetic combines elements of different runtime fields.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
         self.solve_dispatch(Routes::AUTOMATIC, b)
     }
@@ -349,8 +361,12 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// Solves `A · X = B` in `O(n² · k)` field operations for `k`
     /// columns, or returns `None` for a singular matrix.
     ///
+    /// A singular matrix can leave the right-hand side unused.
+    /// Elements the algorithm does not read are not validated.
+    ///
     /// # Panics
     /// Panics if the matrix is not square or the row counts differ.
+    /// Also panics if arithmetic combines elements of different runtime fields.
     pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
         self.solve_batch_dispatch(Routes::AUTOMATIC, b)
     }

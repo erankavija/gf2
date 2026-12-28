@@ -127,6 +127,8 @@ impl std::error::Error for InterpolationError {}
 ///
 /// The index `i` is formed by repeated field addition of one, so terms with
 /// `i` a multiple of the characteristic vanish.
+///
+/// Elements the algorithm does not read are not validated.
 pub fn formal_derivative<F: FiniteField>(f: &FieldPoly<F>) -> FieldPoly<F> {
     let n = f.len();
     if n <= 1 {

@@ -765,13 +765,152 @@ fn a_foreign_entry_stops_every_write_into_caller_storage() {
     }
 }
 
-/// A zero ends a batch inversion before the arithmetic that rejects a foreign
-/// entry, and the skipping form ignores the field of a zero.
+fn skipped_operands() -> impl Iterator<Item = (Gf2mField, Gf2mField, Gf2mField)> {
+    FOREIGN_POLICIES.into_iter().map(|(policy, other)| {
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
+        let second = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(other);
+        let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(other);
+        (field, second, foreign)
+    })
+}
+
+fn check_skipped_operand(run: impl Fn(&Gf2mField, &Gf2mField)) {
+    for (field, second, foreign) in skipped_operands() {
+        run(&field, &second);
+        assert!(rejects(&|| run(&field, &foreign)));
+    }
+}
+
+#[test]
+fn skipped_zero_factor_in_mul_scalar() {
+    check_skipped_operand(|f, g| {
+        FieldPoly::one_like(&f.one()).mul_scalar(&g.zero());
+    });
+}
+
+#[test]
+fn skipped_zero_factor_in_scale() {
+    check_skipped_operand(|f, g| FieldPoly::one_like(&f.one()).scale(&g.zero()));
+}
+
+#[test]
+fn skipped_point_in_constant_eval() {
+    check_skipped_operand(|f, g| {
+        FieldPoly::one_like(&f.one()).eval(&g.one());
+    });
+}
+
+#[test]
+fn skipped_points_in_constant_batch_eval() {
+    use crate::field::poly::batch_evaluate_subproduct;
+
+    for evaluate in [
+        FieldPoly::eval_batch,
+        FieldPoly::batch_evaluate,
+        batch_evaluate_subproduct,
+    ] {
+        for (f, second, foreign) in skipped_operands() {
+            let p = FieldPoly::constant(f.one());
+            let got = evaluate(&p, &[second.one()]);
+            assert_eq!(got, [f.one()]);
+            assert_eq!(
+                got[0].resource_policy(),
+                f.resource_policy().meet(second.resource_policy())
+            );
+            assert!(rejects(&|| drop(evaluate(&p, &[foreign.one()]))));
+            assert!(rejects(&|| drop(evaluate(&p, &[f.one(), foreign.zero()]))));
+        }
+    }
+}
+
+#[test]
+fn skipped_zero_in_matrix_eval() {
+    check_skipped_operand(|f, g| {
+        let p = FieldPoly::new(vec![f.one(), g.zero(), f.one()]);
+        p.eval_at_matrix(&FieldMatrix::new(1, 1, f.one()));
+    });
+}
+
+#[test]
+fn skipped_zero_leaves_the_result_in_the_operands_field() {
+    for (f, _, foreign) in skipped_operands() {
+        let p = FieldPoly::new(vec![f.one(), foreign.zero(), f.one()]);
+        let clean = FieldPoly::new(vec![f.one(), f.zero(), f.one()]);
+        let one = FieldPoly::constant(f.one());
+        assert_eq!(p.div_rem(&one), clean.div_rem(&one));
+        assert_eq!(p.gcd(&one), one);
+        assert_eq!(&p * &one, clean);
+    }
+}
+
+#[test]
+fn skipped_constant_zero_cannot_supply_quotient_padding() {
+    for (f, second, foreign) in skipped_operands() {
+        for divisor in [
+            FieldPoly::constant(f.one()),
+            FieldPoly::new(vec![f.one(), f.one()]),
+        ] {
+            let dividend = |g: &Gf2mField| {
+                FieldPoly::new(
+                    std::iter::once(g.zero())
+                        .chain(divisor.iter().cloned())
+                        .collect(),
+                )
+            };
+            let quotient = |g| {
+                let (q, r) = dividend(g).div_rem(&divisor);
+                assert_eq!(q, FieldPoly::monomial(f.one(), 1));
+                assert!(r.is_zero());
+                q
+            };
+            let policy = f.resource_policy().meet(second.resource_policy());
+            assert!(quotient(&second)
+                .iter()
+                .all(|c| c.resource_policy() == policy));
+            quotient(&foreign);
+            assert!(rejects(&|| drop(&dividend(&foreign) * &divisor)));
+        }
+    }
+}
+
+#[test]
+fn skipped_scale_of_monic_gcd() {
+    check_skipped_operand(|f, g| {
+        let p = FieldPoly::new(vec![f.one(), g.one(), f.one()]);
+        p.gcd(&FieldPoly::zero_like(&f.one()));
+    });
+}
+
+#[test]
+fn skipped_unit_lead_in_gcd() {
+    check_skipped_operand(|f, g| {
+        let p = FieldPoly::new(vec![f.one(), g.one()]);
+        FieldPoly::zero_like(&f.one()).gcd(&p);
+    });
+}
+
+#[test]
+fn skipped_zero_in_batch_inverse() {
+    check_skipped_operand(|f, g| {
+        crate::field::batch_inverse_skip_zeros(&[f.one(), g.zero()]);
+    });
+    check_skipped_operand(|f, g| {
+        crate::field::batch_inverse_skip_zeros_in_place(&mut [f.one(), g.zero()]);
+    });
+}
+
+#[test]
+fn skipped_zeros_around_single_inverse() {
+    check_skipped_operand(|f, g| {
+        crate::field::batch_inverse_skip_zeros_in_place(&mut [f.zero(), g.one(), f.zero()]);
+    });
+}
+
+/// A zero ends an ordinary batch inversion before the field check.
 #[test]
 fn a_zero_precedes_the_field_check_of_batch_inversion() {
     use crate::field::batch_ops::{
-        batch_inverse, batch_inverse_in_place, batch_inverse_skip_zeros_in_place,
-        batch_inverse_with_scratch,
+        batch_inverse, batch_inverse_in_place, batch_inverse_with_scratch,
     };
 
     for (policy, other) in FOREIGN_POLICIES {
@@ -787,10 +926,6 @@ fn a_zero_precedes_the_field_check_of_batch_inversion() {
         let mut unchanged = input.clone();
         assert_eq!(batch_inverse_in_place(&mut unchanged), None);
         assert_eq!(unchanged, input);
-
-        let input = [field.element(6), foreign.zero()];
-        let skipping = || batch_inverse_skip_zeros_in_place(&mut input.clone());
-        assert!(!rejects(&skipping), "{policy:?} {other:?}");
     }
 }
 

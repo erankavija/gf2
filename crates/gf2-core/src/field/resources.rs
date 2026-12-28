@@ -342,13 +342,18 @@ pub(crate) fn one_handle<F: FiniteField>(first: &F, values: &[F]) -> bool {
 /// Panics as addition does unless `values` lie in the field of `first`, for
 /// steps whose value needs no arithmetic. Values on the handle of `first` cost
 /// a pointer comparison each. Constant fields have nothing to check.
-#[inline]
+#[inline(always)]
 pub(crate) fn assert_one_field<F: FiniteField>(first: &F, values: &[F]) {
-    if !one_handle(first, values) {
+    #[cold]
+    fn check_distinct<F: FiniteField>(first: &F, values: &[F]) {
         let mut sum = first.zero_like();
         for v in values {
             sum += v;
         }
+    }
+
+    if F::zero_hint().is_none() && !one_handle(first, values) {
+        check_distinct(first, values);
     }
 }
 
