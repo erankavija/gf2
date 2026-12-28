@@ -38,9 +38,11 @@ impl<F: FiniteField> WordBasis<F> {
         }
     }
 
-    // Check each column before caching its pivot inverse, and each vector
-    // before extracting words. Stored columns share one field but can have
-    // different policies, each uniform within its column.
+    // The mixed-policy witness of `values` with the stored columns; panics
+    // when `values` leave the basis field. Runs on each column before its
+    // pivot inverse is cached and on each vector before its words are read.
+    // Stored columns share one field and can have different policies, each
+    // uniform within its column.
     fn witness<'a>(&'a self, values: &'a [F]) -> Option<&'a F> {
         if F::zero_hint().is_some() {
             return None;
