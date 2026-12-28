@@ -456,29 +456,30 @@ static int matrix_matches(const mzed_t* A, const word* expected) {
     return 1;
 }
 
-/* Check P A Q^T = L U for the rank-two fixture. The compact factors
- * store the pivots on L's diagonal; U has unit diagonal. */
-static int check_pluq(const mzed_t* A, const mzd_slice_t* packed, const mzp_t* P,
-                      const mzp_t* Q, rci_t rank) {
-    if (rank != 2) return 0;
-    mzed_t* LU = mzed_cling(NULL, packed);
+/* Checks P A Q^T = L U. The compact factors store the pivots on L's diagonal;
+ * U has unit diagonal. */
+static int check_pluq(const mzed_t* A, const mzed_t* factors, const mzp_t* P, const mzp_t* Q,
+                      rci_t rank) {
+    if (rank < 1) return 0;
+    mzed_t* L = mzed_init(A->finite_field, A->nrows, rank);
+    mzed_t* U = mzed_init(A->finite_field, rank, A->ncols);
+    for (rci_t i = 0; i < A->nrows; ++i)
+        for (rci_t j = 0; j < rank && j <= i; ++j)
+            mzed_write_elem(L, i, j, mzed_read_elem(factors, i, j));
+    for (rci_t i = 0; i < rank; ++i) {
+        mzed_write_elem(U, i, i, 1);
+        for (rci_t j = i + 1; j < A->ncols; ++j)
+            mzed_write_elem(U, i, j, mzed_read_elem(factors, i, j));
+    }
+    mzed_t* product = mzed_mul(NULL, L, U);
     mzed_t* permuted = mzed_copy(NULL, A);
     mzed_apply_p_left(permuted, P);
     mzed_apply_p_right_trans(permuted, Q);
-    int ok = 1;
-    for (rci_t i = 0; i < A->nrows; ++i) {
-        for (rci_t j = 0; j < A->ncols; ++j) {
-            word sum = 0;
-            for (rci_t k = 0; k < rank && k <= i && k <= j; ++k) {
-                word l = mzed_read_elem(LU, i, k);
-                word u = k == j ? 1 : mzed_read_elem(LU, k, j);
-                sum ^= ref_gf2m_mul(l, u, A->finite_field->minpoly, A->finite_field->degree);
-            }
-            if (sum != mzed_read_elem(permuted, i, j)) ok = 0;
-        }
-    }
+    const int ok = mzed_cmp(product, permuted) == 0;
     mzed_free(permuted);
-    mzed_free(LU);
+    mzed_free(product);
+    mzed_free(U);
+    mzed_free(L);
     return ok;
 }
 
@@ -505,7 +506,11 @@ static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, enum d
         start = monotonic_ns();
         rci_t rank = mzd_slice_pluq(sliced, P, Q);
         *ns = monotonic_ns() - start;
-        if (output == CHECK_FIXTURE) ok = check_pluq(A, sliced, P, Q, rank);
+        if (output == CHECK_FIXTURE) {
+            mzed_t* factors = mzed_cling(NULL, sliced);
+            ok = rank == 2 && check_pluq(A, factors, P, Q, rank);
+            mzed_free(factors);
+        }
         if (keep) {
             *keep = (call_result){.sliced = sliced, .P = P, .Q = Q, .rank = rank};
         } else {
@@ -775,11 +780,15 @@ static int dense_main(int argc, char** argv, int option, uint64_t floor_ns) {
                 steady_sample sample;
                 status = j == INVERT && !full_rank(A) ? 3 : 0;
                 if (!status) {
-                    if (sample_steady(floor_ns, call_dense, &context, &sample)) {
+                    const int same = sample_steady(floor_ns, call_dense, &context, &sample);
+                    const call_result* first = &sample.first;
+                    if (same && (j != PLUQ || check_pluq(A, first->packed, first->P, first->Q,
+                                                         first->rank))) {
                         emit_steady(dense_ops[j], ff->degree, n, n, n, "uniform", seed,
                                     (double)n * n * n, &sample);
                     } else {
-                        fprintf(stderr, "the last result differs from the first\n");
+                        fputs(same ? "the factors do not reconstruct the input\n"
+                                   : "the last result differs from the first\n", stderr);
                         status = 1;
                     }
                     result_clear(&sample.first);

@@ -303,7 +303,8 @@ beside `--min-sample-ms`, `scaling-cell` as `steady <floor-ms>` and
 Outside the timed region, the output of the last timed call must equal that of the first. The first output of
 each arm must agree with gf2's: the paired driver's check for the fields with
 output files, and for GF(2^8), whose arms compare their outputs in process, a
-checksum of the product or inverse and the rank of the factorization.
+checksum of the product or inverse, or the rank of a factorization that each arm
+multiplies back to the input.
 
 Rows in `timings.jsonl` and `curves.csv` state `timing_kind`, and a row without
 one is first use. An output directory and `--winners-from` hold one kind, so the

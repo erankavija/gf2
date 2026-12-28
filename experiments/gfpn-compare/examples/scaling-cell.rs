@@ -100,7 +100,13 @@ fn measure_binary(op: &str, n: usize, floor: Option<Duration>) -> Result<()> {
             if first != last {
                 return Err("the last output differs from the first".into());
             }
-            let output_check = first.expect("warm-up output").check();
+            let first = first.expect("warm-up output");
+            if let Binary::Factors(p, l, e) = &first {
+                if p.apply(&gemm(l, e)) != a {
+                    return Err("the factors do not reconstruct the input".into());
+                }
+            }
+            let output_check = first.check();
             serde_json::json!({
                 "output_check": output_check,
                 "calls": sample.calls,
