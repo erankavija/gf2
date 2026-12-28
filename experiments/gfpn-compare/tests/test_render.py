@@ -46,6 +46,15 @@ def unit(cell, budget, gf2, ref=None, kind="native", failure=None, digit="a") ->
         "failure": failure, "complete": failure is None}}
 
 
+def with_rounds(record, rounds):
+    record["unit"]["samples"] = [
+        {"round": number, "arm": arm, "calls": 2, "ns_per_call": ns}
+        for number, readings in enumerate(rounds)
+        for arm, ns in zip(record["unit"]["medians_ns"], readings)
+    ]
+    return record
+
+
 def logs() -> dict[str, list[Any]]:
     return {
         "baseline": [
@@ -66,7 +75,7 @@ def logs() -> dict[str, list[Any]]:
         "closure": [
             run("closure"),
             TORN,
-            unit(GEMM, "one-core", 900.0, 1000.0),
+            with_rounds(unit(GEMM, "one-core", 900.0, 1000.0), [(600, 1200), (900, 1000), (1500, 800)]),
             unit(GEMM, "core-set", 900.0, 1000.0),
             unit(GEMM_256, "one-core", 17000.0, 25000.0),
             unit(GEMM_256, "core-set", 22000.0),
@@ -96,6 +105,60 @@ def render(output: Path, paths: list[Path], *flags: str) -> dict[str, bytes]:
 
 
 class RenderTests(unittest.TestCase):
+    def test_round_bounds_pair_times_and_exclude_incomplete_rounds(self):
+        result = with_rounds(unit(GEMM, "one-core", 90, 100),
+                             [(60, 100), (90, 80), (150, 120), (90000,)])
+        grid = [{"id": "7^2/gemm/n64", "workload": GEMM}]
+        reading = result["unit"]
+        row = MODULE.cell_row("measured", "", reading, reading, "gf2", "including-first-call", None, False)
+        rows = {(0, grid[0]["id"], "one-core"): row}
+        point, = MODULE.series_data(grid, "gemm", "dense-random", "one-core", rows, 1)["7^2"]
+        self.assertEqual(point["gf2_bounds"], [(1e9 / 150, 1e9 / 60)])
+        self.assertEqual(point["reference_bounds"], [(1e9 / 120, 1e9 / 80)])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            outputs = render(root / "out", write(root, {"window": [run("window"), result]}))
+            table = outputs["cells.md"].decode()
+            self.assertIn("| Ratio min | Ratio max |", table)
+            self.assertIn("| 0.6000 | 1.2500 |", table)
+            for name in ("result-one-core.svg", "series-gemm-one-core.svg"):
+                self.assertIn(b"LineCollection_", outputs[name])
+
+    def test_sparse_first_use_and_pool_worker_round_bounds(self):
+        workload = {**GEMM, "operation": "sparse-matvec"}
+        result = unit(workload, "core-set", 2, 4)
+        reading = result["unit"]
+        reading["medians_ns"]["gf2-pool-worker"] = 3
+        first_use = {"medians_ns": {"gf2": 10, "reference-fast": 20, "gf2-pool-worker": 20},
+                     "denominator_arm": "reference-fast", "denominator_kind": "native", "ratio": 0.5}
+        with_rounds(result, [(1, 4, 3), (2, 4, 3), (4, 4, 3)])
+        cold = {"gf2": (20, 10, 8), "reference-fast": (20, 20, 20), "gf2-pool-worker": (30, 20, 10)}
+        for sample in reading["samples"]:
+            sample["cold_ns"] = cold[sample["arm"]][sample["round"]]
+        steady = MODULE.cell_row("measured", "", reading, reading, "gf2", "steady-state", None, True)
+        first = MODULE.cell_row("measured", "", reading, first_use, "gf2", "first-use", None, True)
+        self.assertEqual(steady["ratio_bounds"], (0.25, 1.0))
+        self.assertEqual(steady["pool_ratio_bounds"], (0.75, 0.75))
+        self.assertEqual(first["ratio_bounds"], (0.4, 1.0))
+        self.assertEqual(first["pool_ratio_bounds"], (0.5, 1.5))
+        table = MODULE.table([{"id": "sparse"}], ["core-set"], {(0, "sparse", "core-set"): first}, ["window"])
+        self.assertIn("pool-worker ratio range 0.5000–1.5000", table)
+
+    def test_measurement_without_samples_has_no_whiskers(self):
+        records = [unit(workload, "one-core", 90, 100) for workload in (GEMM, GEMM_256)]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            outputs = render(root / "out", write(root, {"window": [run("window"), *records]}))
+            table = outputs["cells.md"].decode().splitlines()
+            header = table[0].strip("| ").split(" | ")
+            measured = [line.strip("| ").split(" | ") for line in table if "| measured |" in line]
+            self.assertEqual(len(measured), 2)
+            for row in measured:
+                self.assertEqual(row[header.index("Ratio")], "0.9000")
+                self.assertEqual(row[header.index("Ratio min"):header.index("Ratio max") + 1], ["—", "—"])
+            for name in ("result-one-core.svg", "series-gemm-one-core.svg"):
+                self.assertNotIn(b"LineCollection_", outputs[name])
+
     def test_sparse_rendering_keeps_legacy_and_both_new_timings_separate(self):
         workload = {**GEMM, "operation": "sparse-matvec"}
         cell = "7^2/sparse-matvec/n64"
@@ -151,7 +214,11 @@ class RenderTests(unittest.TestCase):
             for seed in range(4):
                 shuffled = logs()
                 for records in shuffled.values():
-                    random.Random(seed).shuffle(records)
+                    rng = random.Random(seed)
+                    rng.shuffle(records)
+                    for record in records:
+                        if isinstance(record, dict) and record["event"] == "unit":
+                            rng.shuffle(record["unit"]["samples"])
                 self.assertEqual(render(root / f"out-{seed}", write(root / f"logs-{seed}", shuffled)), reference, seed)
 
     def test_optional_run_members_leave_the_rendering_unchanged(self) -> None:
@@ -274,9 +341,11 @@ class RenderTests(unittest.TestCase):
     def test_reference_minimum_uses_exact_winner_for_baseline_and_closure(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            paths = write(root, {name: [run(name), unit(GEMM, "one-core", 95, 200)]
+            paths = write(root, {name: [run(name), with_rounds(unit(GEMM, "one-core", 95, 200),
+                                                              [(60, 300), (95, 200), (150, 100)])]
                                  for name in ("baseline", "milestone", "closure")})
-            source, = write(root, {"reference": [run("reference"), unit(GEMM, "one-core", 100, 99.6, "fallback")]})
+            best = with_rounds(unit(GEMM, "one-core", 100, 99.6, "fallback"), [(100, 80), (100, 99.6), (100, 120)])
+            source, = write(root, {"reference": [run("reference"), best]})
             minima = root / "minima.tsv"
             minima.write_text(f"7^2/gemm/n64\tone-core\t0.000100\treference-fast\t{source}\n")
             output = root / "out"
@@ -284,7 +353,15 @@ class RenderTests(unittest.TestCase):
             rows = [line for line in (output / "cells.md").read_text().splitlines() if "| 7^2/gemm/n64 | one-core |" in line]
             for i in (0, 2):
                 self.assertIn("| fallback | 95.000 | 99.600 | 0.9538 |", rows[i])
+                self.assertIn("| 0.6024 | 1.5060 |", rows[i])
+                self.assertIn("fixed cross-window minimum", rows[i])
             self.assertIn("| measured | 95.000 | 200.000 | 0.4750 |", rows[1])
+            self.assertIn("| 0.2000 | 1.5000 |", rows[1])
+            self.assertIn("fixed cross-window minimum", (output / "result-one-core.svg").read_text())
+            readings = MODULE.minimum_readings(minima, {MODULE.canonical(GEMM): "7^2/gemm/n64"}, ["one-core"])
+            primary = MODULE.cell_row("measured", "", best["unit"], best["unit"], "gf2", "including-first-call",
+                                      readings["7^2/gemm/n64", "one-core"], False)
+            self.assertEqual(primary["ref_ns_bounds"], (80, 120))
 
     def test_thresholds_use_the_time_ratio(self) -> None:
         for ratio, expected in ((0.95, "pass"), (0.951, "above gate"), (1.0, "above gate"), (1.01, "above parity")):
@@ -293,7 +370,7 @@ class RenderTests(unittest.TestCase):
     def test_series_uses_calls_per_second_for_each_snapshot_and_reference(self) -> None:
         grid = json.loads(GRID.read_text())["cells"]
         rows = {(i, cell["id"], "one-core"): {"gf2_ns": 2000 * (i + 1), "ref_ns": 1000 / (i + 1),
-                 "status": "measured", "ratio": 2 * (i + 1) ** 2}
+                 "gf2_ns_bounds": None, "ref_ns_bounds": None, "status": "measured", "ratio": 2 * (i + 1) ** 2}
                 for i in range(3) for cell in grid}
         rows[1, grid[0]["id"], "one-core"].update(gf2_ns=None, ref_ns=None, status="missing")
         for operation, regime in (("gemm", "dense-random"), ("ple", "full-rank"), ("charpoly", "dense-random")):

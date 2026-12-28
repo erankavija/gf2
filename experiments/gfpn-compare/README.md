@@ -1020,14 +1020,20 @@ The first and last snapshot use the supplied cross-window minimum.
 A forward sparse reading without a corresponding minimum uses its own window.
 Intermediate snapshots and renders without `--reference-minimum` use the
 same-window reference. `--provisional` labels an interim reading.
+Ratio whiskers span the smallest and largest complete-round ratios. Each
+round divides gf2 time by the selected reference's time in that round. For a
+cross-window minimum, each gf2 round divides by the fixed reference
+median. Whiskers appear when round samples are available.
 
 Numbered cells follow grid order and resolve to workload IDs in `cells.md`.
 For forward sparse matvec and matmat, the main markers show steady state and
 square markers show first use. Open markers show pool-worker ratios.
 `cells.md` gives one row per cell and an adjacent first-use row for forward
 sparse matvec and matmat. Each row states its timing and calling thread, with
-pool-worker figures beside main-thread figures when present. The
-`First-use arms` column names arms with only single-call samples in an
+pool-worker figures beside main-thread figures when present. `Ratio min` and
+`Ratio max` give the bounds for the row's main ratio. The detail column gives
+the pool-worker range when available. The `First-use arms` column names arms
+with only single-call samples in an
 `including-first-call` row. A cross-window reference is classified by the
 samples of its own window. The detail column identifies calling-thread
 ratios on different sides of the gate or parity.
@@ -1035,7 +1041,9 @@ ratios on different sides of the gate or parity.
 For each square dense GEMM, full-rank PLE and dense characteristic polynomial
 series, `series-<operation>-<budget>.svg` shows complete matrix operations per
 second against order using the including-first-call medians. Each snapshot's
-dashed line gives its corresponding fastest reference throughput.
+dashed line gives its corresponding fastest reference throughput. Whiskers
+span the minimum and maximum rates over complete rounds in each arm's source
+window.
 
 For off-grid figures, supply the matching `--list-json --grid offgrid` output
 and a single closure log, with the corresponding minimum and window date. The
