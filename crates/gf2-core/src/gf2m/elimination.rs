@@ -674,6 +674,13 @@ impl PackedTriangle<'_> {
         if !self.admission.admits((m, k, n), || {
             gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
         }) {
+            // The vector kernel falls back on every short row. Select its
+            // portable body once for the entire off-diagonal update.
+            let region = if n < region.gemm_strip {
+                crate::gf256_region(true)
+            } else {
+                region
+            };
             for (i, row) in out.chunks_exact_mut(n).enumerate() {
                 add_multiples(a.row_slice(i), rows, row, self.tables, region);
             }

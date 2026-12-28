@@ -77,8 +77,7 @@ pub const fn gcd_u64(mut lhs: u64, mut rhs: u64) -> u64 {
 }
 
 /// The GF(2^8) byte-region kernels: the AVX2 ones with the `simd` feature on
-/// an AVX2 host and `scalar_only` clear, the portable ones otherwise. Only a
-/// test build's scalar-dispatch field sets `scalar_only`.
+/// an AVX2 host and `scalar_only` clear, the portable ones otherwise.
 pub(crate) fn gf256_region(
     scalar_only: bool,
 ) -> &'static gf2_kernels_simd::gf256_region::Gf256RegionFns {
