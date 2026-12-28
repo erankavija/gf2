@@ -47,9 +47,17 @@ jobs:
       # The slow profile leaves out tests that need host-local data
       # (.config/nextest.toml). Benchmark-grade tests stand down by themselves
       # unless GF2_BENCH=1, which this job does not set.
-      run: >
-        cargo nextest run --workspace $(./scripts/cargo-features.sh)
-        --release --profile slow --run-ignored ignored-only
+      # The runner can die during the build, so its memory and disk state goes
+      # to this step's live log every minute.
+      run: |
+        while date -u +%T && free -m && df -h; do sleep 60; done &
+        trap "kill $!" EXIT
+        cargo nextest run --workspace $(./scripts/cargo-features.sh) \
+          --release --profile slow --run-ignored ignored-only
+
+    - name: Show final memory and disk state
+      if: always()
+      run: free -m && df -h
 
   kani-heavy:
     name: Kani Verification (heavy GF(256) harnesses)
