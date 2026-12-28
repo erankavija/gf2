@@ -69,6 +69,10 @@ pub trait FiniteField:
     + for<'a> SubAssign<&'a Self>
     + for<'a> MulAssign<&'a Self>
 {
+    /// Row-major storage for [field matrices](crate::field::matrix::FieldMatrix).
+    /// Field implementations use [`FieldVec<Self>`](crate::field::FieldVec).
+    type Cells: crate::field::matrix::CellStore<Self> + Send + Sync;
+
     /// The field characteristic (prime p such that p·1 = 0).
     type Characteristic: Clone + Debug + PartialEq + Eq;
 

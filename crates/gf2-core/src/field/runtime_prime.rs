@@ -125,6 +125,7 @@ impl MulAssign<&Self> for RuntimePrime {
 }
 
 impl FiniteField for RuntimePrime {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = u64;
     type Wide = Self;
 

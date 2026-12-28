@@ -6,7 +6,7 @@
   and the block kernel's per-cell reduction (L-P2).
 
   Binding mode: L-P1 binds by direct extraction; its theorems are about
-  `gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide`
+  `gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.reduce_product_sum_wide`
   in `Gf2Core/Funs.lean`. L-P2 is a ℕ-level model of `reduce_sum`,
   `below_p_r` and `block_chunked` in `crates/gf2-core/src/gfp/block_gemm.rs`,
   which `cfg(verify_lean)` compiles out, over any REDC meeting `RedcSpec`;
@@ -137,7 +137,7 @@ high word replaced by its residue.
 
 Production path: `Fp::reduce_product_sum_wide` in
 `crates/gf2-core/src/gfp/mod.rs`, extracted as
-`gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide`.
+`gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.reduce_product_sum_wide`.
 The statement is about the extracted body itself; the tests below decide the
 same claim on the compiled code:
 `test_storage_domain_product_sum_matches_canonical_dot`,
@@ -147,14 +147,14 @@ same claim on the compiled code:
 theorem reduce_product_sum_wide_spec {M : Type _} {P : Std.U64}
     (d : field.resources.ResourceMarker M) (hP : ValidPrime P) (hP2 : P.val ≠ 2)
     (hmont : gfp.use_specialized_storage P = ok false) (wide : Std.U128) :
-    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P d wide
+    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.reduce_product_sum_wide P d wide
       = ok z ∧ z.1.val < P.val ∧ z.1.val * 2 ^ 64 % P.val = wide.val % P.val := by
   have hP0 : 0 < P.val := by have := hP.2.1; omega
   have hP63 : P.val ≤ 2 ^ 63 := hP.2.2
   have hne : P ≠ 2#u64 := by
     intro h; apply hP2; rw [h]; rfl
   apply result_spec_exists
-  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
+  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.reduce_product_sum_wide
   simp only [hne, hmont, bind_ok, ite_false, Bool.false_eq_true]
   have hw : wide.val < 2 ^ 128 := wide.hBounds
   step as ⟨i, hi, _⟩
@@ -206,12 +206,12 @@ Refinement anchors: those of `reduce_product_sum_wide_spec`. -/
 theorem reduce_product_sum_wide_canonical {M : Type _} {P : Std.U64}
     (d : field.resources.ResourceMarker M) (hP : ValidPrime P)
     (hcanon : P.val = 2 ∨ gfp.use_specialized_storage P = ok true) (wide : Std.U128) :
-    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P d wide
+    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.reduce_product_sum_wide P d wide
       = ok z ∧ z.1.val = wide.val % P.val := by
   have hP0 : 0 < P.val := by have := hP.2.1; omega
   have hP64 : P.val ≤ 2 ^ 63 := hP.2.2
   apply result_spec_exists
-  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
+  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.reduce_product_sum_wide
   have hspec : ¬P = 2#u64 → gfp.use_specialized_storage P = ok true := by
     intro h2
     rcases hcanon with h | h
@@ -248,7 +248,7 @@ theorem reduce_product_sum_wide_value {M : Type _} {P : Std.U64}
     (x y : Fin n → Std.U64) (hx : ∀ k, (x k).val = a k * 2 ^ 64 % P.val)
     (hy : ∀ k, (y k).val = b k * 2 ^ 64 % P.val) (wide : Std.U128)
     (hwide : wide.val = ∑ k, (x k).val * (y k).val) :
-    ∃ z v, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P d wide
+    ∃ z v, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.reduce_product_sum_wide P d wide
       = ok z ∧ gfp.Fp.value d z = ok v ∧ v.val = (∑ k, a k * b k) % P.val := by
   obtain ⟨r, hr_eq, hr_lt, hr_val⟩ := reduce_product_sum_wide_spec d hP hP2 hmont wide
   obtain ⟨v, hv_eq, hv_lt, hv_val⟩ := MontRoundtrip.from_mont_value hP hP2 hr_lt

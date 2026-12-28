@@ -89,6 +89,31 @@ structure core.ops.arith.SubAssign (Self : Type _) (Rhs : Type _) where
 structure core.ops.arith.MulAssign (Self : Type _) (Rhs : Type _) where
   mul_assign : Self → Rhs → Result Self
 
+/-- Trait declaration: [gf2_core::field::matrix::sealed::Sealed]
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Name pattern: [gf2_core::field::matrix::sealed::Sealed]
+    Visibility: public -/
+@[rust_trait "gf2_core::field::matrix::sealed::Sealed"]
+structure gf2_core.field.matrix.sealed.Sealed (Self : Type _) (F : Type _)
+  where
+
+/-- Trait declaration: [gf2_core::field::matrix::CellStore]
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Name pattern: [gf2_core::field::matrix::CellStore]
+    Visibility: public -/
+@[rust_trait "gf2_core::field::matrix::CellStore"
+  (parentClauses := ["sealedSealedInst", "corecloneCloneInst", "corefmtDebugInst", "corecmpEqInst"])]
+structure gf2_core.field.matrix.CellStore (Self : Type _) (F : Type _) where
+  sealedSealedInst : gf2_core.field.matrix.sealed.Sealed Self F
+  corecloneCloneInst : core.clone.Clone Self
+  corefmtDebugInst : core.fmt.Debug Self
+  corecmpEqInst : core.cmp.Eq Self
+  from_vec : gf2_core.field.vec.FieldVec F → Result Self
+  vec : Self → Result (gf2_core.field.vec.FieldVec F)
+  vec_mut : Self → Result ((gf2_core.field.vec.FieldVec F) ×
+    (gf2_core.field.vec.FieldVec F → Self))
+  into_vec : Self → Result (gf2_core.field.vec.FieldVec F)
+
 /-- Trait declaration: [gf2_core::field::resources::ResourceMarker]
     Source: 'crates/gf2-core/src/field/resources.rs'
     Name pattern: [gf2_core::field::resources::ResourceMarker]
@@ -109,9 +134,9 @@ structure gf2_core.field.resources.ResourceMarker (Self : Type _) where
     Name pattern: [gf2_core::field::traits::FiniteField]
     Visibility: public -/
 @[rust_trait "gf2_core::field::traits::FiniteField"
-  (parentClauses := ["corecloneCloneInst", "corecmpPartialEqInst", "corecmpEqInst", "corehashHashInst", "corefmtDebugInst", "coreopsarithAddInst", "coreopsarithAddSelfSharedSelfSelfInst", "coreopsarithSubInst", "coreopsarithSubSelfSharedSelfSelfInst", "coreopsarithMulInst", "coreopsarithMulSelfSharedSelfSelfInst", "coreopsarithDivInst", "coreopsarithDivSelfSharedSelfSelfInst", "coreopsarithNegInst", "coreopsarithAddAssignInst", "coreopsarithAddAssignSelfSharedSelfInst", "coreopsarithSubAssignSelfSharedSelfInst", "coreopsarithMulAssignSelfSharedSelfInst", "corecloneCloneInst", "corefmtDebugInst", "corecmpPartialEqInst", "corecmpEqInst", "corecloneCloneInst", "coreopsarithAddInst", "coreopsarithAddAssignInst"])]
-structure gf2_core.field.traits.FiniteField (Self : Type _)
-  (Self_Characteristic : Type _) (Self_Wide : Type _) where
+  (parentClauses := ["corecloneCloneInst", "corecmpPartialEqInst", "corecmpEqInst", "corehashHashInst", "corefmtDebugInst", "coreopsarithAddInst", "coreopsarithAddSelfSharedSelfSelfInst", "coreopsarithSubInst", "coreopsarithSubSelfSharedSelfSelfInst", "coreopsarithMulInst", "coreopsarithMulSelfSharedSelfSelfInst", "coreopsarithDivInst", "coreopsarithDivSelfSharedSelfSelfInst", "coreopsarithNegInst", "coreopsarithAddAssignInst", "coreopsarithAddAssignSelfSharedSelfInst", "coreopsarithSubAssignSelfSharedSelfInst", "coreopsarithMulAssignSelfSharedSelfInst", "matrixCellStoreInst", "corecloneCloneInst", "corefmtDebugInst", "corecmpPartialEqInst", "corecmpEqInst", "corecloneCloneInst", "coreopsarithAddInst", "coreopsarithAddAssignInst"])]
+structure gf2_core.field.traits.FiniteField (Self : Type _) (Self_Cells :
+  Type _) (Self_Characteristic : Type _) (Self_Wide : Type _) where
   corecloneCloneInst : core.clone.Clone Self
   corecmpPartialEqInst : core.cmp.PartialEq Self Self
   corecmpEqInst : core.cmp.Eq Self
@@ -130,6 +155,7 @@ structure gf2_core.field.traits.FiniteField (Self : Type _)
   coreopsarithAddAssignSelfSharedSelfInst : core.ops.arith.AddAssign Self Self
   coreopsarithSubAssignSelfSharedSelfInst : core.ops.arith.SubAssign Self Self
   coreopsarithMulAssignSelfSharedSelfInst : core.ops.arith.MulAssign Self Self
+  matrixCellStoreInst : gf2_core.field.matrix.CellStore Self_Cells Self
   corecloneCloneCharacteristicInst : core.clone.Clone Self_Characteristic
   corefmtDebugCharacteristicInst : core.fmt.Debug Self_Characteristic
   corecmpPartialEqCharacteristicInst : core.cmp.PartialEq Self_Characteristic
@@ -170,14 +196,15 @@ def packed.bipedal3.DebugBipedal3.fmt.closure := packed.bipedal3.Bipedal3
 /-- Trait declaration: [gf2_algebra::packed::PackedField]
     Source: 'crates/gf2-algebra/src/packed/mod.rs'
     Visibility: public -/
-structure packed.PackedField (Self : Type _) (F : Type _)
-  (Self_Clause3_Characteristic : Type _) (Self_Clause3_Wide : Type _) where
+structure packed.PackedField (Self : Type _) (F : Type _) (Self_Clause3_Cells :
+  Type _) (Self_Clause3_Characteristic : Type _) (Self_Clause3_Wide : Type _)
+  where
   LANES : Result Std.Usize
   coremarkerCopyInst : core.marker.Copy Self
   corecmpEqInst : core.cmp.Eq Self
   corefmtDebugInst : core.fmt.Debug Self
   gf2_corefieldtraitsFiniteFieldInst : gf2_core.field.traits.FiniteField F
-    Self_Clause3_Characteristic Self_Clause3_Wide
+    Self_Clause3_Cells Self_Clause3_Characteristic Self_Clause3_Wide
   zero : Result Self
   one : Result Self
   splat : F → Result Self
@@ -206,16 +233,18 @@ def packed.bipedal3.DebugBipedal3Vec.fmt.closure := packed.bipedal3.Bipedal3Vec
     Source: 'crates/gf2-algebra/src/packed/mod.rs'
     Visibility: public -/
 structure packed.PackedFieldVec (Self : Type _) (F : Type _) (Self_Element :
-  Type _) (Self_Clause3_Characteristic : Type _) (Self_Clause3_Wide : Type _)
+  Type _) (Self_Clause3_Cells : Type _) (Self_Clause3_Characteristic : Type _)
+  (Self_Clause3_Wide : Type _) (Self_Clause4_Clause3_Cells : Type _)
   (Self_Clause4_Clause3_Characteristic : Type _) (Self_Clause4_Clause3_Wide :
   Type _) where
   corecloneCloneInst : core.clone.Clone Self
   corecmpEqInst : core.cmp.Eq Self
   corefmtDebugInst : core.fmt.Debug Self
   gf2_corefieldtraitsFiniteFieldInst : gf2_core.field.traits.FiniteField F
-    Self_Clause3_Characteristic Self_Clause3_Wide
+    Self_Clause3_Cells Self_Clause3_Characteristic Self_Clause3_Wide
   PackedFieldInst : packed.PackedField Self_Element F
-    Self_Clause4_Clause3_Characteristic Self_Clause4_Clause3_Wide
+    Self_Clause4_Clause3_Cells Self_Clause4_Clause3_Characteristic
+    Self_Clause4_Clause3_Wide
   zeros : Std.Usize → Result Self
   from_field_slice : Slice F → Result Self
   len : Self → Result Std.Usize
@@ -226,10 +255,10 @@ structure packed.PackedFieldVec (Self : Type _) (F : Type _) (Self_Element :
   mul_assign : Self → Self → Result Self
   all_zero : Self → Result Bool
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}]
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
-def packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure
+def packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure
   :=
 Unit
 
@@ -268,10 +297,10 @@ structure packed.packed5.Packed5Vec where
 @[reducible]
 def packed.packed5.DebugPacked5Vec.fmt.closure := packed.packed5.Packed5Vec
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}]
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
-def packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure
+def packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure
   :=
 Unit
 
@@ -298,10 +327,10 @@ structure packed.packed7.Packed7Vec where
 @[reducible]
 def packed.packed7.DebugPacked7Vec.fmt.closure := packed.packed7.Packed7Vec
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}]
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
-def packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure
+def packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure
   :=
 Unit
 

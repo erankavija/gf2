@@ -31,8 +31,8 @@ private theorem checked_mul_value (a b : Std.U128)
 
 namespace QExtProgress
 
-variable {C BF Char Wide : Type} [Field BF]
-variable {inst : gfpn.ext_config.ExtConfig C BF Char Wide}
+variable {C BF Cells Char Wide : Type} [Field BF]
+variable {inst : gfpn.ext_config.ExtConfig C BF Cells Char Wide}
 
 omit [Field BF] in
 /-- QuadraticExt.new always succeeds -/
@@ -45,7 +45,7 @@ theorem qnew_progress (c0 c1 : BF) :
 /-- QuadraticExt.add: component-wise addition -/
 @[step]
 theorem qadd_progress (hv : ValidExtConfig inst)
-    (a b : gfpn.quadratic.QuadraticExt C BF Char Wide) :
+    (a b : gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :
     ExtAbbrev.QAdd inst a b ⦃ fun r =>
       r.c0 = a.c0 + b.c0 ∧ r.c1 = a.c1 + b.c1 ⦄ := by
   simp only [ExtAbbrev.QAdd,
@@ -56,7 +56,7 @@ theorem qadd_progress (hv : ValidExtConfig inst)
 /-- QuadraticExt.sub: component-wise subtraction -/
 @[step]
 theorem qsub_progress (hv : ValidExtConfig inst)
-    (a b : gfpn.quadratic.QuadraticExt C BF Char Wide) :
+    (a b : gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :
     ExtAbbrev.QSub inst a b ⦃ fun r =>
       r.c0 = a.c0 - b.c0 ∧ r.c1 = a.c1 - b.c1 ⦄ := by
   simp only [ExtAbbrev.QSub,
@@ -67,7 +67,7 @@ theorem qsub_progress (hv : ValidExtConfig inst)
 /-- QuadraticExt.neg: component-wise negation -/
 @[step]
 theorem qneg_progress (hv : ValidExtConfig inst)
-    (a : gfpn.quadratic.QuadraticExt C BF Char Wide) :
+    (a : gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :
     ExtAbbrev.QNeg inst a ⦃ fun r =>
       r.c0 = -a.c0 ∧ r.c1 = -a.c1 ⦄ := by
   simp only [ExtAbbrev.QNeg,
@@ -78,7 +78,7 @@ theorem qneg_progress (hv : ValidExtConfig inst)
 /-- QuadraticExt.mul: Karatsuba multiplication equals schoolbook -/
 @[step]
 theorem qmul_progress (hv : ValidExtConfig inst)
-    (a b : gfpn.quadratic.QuadraticExt C BF Char Wide) :
+    (a b : gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :
     ExtAbbrev.QMul inst a b ⦃ fun r =>
       r.c0 = a.c0 * b.c0 + hv.getNonResidue * (a.c1 * b.c1) ∧
       r.c1 = a.c0 * b.c1 + a.c1 * b.c0 ⦄ := by
@@ -91,7 +91,7 @@ theorem qmul_progress (hv : ValidExtConfig inst)
 /-- QuadraticExt.norm: computes c0² - β·c1² -/
 @[step]
 theorem qnorm_progress (hv : ValidExtConfig inst)
-    (a : gfpn.quadratic.QuadraticExt C BF Char Wide) :
+    (a : gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :
     ExtAbbrev.QNorm inst a ⦃ fun r =>
       r = a.c0 ^ 2 - hv.getNonResidue * a.c1 ^ 2 ⦄ := by
   simp only [ExtAbbrev.QNorm, gfpn.quadratic.QuadraticExt.norm,
@@ -101,7 +101,7 @@ theorem qnorm_progress (hv : ValidExtConfig inst)
 /-- QuadraticExt.conjugate: (c0, -c1) -/
 @[step]
 theorem qconj_progress (hv : ValidExtConfig inst)
-    (a : gfpn.quadratic.QuadraticExt C BF Char Wide) :
+    (a : gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :
     ExtAbbrev.QConj inst a ⦃ fun r =>
       r.c0 = a.c0 ∧ r.c1 = -a.c1 ⦄ := by
   simp only [ExtAbbrev.QConj, gfpn.quadratic.QuadraticExt.conjugate,
@@ -111,26 +111,26 @@ theorem qconj_progress (hv : ValidExtConfig inst)
 /-- The closure for quadratic inv: given norm_inv, produces conjugate/norm -/
 @[step]
 theorem qinv_closure_progress (hv : ValidExtConfig inst)
-    (self : gfpn.quadratic.QuadraticExt C BF Char Wide) (norm_inv : BF) :
-    gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldQuadraticExt.call_once
+    (self : gfpn.quadratic.QuadraticExt C BF Cells Char Wide) (norm_inv : BF) :
+    gfpn.quadratic.FiniteFieldQuadraticExtFieldVecQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldQuadraticExt.call_once
       inst self norm_inv ⦃ fun r =>
         r.c0 = self.c0 * norm_inv ∧ r.c1 = -(self.c1 * norm_inv) ⦄ := by
   simp only [
-    gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldQuadraticExt.call_once,
+    gfpn.quadratic.FiniteFieldQuadraticExtFieldVecQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldQuadraticExt.call_once,
     hv.mul_ok, hv.neg_ok, bind_ok,
     gfpn.quadratic.QuadraticExt.new]
   simp [spec_ok]
 /-- QuadraticExt.inv: computes norm, inverts, maps closure -/
 @[step]
 theorem qinv_progress (hv : ValidExtConfig inst)
-    (self : gfpn.quadratic.QuadraticExt C BF Char Wide) :
+    (self : gfpn.quadratic.QuadraticExt C BF Cells Char Wide) :
     ExtAbbrev.QInv inst self ⦃ fun o =>
       (self.c0 = 0 ∧ self.c1 = 0 → o = none) ∧
       (¬(self.c0 = 0 ∧ self.c1 = 0) → ∃ r, o = some r ∧
         r.c0 = self.c0 * (self.c0 ^ 2 - hv.getNonResidue * self.c1 ^ 2)⁻¹ ∧
         r.c1 = -(self.c1 * (self.c0 ^ 2 - hv.getNonResidue * self.c1 ^ 2)⁻¹)) ⦄ := by
   simp only [ExtAbbrev.QInv,
-    gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv,
+    gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv,
     hv.mul_ok, hv.sub_ok, hv.mul_nr_eq, bind_ok]
   set β := hv.getNonResidue with hβ
   set norm_val := self.c0 ^ 2 - β * self.c1 ^ 2 with hnorm_def
@@ -177,7 +177,7 @@ theorem qorder_progress (bo : Std.U128)
     ExtAbbrev.QOrder inst ⦃ fun r => r.val = bo.val * bo.val ⦄ := by
   obtain ⟨sq, hsq, hval⟩ := checked_mul_value bo bo h_max
   simp only [ExtAbbrev.QOrder,
-    gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.order,
+    gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldFieldVecQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.order,
     h_ord, Std.lift, bind_ok, hsq, core.option.Option.expect, Result.ofOption, spec_ok, hval]
 
 end QExtProgress
@@ -186,8 +186,8 @@ end QExtProgress
 
 namespace CExtProgress
 
-variable {C BF Char Wide : Type} [Field BF]
-variable {inst : gfpn.ext_config.ExtConfig C BF Char Wide}
+variable {C BF Cells Char Wide : Type} [Field BF]
+variable {inst : gfpn.ext_config.ExtConfig C BF Cells Char Wide}
 
 omit [Field BF] in
 /-- CubicExt.new always succeeds -/
@@ -200,7 +200,7 @@ theorem cnew_progress (c0 c1 c2 : BF) :
 /-- CubicExt.add: component-wise -/
 @[step]
 theorem cadd_progress (hv : ValidExtConfig inst)
-    (a b : gfpn.cubic.CubicExt C BF Char Wide) :
+    (a b : gfpn.cubic.CubicExt C BF Cells Char Wide) :
     ExtAbbrev.CAdd inst a b ⦃ fun r =>
       r.c0 = a.c0 + b.c0 ∧ r.c1 = a.c1 + b.c1 ∧ r.c2 = a.c2 + b.c2 ⦄ := by
   simp only [ExtAbbrev.CAdd,
@@ -211,7 +211,7 @@ theorem cadd_progress (hv : ValidExtConfig inst)
 /-- CubicExt.sub: component-wise -/
 @[step]
 theorem csub_progress (hv : ValidExtConfig inst)
-    (a b : gfpn.cubic.CubicExt C BF Char Wide) :
+    (a b : gfpn.cubic.CubicExt C BF Cells Char Wide) :
     ExtAbbrev.CSub inst a b ⦃ fun r =>
       r.c0 = a.c0 - b.c0 ∧ r.c1 = a.c1 - b.c1 ∧ r.c2 = a.c2 - b.c2 ⦄ := by
   simp only [ExtAbbrev.CSub,
@@ -222,7 +222,7 @@ theorem csub_progress (hv : ValidExtConfig inst)
 /-- CubicExt.neg: component-wise -/
 @[step]
 theorem cneg_progress (hv : ValidExtConfig inst)
-    (a : gfpn.cubic.CubicExt C BF Char Wide) :
+    (a : gfpn.cubic.CubicExt C BF Cells Char Wide) :
     ExtAbbrev.CNeg inst a ⦃ fun r =>
       r.c0 = -a.c0 ∧ r.c1 = -a.c1 ∧ r.c2 = -a.c2 ⦄ := by
   simp only [ExtAbbrev.CNeg,
@@ -233,7 +233,7 @@ theorem cneg_progress (hv : ValidExtConfig inst)
 /-- CubicExt.mul: Karatsuba 6-mul trick equals schoolbook -/
 @[step]
 theorem cmul_progress (hv : ValidExtConfig inst)
-    (a b : gfpn.cubic.CubicExt C BF Char Wide) :
+    (a b : gfpn.cubic.CubicExt C BF Cells Char Wide) :
     let β := hv.getNonResidue
     ExtAbbrev.CMul inst a b ⦃ fun r =>
       r.c0 = a.c0 * b.c0 + β * (a.c1 * b.c2 + a.c2 * b.c1) ∧
@@ -248,7 +248,7 @@ theorem cmul_progress (hv : ValidExtConfig inst)
 /-- CubicExt.norm: the full cubic norm computation -/
 @[step]
 theorem cnorm_progress (hv : ValidExtConfig inst)
-    (a : gfpn.cubic.CubicExt C BF Char Wide) :
+    (a : gfpn.cubic.CubicExt C BF Cells Char Wide) :
     let β := hv.getNonResidue
     ExtAbbrev.CNorm inst a ⦃ fun r =>
       r = a.c0 * (a.c0 ^ 2 - β * (a.c1 * a.c2)) +
@@ -263,18 +263,18 @@ theorem cnorm_progress (hv : ValidExtConfig inst)
 @[step]
 theorem cinv_closure_progress (hv : ValidExtConfig inst)
     (s0 s1 s2 : BF) (norm_inv : BF) :
-    gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldCubicExt.call_once
+    gfpn.cubic.FiniteFieldCubicExtFieldVecCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldCubicExt.call_once
       inst (s0, s1, s2) norm_inv ⦃ fun r =>
         r.c0 = s0 * norm_inv ∧ r.c1 = s1 * norm_inv ∧ r.c2 = s2 * norm_inv ⦄ := by
   simp only [
-    gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldCubicExt.call_once,
+    gfpn.cubic.FiniteFieldCubicExtFieldVecCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldCubicExt.call_once,
     hv.mul_ok, bind_ok, gfpn.cubic.CubicExt.new]
   simp [spec_ok]
 
 /-- CubicExt.inv: computes cofactors, norm, base inv, maps closure -/
 @[step]
 theorem cinv_progress (hv : ValidExtConfig inst)
-    (self : gfpn.cubic.CubicExt C BF Char Wide) :
+    (self : gfpn.cubic.CubicExt C BF Cells Char Wide) :
     let β := hv.getNonResidue
     let s0 := self.c0 ^ 2 - β * (self.c1 * self.c2)
     let s1 := β * self.c2 ^ 2 - self.c0 * self.c1
@@ -287,7 +287,7 @@ theorem cinv_progress (hv : ValidExtConfig inst)
         r.c1 = s1 * norm_val⁻¹ ∧
         r.c2 = s2 * norm_val⁻¹) ⦄ := by
   simp only [ExtAbbrev.CInv,
-    gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv,
+    gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv,
     hv.mul_ok, hv.sub_ok, hv.mul_nr_eq, hv.add_ok, bind_ok]
   set β := hv.getNonResidue with hβ
   set s0 := self.c0 ^ 2 - β * (self.c1 * self.c2) with hs0_def
@@ -333,7 +333,7 @@ theorem corder_progress (bo : Std.U128)
   obtain ⟨sq, hsq, hval⟩ := checked_mul_value bo bo h_sq
   obtain ⟨cube, hcube, hprod⟩ := checked_mul_value sq bo (by rw [hval]; exact h_cube)
   simp only [ExtAbbrev.COrder,
-    gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.order,
+    gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldFieldVecCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.order,
     h_ord, Std.lift, bind_ok, hsq, hcube, core.option.Option.expect, Result.ofOption,
     spec_ok, hprod, hval]
 

@@ -18,8 +18,8 @@ set_option maxHeartbeats 400000
 
 namespace ExtAbbrev
 
-variable {C BF Char Wide : Type}
-variable (inst : gfpn.ext_config.ExtConfig C BF Char Wide)
+variable {C BF Cells Char Wide : Type}
+variable (inst : gfpn.ext_config.ExtConfig C BF Cells Char Wide)
 
 -- Base field operations (via ExtConfig's ConstField → FiniteField)
 abbrev BAdd := inst.fieldtraitsConstFieldInst.FiniteFieldInst.coreopsarithAddInst.add
@@ -36,25 +36,25 @@ abbrev QAdd := gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithAddQuadraticExtQuad
 abbrev QSub := gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithSubQuadraticExtQuadraticExt.sub inst
 abbrev QMul := gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithMulQuadraticExtQuadraticExt.mul inst
 abbrev QNeg := gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithNegQuadraticExt.neg inst
-abbrev QInv := gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv inst
+abbrev QInv := gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv inst
 abbrev QNorm := gfpn.quadratic.QuadraticExt.norm inst
 abbrev QNew := gfpn.quadratic.QuadraticExt.new inst
 abbrev QConj := gfpn.quadratic.QuadraticExt.conjugate inst
 
 -- QuadraticExt order
-abbrev QOrder := gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.order inst
+abbrev QOrder := gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldFieldVecQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.order inst
 
 -- CubicExt operations
 abbrev CAdd := gfpn.cubic.CubicExt.Insts.CoreOpsArithAddCubicExtCubicExt.add inst
 abbrev CSub := gfpn.cubic.CubicExt.Insts.CoreOpsArithSubCubicExtCubicExt.sub inst
 abbrev CMul := gfpn.cubic.CubicExt.Insts.CoreOpsArithMulCubicExtCubicExt.mul inst
 abbrev CNeg := gfpn.cubic.CubicExt.Insts.CoreOpsArithNegCubicExt.neg inst
-abbrev CInv := gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv inst
+abbrev CInv := gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv inst
 abbrev CNorm := gfpn.cubic.CubicExt.norm inst
 abbrev CNew := gfpn.cubic.CubicExt.new inst
 
 -- CubicExt order
-abbrev COrder := gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.order inst
+abbrev COrder := gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldFieldVecCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.order inst
 
 end ExtAbbrev
 
@@ -62,8 +62,8 @@ end ExtAbbrev
 
 /-- A valid extension configuration: base field ops are total and satisfy field axioms.
     The non-residue β is extracted from `mul_by_non_residue`. -/
-structure ValidExtConfig {C BF Char Wide : Type}
-    (inst : gfpn.ext_config.ExtConfig C BF Char Wide)
+structure ValidExtConfig {C BF Cells Char Wide : Type}
+    (inst : gfpn.ext_config.ExtConfig C BF Cells Char Wide)
     [Field BF] where
   /-- Base addition is total and agrees with the Field instance -/
   add_ok : ∀ a b : BF, ExtAbbrev.BAdd inst a b = ok (a + b)
@@ -88,7 +88,7 @@ structure ValidExtConfig {C BF Char Wide : Type}
 
 namespace ValidExtConfig
 
-variable {C BF Char Wide : Type} [Field BF] {inst : gfpn.ext_config.ExtConfig C BF Char Wide}
+variable {C BF Cells Char Wide : Type} [Field BF] {inst : gfpn.ext_config.ExtConfig C BF Cells Char Wide}
 
 /-- Extract the non-residue β from a valid config -/
 noncomputable def getNonResidue (hv : ValidExtConfig inst) : BF :=
@@ -103,8 +103,8 @@ end ValidExtConfig
 /-! ## ValidCubicExtConfig — for cubic extensions -/
 
 /-- Valid extension configuration for cubic extensions F[v]/(v³=β) -/
-structure ValidCubicExtConfig {C BF Char Wide : Type} [Field BF]
-    (inst : gfpn.ext_config.ExtConfig C BF Char Wide) extends
+structure ValidCubicExtConfig {C BF Cells Char Wide : Type} [Field BF]
+    (inst : gfpn.ext_config.ExtConfig C BF Cells Char Wide) extends
     ValidExtConfig inst where
   /-- Cubic norm anisotropy: the cubic norm form is anisotropic -/
   cubic_nr_irred : ∀ β : BF, (∀ x, inst.mul_by_non_residue x = ok (β * x)) →

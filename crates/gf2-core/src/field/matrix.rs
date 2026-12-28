@@ -188,8 +188,9 @@ impl<F: FiniteField> Transposed<&FieldMatrix<F>> {
 ///
 /// # Storage
 ///
-/// Entries are stored row-major in a single [`FieldVec<F>`] of length
-/// `rows * cols`. Element `(r, c)` lives at linear index `r * cols + c`.
+/// [`FiniteField::Cells`] selects the row-major store. Each field uses a
+/// [`FieldVec<F>`] of length `rows * cols`.
+/// Element `(r, c)` lives at linear index `r * cols + c`.
 ///
 /// # Runtime fields
 ///
@@ -204,7 +205,48 @@ impl<F: FiniteField> Transposed<&FieldMatrix<F>> {
 pub struct FieldMatrix<F: FiniteField> {
     rows: usize,
     cols: usize,
-    data: FieldVec<F>,
+    data: F::Cells,
+}
+
+mod sealed {
+    pub trait Sealed<F> {}
+}
+
+/// Row-major storage selected by [`FiniteField::Cells`] for a [`FieldMatrix`].
+/// This trait is sealed. A field `F` uses [`FieldVec<F>`].
+pub trait CellStore<F>: sealed::Sealed<F> + Clone + fmt::Debug + Eq {
+    #[doc(hidden)]
+    fn from_vec(data: FieldVec<F>) -> Self;
+    #[doc(hidden)]
+    fn vec(&self) -> &FieldVec<F>;
+    #[doc(hidden)]
+    fn vec_mut(&mut self) -> &mut FieldVec<F>;
+    #[doc(hidden)]
+    fn into_vec(self) -> FieldVec<F>;
+}
+
+impl<F> sealed::Sealed<F> for FieldVec<F> {}
+
+impl<F: Clone + fmt::Debug + Eq> CellStore<F> for FieldVec<F> {
+    #[inline(always)]
+    fn from_vec(data: FieldVec<F>) -> Self {
+        data
+    }
+
+    #[inline(always)]
+    fn vec(&self) -> &FieldVec<F> {
+        self
+    }
+
+    #[inline(always)]
+    fn vec_mut(&mut self) -> &mut FieldVec<F> {
+        self
+    }
+
+    #[inline(always)]
+    fn into_vec(self) -> FieldVec<F> {
+        self
+    }
 }
 
 impl<F: FiniteField> FieldMatrix<F> {
@@ -220,7 +262,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             .checked_mul(cols)
             .expect("FieldMatrix::new: rows * cols overflows usize");
         let data: FieldVec<F> = (0..len).map(|_| fill.clone()).collect();
-        Self { rows, cols, data }
+        Self::from_raw_parts(rows, cols, data)
     }
 
     /// Takes `data` as the row-major storage of a `rows × cols` matrix,
@@ -235,12 +277,12 @@ impl<F: FiniteField> FieldMatrix<F> {
             rows.checked_mul(cols),
             "FieldMatrix::from_row_major: data length does not match shape ({rows}, {cols})"
         );
-        Self { rows, cols, data }
+        Self::from_raw_parts(rows, cols, data)
     }
 
     /// Returns the row-major storage, the inverse of [`Self::from_row_major`].
     pub fn into_row_major(self) -> FieldVec<F> {
-        self.data
+        self.data.into_vec()
     }
 
     /// Builds a matrix from a pre-sized payload. The caller guarantees
@@ -255,22 +297,26 @@ impl<F: FiniteField> FieldMatrix<F> {
             rows,
             cols
         );
-        Self { rows, cols, data }
+        Self {
+            rows,
+            cols,
+            data: F::Cells::from_vec(data),
+        }
     }
 
     /// The backing storage, row-major over `rows * cols` cells.
     #[doc(hidden)]
     pub(crate) fn as_data_slice(&self) -> &[F] {
-        self.data.as_slice()
+        self.data.vec().as_slice()
     }
 
     #[doc(hidden)]
     pub(crate) fn as_data_mut_slice(&mut self) -> &mut [F] {
-        self.data.as_mut_slice()
+        self.data.vec_mut().as_mut_slice()
     }
 
     pub(crate) fn rebind_like(&self, witness: &F) -> Self {
-        Self::from_raw_parts(self.rows, self.cols, self.data.rebind_like(witness))
+        Self::from_raw_parts(self.rows, self.cols, self.data.vec().rebind_like(witness))
     }
 
     /// Evaluates a proxy once the policy of all participating leaves is known.
@@ -298,7 +344,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     pub(super) fn scratch_cells(&mut self, rows: usize, cols: usize) -> &mut Vec<F> {
         self.rows = rows;
         self.cols = cols;
-        let data = self.data.backing_mut();
+        let data = self.data.vec_mut().backing_mut();
         data.clear();
         #[cfg(test)]
         if data.capacity() < rows * cols {
@@ -311,11 +357,11 @@ impl<F: FiniteField> FieldMatrix<F> {
     pub(super) fn refill(&mut self, rows: usize, cols: usize, fill: F) {
         if self.shape() == (rows, cols) {
             self.as_data_mut_slice().fill(fill);
-        } else if self.data.backing_mut().capacity() < rows * cols {
+        } else if self.data.vec_mut().backing_mut().capacity() < rows * cols {
             // A fresh collected zero fill compiles to `calloc`, whose large
             // pages arrive zeroed and are first touched by the consumer,
             // possibly a pool worker, instead of by a serial fill here.
-            self.data = FieldVec::new();
+            self.data = F::Cells::from_vec(FieldVec::new());
             *self = Self::new(rows, cols, fill);
         } else {
             self.scratch_cells(rows, cols).resize(rows * cols, fill);
@@ -330,7 +376,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     pub(super) fn transpose_from<M: MatrixLike<F> + ?Sized>(&mut self, source: &M) {
         let (rows, cols) = source.shape();
         #[cfg(test)]
-        if self.data.backing_mut().capacity() < rows * cols {
+        if self.data.vec_mut().backing_mut().capacity() < rows * cols {
             FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
         let dst = self.overwrite_cells(cols, rows, || resolved_get(source, 0, 0, None));
@@ -345,7 +391,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Whether `cells` cells fit without a new allocation.
     #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
     pub(crate) fn holds(&mut self, cells: usize) -> bool {
-        self.data.backing_mut().capacity() >= cells
+        self.data.vec_mut().backing_mut().capacity() >= cells
     }
 
     /// Shapes the cells for a full overwrite. Stale cells stay in place, so
@@ -358,7 +404,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     ) -> &mut [F] {
         self.rows = rows;
         self.cols = cols;
-        let data = self.data.backing_mut();
+        let data = self.data.vec_mut().backing_mut();
         let len = rows * cols;
         if data.len() >= len {
             data.truncate(len);
@@ -371,14 +417,14 @@ impl<F: FiniteField> FieldMatrix<F> {
 
     #[cfg(not(verify_lean))]
     pub(super) fn allocated_bytes(&mut self) -> usize {
-        self.data.backing_mut().capacity() * size_of::<F>()
+        self.data.vec_mut().backing_mut().capacity() * size_of::<F>()
     }
 
     /// Release any allocations owned by the cells before charging idle capacity.
     #[cfg(not(verify_lean))]
     pub(super) fn idle_bytes(&mut self) -> usize {
         if std::mem::needs_drop::<F>() {
-            self.data.backing_mut().clear();
+            self.data.vec_mut().backing_mut().clear();
             self.rows = 0;
             self.cols = 0;
         }
@@ -413,11 +459,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 data.push(e);
             }
         }
-        Self {
-            rows: nrows,
-            cols,
-            data,
-        }
+        Self::from_raw_parts(nrows, cols, data)
     }
 }
 
@@ -431,11 +473,7 @@ impl<F: ConstField> FieldMatrix<F> {
         let len = rows
             .checked_mul(cols)
             .expect("FieldMatrix::zeros: rows * cols overflows usize");
-        Self {
-            rows,
-            cols,
-            data: FieldVec::zeros(len),
-        }
+        Self::from_raw_parts(rows, cols, FieldVec::zeros(len))
     }
 
     /// Returns a `rows × cols` matrix filled with the multiplicative identity.
@@ -488,7 +526,7 @@ where
             .checked_mul(cols)
             .expect("FieldMatrix::random: rows * cols overflows usize");
         let data: FieldVec<F> = (0..len).map(|_| rng.gen::<F>()).collect();
-        Self { rows, cols, data }
+        Self::from_raw_parts(rows, cols, data)
     }
 
     /// Returns a `rows × cols` matrix drawn from a `StdRng` seeded with
@@ -557,7 +595,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             col,
             self.cols
         );
-        self.data.get(row * self.cols + col).clone()
+        self.data.vec().get(row * self.cols + col).clone()
     }
 
     /// Writes `val` at `(row, col)`.
@@ -579,7 +617,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             col,
             self.cols
         );
-        self.data.set(row * self.cols + col, val);
+        self.data.vec_mut().set(row * self.cols + col, val);
     }
 
     /// Returns the element at `(row, col)` without the per-axis range checks of
@@ -594,7 +632,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     {
         debug_assert!(row < self.rows);
         debug_assert!(col < self.cols);
-        self.data.get(row * self.cols + col).clone()
+        self.data.vec().get(row * self.cols + col).clone()
     }
 
     /// Returns the row as a contiguous slice of field elements.
@@ -611,7 +649,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             self.rows
         );
         let start = i * self.cols;
-        &self.data.as_slice()[start..start + self.cols]
+        &self.as_data_slice()[start..start + self.cols]
     }
 
     /// Mutable view of row `i`.
@@ -629,7 +667,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         );
         let start = i * self.cols;
         let end = start + self.cols;
-        &mut self.data.as_mut_slice()[start..end]
+        &mut self.as_data_mut_slice()[start..end]
     }
 
     /// Returns a non-owning strided view over column `j`.
@@ -646,7 +684,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             self.cols
         );
         ColView {
-            data: self.data.as_slice(),
+            data: self.as_data_slice(),
             start: j,
             stride: self.cols,
             len: self.rows,
@@ -665,7 +703,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             j,
             self.cols
         );
-        let slice = self.data.as_slice();
+        let slice = self.as_data_slice();
         let cols = self.cols;
         (0..self.rows).map(move |r| &slice[r * cols + j])
     }
@@ -688,7 +726,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         let (r0, r1) = resolve_range(rows, self.rows);
         let (c0, c1) = resolve_range(cols, self.cols);
         MatView {
-            data: self.data.as_slice(),
+            data: self.as_data_slice(),
             parent_cols: self.cols,
             row_offset: r0,
             col_offset: c0,
@@ -713,7 +751,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         let (c0, c1) = resolve_range(cols, self.cols);
         let parent_cols = self.cols;
         MatViewMut {
-            data: self.data.as_mut_slice(),
+            data: self.as_data_mut_slice(),
             parent_cols,
             row_offset: r0,
             col_offset: c0,
@@ -764,7 +802,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return;
         }
         let cols = self.cols;
-        let data = self.data.as_mut_slice();
+        let data = self.as_data_mut_slice();
         let (lo, hi) = if r1 < r2 { (r1, r2) } else { (r2, r1) };
         let (left, right) = data.split_at_mut(hi * cols);
         let a = &mut left[lo * cols..lo * cols + cols];
@@ -831,7 +869,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return;
         }
         let cols = self.cols;
-        let data = self.data.as_mut_slice();
+        let data = self.as_data_mut_slice();
         let (lo, hi) = if dst < src { (dst, src) } else { (src, dst) };
         let (left, right) = data.split_at_mut(hi * cols);
         let (lo_slice, hi_slice) = (&mut left[lo * cols..lo * cols + cols], &mut right[..cols]);
@@ -857,7 +895,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
         let mut out = previous.unwrap_or_else(Self::empty_scratch);
         let (rows, cols) = self.shape();
-        let source = self.data.as_slice();
+        let source = self.as_data_slice();
         let dst = out.overwrite_cells(cols, rows, || source[0].clone());
         let tile_bytes = crate::tuning::active().gemm().transpose_tile_width_bytes();
         transpose_blocked(rows, cols, tile_bytes, dst, |col, top, out| {
@@ -886,7 +924,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     pub fn diag(&self) -> FieldVec<F> {
         let n = self.rows.min(self.cols);
         (0..n)
-            .map(|i| self.data.get(i * self.cols + i).clone())
+            .map(|i| self.data.vec().get(i * self.cols + i).clone())
             .collect()
     }
 
@@ -900,9 +938,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     pub fn trace(&self) -> F {
         assert!(!self.is_empty(), "FieldMatrix::trace: matrix is empty");
         let n = self.rows.min(self.cols);
-        let mut acc = self.data.get(0).clone();
+        let mut acc = self.data.vec().get(0).clone();
         for i in 1..n {
-            acc += self.data.get(i * self.cols + i);
+            acc += self.data.vec().get(i * self.cols + i);
         }
         acc
     }
@@ -912,9 +950,10 @@ impl<F: FiniteField> FieldMatrix<F> {
         if self.rows != self.cols {
             return false;
         }
+        let data = self.data.vec();
         for i in 0..self.rows {
             for j in (i + 1)..self.cols {
-                if self.data.get(i * self.cols + j) != self.data.get(j * self.cols + i) {
+                if data.get(i * self.cols + j) != data.get(j * self.cols + i) {
                     return false;
                 }
             }
@@ -980,8 +1019,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         // zeros to write over.
         if F::zero_hint().is_none() {
             return self
-                .data
-                .as_slice()
+                .as_data_slice()
                 .chunks_exact(self.cols)
                 .map(|row| crate::field::vec::dot_product_slices(row, x.as_slice(), &zero))
                 .collect();
@@ -989,7 +1027,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         let mut y: FieldVec<F> = FieldVec::zeros_from(self.rows, &zero);
         if self.cols > 0
             && F::try_simd_matvec(
-                self.data.as_slice(),
+                self.as_data_slice(),
                 x.as_slice(),
                 self.rows,
                 self.cols,
@@ -1001,7 +1039,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         // The delayed-reduction dot-product kernel serves large-prime fields
         // and GF(2^m) through one code path.
         for r in 0..self.rows {
-            let row = &self.data.as_slice()[r * self.cols..(r + 1) * self.cols];
+            let row = &self.as_data_slice()[r * self.cols..(r + 1) * self.cols];
             y.set(
                 r,
                 crate::field::vec::dot_product_slices(row, x.as_slice(), &zero),
@@ -1058,7 +1096,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         // for the delayed-reduction kernel.
         let self_t = self.transpose();
         for j in 0..self.cols {
-            let row = &self_t.data.as_slice()[j * self_t.cols..(j + 1) * self_t.cols];
+            let row = &self_t.as_data_slice()[j * self_t.cols..(j + 1) * self_t.cols];
             y.set(
                 j,
                 crate::field::vec::dot_product_slices(row, x.as_slice(), &zero),
@@ -1181,11 +1219,7 @@ impl<'a, F: FiniteField> MatView<'a, F> {
         #[cfg(test)]
         FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         if self.rows == 0 || self.cols == 0 {
-            return FieldMatrix {
-                rows: self.rows,
-                cols: self.cols,
-                data: FieldVec::new(),
-            };
+            return FieldMatrix::from_raw_parts(self.rows, self.cols, FieldVec::new());
         }
         let mut data = FieldVec::with_capacity(self.rows * self.cols);
         for r in 0..self.rows {
@@ -1194,11 +1228,7 @@ impl<'a, F: FiniteField> MatView<'a, F> {
                 data.push(self.data[idx].clone());
             }
         }
-        FieldMatrix {
-            rows: self.rows,
-            cols: self.cols,
-            data,
-        }
+        FieldMatrix::from_raw_parts(self.rows, self.cols, data)
     }
 
     /// Returns a sub-view restricted to the rectangle `(rows, cols)`.
@@ -1391,11 +1421,7 @@ impl<'a, F: FiniteField> MatViewMut<'a, F> {
         #[cfg(test)]
         FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         if self.rows == 0 || self.cols == 0 {
-            return FieldMatrix {
-                rows: self.rows,
-                cols: self.cols,
-                data: FieldVec::new(),
-            };
+            return FieldMatrix::from_raw_parts(self.rows, self.cols, FieldVec::new());
         }
         let mut data = FieldVec::with_capacity(self.rows * self.cols);
         for r in 0..self.rows {
@@ -1404,11 +1430,7 @@ impl<'a, F: FiniteField> MatViewMut<'a, F> {
                 data.push(self.data[idx].clone());
             }
         }
-        FieldMatrix {
-            rows: self.rows,
-            cols: self.cols,
-            data,
-        }
+        FieldMatrix::from_raw_parts(self.rows, self.cols, data)
     }
 
     /// Returns a mutable sub-view restricted to the rectangle `(rows, cols)`.
@@ -1626,7 +1648,7 @@ impl<F: FiniteField> Index<(usize, usize)> for FieldMatrix<F> {
             r < self.rows && c < self.cols,
             "FieldMatrix index out of bounds"
         );
-        self.data.get(r * self.cols + c)
+        self.data.vec().get(r * self.cols + c)
     }
 }
 
@@ -1643,7 +1665,7 @@ impl<F: FiniteField + fmt::Display> fmt::Display for FieldMatrix<F> {
         let rendered: Vec<Vec<String>> = (0..self.rows)
             .map(|r| {
                 (0..self.cols)
-                    .map(|c| format!("{}", self.data.get(r * self.cols + c)))
+                    .map(|c| format!("{}", self.data.vec().get(r * self.cols + c)))
                     .collect()
             })
             .collect();
@@ -2334,19 +2356,15 @@ fn gemm_tiled_with<F: FiniteField, O: ObservationPolicy>(
     // `FieldMatrix::new(rows, 0, _)` and `FieldMatrix::new(0, cols, _)`, both
     // of which carry an empty `FieldVec`.
     if a.rows == 0 || b.cols == 0 {
-        return FieldMatrix {
-            rows: a.rows,
-            cols: b.cols,
-            data: FieldVec::new(),
-        };
+        return FieldMatrix::from_raw_parts(a.rows, b.cols, FieldVec::new());
     }
 
     // The non-empty output needs a zero element: from whichever factor is
     // non-empty, else from `F::zero_hint()`.
-    let zero: F = if !a.data.as_slice().is_empty() {
-        a.data.as_slice()[0].zero_like()
-    } else if !b.data.as_slice().is_empty() {
-        b.data.as_slice()[0].zero_like()
+    let zero: F = if !a.as_data_slice().is_empty() {
+        a.as_data_slice()[0].zero_like()
+    } else if !b.as_data_slice().is_empty() {
+        b.as_data_slice()[0].zero_like()
     } else if let Some(z) = F::zero_hint() {
         z
     } else {
@@ -2357,11 +2375,8 @@ fn gemm_tiled_with<F: FiniteField, O: ObservationPolicy>(
         );
     };
 
-    let mut out = FieldMatrix {
-        rows: a.rows,
-        cols: b.cols,
-        data: FieldVec::zeros_from(a.rows * b.cols, &zero),
-    };
+    let mut out =
+        FieldMatrix::from_raw_parts(a.rows, b.cols, FieldVec::zeros_from(a.rows * b.cols, &zero));
     if a.cols == 0 {
         // No inner accumulation; the already-zero `out` is the result.
         return out;
@@ -2394,7 +2409,7 @@ pub(super) fn gemm_nonempty_into<F: FiniteField, O: ObservationPolicy>(
 ) {
     // The product establishes one policy as it reads the entries, so only a
     // product that fails to do so pays for a scan.
-    if a.data.as_slice()[0].product_resolves_policy()
+    if a.as_data_slice()[0].product_resolves_policy()
         && gemm_nonempty_with::<F, O>(
             choice,
             (a, b),
@@ -2436,7 +2451,7 @@ pub(super) fn gemm_nonempty_resolved<F: FiniteField>(
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> FieldMatrix<F> {
     debug_assert!(!a.is_empty() && !b.is_empty() && a.cols == b.rows);
-    let zero = a.data.as_slice()[0].zero_like();
+    let zero = a.as_data_slice()[0].zero_like();
     let mut out =
         FieldMatrix::from_raw_parts(a.rows, b.cols, FieldVec::zeros_from(a.rows * b.cols, &zero));
     let parts = work.map_or((None, None), |w| {
@@ -2553,8 +2568,8 @@ fn gemm_nonempty_with<F: FiniteField, O: ObservationPolicy>(
     let inner = a.cols;
     let mut a_pack_buf: Vec<u16> = Vec::new();
     let mut b_pack_buf: Vec<u16> = Vec::new();
-    let medium_pack_ok = F::try_pack_fp_medium_u16(a.data.as_slice(), &mut a_pack_buf).is_some()
-        && F::try_pack_fp_medium_u16(b_t.data.as_slice(), &mut b_pack_buf).is_some();
+    let medium_pack_ok = F::try_pack_fp_medium_u16(a.as_data_slice(), &mut a_pack_buf).is_some()
+        && F::try_pack_fp_medium_u16(b_t.as_data_slice(), &mut b_pack_buf).is_some();
 
     let (row_tile, col_tile) = gemm_tiles::<F>(a.rows, inner, b.cols);
     for i_blk in (0..a.rows).step_by(row_tile) {
@@ -2563,21 +2578,22 @@ fn gemm_nonempty_with<F: FiniteField, O: ObservationPolicy>(
             let j_end = (j_blk + col_tile).min(b.cols);
             if resolved == Resolved::ByProduct {
                 if !F::try_one_policy_products(
-                    a.data.as_slice(),
-                    b_t.data.as_slice(),
+                    a.as_data_slice(),
+                    b_t.as_data_slice(),
                     inner,
                     (i_blk..i_end, j_blk..j_end),
-                    out.data.as_mut_slice(),
+                    out.as_data_mut_slice(),
                 ) {
                     return false;
                 }
                 continue;
             }
             for i in i_blk..i_end {
-                let a_row = &a.data.as_slice()[i * a.cols..(i + 1) * a.cols];
-                let out_row = &mut out.data.as_mut_slice()[i * out.cols..(i + 1) * out.cols];
+                let a_row = &a.as_data_slice()[i * a.cols..(i + 1) * a.cols];
+                let cols = out.cols;
+                let out_row = &mut out.as_data_mut_slice()[i * cols..(i + 1) * cols];
                 for (j, out_cell) in out_row.iter_mut().enumerate().take(j_end).skip(j_blk) {
-                    let b_col = &b_t.data.as_slice()[j * b_t.cols..(j + 1) * b_t.cols];
+                    let b_col = &b_t.as_data_slice()[j * b_t.cols..(j + 1) * b_t.cols];
                     debug_assert_eq!(a_row.len(), b_col.len());
                     if let Some(value) = F::try_gf2m_word_dot_product(a_row, b_col, zero) {
                         *out_cell = value;
@@ -2658,8 +2674,8 @@ fn try_whole_gemm_with<F: FiniteField>(
     mut fields: Option<&mut WorkspacePart>,
 ) -> bool {
     let (m, k, n) = (a.rows, a.cols, b.cols);
-    let left = a.data.as_slice();
-    let dest = out.data.as_mut_slice();
+    let left = a.as_data_slice();
+    let dest = out.as_data_mut_slice();
     #[cfg(test)]
     if gemm_loan_is_omitted() {
         fields = None;
@@ -2667,7 +2683,7 @@ fn try_whole_gemm_with<F: FiniteField>(
     if F::try_simd_gemm_row_major(
         *choice,
         left,
-        b.data.as_slice(),
+        b.as_data_slice(),
         m,
         k,
         n,
@@ -2679,7 +2695,7 @@ fn try_whole_gemm_with<F: FiniteField>(
 
     let b_t = b.transpose_reusing(transpose.take());
     let b_t = transpose.insert(b_t);
-    F::try_simd_gemm_classical(*choice, left, b_t.data.as_slice(), m, k, n, dest, fields)
+    F::try_simd_gemm_classical(*choice, left, b_t.as_data_slice(), m, k, n, dest, fields)
 }
 
 /// Writes the transpose of a `rows × cols` source into `dst`. Tile width is
@@ -4060,6 +4076,9 @@ fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize
 }
 
 #[cfg(test)]
+mod cell_store_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
@@ -4710,13 +4729,13 @@ pub(crate) mod tests {
     }
 
     // GF(7²) and GF(7³) with simple non-residues.
-    struct MatScalarQ7Cfg;
+    pub(super) struct MatScalarQ7Cfg;
     impl crate::gfpn::ExtConfig for MatScalarQ7Cfg {
         type BaseField = Fp<7>;
         const NON_RESIDUE: Fp<7> = Fp::<7>::new(3);
     }
 
-    struct MatScalarC7Cfg;
+    pub(super) struct MatScalarC7Cfg;
     impl crate::gfpn::ExtConfig for MatScalarC7Cfg {
         type BaseField = Fp<7>;
         const NON_RESIDUE: Fp<7> = Fp::<7>::new(3);
@@ -5295,24 +5314,16 @@ pub(crate) mod tests {
         let m = a.rows;
         let n = b.cols;
         if m == 0 || n == 0 {
-            return FieldMatrix {
-                rows: m,
-                cols: n,
-                data: FieldVec::new(),
-            };
+            return FieldMatrix::from_raw_parts(m, n, FieldVec::new());
         }
-        let zero = if !a.data.as_slice().is_empty() {
-            a.data.as_slice()[0].zero_like()
-        } else if !b.data.as_slice().is_empty() {
-            b.data.as_slice()[0].zero_like()
+        let zero = if !a.as_data_slice().is_empty() {
+            a.as_data_slice()[0].zero_like()
+        } else if !b.as_data_slice().is_empty() {
+            b.as_data_slice()[0].zero_like()
         } else {
             F::zero_hint().expect("naive_gemm: no zero witness")
         };
-        let mut out = FieldMatrix {
-            rows: m,
-            cols: n,
-            data: FieldVec::zeros_from(m * n, &zero),
-        };
+        let mut out = FieldMatrix::from_raw_parts(m, n, FieldVec::zeros_from(m * n, &zero));
         for i in 0..m {
             for j in 0..n {
                 let mut acc = zero.clone();
@@ -5880,8 +5891,8 @@ pub(crate) mod tests {
         let mut out = vec![a.get(0, 0).zero_like(); m * n];
         let ran = F::try_simd_gemm_classical(
             Routes::AUTOMATIC,
-            a.data.as_slice(),
-            b_t.data.as_slice(),
+            a.as_data_slice(),
+            b_t.as_data_slice(),
             m,
             k,
             n,
@@ -5892,8 +5903,8 @@ pub(crate) mod tests {
         assert_eq!(
             F::try_simd_gemm_classical(
                 Routes::AUTOMATIC,
-                a.data.as_slice(),
-                b_t.data.as_slice(),
+                a.as_data_slice(),
+                b_t.as_data_slice(),
                 m,
                 k,
                 n,
@@ -6271,7 +6282,12 @@ pub(crate) mod tests {
         b: &FieldMatrix<Fp<P>>,
     ) -> FieldMatrix<Fp<P>> {
         assert_eq!(a.cols, b.rows);
-        let [x, y] = [a, b].map(|m| m.data.iter().map(|v| v.value()).collect::<Vec<u64>>());
+        let [x, y] = [a, b].map(|m| {
+            m.as_data_slice()
+                .iter()
+                .map(|v| v.value())
+                .collect::<Vec<u64>>()
+        });
         let mut out = FieldMatrix::<Fp<P>>::zeros(a.rows, b.cols);
         for i in 0..a.rows {
             for j in 0..b.cols {

@@ -96,6 +96,25 @@ structure core.ops.arith.SubAssign (Self : Type _) (Rhs : Type _) where
 structure core.ops.arith.MulAssign (Self : Type _) (Rhs : Type _) where
   mul_assign : Self → Rhs → Result Self
 
+/-- Trait declaration: [gf2_core::field::matrix::sealed::Sealed]
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Visibility: public -/
+structure field.matrix.sealed.Sealed (Self : Type _) (F : Type _) where
+
+/-- Trait declaration: [gf2_core::field::matrix::CellStore]
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Visibility: public -/
+structure field.matrix.CellStore (Self : Type _) (F : Type _) where
+  sealedSealedInst : field.matrix.sealed.Sealed Self F
+  corecloneCloneInst : core.clone.Clone Self
+  corefmtDebugInst : core.fmt.Debug Self
+  corecmpEqInst : core.cmp.Eq Self
+  from_vec : field.vec.FieldVec F → Result Self
+  vec : Self → Result (field.vec.FieldVec F)
+  vec_mut : Self → Result ((field.vec.FieldVec F) × (field.vec.FieldVec F
+    → Self))
+  into_vec : Self → Result (field.vec.FieldVec F)
+
 /-- Trait declaration: [gf2_core::field::resources::ResourceMarker]
     Source: 'crates/gf2-core/src/field/resources.rs'
     Visibility: public -/
@@ -110,8 +129,8 @@ structure field.resources.ResourceMarker (Self : Type _) where
 /-- Trait declaration: [gf2_core::field::traits::FiniteField]
     Source: 'crates/gf2-core/src/field/traits.rs'
     Visibility: public -/
-structure field.traits.FiniteField (Self : Type _) (Self_Characteristic :
-  Type _) (Self_Wide : Type _) where
+structure field.traits.FiniteField (Self : Type _) (Self_Cells : Type _)
+  (Self_Characteristic : Type _) (Self_Wide : Type _) where
   corecloneCloneInst : core.clone.Clone Self
   corecmpPartialEqInst : core.cmp.PartialEq Self Self
   corecmpEqInst : core.cmp.Eq Self
@@ -130,6 +149,7 @@ structure field.traits.FiniteField (Self : Type _) (Self_Characteristic :
   coreopsarithAddAssignSelfSharedSelfInst : core.ops.arith.AddAssign Self Self
   coreopsarithSubAssignSelfSharedSelfInst : core.ops.arith.SubAssign Self Self
   coreopsarithMulAssignSelfSharedSelfInst : core.ops.arith.MulAssign Self Self
+  matrixCellStoreInst : field.matrix.CellStore Self_Cells Self
   corecloneCloneCharacteristicInst : core.clone.Clone Self_Characteristic
   corefmtDebugCharacteristicInst : core.fmt.Debug Self_Characteristic
   corecmpPartialEqCharacteristicInst : core.cmp.PartialEq Self_Characteristic
@@ -157,10 +177,10 @@ structure field.traits.FiniteField (Self : Type _) (Self_Characteristic :
 /-- Trait declaration: [gf2_core::field::traits::ConstField]
     Source: 'crates/gf2-core/src/field/traits.rs'
     Visibility: public -/
-structure field.traits.ConstField (Self : Type _) (Self_Clause0_Characteristic
-  : Type _) (Self_Clause0_Wide : Type _) where
-  FiniteFieldInst : field.traits.FiniteField Self Self_Clause0_Characteristic
-    Self_Clause0_Wide
+structure field.traits.ConstField (Self : Type _) (Self_Clause0_Cells : Type _)
+  (Self_Clause0_Characteristic : Type _) (Self_Clause0_Wide : Type _) where
+  FiniteFieldInst : field.traits.FiniteField Self Self_Clause0_Cells
+    Self_Clause0_Characteristic Self_Clause0_Wide
   coremarkerCopyInst : core.marker.Copy Self
   zero : Result Self
   one : Result Self
@@ -204,6 +224,7 @@ structure gfpn.cubic.CubicExtWide (W : Type _) where
     Source: 'crates/gf2-core/src/gfpn/cubic.rs'
     Visibility: public -/
 structure gfpn.cubic.CubicExt (C : Type _) (Clause0_BaseField : Type _)
+  (Clause0_Clause0_Clause0_Cells : Type _)
   (Clause0_Clause0_Clause0_Characteristic : Type _)
   (Clause0_Clause0_Clause0_Wide : Type _) where
   c0 : Clause0_BaseField
@@ -214,20 +235,21 @@ structure gfpn.cubic.CubicExt (C : Type _) (Clause0_BaseField : Type _)
     Source: 'crates/gf2-core/src/gfpn/ext_config.rs'
     Visibility: public -/
 structure gfpn.ext_config.ExtConfig (Self : Type _) (Self_BaseField : Type _)
-  (Self_Clause0_Clause0_Characteristic : Type _) (Self_Clause0_Clause0_Wide :
-  Type _) where
+  (Self_Clause0_Clause0_Cells : Type _) (Self_Clause0_Clause0_Characteristic :
+  Type _) (Self_Clause0_Clause0_Wide : Type _) where
   fieldtraitsConstFieldInst : field.traits.ConstField Self_BaseField
-    Self_Clause0_Clause0_Characteristic Self_Clause0_Clause0_Wide
+    Self_Clause0_Clause0_Cells Self_Clause0_Clause0_Characteristic
+    Self_Clause0_Clause0_Wide
   coreconvertIntoSelf_Clause0_Clause0_CharacteristicU64Inst : core.convert.Into
     Self_Clause0_Clause0_Characteristic Std.U64
   NON_RESIDUE : Result Self_BaseField
   mul_by_non_residue : Self_BaseField → Result Self_BaseField
 
-/-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{closure}]
+/-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<gf2_core::field::vec::FieldVec<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Cells, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>>, Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Cells, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{closure}]
     Source: 'crates/gf2-core/src/gfpn/cubic.rs' -/
-def gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv.closure
-  (C : Type _) (Clause0_BaseField : Type _)
-  (Clause0_Clause0_Clause0_Characteristic : Type _)
+def gfpn.cubic.FiniteFieldCubicExtFieldVecCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv.closure
+  (C : Type _) (Clause0_BaseField : Type _) (Clause0_Clause0_Clause0_Cells :
+  Type _) (Clause0_Clause0_Clause0_Characteristic : Type _)
   (Clause0_Clause0_Clause0_Wide : Type _) :=
   Clause0_BaseField × Clause0_BaseField × Clause0_BaseField
 
@@ -242,19 +264,20 @@ structure gfpn.quadratic.QuadraticExtWide (W : Type _) where
     Source: 'crates/gf2-core/src/gfpn/quadratic.rs'
     Visibility: public -/
 structure gfpn.quadratic.QuadraticExt (C : Type _) (Clause0_BaseField : Type _)
+  (Clause0_Clause0_Clause0_Cells : Type _)
   (Clause0_Clause0_Clause0_Characteristic : Type _)
   (Clause0_Clause0_Clause0_Wide : Type _) where
   c0 : Clause0_BaseField
   c1 : Clause0_BaseField
 
-/-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{closure}]
+/-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<gf2_core::field::vec::FieldVec<gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Cells, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>>, Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Cells, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{closure}]
     Source: 'crates/gf2-core/src/gfpn/quadratic.rs' -/
 @[reducible]
-def gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv.closure
-  (C : Type _) (Clause0_BaseField : Type _)
-  (Clause0_Clause0_Clause0_Characteristic : Type _)
+def gfpn.quadratic.FiniteFieldQuadraticExtFieldVecQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv.closure
+  (C : Type _) (Clause0_BaseField : Type _) (Clause0_Clause0_Clause0_Cells :
+  Type _) (Clause0_Clause0_Clause0_Characteristic : Type _)
   (Clause0_Clause0_Clause0_Wide : Type _) :=
-  gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  gfpn.quadratic.QuadraticExt C Clause0_BaseField Clause0_Clause0_Clause0_Cells
   Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide
 
 end gf2_core

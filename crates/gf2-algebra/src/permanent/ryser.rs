@@ -381,6 +381,7 @@ mod tests {
     }
 
     impl gf2_core::field::FiniteField for RuntimeFp7 {
+        type Cells = gf2_core::field::FieldVec<Self>;
         type Characteristic = u64;
         type Wide = u128;
 

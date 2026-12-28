@@ -469,6 +469,7 @@ mod tests {
     }
 
     impl FiniteField for OpCount {
+        type Cells = crate::field::FieldVec<Self>;
         type Characteristic = u64;
         type Wide = u128;
 

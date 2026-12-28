@@ -1505,6 +1505,7 @@ impl<V: UintExt> Gf2mElement_<V> {
 }
 
 impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = u64;
 
     fn resource_policy(&self) -> ResourcePolicy {

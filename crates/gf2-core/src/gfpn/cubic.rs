@@ -467,6 +467,7 @@ impl<C: ExtConfig> Neg for &CubicExt<C> {
 }
 
 impl<C: ExtConfig> FiniteField for CubicExt<C> {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = <C::BaseField as FiniteField>::Characteristic;
     type Wide = CubicExtWide<<C::BaseField as FiniteField>::Wide>;
 

@@ -83,6 +83,94 @@ def U128.Insts.CoreOpsArithAddAssignU128 : core.ops.arith.AddAssign Std.U128
   add_assign := U128.Insts.CoreOpsArithAddAssignU128.add_assign
 }
 
+/-- Trait implementation: [gf2_core::field::matrix::{impl gf2_core::field::matrix::sealed::Sealed<F> for gf2_core::field::vec::FieldVec<F>}]
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Name pattern: [gf2_core::field::matrix::sealed::Sealed<gf2_core::field::vec::FieldVec<@F>, @F>] -/
+@[reducible, rust_trait_impl
+  "gf2_core::field::matrix::sealed::Sealed<gf2_core::field::vec::FieldVec<@F>, @F>"]
+def gf2_core.field.vec.FieldVec.Insts.Gf2_coreFieldMatrixSealedSealed (F :
+  Type _) : gf2_core.field.matrix.sealed.Sealed (gf2_core.field.vec.FieldVec F)
+  F := {
+}
+
+/-- Trait implementation: [gf2_core::field::vec::{impl core::clone::Clone for gf2_core::field::vec::FieldVec<F>}]
+    Source: 'crates/gf2-core/src/field/vec.rs'
+    Name pattern: [core::clone::Clone<gf2_core::field::vec::FieldVec<@F>>] -/
+@[reducible, rust_trait_impl
+  "core::clone::Clone<gf2_core::field::vec::FieldVec<@F>>"]
+def gf2_core.field.vec.FieldVec.Insts.CoreCloneClone {F : Type _}
+  (corecloneCloneInst : core.clone.Clone F) : core.clone.Clone
+  (gf2_core.field.vec.FieldVec F) := {
+  clone := gf2_core.field.vec.FieldVec.Insts.CoreCloneClone.clone
+    corecloneCloneInst
+}
+
+/-- Trait implementation: [gf2_core::field::vec::{impl core::fmt::Debug for gf2_core::field::vec::FieldVec<F>}]
+    Source: 'crates/gf2-core/src/field/vec.rs'
+    Name pattern: [core::fmt::Debug<gf2_core::field::vec::FieldVec<@F>>] -/
+@[reducible, rust_trait_impl
+  "core::fmt::Debug<gf2_core::field::vec::FieldVec<@F>>"]
+def gf2_core.field.vec.FieldVec.Insts.CoreFmtDebug {F : Type _}
+  (corefmtDebugInst : core.fmt.Debug F) : core.fmt.Debug
+  (gf2_core.field.vec.FieldVec F) := {
+  fmt := gf2_core.field.vec.FieldVec.Insts.CoreFmtDebug.fmt corefmtDebugInst
+}
+
+/-- Trait implementation: [gf2_core::field::vec::{impl core::cmp::PartialEq<gf2_core::field::vec::FieldVec<F>> for gf2_core::field::vec::FieldVec<F>}]
+    Source: 'crates/gf2-core/src/field/vec.rs'
+    Name pattern: [core::cmp::PartialEq<gf2_core::field::vec::FieldVec<@F>, gf2_core::field::vec::FieldVec<@F>>] -/
+@[reducible, rust_trait_impl
+  "core::cmp::PartialEq<gf2_core::field::vec::FieldVec<@F>, gf2_core::field::vec::FieldVec<@F>>"]
+def gf2_core.field.vec.FieldVec.Insts.CoreCmpPartialEqFieldVec {F : Type _}
+  (corecmpPartialEqInst : core.cmp.PartialEq F F) : core.cmp.PartialEq
+  (gf2_core.field.vec.FieldVec F) (gf2_core.field.vec.FieldVec F) := {
+  eq := gf2_core.field.vec.FieldVec.Insts.CoreCmpPartialEqFieldVec.eq
+    corecmpPartialEqInst
+}
+
+/-- Trait implementation: [gf2_core::field::vec::{impl core::cmp::Eq for gf2_core::field::vec::FieldVec<F>}]
+    Source: 'crates/gf2-core/src/field/vec.rs'
+    Name pattern: [core::cmp::Eq<gf2_core::field::vec::FieldVec<@F>>] -/
+@[reducible, rust_trait_impl
+  "core::cmp::Eq<gf2_core::field::vec::FieldVec<@F>>"]
+def gf2_core.field.vec.FieldVec.Insts.CoreCmpEq {F : Type _} (corecmpEqInst :
+  core.cmp.Eq F) : core.cmp.Eq (gf2_core.field.vec.FieldVec F) := {
+  partialEqInst := gf2_core.field.vec.FieldVec.Insts.CoreCmpPartialEqFieldVec
+    corecmpEqInst.partialEqInst
+  assert_fields_are_eq :=
+    gf2_core.field.vec.FieldVec.Insts.CoreCmpEq.assert_fields_are_eq
+    corecmpEqInst
+}
+
+/-- Trait implementation: [gf2_core::field::matrix::{impl gf2_core::field::matrix::CellStore<F> for gf2_core::field::vec::FieldVec<F>}]
+    Source: 'crates/gf2-core/src/field/matrix.rs'
+    Name pattern: [gf2_core::field::matrix::CellStore<gf2_core::field::vec::FieldVec<@F>, @F>] -/
+@[reducible, rust_trait_impl
+  "gf2_core::field::matrix::CellStore<gf2_core::field::vec::FieldVec<@F>, @F>"]
+def gf2_core.field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore {F : Type _}
+  (corecloneCloneInst1 : core.clone.Clone F) (corefmtDebugInst1 :
+  core.fmt.Debug F) (corecmpEqInst1 : core.cmp.Eq F) :
+  gf2_core.field.matrix.CellStore (gf2_core.field.vec.FieldVec F) F := {
+  sealedSealedInst :=
+    gf2_core.field.vec.FieldVec.Insts.Gf2_coreFieldMatrixSealedSealed F
+  corecloneCloneInst := gf2_core.field.vec.FieldVec.Insts.CoreCloneClone
+    corecloneCloneInst1
+  corefmtDebugInst := gf2_core.field.vec.FieldVec.Insts.CoreFmtDebug
+    corefmtDebugInst1
+  corecmpEqInst := gf2_core.field.vec.FieldVec.Insts.CoreCmpEq corecmpEqInst1
+  from_vec :=
+    gf2_core.field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore.from_vec
+    corecloneCloneInst1 corefmtDebugInst1 corecmpEqInst1
+  vec := gf2_core.field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore.vec
+    corecloneCloneInst1 corefmtDebugInst1 corecmpEqInst1
+  vec_mut :=
+    gf2_core.field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore.vec_mut
+    corecloneCloneInst1 corefmtDebugInst1 corecmpEqInst1
+  into_vec :=
+    gf2_core.field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore.into_vec
+    corecloneCloneInst1 corefmtDebugInst1 corecmpEqInst1
+}
+
 /-- Trait implementation: [gf2_core::field::resources::{impl core::clone::Clone for gf2_core::field::resources::Ordinary}]
     Source: 'crates/gf2-core/src/field/resources.rs'
     Name pattern: [core::clone::Clone<gf2_core::field::resources::Ordinary>] -/
@@ -348,15 +436,16 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithDivShared0FpFp {M : Type _} (P : Std.U64
   core.ops.arith.Div (gf2_core.gfp.Fp M P) (gf2_core.gfp.Fp M P)
   (gf2_core.gfp.Fp M P)
 
-/-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<M, P>>, u64, u128> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>] -/
+    Name pattern: [gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<@M, @P>>, u64, u128>] -/
 @[reducible, rust_trait_impl
-  "gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>"]
-def gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 {M : Type _} (P
-  : Std.U64) (fieldresourcesResourceMarkerInst :
+  "gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<@M, @P>>, u64, u128>"]
+def gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128 {M :
+  Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
   gf2_core.field.resources.ResourceMarker M) :
-  gf2_core.field.traits.FiniteField (gf2_core.gfp.Fp M P) Std.U64 Std.U128 := {
+  gf2_core.field.traits.FiniteField (gf2_core.gfp.Fp M P)
+  (gf2_core.field.vec.FieldVec (gf2_core.gfp.Fp M P)) Std.U64 Std.U128 := {
   corecloneCloneInst := gf2_core.gfp.Fp.Insts.CoreCloneClone P
     fieldresourcesResourceMarkerInst.coremarkerCopyInst.cloneInst
     fieldresourcesResourceMarkerInst
@@ -404,6 +493,14 @@ def gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 {M : Type _} (P
   coreopsarithMulAssignSelfSharedSelfInst :=
     gf2_core.gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp P
     fieldresourcesResourceMarkerInst
+  matrixCellStoreInst :=
+    gf2_core.field.vec.FieldVec.Insts.Gf2_coreFieldMatrixCellStore
+    (gf2_core.gfp.Fp.Insts.CoreCloneClone P
+    fieldresourcesResourceMarkerInst.coremarkerCopyInst.cloneInst
+    fieldresourcesResourceMarkerInst) (gf2_core.gfp.Fp.Insts.CoreFmtDebug P
+    fieldresourcesResourceMarkerInst) (gf2_core.gfp.Fp.Insts.CoreCmpEq P
+    fieldresourcesResourceMarkerInst.corecmpEqInst
+    fieldresourcesResourceMarkerInst)
   corecloneCloneCharacteristicInst := core.clone.CloneU64
   corefmtDebugCharacteristicInst := core.fmt.DebugU64
   corecmpPartialEqCharacteristicInst := core.cmp.PartialEqU64
@@ -412,35 +509,37 @@ def gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 {M : Type _} (P
   coreopsarithAddWideInst := U128.Insts.CoreOpsArithAddU128U128
   coreopsarithAddAssignWideInst := U128.Insts.CoreOpsArithAddAssignU128
   characteristic :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.characteristic
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.characteristic
     fieldresourcesResourceMarkerInst
   extension_degree :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.extension_degree
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.extension_degree
     fieldresourcesResourceMarkerInst
   is_zero :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_zero
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.is_zero
     fieldresourcesResourceMarkerInst
-  is_one := gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
+  is_one :=
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.is_one
     fieldresourcesResourceMarkerInst
-  inv := gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
+  inv :=
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv
     fieldresourcesResourceMarkerInst
   zero_like :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_like
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.zero_like
     fieldresourcesResourceMarkerInst
   one_like :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.one_like
     fieldresourcesResourceMarkerInst
   to_wide :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.to_wide
     fieldresourcesResourceMarkerInst
   mul_to_wide :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.mul_to_wide
     fieldresourcesResourceMarkerInst
   reduce_wide :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide P
-    fieldresourcesResourceMarkerInst
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.reduce_wide
+    P fieldresourcesResourceMarkerInst
   max_unreduced_additions :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.max_unreduced_additions
     P fieldresourcesResourceMarkerInst
 }
 
@@ -586,25 +685,25 @@ impl_def packed.bipedal3.Bipedal3.Insts.CoreCmpEq : core.cmp.Eq
     packed.bipedal3.Bipedal3.Insts.CoreCmpEq
 }
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::LANES]
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::LANES]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[global_simps, irreducible]
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.LANES
   : Std.Usize :=
   64#usize
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::lane]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::lane]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.lane
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.lane
   (self : packed.bipedal3.Bipedal3) (i : Std.Usize) :
   Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
   := do
   if i <
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.LANES
   then
     let i1 ← self.mag >>> i
     let m ← lift (i1 &&& 1#u64)
@@ -629,7 +728,7 @@ def
     let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
     let a1 ←
       core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
-        packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+        packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.LANES
     let _ ←
       core.fmt.Arguments.new
         (Array.make 52#usize [
@@ -650,7 +749,7 @@ def
   Result (Std.U64 × packed.bipedal3.DebugBipedal3.fmt.closure)
   := do
   let f ←
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.lane
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.lane
       c tupled_args
   let i ←
     gf2_core.gfp.Fp.value
@@ -708,7 +807,7 @@ def packed.bipedal3.Bipedal3.Insts.CoreFmtDebug.fmt
       {
         start := 0#usize,
         «end» :=
-          packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+          packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.LANES
       } self
   packed.fmt_lanes
     (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
@@ -826,11 +925,11 @@ def packed.bipedal3.Bipedal3.fold_mul_first_n
           ]) (Array.make 1#usize [ a ])
     fail panic
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::add]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::add]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.add
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.add
   (self : packed.bipedal3.Bipedal3) (rhs : packed.bipedal3.Bipedal3) :
   Result packed.bipedal3.Bipedal3
   := do
@@ -849,14 +948,14 @@ def packed.bipedal3.Bipedal3.add_inherent
   (self : packed.bipedal3.Bipedal3) (rhs : packed.bipedal3.Bipedal3) :
   Result packed.bipedal3.Bipedal3
   := do
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.add
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.add
     self rhs
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::sub]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::sub]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.sub
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.sub
   (self : packed.bipedal3.Bipedal3) (rhs : packed.bipedal3.Bipedal3) :
   Result packed.bipedal3.Bipedal3
   := do
@@ -875,14 +974,14 @@ def packed.bipedal3.Bipedal3.sub_inherent
   (self : packed.bipedal3.Bipedal3) (rhs : packed.bipedal3.Bipedal3) :
   Result packed.bipedal3.Bipedal3
   := do
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.sub
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.sub
     self rhs
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::mul]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::mul]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.mul
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.mul
   (self : packed.bipedal3.Bipedal3) (rhs : packed.bipedal3.Bipedal3) :
   Result packed.bipedal3.Bipedal3
   := do
@@ -897,14 +996,14 @@ def packed.bipedal3.Bipedal3.mul_inherent
   (self : packed.bipedal3.Bipedal3) (rhs : packed.bipedal3.Bipedal3) :
   Result packed.bipedal3.Bipedal3
   := do
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.mul
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.mul
     self rhs
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::neg]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::neg]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.neg
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.neg
   (self : packed.bipedal3.Bipedal3) : Result packed.bipedal3.Bipedal3 := do
   let i ← lift (self.sgn ^^^ self.mag)
   ok { self with sgn := i }
@@ -914,28 +1013,28 @@ def
     Visibility: public -/
 def packed.bipedal3.Bipedal3.neg_inherent
   (self : packed.bipedal3.Bipedal3) : Result packed.bipedal3.Bipedal3 := do
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.neg
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.neg
     self
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::all_zero]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::all_zero]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.all_zero
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.all_zero
   (self : packed.bipedal3.Bipedal3) : Result Bool := do
   ok (self.mag = 0#u64)
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::with_lane]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::with_lane]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.with_lane
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.with_lane
   (self : packed.bipedal3.Bipedal3) (i : Std.Usize)
   (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) :
   Result packed.bipedal3.Bipedal3
   := do
   if i <
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.LANES
   then
     let v ←
       gf2_core.gfp.Fp.value
@@ -961,7 +1060,7 @@ def
     let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
     let a1 ←
       core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
-        packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+        packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.LANES
     let _ ←
       core.fmt.Arguments.new
         (Array.make 57#usize [
@@ -975,11 +1074,11 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::splat]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::splat]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.splat
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.splat
   (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) :
   Result packed.bipedal3.Bipedal3
   := do
@@ -994,57 +1093,59 @@ def
   then ok { mag := i, sgn := core.num.U64.MAX }
   else ok { mag := i, sgn := 0#u64 }
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::one]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::one]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.one
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.one
   : Result packed.bipedal3.Bipedal3 := do
   ok { mag := core.num.U64.MAX, sgn := 0#u64 }
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::zero]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}::zero]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.zero
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.zero
   : Result packed.bipedal3.Bipedal3 := do
   ok { mag := 0#u64, sgn := 0#u64 }
 
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}]
+/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
 def
-  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128
+  packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128
   : packed.PackedField packed.bipedal3.Bipedal3 (gf2_core.gfp.Fp
-  gf2_core.field.resources.Ordinary 3#u64) Std.U64 Std.U128 := {
+  gf2_core.field.resources.Ordinary 3#u64) (gf2_core.field.vec.FieldVec
+  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)) Std.U64 Std.U128
+  := {
   LANES := ok
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.LANES
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.LANES
   coremarkerCopyInst := packed.bipedal3.Bipedal3.Insts.CoreMarkerCopy
   corecmpEqInst := packed.bipedal3.Bipedal3.Insts.CoreCmpEq
   corefmtDebugInst := packed.bipedal3.Bipedal3.Insts.CoreFmtDebug
   gf2_corefieldtraitsFiniteFieldInst :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 3#u64
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128 3#u64
     gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
   zero :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.zero
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.zero
   one :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.one
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.one
   splat :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.splat
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.splat
   add :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.add
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.add
   sub :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.sub
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.sub
   neg :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.neg
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.neg
   mul :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.mul
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.mul
   lane :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.lane
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.lane
   with_lane :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.with_lane
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.with_lane
   all_zero :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.all_zero
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128.all_zero
 }
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::clone::Clone for gf2_algebra::packed::bipedal3::Bipedal3Vec}::clone]:
@@ -1379,11 +1480,11 @@ impl_def packed.bipedal3.Bipedal3Vec.Insts.CoreCmpEq : core.cmp.Eq
     packed.bipedal3.Bipedal3Vec.Insts.CoreCmpEq
 }
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::get]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::get]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.get
   (self : packed.bipedal3.Bipedal3Vec) (i : Std.Usize) :
   Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
   := do
@@ -1442,7 +1543,7 @@ def
   Result (Std.U64 × packed.bipedal3.DebugBipedal3Vec.fmt.closure)
   := do
   let f ←
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.get
       c tupled_args
   let i ←
     gf2_core.gfp.Fp.value
@@ -1518,89 +1619,91 @@ def packed.bipedal3.Bipedal3Vec.Insts.CoreFmtDebug : core.fmt.Debug
 @[trait_default]
 def packed.PackedFieldVec.is_empty.default
   {Self : Type _} {F : Type _} {Clause0_Element : Type _}
-  {Clause0_Clause3_Characteristic : Type _} {Clause0_Clause3_Wide : Type _}
+  {Clause0_Clause3_Cells : Type _} {Clause0_Clause3_Characteristic : Type _}
+  {Clause0_Clause3_Wide : Type _} {Clause0_Clause4_Clause3_Cells : Type _}
   {Clause0_Clause4_Clause3_Characteristic : Type _}
   {Clause0_Clause4_Clause3_Wide : Type _} (PackedFieldVecInst :
-  packed.PackedFieldVec Self F Clause0_Element Clause0_Clause3_Characteristic
-  Clause0_Clause3_Wide Clause0_Clause4_Clause3_Characteristic
+  packed.PackedFieldVec Self F Clause0_Element Clause0_Clause3_Cells
+  Clause0_Clause3_Characteristic Clause0_Clause3_Wide
+  Clause0_Clause4_Clause3_Cells Clause0_Clause4_Clause3_Characteristic
   Clause0_Clause4_Clause3_Wide) (self : Self) :
   Result Bool
   := do
   let i ← PackedFieldVecInst.len self
   ok (i = 0#usize)
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{impl core::ops::function::FnMut<(&'_0 u64,), bool> for gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}<'_0>}::call_mut]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{impl core::ops::function::FnMut<(&'_0 u64,), bool> for gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}<'_0>}::call_mut]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def
-  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
+  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
   (c :
-  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure)
+  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure)
   (tupled_args : Std.U64) :
   Result (Bool ×
-    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure)
+    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure)
   := do
   ok (tupled_args = 0#u64, ())
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}<'_0>}::call_once]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}<'_0>}::call_once]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def
-  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
+  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
   (c :
-  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure)
+  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure)
   (i : Std.U64) :
   Result Bool
   := do
   let (b, _) ←
-    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
+    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
       () i
   ok b
 
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}<'_0>}]
+/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}<'_0>}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
 def
-  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
+  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
   : core.ops.function.FnOnce
-  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure
+  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure
   Std.U64 Bool := {
   call_once :=
-    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
+    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
 }
 
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{impl core::ops::function::FnMut<(&'_0 u64,), bool> for gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}<'_0>}]
+/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{impl core::ops::function::FnMut<(&'_0 u64,), bool> for gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}<'_0>}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
 def
-  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool
+  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool
   : core.ops.function.FnMut
-  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure
+  packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure
   Std.U64 Bool := {
   FnOnceInst :=
-    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
+    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
   call_mut :=
-    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
+    packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
 }
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.all_zero
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero
   (self : packed.bipedal3.Bipedal3Vec) : Result Bool := do
   let s := alloc.vec.Vec.deref self.mag
   let i ← core.slice.Slice.iter s
   let (b, _) ←
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
-      packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool
+      packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool
       i ()
   ok b
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::mul_assign]: loop body 0:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::mul_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.mul_assign_loop.body
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.mul_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
   (iter : core.ops.range.Range Std.Usize) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) :
@@ -1629,12 +1732,12 @@ def
     let v5 := index_mut_back i2
     ok (cont (iter1, v5, v4))
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::mul_assign]: loop 0:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::mul_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.mul_assign_loop
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.mul_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) :
@@ -1642,15 +1745,15 @@ def
   := do
   loop
     (fun (iter1, v4, v5) =>
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.mul_assign_loop.body
+      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.mul_assign_loop.body
       v2 v3 iter1 v4 v5)
     (iter, v, v1)
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::mul_assign]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::mul_assign]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.mul_assign
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.mul_assign
   (self : packed.bipedal3.Bipedal3Vec) (rhs : packed.bipedal3.Bipedal3Vec) :
   Result packed.bipedal3.Bipedal3Vec
   := do
@@ -1658,7 +1761,7 @@ def
   then
     let i := alloc.vec.Vec.len self.mag
     let (v, v1) ←
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.mul_assign_loop
+      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.mul_assign_loop
         { start := 0#usize, «end» := i } self.mag self.sgn rhs.mag
         rhs.sgn
     packed.bipedal3.Bipedal3Vec.mask_tail { self with mag := v, sgn := v1 }
@@ -1680,12 +1783,12 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::sub_assign]: loop body 0:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::sub_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.sub_assign_loop.body
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.sub_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
   (iter : core.ops.range.Range Std.Usize) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) :
@@ -1722,12 +1825,12 @@ def
     let v5 := index_mut_back i1
     ok (cont (iter1, v5, v4))
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::sub_assign]: loop 0:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::sub_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.sub_assign_loop
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.sub_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) :
@@ -1735,15 +1838,15 @@ def
   := do
   loop
     (fun (iter1, v4, v5) =>
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.sub_assign_loop.body
+      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.sub_assign_loop.body
       v2 v3 iter1 v4 v5)
     (iter, v, v1)
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::sub_assign]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::sub_assign]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.sub_assign
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.sub_assign
   (self : packed.bipedal3.Bipedal3Vec) (rhs : packed.bipedal3.Bipedal3Vec) :
   Result packed.bipedal3.Bipedal3Vec
   := do
@@ -1751,7 +1854,7 @@ def
   then
     let i := alloc.vec.Vec.len self.mag
     let (v, v1) ←
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.sub_assign_loop
+      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.sub_assign_loop
         { start := 0#usize, «end» := i } self.mag self.sgn rhs.mag
         rhs.sgn
     packed.bipedal3.Bipedal3Vec.mask_tail { self with mag := v, sgn := v1 }
@@ -1773,12 +1876,12 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::add_assign]: loop body 0:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::add_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.add_assign_loop.body
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.add_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
   (iter : core.ops.range.Range Std.Usize) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) :
@@ -1815,12 +1918,12 @@ def
     let v5 := index_mut_back i2
     ok (cont (iter1, v5, v4))
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::add_assign]: loop 0:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::add_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.add_assign_loop
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.add_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) :
@@ -1828,15 +1931,15 @@ def
   := do
   loop
     (fun (iter1, v4, v5) =>
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.add_assign_loop.body
+      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.add_assign_loop.body
       v2 v3 iter1 v4 v5)
     (iter, v, v1)
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::add_assign]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::add_assign]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.add_assign
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.add_assign
   (self : packed.bipedal3.Bipedal3Vec) (rhs : packed.bipedal3.Bipedal3Vec) :
   Result packed.bipedal3.Bipedal3Vec
   := do
@@ -1844,7 +1947,7 @@ def
   then
     let i := alloc.vec.Vec.len self.mag
     let (v, v1) ←
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.add_assign_loop
+      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.add_assign_loop
         { start := 0#usize, «end» := i } self.mag self.sgn rhs.mag
         rhs.sgn
     packed.bipedal3.Bipedal3Vec.mask_tail { self with mag := v, sgn := v1 }
@@ -1866,20 +1969,20 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::len]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::len]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.len
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.len
   (self : packed.bipedal3.Bipedal3Vec) : Result Std.Usize := do
   ok self.len_lanes
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::from_field_slice]: loop body 0:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::from_field_slice]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.from_field_slice_loop.body
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.from_field_slice_loop.body
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
   (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)))
   (mag : alloc.vec.Vec Std.U64) (sgn : alloc.vec.Vec Std.U64) :
@@ -1924,12 +2027,12 @@ def
       ok (cont (iter1, mag1, sgn1))
     else ok (cont (iter1, mag1, sgn))
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::from_field_slice]: loop 0:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::from_field_slice]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.from_field_slice_loop
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.from_field_slice_loop
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
   (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)))
   (mag : alloc.vec.Vec Std.U64) (sgn : alloc.vec.Vec Std.U64) :
@@ -1937,15 +2040,15 @@ def
   := do
   loop
     (fun (iter1, mag1, sgn1) =>
-      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.from_field_slice_loop.body
+      packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.from_field_slice_loop.body
       iter1 mag1 sgn1)
     (iter, mag, sgn)
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::from_field_slice]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::from_field_slice]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.from_field_slice
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.from_field_slice
   (xs : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)) :
   Result packed.bipedal3.Bipedal3Vec
   := do
@@ -1958,54 +2061,57 @@ def
       (core.iter.traits.iterator.IteratorSliceIter (gf2_core.gfp.Fp
       gf2_core.field.resources.Ordinary 3#u64)) i
   let (mag1, sgn) ←
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.from_field_slice_loop
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.from_field_slice_loop
       iter mag mag
   packed.bipedal3.Bipedal3Vec.mask_tail { mag := mag1, sgn, len_lanes := len }
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::zeros]:
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::zeros]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.zeros
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.zeros
   (len : Std.Usize) : Result packed.bipedal3.Bipedal3Vec := do
   let n_words ← core.num.Usize.div_ceil len 64#usize
   let v ← alloc.vec.from_elem core.clone.CloneU64 0#u64 n_words
   ok { mag := v, sgn := v, len_lanes := len }
 
-/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}]
+/-- Trait implementation: [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>>, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
 impl_def
-  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128
+  packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128
   : packed.PackedFieldVec packed.bipedal3.Bipedal3Vec (gf2_core.gfp.Fp
-  gf2_core.field.resources.Ordinary 3#u64) packed.bipedal3.Bipedal3 Std.U64
-  Std.U128 Std.U64 Std.U128 := {
+  gf2_core.field.resources.Ordinary 3#u64) packed.bipedal3.Bipedal3
+  (gf2_core.field.vec.FieldVec (gf2_core.gfp.Fp
+  gf2_core.field.resources.Ordinary 3#u64)) Std.U64 Std.U128
+  (gf2_core.field.vec.FieldVec (gf2_core.gfp.Fp
+  gf2_core.field.resources.Ordinary 3#u64)) Std.U64 Std.U128 := {
   corecloneCloneInst := packed.bipedal3.Bipedal3Vec.Insts.CoreCloneClone
   corecmpEqInst := packed.bipedal3.Bipedal3Vec.Insts.CoreCmpEq
   corefmtDebugInst := packed.bipedal3.Bipedal3Vec.Insts.CoreFmtDebug
   gf2_corefieldtraitsFiniteFieldInst :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 3#u64
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128 3#u64
     gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
   PackedFieldInst :=
-    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128
+    packed.bipedal3.Bipedal3.Insts.Gf2_algebraPackedPackedFieldFpOrdinary3FieldVecFpOrdinary3U64U128
   zeros :=
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.zeros
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.zeros
   from_field_slice :=
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.from_field_slice
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.from_field_slice
   len :=
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.len
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.len
   is_empty := packed.PackedFieldVec.is_empty.default
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128
   get :=
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.get
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.get
   add_assign :=
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.add_assign
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.add_assign
   sub_assign :=
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.sub_assign
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.sub_assign
   mul_assign :=
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.mul_assign
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.mul_assign
   all_zero :=
-    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3U64U128U64U128.all_zero
+    packed.bipedal3.Bipedal3Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary3Bipedal3FieldVecFpOrdinary3U64U128FieldVecFpOrdinary3U64U128.all_zero
 }
 
 /-- [gf2_algebra::packed::packed5::decode5]:
@@ -2260,25 +2366,25 @@ impl_def packed.packed5.Packed5.Insts.CoreCmpEq : core.cmp.Eq
     packed.packed5.Packed5.Insts.CoreCmpEq
 }
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::LANES]
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::LANES]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[global_simps, irreducible]
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.LANES
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.LANES
   : Std.Usize :=
   64#usize
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::lane]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::lane]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.lane
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.lane
   (self : packed.packed5.Packed5) (i : Std.Usize) :
   Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)
   := do
   if i <
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.LANES
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.LANES
   then
     let i1 ← self.b0 >>> i
     let bit0 ← lift (i1 &&& 1#u64)
@@ -2303,7 +2409,7 @@ def
     let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
     let a1 ←
       core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
-        packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.LANES
+        packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.LANES
     let _ ←
       core.fmt.Arguments.new
         (Array.make 51#usize [
@@ -2324,7 +2430,7 @@ def
   Result (Std.U64 × packed.packed5.DebugPacked5.fmt.closure)
   := do
   let f ←
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.lane
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.lane
       c tupled_args
   let i ←
     gf2_core.gfp.Fp.value
@@ -2382,7 +2488,7 @@ def packed.packed5.Packed5.Insts.CoreFmtDebug.fmt
       {
         start := 0#usize,
         «end» :=
-          packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.LANES
+          packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.LANES
       } self
   packed.fmt_lanes
     (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
@@ -2407,11 +2513,11 @@ def packed.packed5.Packed5.to_raw
   := do
   ok (self.b0, self.b1, self.b2)
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::add]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::add]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.add
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.add
   (self : packed.packed5.Packed5) (rhs : packed.packed5.Packed5) :
   Result packed.packed5.Packed5
   := do
@@ -2427,14 +2533,14 @@ def packed.packed5.Packed5.add_inherent
   (self : packed.packed5.Packed5) (rhs : packed.packed5.Packed5) :
   Result packed.packed5.Packed5
   := do
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.add
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.add
     self rhs
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::sub]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::sub]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.sub
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.sub
   (self : packed.packed5.Packed5) (rhs : packed.packed5.Packed5) :
   Result packed.packed5.Packed5
   := do
@@ -2450,14 +2556,14 @@ def packed.packed5.Packed5.sub_inherent
   (self : packed.packed5.Packed5) (rhs : packed.packed5.Packed5) :
   Result packed.packed5.Packed5
   := do
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.sub
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.sub
     self rhs
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::mul]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::mul]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.mul
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.mul
   (self : packed.packed5.Packed5) (rhs : packed.packed5.Packed5) :
   Result packed.packed5.Packed5
   := do
@@ -2473,14 +2579,14 @@ def packed.packed5.Packed5.mul_inherent
   (self : packed.packed5.Packed5) (rhs : packed.packed5.Packed5) :
   Result packed.packed5.Packed5
   := do
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.mul
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.mul
     self rhs
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::neg]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::neg]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.neg
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.neg
   (self : packed.packed5.Packed5) : Result packed.packed5.Packed5 := do
   let e ← packed.packed5.decode5 self.b0 self.b1 self.b2
   let i ← Array.index_usize e 0#usize
@@ -2497,14 +2603,14 @@ def
     Visibility: public -/
 def packed.packed5.Packed5.neg_inherent
   (self : packed.packed5.Packed5) : Result packed.packed5.Packed5 := do
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.neg
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.neg
     self
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::all_zero]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::all_zero]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.all_zero
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.all_zero
   (self : packed.packed5.Packed5) : Result Bool := do
   let e ← packed.packed5.decode5 self.b0 self.b1 self.b2
   let i ← Array.index_usize e 1#usize
@@ -2516,17 +2622,17 @@ def
   let i6 ← lift (i4 ||| i5)
   ok (i6 = 0#u64)
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::with_lane]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::with_lane]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.with_lane
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.with_lane
   (self : packed.packed5.Packed5) (i : Std.Usize)
   (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64) :
   Result packed.packed5.Packed5
   := do
   if i <
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.LANES
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.LANES
   then
     let v ←
       gf2_core.gfp.Fp.value
@@ -2553,7 +2659,7 @@ def
     let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
     let a1 ←
       core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay
-        packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.LANES
+        packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.LANES
     let _ ←
       core.fmt.Arguments.new
         (Array.make 56#usize [
@@ -2567,11 +2673,11 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::splat]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::splat]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.splat
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.splat
   (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64) :
   Result packed.packed5.Packed5
   := do
@@ -2592,56 +2698,59 @@ def
   then ok { b0 := b0_bit, b1 := b1_bit, b2 := core.num.U64.MAX }
   else ok { b0 := b0_bit, b1 := b1_bit, b2 := 0#u64 }
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::one]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::one]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.one
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.one
   : Result packed.packed5.Packed5 := do
   ok { b0 := core.num.U64.MAX, b1 := 0#u64, b2 := 0#u64 }
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::zero]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}::zero]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.zero
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.zero
   : Result packed.packed5.Packed5 := do
   ok { b0 := 0#u64, b1 := 0#u64, b2 := 0#u64 }
 
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, u64, u128> for gf2_algebra::packed::packed5::Packed5}]
+/-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
-def packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128
+def
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128
   : packed.PackedField packed.packed5.Packed5 (gf2_core.gfp.Fp
-  gf2_core.field.resources.Ordinary 5#u64) Std.U64 Std.U128 := {
+  gf2_core.field.resources.Ordinary 5#u64) (gf2_core.field.vec.FieldVec
+  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)) Std.U64 Std.U128
+  := {
   LANES := ok
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.LANES
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.LANES
   coremarkerCopyInst := packed.packed5.Packed5.Insts.CoreMarkerCopy
   corecmpEqInst := packed.packed5.Packed5.Insts.CoreCmpEq
   corefmtDebugInst := packed.packed5.Packed5.Insts.CoreFmtDebug
   gf2_corefieldtraitsFiniteFieldInst :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 5#u64
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128 5#u64
     gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
   zero :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.zero
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.zero
   one :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.one
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.one
   splat :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.splat
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.splat
   add :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.add
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.add
   sub :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.sub
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.sub
   neg :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.neg
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.neg
   mul :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.mul
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.mul
   lane :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.lane
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.lane
   with_lane :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.with_lane
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.with_lane
   all_zero :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.all_zero
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.all_zero
 }
 
 /-- [gf2_algebra::packed::packed5::{impl core::clone::Clone for gf2_algebra::packed::packed5::Packed5Vec}::clone]:
@@ -2868,11 +2977,11 @@ impl_def packed.packed5.Packed5Vec.Insts.CoreCmpEq : core.cmp.Eq
     packed.packed5.Packed5Vec.Insts.CoreCmpEq
 }
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::get]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::get]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.get
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.get
   (self : packed.packed5.Packed5Vec) (i : Std.Usize) :
   Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)
   := do
@@ -2933,7 +3042,7 @@ def
   Result (Std.U64 × packed.packed5.DebugPacked5Vec.fmt.closure)
   := do
   let f ←
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.get
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.get
       c tupled_args
   let i ←
     gf2_core.gfp.Fp.value
@@ -3003,15 +3112,15 @@ def packed.packed5.Packed5Vec.Insts.CoreFmtDebug : core.fmt.Debug
   fmt := packed.packed5.Packed5Vec.Insts.CoreFmtDebug.fmt
 }
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{impl core::ops::function::FnMut<(((&'_0 u64, &'_1 u64), &'_2 u64),), bool> for gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}<'_0, '_1, '_2>}::call_mut]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{impl core::ops::function::FnMut<(((&'_0 u64, &'_1 u64), &'_2 u64),), bool> for gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}<'_0, '_1, '_2>}::call_mut]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 def
-  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_mut
+  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_mut
   (c :
-  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure)
+  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure)
   (tupled_args : ((Std.U64 × Std.U64) × Std.U64)) :
   Result (Bool ×
-    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure)
+    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure)
   := do
   let ((b0, b1), b2) := tupled_args
   let e ← packed.packed5.decode5 b0 b1 b2
@@ -3024,51 +3133,51 @@ def
   let i6 ← lift (i4 ||| i5)
   ok (i6 = 0#u64, ())
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{impl core::ops::function::FnOnce<(((&'_0 u64, &'_1 u64), &'_2 u64),), bool> for gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}<'_0, '_1, '_2>}::call_once]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{impl core::ops::function::FnOnce<(((&'_0 u64, &'_1 u64), &'_2 u64),), bool> for gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}<'_0, '_1, '_2>}::call_once]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 def
-  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_once
+  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_once
   (c :
-  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure)
+  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure)
   (p : ((Std.U64 × Std.U64) × Std.U64)) :
   Result Bool
   := do
   let (b, _) ←
-    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_mut
+    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_mut
       () p
   ok b
 
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{impl core::ops::function::FnOnce<(((&'_0 u64, &'_1 u64), &'_2 u64),), bool> for gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}<'_0, '_1, '_2>}]
+/-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{impl core::ops::function::FnOnce<(((&'_0 u64, &'_1 u64), &'_2 u64),), bool> for gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}<'_0, '_1, '_2>}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 def
-  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTuplePairPairShared0U64Shared1U64Shared2U64Bool
+  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTuplePairPairShared0U64Shared1U64Shared2U64Bool
   : core.ops.function.FnOnce
-  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure
+  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure
   ((Std.U64 × Std.U64) × Std.U64) Bool := {
   call_once :=
-    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_once
+    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_once
 }
 
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{impl core::ops::function::FnMut<(((&'_0 u64, &'_1 u64), &'_2 u64),), bool> for gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}<'_0, '_1, '_2>}]
+/-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{impl core::ops::function::FnMut<(((&'_0 u64, &'_1 u64), &'_2 u64),), bool> for gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}<'_0, '_1, '_2>}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 def
-  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool
+  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool
   : core.ops.function.FnMut
-  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure
+  packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure
   ((Std.U64 × Std.U64) × Std.U64) Bool := {
   FnOnceInst :=
-    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTuplePairPairShared0U64Shared1U64Shared2U64Bool
+    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTuplePairPairShared0U64Shared1U64Shared2U64Bool
   call_mut :=
-    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_mut
+    packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool.call_mut
 }
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.all_zero
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero
   (self : packed.packed5.Packed5Vec) : Result Bool := do
   let s := alloc.vec.Vec.deref self.b0
   let i ← core.slice.Slice.iter s
@@ -3095,16 +3204,16 @@ def
       (core.iter.traits.iterator.IteratorSliceIter Std.U64)
       (core.iter.traits.iterator.IteratorSliceIter Std.U64))
       (core.iter.traits.iterator.IteratorSliceIter Std.U64))
-      packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool
+      packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTuplePairPairShared0U64Shared1U64Shared2U64Bool
       z1 ()
   ok b
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::mul_assign]: loop body 0:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::mul_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.mul_assign_loop.body
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.mul_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
   (v2 : alloc.vec.Vec Std.U64) (iter : core.ops.range.Range Std.Usize)
   (v3 : alloc.vec.Vec Std.U64) (v4 : alloc.vec.Vec Std.U64)
@@ -3148,12 +3257,12 @@ def
     let v8 := index_mut_back c0
     ok (cont (iter1, v8, v7, v6))
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::mul_assign]: loop 0:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::mul_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.mul_assign_loop
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.mul_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) (v4 : alloc.vec.Vec Std.U64)
@@ -3163,15 +3272,15 @@ def
   := do
   loop
     (fun (iter1, v6, v7, v8) =>
-      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.mul_assign_loop.body
+      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.mul_assign_loop.body
       v3 v4 v5 iter1 v6 v7 v8)
     (iter, v, v1, v2)
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::mul_assign]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::mul_assign]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.mul_assign
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.mul_assign
   (self : packed.packed5.Packed5Vec) (rhs : packed.packed5.Packed5Vec) :
   Result packed.packed5.Packed5Vec
   := do
@@ -3179,7 +3288,7 @@ def
   then
     let i := alloc.vec.Vec.len self.b0
     let (v, v1, v2) ←
-      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.mul_assign_loop
+      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.mul_assign_loop
         { start := 0#usize, «end» := i } self.b0 self.b1 self.b2 rhs.b0
         rhs.b1 rhs.b2
     packed.packed5.Packed5Vec.mask_tail
@@ -3202,12 +3311,12 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::sub_assign]: loop body 0:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::sub_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.sub_assign_loop.body
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.sub_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
   (v2 : alloc.vec.Vec Std.U64) (iter : core.ops.range.Range Std.Usize)
   (v3 : alloc.vec.Vec Std.U64) (v4 : alloc.vec.Vec Std.U64)
@@ -3251,12 +3360,12 @@ def
     let v8 := index_mut_back c0
     ok (cont (iter1, v8, v7, v6))
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::sub_assign]: loop 0:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::sub_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.sub_assign_loop
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.sub_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) (v4 : alloc.vec.Vec Std.U64)
@@ -3266,15 +3375,15 @@ def
   := do
   loop
     (fun (iter1, v6, v7, v8) =>
-      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.sub_assign_loop.body
+      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.sub_assign_loop.body
       v3 v4 v5 iter1 v6 v7 v8)
     (iter, v, v1, v2)
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::sub_assign]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::sub_assign]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.sub_assign
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.sub_assign
   (self : packed.packed5.Packed5Vec) (rhs : packed.packed5.Packed5Vec) :
   Result packed.packed5.Packed5Vec
   := do
@@ -3282,7 +3391,7 @@ def
   then
     let i := alloc.vec.Vec.len self.b0
     let (v, v1, v2) ←
-      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.sub_assign_loop
+      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.sub_assign_loop
         { start := 0#usize, «end» := i } self.b0 self.b1 self.b2 rhs.b0
         rhs.b1 rhs.b2
     packed.packed5.Packed5Vec.mask_tail
@@ -3305,12 +3414,12 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::add_assign]: loop body 0:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::add_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.add_assign_loop.body
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.add_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
   (v2 : alloc.vec.Vec Std.U64) (iter : core.ops.range.Range Std.Usize)
   (v3 : alloc.vec.Vec Std.U64) (v4 : alloc.vec.Vec Std.U64)
@@ -3354,12 +3463,12 @@ def
     let v8 := index_mut_back c0
     ok (cont (iter1, v8, v7, v6))
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::add_assign]: loop 0:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::add_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.add_assign_loop
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.add_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) (v2 : alloc.vec.Vec Std.U64)
   (v3 : alloc.vec.Vec Std.U64) (v4 : alloc.vec.Vec Std.U64)
@@ -3369,15 +3478,15 @@ def
   := do
   loop
     (fun (iter1, v6, v7, v8) =>
-      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.add_assign_loop.body
+      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.add_assign_loop.body
       v3 v4 v5 iter1 v6 v7 v8)
     (iter, v, v1, v2)
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::add_assign]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::add_assign]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.add_assign
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.add_assign
   (self : packed.packed5.Packed5Vec) (rhs : packed.packed5.Packed5Vec) :
   Result packed.packed5.Packed5Vec
   := do
@@ -3385,7 +3494,7 @@ def
   then
     let i := alloc.vec.Vec.len self.b0
     let (v, v1, v2) ←
-      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.add_assign_loop
+      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.add_assign_loop
         { start := 0#usize, «end» := i } self.b0 self.b1 self.b2 rhs.b0
         rhs.b1 rhs.b2
     packed.packed5.Packed5Vec.mask_tail
@@ -3408,20 +3517,20 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::len]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::len]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.len
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.len
   (self : packed.packed5.Packed5Vec) : Result Std.Usize := do
   ok self.len_lanes
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::from_field_slice]: loop body 0:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::from_field_slice]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.from_field_slice_loop.body
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.from_field_slice_loop.body
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
   (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)))
   (b0 : alloc.vec.Vec Std.U64) (b1 : alloc.vec.Vec Std.U64)
@@ -3482,12 +3591,12 @@ def
       ok (cont (iter1, b01, b11, b21))
     else ok (cont (iter1, b01, b11, b2))
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::from_field_slice]: loop 0:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::from_field_slice]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.from_field_slice_loop
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.from_field_slice_loop
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
   (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)))
   (b0 : alloc.vec.Vec Std.U64) (b1 : alloc.vec.Vec Std.U64)
@@ -3497,15 +3606,15 @@ def
   := do
   loop
     (fun (iter1, b01, b11, b21) =>
-      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.from_field_slice_loop.body
+      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.from_field_slice_loop.body
       iter1 b01 b11 b21)
     (iter, b0, b1, b2)
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::from_field_slice]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::from_field_slice]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.from_field_slice
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.from_field_slice
   (xs : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)) :
   Result packed.packed5.Packed5Vec
   := do
@@ -3518,54 +3627,57 @@ def
       (core.iter.traits.iterator.IteratorSliceIter (gf2_core.gfp.Fp
       gf2_core.field.resources.Ordinary 5#u64)) i
   let (b01, b1, b2) ←
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.from_field_slice_loop
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.from_field_slice_loop
       iter b0 b0 b0
   packed.packed5.Packed5Vec.mask_tail { b0 := b01, b1, b2, len_lanes := len }
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::zeros]:
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::zeros]:
     Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.zeros
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.zeros
   (len : Std.Usize) : Result packed.packed5.Packed5Vec := do
   let n_words ← core.num.Usize.div_ceil len 64#usize
   let v ← alloc.vec.from_elem core.clone.CloneU64 0#u64 n_words
   ok { b0 := v, b1 := v, b2 := v, len_lanes := len }
 
-/-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}]
+/-- Trait implementation: [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>>, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 impl_def
-  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128
+  packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128
   : packed.PackedFieldVec packed.packed5.Packed5Vec (gf2_core.gfp.Fp
-  gf2_core.field.resources.Ordinary 5#u64) packed.packed5.Packed5 Std.U64
-  Std.U128 Std.U64 Std.U128 := {
+  gf2_core.field.resources.Ordinary 5#u64) packed.packed5.Packed5
+  (gf2_core.field.vec.FieldVec (gf2_core.gfp.Fp
+  gf2_core.field.resources.Ordinary 5#u64)) Std.U64 Std.U128
+  (gf2_core.field.vec.FieldVec (gf2_core.gfp.Fp
+  gf2_core.field.resources.Ordinary 5#u64)) Std.U64 Std.U128 := {
   corecloneCloneInst := packed.packed5.Packed5Vec.Insts.CoreCloneClone
   corecmpEqInst := packed.packed5.Packed5Vec.Insts.CoreCmpEq
   corefmtDebugInst := packed.packed5.Packed5Vec.Insts.CoreFmtDebug
   gf2_corefieldtraitsFiniteFieldInst :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 5#u64
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128 5#u64
     gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
   PackedFieldInst :=
-    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128
+    packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128
   zeros :=
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.zeros
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.zeros
   from_field_slice :=
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.from_field_slice
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.from_field_slice
   len :=
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.len
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.len
   is_empty := packed.PackedFieldVec.is_empty.default
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128
   get :=
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.get
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.get
   add_assign :=
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.add_assign
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.add_assign
   sub_assign :=
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.sub_assign
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.sub_assign
   mul_assign :=
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.mul_assign
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.mul_assign
   all_zero :=
-    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5U64U128U64U128.all_zero
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary5Packed5FieldVecFpOrdinary5U64U128FieldVecFpOrdinary5U64U128.all_zero
 }
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5}::fold_mul_first_n]: loop body 0:
@@ -3585,7 +3697,7 @@ def packed.packed5.Packed5.fold_mul_first_n_loop.body
   | none => ok (done acc)
   | some i =>
     let lane_val ←
-      packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.lane
+      packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5FieldVecFpOrdinary5U64U128.lane
         self i
     let acc1 ←
       gf2_core.gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
@@ -3759,11 +3871,11 @@ def packed.packed7.Packed7.Insts.CoreMarkerStructuralPartialEq :
     Visibility: public -/
 @[global_simps, irreducible] def packed.packed7.LANES : Std.Usize := 16#usize
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::lane]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::lane]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.lane
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.lane
   (self : packed.packed7.Packed7) (i : Std.Usize) :
   Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
   := do
@@ -3800,7 +3912,7 @@ def
   Result (Std.U64 × packed.packed7.DebugPacked7.fmt.closure)
   := do
   let f ←
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.lane
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.lane
       c tupled_args
   let i ←
     gf2_core.gfp.Fp.value
@@ -3887,7 +3999,7 @@ def packed.packed7.Packed7.fold_mul_first_n_loop.body
   | none => ok (done acc)
   | some i =>
     let f ←
-      packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.lane
+      packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.lane
         self i
     let acc1 ←
       gf2_core.gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
@@ -3947,11 +4059,11 @@ def packed.packed7.Packed7.fold_mul_first_n
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::add]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::add]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.add
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.add
   (self : packed.packed7.Packed7) (rhs : packed.packed7.Packed7) :
   Result packed.packed7.Packed7
   := do
@@ -3966,14 +4078,14 @@ def packed.packed7.Packed7.add_inherent
   (self : packed.packed7.Packed7) (rhs : packed.packed7.Packed7) :
   Result packed.packed7.Packed7
   := do
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.add
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.add
     self rhs
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::sub]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::sub]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.sub
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.sub
   (self : packed.packed7.Packed7) (rhs : packed.packed7.Packed7) :
   Result packed.packed7.Packed7
   := do
@@ -3988,14 +4100,14 @@ def packed.packed7.Packed7.sub_inherent
   (self : packed.packed7.Packed7) (rhs : packed.packed7.Packed7) :
   Result packed.packed7.Packed7
   := do
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.sub
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.sub
     self rhs
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::mul]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::mul]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.mul
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.mul
   (self : packed.packed7.Packed7) (rhs : packed.packed7.Packed7) :
   Result packed.packed7.Packed7
   := do
@@ -4010,14 +4122,14 @@ def packed.packed7.Packed7.mul_inherent
   (self : packed.packed7.Packed7) (rhs : packed.packed7.Packed7) :
   Result packed.packed7.Packed7
   := do
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.mul
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.mul
     self rhs
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::neg]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::neg]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.neg
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.neg
   (self : packed.packed7.Packed7) : Result packed.packed7.Packed7 := do
   let a ← packed.packed7.SUB_LUT
   let i ← packed.packed7.binary_op_word 0#u64 self.w a
@@ -4028,22 +4140,22 @@ def
     Visibility: public -/
 def packed.packed7.Packed7.neg_inherent
   (self : packed.packed7.Packed7) : Result packed.packed7.Packed7 := do
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.neg
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.neg
     self
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::all_zero]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::all_zero]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.all_zero
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.all_zero
   (self : packed.packed7.Packed7) : Result Bool := do
   ok (self.w = 0#u64)
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::with_lane]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::with_lane]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.with_lane
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.with_lane
   (self : packed.packed7.Packed7) (i : Std.Usize)
   (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) :
   Result packed.packed7.Packed7
@@ -4079,11 +4191,11 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::splat]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::splat]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.splat
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.splat
   (x : gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) :
   Result packed.packed7.Packed7
   := do
@@ -4094,65 +4206,68 @@ def
   let i1 ← lift (core.num.U64.wrapping_mul i 1229782938247303441#u64)
   ok { w := i1 }
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::one]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::one]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.one
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.one
   : Result packed.packed7.Packed7 := do
   ok { w := 1229782938247303441#u64 }
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::zero]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::zero]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.zero
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.zero
   : Result packed.packed7.Packed7 := do
   ok { w := 0#u64 }
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::LANES]
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}::LANES]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[global_simps, irreducible]
 def
-  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.LANES
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.LANES
   : Std.Usize :=
   packed.packed7.LANES
 
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, u64, u128> for gf2_algebra::packed::packed7::Packed7}]
+/-- Trait implementation: [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedField<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
-def packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128
+def
+  packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128
   : packed.PackedField packed.packed7.Packed7 (gf2_core.gfp.Fp
-  gf2_core.field.resources.Ordinary 7#u64) Std.U64 Std.U128 := {
+  gf2_core.field.resources.Ordinary 7#u64) (gf2_core.field.vec.FieldVec
+  (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)) Std.U64 Std.U128
+  := {
   LANES := ok
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.LANES
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.LANES
   coremarkerCopyInst := packed.packed7.Packed7.Insts.CoreMarkerCopy
   corecmpEqInst := packed.packed7.Packed7.Insts.CoreCmpEq
   corefmtDebugInst := packed.packed7.Packed7.Insts.CoreFmtDebug
   gf2_corefieldtraitsFiniteFieldInst :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 7#u64
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128 7#u64
     gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
   zero :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.zero
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.zero
   one :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.one
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.one
   splat :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.splat
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.splat
   add :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.add
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.add
   sub :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.sub
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.sub
   neg :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.neg
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.neg
   mul :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.mul
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.mul
   lane :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.lane
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.lane
   with_lane :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.with_lane
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.with_lane
   all_zero :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.all_zero
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128.all_zero
 }
 
 /-- [gf2_algebra::packed::packed7::{impl core::clone::Clone for gf2_algebra::packed::packed7::Packed7Vec}::clone]:
@@ -4282,11 +4397,11 @@ impl_def packed.packed7.Packed7Vec.Insts.CoreCmpEq : core.cmp.Eq
     packed.packed7.Packed7Vec.Insts.CoreCmpEq
 }
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::get]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::get]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.get
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.get
   (self : packed.packed7.Packed7Vec) (i : Std.Usize) :
   Result (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
   := do
@@ -4328,7 +4443,7 @@ def
   Result (Std.U64 × packed.packed7.DebugPacked7Vec.fmt.closure)
   := do
   let f ←
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.get
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.get
       c tupled_args
   let i ←
     gf2_core.gfp.Fp.value
@@ -4398,78 +4513,78 @@ def packed.packed7.Packed7Vec.Insts.CoreFmtDebug : core.fmt.Debug
   fmt := packed.packed7.Packed7Vec.Insts.CoreFmtDebug.fmt
 }
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{impl core::ops::function::FnMut<(&'_0 u64,), bool> for gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}<'_0>}::call_mut]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{impl core::ops::function::FnMut<(&'_0 u64,), bool> for gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}<'_0>}::call_mut]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def
-  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
+  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
   (c :
-  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure)
+  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure)
   (tupled_args : Std.U64) :
   Result (Bool ×
-    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure)
+    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure)
   := do
   ok (tupled_args = 0#u64, ())
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}<'_0>}::call_once]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}<'_0>}::call_once]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def
-  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
+  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
   (c :
-  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure)
+  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure)
   (i : Std.U64) :
   Result Bool
   := do
   let (b, _) ←
-    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
+    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
       () i
   ok b
 
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}<'_0>}]
+/-- Trait implementation: [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}<'_0>}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 def
-  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
+  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
   : core.ops.function.FnOnce
-  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure
+  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure
   Std.U64 Bool := {
   call_once :=
-    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
+    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
 }
 
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{impl core::ops::function::FnMut<(&'_0 u64,), bool> for gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}<'_0>}]
+/-- Trait implementation: [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{impl core::ops::function::FnMut<(&'_0 u64,), bool> for gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}<'_0>}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 def
-  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool
+  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool
   : core.ops.function.FnMut
-  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure
+  packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure
   Std.U64 Bool := {
   FnOnceInst :=
-    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
+    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
   call_mut :=
-    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
+    packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool.call_mut
 }
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.all_zero
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero
   (self : packed.packed7.Packed7Vec) : Result Bool := do
   let s := alloc.vec.Vec.deref self.words
   let i ← core.slice.Slice.iter s
   let (b, _) ←
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
-      packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool
+      packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero.closure.Insts.CoreOpsFunctionFnMutTupleShared0U64Bool
       i ()
   ok b
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::mul_assign]: loop body 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::mul_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.mul_assign_loop.body
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.mul_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (iter : core.ops.range.Range Std.Usize)
   (v1 : alloc.vec.Vec Std.U64) :
   Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
@@ -4492,27 +4607,27 @@ def
     let v2 := index_mut_back i3
     ok (cont (iter1, v2))
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::mul_assign]: loop 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::mul_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.mul_assign_loop
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.mul_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) :
   Result (alloc.vec.Vec Std.U64)
   := do
   loop
     (fun (iter1, v2) =>
-      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.mul_assign_loop.body
+      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.mul_assign_loop.body
       v1 iter1 v2)
     (iter, v)
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::mul_assign]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::mul_assign]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.mul_assign
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.mul_assign
   (self : packed.packed7.Packed7Vec) (rhs : packed.packed7.Packed7Vec) :
   Result packed.packed7.Packed7Vec
   := do
@@ -4520,7 +4635,7 @@ def
   then
     let i := alloc.vec.Vec.len self.words
     let v ←
-      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.mul_assign_loop
+      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.mul_assign_loop
         { start := 0#usize, «end» := i } self.words rhs.words
     packed.packed7.Packed7Vec.mask_tail { self with words := v }
   else
@@ -4541,12 +4656,12 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::sub_assign]: loop body 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::sub_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.sub_assign_loop.body
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.sub_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (iter : core.ops.range.Range Std.Usize)
   (v1 : alloc.vec.Vec Std.U64) :
   Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
@@ -4569,27 +4684,27 @@ def
     let v2 := index_mut_back i3
     ok (cont (iter1, v2))
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::sub_assign]: loop 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::sub_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.sub_assign_loop
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.sub_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) :
   Result (alloc.vec.Vec Std.U64)
   := do
   loop
     (fun (iter1, v2) =>
-      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.sub_assign_loop.body
+      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.sub_assign_loop.body
       v1 iter1 v2)
     (iter, v)
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::sub_assign]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::sub_assign]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.sub_assign
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.sub_assign
   (self : packed.packed7.Packed7Vec) (rhs : packed.packed7.Packed7Vec) :
   Result packed.packed7.Packed7Vec
   := do
@@ -4597,7 +4712,7 @@ def
   then
     let i := alloc.vec.Vec.len self.words
     let v ←
-      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.sub_assign_loop
+      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.sub_assign_loop
         { start := 0#usize, «end» := i } self.words rhs.words
     packed.packed7.Packed7Vec.mask_tail { self with words := v }
   else
@@ -4618,12 +4733,12 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::add_assign]: loop body 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::add_assign]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.add_assign_loop.body
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.add_assign_loop.body
   (v : alloc.vec.Vec Std.U64) (iter : core.ops.range.Range Std.Usize)
   (v1 : alloc.vec.Vec Std.U64) :
   Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
@@ -4646,27 +4761,27 @@ def
     let v2 := index_mut_back i3
     ok (cont (iter1, v2))
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::add_assign]: loop 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::add_assign]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.add_assign_loop
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.add_assign_loop
   (iter : core.ops.range.Range Std.Usize) (v : alloc.vec.Vec Std.U64)
   (v1 : alloc.vec.Vec Std.U64) :
   Result (alloc.vec.Vec Std.U64)
   := do
   loop
     (fun (iter1, v2) =>
-      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.add_assign_loop.body
+      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.add_assign_loop.body
       v1 iter1 v2)
     (iter, v)
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::add_assign]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::add_assign]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.add_assign
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.add_assign
   (self : packed.packed7.Packed7Vec) (rhs : packed.packed7.Packed7Vec) :
   Result packed.packed7.Packed7Vec
   := do
@@ -4674,7 +4789,7 @@ def
   then
     let i := alloc.vec.Vec.len self.words
     let v ←
-      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.add_assign_loop
+      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.add_assign_loop
         { start := 0#usize, «end» := i } self.words rhs.words
     packed.packed7.Packed7Vec.mask_tail { self with words := v }
   else
@@ -4695,20 +4810,20 @@ def
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::len]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::len]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.len
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.len
   (self : packed.packed7.Packed7Vec) : Result Std.Usize := do
   ok self.len_lanes
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::from_field_slice]: loop body 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::from_field_slice]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[rust_loop_body]
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.from_field_slice_loop.body
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.from_field_slice_loop.body
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
   (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)))
   (words : alloc.vec.Vec Std.U64) :
@@ -4739,12 +4854,12 @@ def
     let words1 := index_mut_back i5
     ok (cont (iter1, words1))
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::from_field_slice]: loop 0:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::from_field_slice]: loop 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 @[rust_loop]
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.from_field_slice_loop
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.from_field_slice_loop
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
   (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)))
   (words : alloc.vec.Vec Std.U64) :
@@ -4752,15 +4867,15 @@ def
   := do
   loop
     (fun (iter1, words1) =>
-      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.from_field_slice_loop.body
+      packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.from_field_slice_loop.body
       iter1 words1)
     (iter, words)
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::from_field_slice]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::from_field_slice]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.from_field_slice
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.from_field_slice
   (xs : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)) :
   Result packed.packed7.Packed7Vec
   := do
@@ -4773,54 +4888,57 @@ def
       (core.iter.traits.iterator.IteratorSliceIter (gf2_core.gfp.Fp
       gf2_core.field.resources.Ordinary 7#u64)) i
   let words1 ←
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.from_field_slice_loop
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.from_field_slice_loop
       iter words
   packed.packed7.Packed7Vec.mask_tail { words := words1, len_lanes := len }
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::zeros]:
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::zeros]:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.zeros
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.zeros
   (len : Std.Usize) : Result packed.packed7.Packed7Vec := do
   let n_words ← packed.packed7.Packed7Vec.n_words len
   let v ← alloc.vec.from_elem core.clone.CloneU64 0#u64 n_words
   ok { words := v, len_lanes := len }
 
-/-- Trait implementation: [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}]
+/-- Trait implementation: [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128, gf2_core::field::vec::FieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>>, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 impl_def
-  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128
+  packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128
   : packed.PackedFieldVec packed.packed7.Packed7Vec (gf2_core.gfp.Fp
-  gf2_core.field.resources.Ordinary 7#u64) packed.packed7.Packed7 Std.U64
-  Std.U128 Std.U64 Std.U128 := {
+  gf2_core.field.resources.Ordinary 7#u64) packed.packed7.Packed7
+  (gf2_core.field.vec.FieldVec (gf2_core.gfp.Fp
+  gf2_core.field.resources.Ordinary 7#u64)) Std.U64 Std.U128
+  (gf2_core.field.vec.FieldVec (gf2_core.gfp.Fp
+  gf2_core.field.resources.Ordinary 7#u64)) Std.U64 Std.U128 := {
   corecloneCloneInst := packed.packed7.Packed7Vec.Insts.CoreCloneClone
   corecmpEqInst := packed.packed7.Packed7Vec.Insts.CoreCmpEq
   corefmtDebugInst := packed.packed7.Packed7Vec.Insts.CoreFmtDebug
   gf2_corefieldtraitsFiniteFieldInst :=
-    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 7#u64
+    gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128 7#u64
     gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker
   PackedFieldInst :=
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7FieldVecFpOrdinary7U64U128
   zeros :=
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.zeros
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.zeros
   from_field_slice :=
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.from_field_slice
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.from_field_slice
   len :=
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.len
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.len
   is_empty := packed.PackedFieldVec.is_empty.default
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128
   get :=
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.get
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.get
   add_assign :=
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.add_assign
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.add_assign
   sub_assign :=
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.sub_assign
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.sub_assign
   mul_assign :=
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.mul_assign
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.mul_assign
   all_zero :=
-    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7U64U128U64U128.all_zero
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFpOrdinary7Packed7FieldVecFpOrdinary7U64U128FieldVecFpOrdinary7U64U128.all_zero
 }
 
 end gf2_algebra

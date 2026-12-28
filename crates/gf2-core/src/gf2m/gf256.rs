@@ -239,6 +239,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Neg for Gf2mByte<Cfg, R> {
 }
 
 impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R> {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = u64;
 
     fn resource_policy(&self) -> ResourcePolicy {

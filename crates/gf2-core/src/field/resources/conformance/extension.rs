@@ -78,6 +78,7 @@ impl<F: FiniteField> Neg for Plain<F> {
 }
 
 impl<F: FiniteField> FiniteField for Plain<F> {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = F::Characteristic;
     type Wide = F::Wide;
     fn characteristic(&self) -> Self::Characteristic {

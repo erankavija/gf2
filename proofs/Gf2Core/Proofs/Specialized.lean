@@ -1314,20 +1314,20 @@ theorem specialized_mul_correct {P : Std.U64} {a b : Std.U64}
 theorem inv_loop_bound {P : Std.U64} (hP : ValidPrime P)
     (result base e : Std.U64)
     (hr : result.val < P.val) (hb : base.val < P.val) :
-    ∃ r, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop P result base e
+    ∃ r, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv_loop P result base e
       = ok r ∧ r.val < P.val := by
   have hP_pos : 0 < P.val := by have := hP.2.1; omega
   have hspec :
-      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop P result base e
+      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv_loop P result base e
       ⦃ r => r.val < P.val ⦄ := by
-    unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop
+    unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv_loop
     apply loop.spec
       (measure := fun ((_, _, e1) : Std.U64 × Std.U64 × Std.U64) => e1.val)
       (inv := fun ((res1, bas1, _) : Std.U64 × Std.U64 × Std.U64) =>
         res1.val < P.val ∧ bas1.val < P.val)
     · intro ⟨res1, bas1, e1⟩ ⟨hres1, hbas1⟩
       dsimp only
-      simp only [gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop.body]
+      simp only [gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv_loop.body]
       by_cases he : e1 > 0#u64
       · simp only [he, if_true]
         -- i = e1 & 1
@@ -1449,15 +1449,15 @@ private lemma invPowSpec_correct (P : ℕ) (hP : 0 < P) :
 theorem inv_loop_value {P : Std.U64} (hP : ValidPrime P)
     (result base e : Std.U64)
     (hr : result.val < P.val) (hb : base.val < P.val) :
-    ∃ r, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop P result base e
+    ∃ r, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv_loop P result base e
       = ok r ∧ r.val < P.val ∧
       r.val = (result.val * base.val ^ e.val) % P.val := by
   have hP_pos : 0 < P.val := by have := hP.2.1; omega
   have hspec :
-      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop P result base e
+      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv_loop P result base e
       ⦃ r => r.val < P.val ∧
         r.val = invPowSpec P.val result.val base.val e.val % P.val ⦄ := by
-    unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop
+    unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv_loop
     apply loop.spec
       (measure := fun ((_, _, e1) : Std.U64 × Std.U64 × Std.U64) => e1.val)
       (inv := fun ((res1, bas1, e1) : Std.U64 × Std.U64 × Std.U64) =>
@@ -1466,7 +1466,7 @@ theorem inv_loop_value {P : Std.U64} (hP : ValidPrime P)
           invPowSpec P.val result.val base.val e.val)
     · intro ⟨res1, bas1, e1⟩ ⟨hres1, hbas1, hinv1⟩
       dsimp only
-      simp only [gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop.body]
+      simp only [gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldFieldVecFpU64U128.inv_loop.body]
       by_cases he : e1 > 0#u64
       · simp only [he, if_true]
         have he1_pos : 0 < e1.val := by scalar_tac

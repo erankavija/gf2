@@ -711,6 +711,7 @@ impl crate::field::panel_gemm::RetainedWorkspace for WordGemmWorkspace {
 impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
     for Gf2mWide<N, Cfg, R>
 {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = u64;
 
     #[inline]
