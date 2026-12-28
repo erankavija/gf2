@@ -290,7 +290,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         Self::from_raw_parts(rows, cols, data)
     }
 
-    pub(super) fn empty_scratch() -> Self {
+    pub(crate) fn empty_scratch() -> Self {
         Self::from_raw_parts(0, 0, FieldVec::new())
     }
 
@@ -344,7 +344,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
     /// Shapes the cells for a full overwrite. Stale cells stay in place, so
     /// only cells beyond the previous length are filled first.
-    fn overwrite_cells(
+    pub(crate) fn overwrite_cells(
         &mut self,
         rows: usize,
         cols: usize,

@@ -11,6 +11,7 @@
 //! with every lower coefficient nonzero, two irreducible moduli of one degree,
 //! nested towers, quotients over extension bases and relative degree 1.
 
+use std::borrow::Cow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[path = "support/byte_products.rs"]
@@ -1300,9 +1301,27 @@ mod small_prime_rows {
         let mut staged = 0;
         for shapes in shapes_list {
             let operands = operands::<P>(shapes);
-            let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
+            let cells = shapes.iter().map(|s| s.0 * s.2).max().unwrap();
+            let large = operands
+                .iter()
+                .flat_map(|(a, b)| [a, b])
+                .filter(|x| x.rows() * x.cols() >= cells)
+                .count();
+            let pairs = |owned: bool| -> Vec<_> {
+                let operand = |x| {
+                    if owned {
+                        Cow::Owned(Clone::clone(x))
+                    } else {
+                        Cow::Borrowed(x)
+                    }
+                };
+                operands
+                    .iter()
+                    .map(|(a, b)| (operand(a), operand(b)))
+                    .collect()
+            };
             let expected = run_in_dedicated_parallel_pool(NonZeroUsize::new(1), || {
-                batch(Routes::AUTOMATIC, &pairs, false, None)
+                batch(Routes::AUTOMATIC, &mut pairs(false), false, None)
             });
             for ((a, b), product) in operands.iter().zip(&expected) {
                 if a.rows() * a.cols() * b.cols() <= 65 * 65 * 65 {
@@ -1322,9 +1341,24 @@ mod small_prime_rows {
                         if route == BytePrimeBatch::Automatic {
                             automatic = usize::from(tasks.is_some());
                         }
-                        for record in [true, false] {
+                        for (record, owned) in [(true, false), (false, false), (true, true)] {
+                            let mut pairs = pairs(owned);
                             let (products, _observed) =
-                                observe_gemm(|| batch(routes, &pairs, record, None));
+                                observe_gemm(|| batch(routes, &mut pairs, record, None));
+                            // Only owned operands of a row split give up their storage.
+                            let spent = pairs
+                                .iter()
+                                .zip(&operands)
+                                .flat_map(|((a, b), (x, y))| [(a, x), (b, y)])
+                                .filter(|(after, before)| after.as_ref() != *before)
+                                .inspect(|(after, _)| assert!(after.is_empty()))
+                                .count();
+                            let reused = if owned && tasks.is_some() {
+                                large.min(shapes.len())
+                            } else {
+                                0
+                            };
+                            assert_eq!(spent, reused, "{shapes:?}, {workers} workers, {route:?}");
                             assert_eq!(
                                 products, expected,
                                 "{shapes:?}, {workers} workers, {route:?}"
@@ -3978,9 +4012,10 @@ fn external_panel_batch_opt_in_forwards_routes() {
     let [a, b] = tower_fields::batch_product();
     let pairs = [(&a, &b), (&b, &a)];
     let automatic = parallel_base_products(&pairs, true, None);
+    let mut pairs = pairs.map(|(a, b)| (Cow::Borrowed(a), Cow::Borrowed(b)));
     assert_eq!(automatic, [b.clone(), b.clone()]);
     let general = Routes::AUTOMATIC.with_karatsuba_fold(KaratsubaFold::General);
     for routes in [Routes::AUTOMATIC, general] {
-        assert_eq!(PRODUCT(routes, &pairs, true, None), automatic);
+        assert_eq!(PRODUCT(routes, &mut pairs, true, None), automatic);
     }
 }

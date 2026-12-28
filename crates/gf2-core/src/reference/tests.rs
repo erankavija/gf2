@@ -12,6 +12,7 @@ use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
 use crate::tuning::{self, CoreSelectors, CoreTuning};
 use crate::{carrier_families as carriers, core_tuning as support};
+use std::borrow::Cow;
 
 #[path = "../../tests/support/byte_products.rs"]
 mod byte_products;
@@ -126,10 +127,10 @@ fn flat_owned_panels_preserve_scoped_kernel_and_fold() {
 #[test]
 fn parallel_panel_batch_forwards_routes() {
     let [a, b] = tower_fields::batch_product();
-    let pairs = [(&a, &b), (&b, &a)];
+    let mut pairs = [(&a, &b), (&b, &a)].map(|(a, b)| (Cow::Borrowed(a), Cow::Borrowed(b)));
     let product: crate::field::panel_gemm::PanelProductBatch<_> = parallel_base_products;
     for (routes, signed) in [(Routes::AUTOMATIC, true), (GENERAL, false)] {
-        let (_, observed) = observe_gemm(|| product(routes, &pairs, true, None));
+        let (_, observed) = observe_gemm(|| product(routes, &mut pairs, true, None));
         assert_eq!(observed.signed_fold, Some(signed));
     }
 }

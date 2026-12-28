@@ -16,6 +16,7 @@ use crate::reference::{self, BytePrimeBatch, Routes, TowerPresentation};
 use crate::simd::maybe_fp_small;
 use proptest::strategy::Strategy;
 use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use TableKind::{
@@ -336,11 +337,14 @@ fn observe_batch<const P: u64, M: ResourceMarker>(
     }
     assert_eq!(pool.current_num_threads(), 2);
     let elements = operands(Fp::<P, M>::new);
-    let pairs: Vec<_> = elements.iter().map(|[a, b]| (a, b)).collect();
+    let mut pairs: Vec<_> = elements
+        .iter()
+        .map(|[a, b]| (Cow::Borrowed(a), Cow::Borrowed(b)))
+        .collect();
     let batch = Fp::<P, M>::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
     let ((products, _gemm), counts) = operations::observe(pool, || {
         let routes = Routes::AUTOMATIC.with_byte_prime_batch(schedule);
-        observe_gemm(|| batch(routes, &pairs, true, parts))
+        observe_gemm(|| batch(routes, &mut pairs, true, parts))
     });
     assert_eq!(products.len(), BATCH);
     let oracle = operands(|v| RuntimePrime::new(P, v).unwrap());
@@ -353,7 +357,7 @@ fn observe_batch<const P: u64, M: ResourceMarker>(
     #[cfg(feature = "simd")]
     {
         use crate::gfp::simd_ops::PrimeGemmRoute::{ByteLaneBaseline, ScalarByte};
-        let (a, b) = pairs[0];
+        let (a, b) = &pairs[0];
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
         let route = reference::prime_gemm_route::<Fp<P, M>>(Routes::AUTOMATIC, m, k, n);
         let byte = matches!(route, ByteLaneBaseline | ScalarByte);
