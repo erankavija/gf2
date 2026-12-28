@@ -299,11 +299,17 @@ the same bit patterns, so every rule below holds on either.
 - **State.** Each variable holds an `i8` belief $A_v$, initially $q_v$; each
   edge holds an `i8` check-to-variable message $\lambda_e$, initially 0.
 - **Layers.** A layer is a set of checks sharing no variable, updated at
-  once. `LayeredDecoder::new` and `with_config` take a code with retained QC
-  structure and layer it by base row block in ascending order; a row block whose
-  circulants share a column block is split, each check, in lifted-row order,
-  joining the first of the block's layers it shares no variable with.
-  `LayeredDecoder::with_layers` takes an explicit partition in the given order.
+  once. `LayeredDecoder::new` and `with_config` use retained QC structure
+  first. Without it, an exact match to an indexed DVB-T2 parity-check
+  matrix selects that standard's QC schedule. QC schedules process base
+  row blocks in ascending order. Each check, in lifted-row order, joins
+  the first layer of its block with which it shares no variable.
+  Other raw matrices use ascending check order, grouping consecutive
+  disjoint checks up to one kernel vector. `with_layers` always uses
+  the given partition and order. The order can change decisions and
+  stopping iterations. To compare constructions, match both the schedule
+  and the configuration. Recognizing a schedule leaves the code's
+  constructor profile and quantization defaults unchanged.
   Checks of degree at most one send only zero messages.
 - **Check update.** For check $c$ with message bound $M \le 126$, each edge
   forms $\mu_e = \operatorname{clamp}(A_v - \lambda_e, -(127 - M), 127 - M)$. The

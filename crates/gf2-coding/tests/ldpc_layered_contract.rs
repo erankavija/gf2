@@ -580,14 +580,35 @@ fn layer_partitions_are_validated() {
         Some(LayerError::MissingCheck { check: 0 })
     );
     assert!(err((0..m).map(|c| vec![c]).collect()).is_none());
-    assert_eq!(
-        LayeredDecoder::with_config(
-            &LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 2), (1, 3)]),
-            config
-        )
-        .err(),
-        Some(LayerError::MissingQuasiCyclicStructure)
-    );
+}
+
+#[test]
+fn raw_checks_follow_index_order_across_conflicts() {
+    let mut edges = vec![(0, 0), (0, 1), (2, 2), (3, 1), (3, 3), (4, 3), (4, 4)];
+    let code = LdpcCode::from_edges(6, 7, &edges);
+    let serial: Vec<_> = (0..code.m()).map(|i| vec![i]).collect();
+    for config in configs() {
+        let mut oracle = LayeredDecoder::with_layers(&code, &serial, config)
+            .unwrap()
+            .with_portable_kernel();
+        edges.reverse();
+        let raw = Case {
+            name: "raw".into(),
+            code: LdpcCode::from_edges(6, 7, &edges),
+            layers: None,
+            sigma: 0.7,
+        };
+        let mut decoders = backends(&raw, config);
+        for llrs in frames(code.n(), raw.sigma, 23) {
+            for cap in [0, 1, 8] {
+                let expected = observe(&code, &mut oracle, &llrs, cap);
+                for decoder in &mut decoders {
+                    assert_eq!(*decoder.config(), config);
+                    assert_eq!(observe(&code, decoder, &llrs, cap), expected);
+                }
+            }
+        }
+    }
 }
 
 /// Single-check layers in reverse order are a valid, if slow, schedule; a
@@ -729,6 +750,170 @@ fn nr_lifting_sizes_off_the_lane_grid_decode_on_every_backend() {
             let code = LdpcCode::nr_5g(base_graph, z.into());
             let name = format!("nr {base_graph:?} z{z}");
             decodes_random_codewords(&name, &code, LayeredConfig::for_code(&code), u64::from(z));
+        }
+    }
+}
+
+#[test]
+fn legal_layer_orders_can_change_decisions_and_iterations() {
+    for z in [1, 2] {
+        let edges: Vec<_> = (0..2 * z).flat_map(|i| [(i, i), (i, i + z)]).collect();
+        let raw = LdpcCode::from_edges(2 * z, 3 * z, &edges);
+        let config = LayeredConfig::for_code(&raw);
+        let llrs: Vec<_> = [1., 1., -4.]
+            .into_iter()
+            .flat_map(|v| std::iter::repeat_n(Llr::new(v), z))
+            .collect();
+        for reversed in [false, true] {
+            let mut rows = vec![vec![0, 0, -1], vec![-1, 0, 0]];
+            let mut layers = vec![(0..z).collect::<Vec<_>>(), (z..2 * z).collect()];
+            if reversed {
+                rows.reverse();
+                layers.reverse();
+            }
+            let qc =
+                QuasiCyclicLdpc::new(rows, z).with_orders(layers.concat(), (0..3 * z).collect());
+            let mut code = raw.clone();
+            assert!(code.attach_quasi_cyclic(&qc));
+            let mut oracle = LayeredDecoder::with_layers(&raw, &layers, config)
+                .unwrap()
+                .with_portable_kernel();
+            let case = Case {
+                name: "ordered".into(),
+                code,
+                layers: None,
+                sigma: 0.,
+            };
+            let mut decoders = backends(&case, config);
+            if reversed {
+                let forward: Vec<_> = (0..2 * z).map(|i| vec![i]).collect();
+                let mut explicit =
+                    LayeredDecoder::with_layers(&case.code, &forward, config).unwrap();
+                assert_eq!(observe(&raw, &mut explicit, &llrs, 8).2, 3);
+            } else {
+                decoders.push(LayeredDecoder::new(&raw).unwrap());
+            }
+            for cap in [1, 8] {
+                let expected = observe(&raw, &mut oracle, &llrs, cap);
+                assert_eq!(expected.2, cap.min(if reversed { 2 } else { 3 }));
+                if cap == 1 {
+                    let signs = if reversed {
+                        [true, true, true]
+                    } else {
+                        [false, true, true]
+                    };
+                    for i in 0..3 * z {
+                        assert_eq!(expected.1.get(i), signs[i / z]);
+                    }
+                }
+                for decoder in &mut decoders {
+                    assert_eq!(observe(&raw, decoder, &llrs, cap), expected);
+                }
+            }
+        }
+    }
+}
+
+// Realize the lifted first-fit rule directly in the code's coordinates.
+fn dvb_partition(code: &LdpcCode) -> Vec<Vec<usize>> {
+    let qc = code.quasi_cyclic().unwrap();
+    let mut layers = Vec::new();
+    for block in qc.row_order().unwrap().chunks_exact(qc.expansion_factor()) {
+        let mut occupied = Vec::<std::collections::BTreeSet<usize>>::new();
+        let start = layers.len();
+        for &row in block {
+            let variables = || code.tanner_matrix().row_iter(row);
+            let index = occupied
+                .iter()
+                .position(|used| variables().all(|v| !used.contains(&v)))
+                .unwrap_or_else(|| {
+                    occupied.push(Default::default());
+                    layers.push(Vec::new());
+                    occupied.len() - 1
+                });
+            occupied[index].extend(variables());
+            layers[start + index].push(row);
+        }
+    }
+    layers
+}
+
+#[test]
+fn indexed_dvb_requires_an_exact_matrix_match() {
+    let retained = dvb_t2_short(CodeRate::Rate5_6, 0.5);
+    let code = &retained.code;
+    let mut edges = code.quasi_cyclic().unwrap().to_edges();
+    edges.reverse();
+    let config = standard();
+    let inputs = frames(code.n(), retained.sigma, 19);
+    for exact in [true, false] {
+        if !exact {
+            edges.pop();
+        }
+        let raw = Case {
+            name: "indexed".into(),
+            code: LdpcCode::from_edges(code.m(), code.n(), &edges),
+            layers: None,
+            sigma: retained.sigma,
+        };
+        let default = LayeredDecoder::new(&raw.code).unwrap();
+        assert_eq!(*default.config(), LayeredConfig::for_code(&raw.code));
+        let mut decoders = backends(&raw, config);
+        let layers = if exact {
+            decoders.push(retained.decoder(config));
+            dvb_partition(code)
+        } else {
+            (0..code.m()).map(|i| vec![i]).collect()
+        };
+        let mut oracle = LayeredDecoder::with_layers(&raw.code, &layers, config)
+            .unwrap()
+            .with_portable_kernel();
+        for llrs in &inputs[..3] {
+            let expected = observe(&raw.code, &mut oracle, llrs, 2);
+            for decoder in &mut decoders {
+                assert_eq!(*decoder.config(), config);
+                assert_eq!(observe(&raw.code, decoder, llrs, 2), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn raw_empty_and_singleton_checks_only_test_syndrome() {
+    for code in [
+        LdpcCode::from_edges(0, 0, &[]),
+        LdpcCode::from_edges(2, 1, &[(1, 0)]),
+    ] {
+        let mut decoder = LayeredDecoder::new(&code).unwrap();
+        let llrs = vec![Llr::new(-1.0); code.n()];
+        let (_, word, _, valid, _, _) = observe(&code, &mut decoder, &llrs, 2);
+        assert_eq!(word.count_ones(), code.n());
+        assert_eq!(valid, code.n() == 0);
+    }
+}
+
+#[test]
+fn raw_standard_schedules_match_under_a_shared_config() {
+    for code in [
+        LdpcCode::nr_5g(NrBaseGraph::Bg1, 40),
+        LdpcCode::dvb_t2_normal(CodeRate::Rate1_2),
+    ] {
+        let edges = code.quasi_cyclic().unwrap().to_edges();
+        let raw = Case {
+            name: "unlabelled standard".into(),
+            code: LdpcCode::from_edges(code.m(), code.n(), &edges),
+            layers: None,
+            sigma: 0.8,
+        };
+        let config = LayeredConfig::for_code(&code);
+        assert_ne!(LayeredConfig::for_code(&raw.code), config);
+        let mut oracle = LayeredDecoder::new(&code).unwrap().with_portable_kernel();
+        let mut decoders = backends(&raw, config);
+        for llrs in frames(code.n(), raw.sigma, 29).iter().take(2) {
+            let expected = observe(&code, &mut oracle, llrs, 3);
+            for decoder in &mut decoders {
+                assert_eq!(observe(&raw.code, decoder, llrs, 3), expected);
+            }
         }
     }
 }
