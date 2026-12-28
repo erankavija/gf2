@@ -23,7 +23,11 @@
 //! `ple-solve` times the solve of one vector alone; `solve` includes the
 //! factorization. Zeros in a vector of at most `SHORT` entries become ones.
 //! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N,
-//! and `trsm-upper` and `sparse-matmat` take `MxMxN` for `N` dense columns.
+//! and `trsm-upper`, `trsm-lower` and `sparse-matmat` take `MxMxN` for `N`
+//! dense columns. `trsm-lower` uses a stored unit diagonal.
+//! `winograd` takes the leaf order or twice that order for one split.
+//! The leaf is 64 for the sextic `tower-31` and 256 for the quartic `tower-5`.
+//! Its result prints the prime coordinates of each entry.
 //! `sparse-rref` has three entries per row and `sparse-rref-six` has six.
 //! `--d37 result` of either also checks a singular operand against the
 //! dense elimination.
@@ -41,7 +45,8 @@ use std::time::Instant;
 #[path = "common/seed.rs"]
 mod seed;
 use gf2_core::bench_seed::{
-    fp_matrix_from_seed, fp_vec_from_seed, gf2m_wide_1_matrix_from_seed, gf2m_wide_1_vec_from_seed,
+    field_matrix_from_seed, fp_matrix_from_seed, fp_vec_from_seed, gf2m_wide_1_matrix_from_seed,
+    gf2m_wide_1_vec_from_seed,
 };
 use gf2_core::field::expr::Evaluate;
 use gf2_core::field::matrix::{
@@ -53,12 +58,18 @@ use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::triangular::{
     trmm_upper, trsm_lower, trsm_upper, trtri_lower, trtri_upper, trtrm,
 };
-use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
+use gf2_core::field::winograd::gemm_winograd_with_threshold;
+use gf2_core::field::{
+    ConstField, FieldIdentity, FieldPoly, FieldVec, FiniteField, FlatPresentation, FlatShape,
+};
 use gf2_core::gf2m::{
     DvbT2Degree16, Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d,
 };
 use gf2_core::gfp::Fp;
-use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
+use gf2_core::gfpn::{
+    ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
+    QuotientField,
+};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::rng::splitmix64;
 use gf2_core::tuning::{
@@ -70,6 +81,8 @@ use seed::splitmix_bits;
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 /// The native drivers draw the second product operand from this seed salt.
 const PRODUCT_SALT: u64 = 0x1111_1111_1111_1111;
+/// Pairs seed 17 with 41 as in @/issue/1ef14481.
+const WINOGRAD_SALT: u64 = 17 ^ 41;
 /// Element operations per timed call of a repeated operation, which keep the
 /// timer cost negligible. An operation above this work runs once.
 const REPEATED_WORK: usize = 1 << 16;
@@ -156,6 +169,8 @@ enum Operation {
     GemmIntoView,
     /// `&a * &b` over `BitMatrix`.
     BitOperator,
+    Winograd,
+    TrsmLower,
 }
 
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
@@ -243,6 +258,9 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::GemmAxpy, "gemm-axpy", Some(PRODUCT_SALT), &["prime"]),
     (Operation::GemmIntoView, "gemm-into-view", Some(PRODUCT_SALT), &["prime"]),
     (Operation::BitOperator, "operator", Some(PRODUCT_SALT), BINARY),
+    (Operation::Winograd, "winograd", Some(WINOGRAD_SALT), &["tower-31", "tower-5"]),
+    (Operation::TrsmLower, "trsm-lower", Some(PRODUCT_SALT),
+        &["prime", "runtime-0x11d", "byte-0x11d", "0x13"]),
 ];
 
 fn operations() -> impl Iterator<Item = &'static Entry> {
@@ -294,7 +312,7 @@ impl Operation {
             // over GF(2^m) has a power of two as its multiplicative order, so
             // an even chain of solves could return its input.
             Self::TrsmLowerVec => Some((n + 1) * (n + 1)),
-            Self::TrsmUpper => Some(n * n * cols),
+            Self::TrsmUpper | Self::TrsmLower => Some(n * n * cols),
             Self::Fgemm | Self::DiagUpdate => Some(n * n * n),
             _ => None,
         }
@@ -314,7 +332,7 @@ impl Operation {
     fn takes_shape(self, [m, k, _]: [usize; 3]) -> bool {
         match self {
             Self::GemmAxpy | Self::GemmIntoView | Self::BitOperator => true,
-            Self::TrsmUpper | Self::SparseMatmat => m == k,
+            Self::TrsmUpper | Self::TrsmLower | Self::SparseMatmat => m == k,
             _ => false,
         }
     }
@@ -1034,8 +1052,8 @@ impl Cell<'_> {
         }
     }
 
-    /// Runs the operation once per timed call, except for `matvec`, which
-    /// repeats when short.
+    /// Runs the operation once per timed call. Short matrix-vector products
+    /// and lower solves repeat.
     fn guard<F: FiniteField>(
         &self,
         carrier: &str,
@@ -1207,6 +1225,25 @@ impl Cell<'_> {
                 |out| entries(&out),
                 residue,
             ),
+            Operation::TrsmLower => repeated!(
+                self,
+                inputs,
+                || {
+                    let mut a = matrix();
+                    let one = a.get(0, 0).one_like();
+                    let zero = one.zero_like();
+                    for row in 0..n {
+                        let entries = a.row_mut(row);
+                        entries[row] = one.clone();
+                        entries[row + 1..].fill(zero.clone());
+                    }
+                    (a, fill(n, self.shape[2], seed_b.unwrap()))
+                },
+                |(_, b)| b.clone(),
+                |(a, _), b| trsm_lower(a.submat(.., ..), b.submat_mut(.., ..)),
+                |(), b| entries(&b),
+                residue,
+            ),
             Operation::MulAdd | Operation::AddMul => self.single(
                 inputs,
                 matrices,
@@ -1355,6 +1392,36 @@ impl Cell<'_> {
             }
         }
         self.field(label, matrix, fp_vec_from_seed::<P>, Fp::value)
+    }
+
+    fn winograd<F: ConstField + FieldIdentity>(&self, carrier: &str, leaf: usize) -> ExitCode {
+        let n = self.order;
+        if n != leaf && n != 2 * leaf {
+            return usage();
+        }
+        let threshold = leaf + 1;
+        self.single(
+            self.inputs(carrier),
+            || {
+                let zero = F::zero();
+                let matrix = |seed| field_matrix_from_seed(&zero, n, n, seed);
+                (matrix(self.seed), matrix(self.seed_b().unwrap()))
+            },
+            |_| (),
+            |(a, b), ()| Some(gemm_winograd_with_threshold(a, b, threshold)),
+            |product| {
+                let mut coordinates = Vec::new();
+                let mut digits = Vec::new();
+                for row in 0..product.rows() {
+                    for entry in product.row(row) {
+                        entry.write_prime_coords(&mut digits);
+                        coordinates.extend_from_slice(&digits);
+                    }
+                }
+                coordinates
+            },
+            |digit| digit,
+        )
     }
 
     fn byte_extension<C: Gf2mWideConfig<1>>(&self, label: &str) -> ExitCode {
@@ -1624,6 +1691,64 @@ impl ConstQuotientConfig<2> for Quadratic31 {
     const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
 }
 
+// The two tower presentations of @/issue/1ef14481.
+struct Cubic31;
+impl ExtConfig for Cubic31 {
+    type BaseField = Fp<31>;
+    const NON_RESIDUE: Fp<31> = Fp::new(3);
+}
+
+struct QuadraticOverCubic31;
+impl ExtConfig for QuadraticOverCubic31 {
+    type BaseField = CubicExt<Cubic31>;
+    const NON_RESIDUE: Self::BaseField = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+
+    fn quadratic_flat(
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+        let z = QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one());
+        ConstQuotient::<6, Flat31>::for_tower(shape, z)
+    }
+}
+
+struct Flat31;
+impl ConstQuotientConfig<6> for Flat31 {
+    type BaseField = Fp<31>;
+    const MODULUS: [Fp<31>; 6] = {
+        let mut coefficients = [Fp::new(0); 6];
+        coefficients[0] = Fp::new(28);
+        coefficients
+    };
+}
+
+struct Base5;
+impl ExtConfig for Base5 {
+    type BaseField = Fp<5>;
+    const NON_RESIDUE: Fp<5> = Fp::new(2);
+}
+
+type Y = QuadraticExt<Base5>;
+struct Outer5;
+impl ConstQuotientConfig<2> for Outer5 {
+    type BaseField = Y;
+    const MODULUS: [Y; 2] = [
+        Y::new(Fp::new(4), Fp::new(4)),
+        Y::new(Fp::new(1), Fp::new(0)),
+    ];
+
+    fn quotient_flat(
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<ConstQuotient<2, Self>, impl FiniteField>> {
+        ConstQuotient::<4, Flat5>::for_tower(shape, ConstQuotient::indeterminate())
+    }
+}
+
+struct Flat5;
+impl ConstQuotientConfig<4> for Flat5 {
+    type BaseField = Fp<5>;
+    const MODULUS: [Fp<5>; 4] = [Fp::new(4), Fp::new(3), Fp::new(4), Fp::new(2)];
+}
+
 fn usage() -> ExitCode {
     eprintln!("usage: fieldmatrix_dense --dense-cell|--dense-smoke OP FIELD_ID N --seed UINT64");
     ExitCode::from(2)
@@ -1710,6 +1835,12 @@ fn run(args: Vec<String>) -> ExitCode {
             ("quotient", 961) => cell.quadratic::<31, Quadratic31>(),
             ("runtime", 49) => cell.runtime_quadratic::<7>(),
             ("runtime", 961) => cell.runtime_quadratic::<31>(),
+            ("tower", 31) => cell.winograd::<QuadraticExt<QuadraticOverCubic31>>(
+                "QuadraticExt<CubicExt<Fp<31>>>",
+                64,
+            ),
+            ("tower", 5) => cell
+                .winograd::<ConstQuotient<2, Outer5>>("ConstQuotient<2,QuadraticExt<Fp<5>>>", 256),
             _ => usage(),
         };
     }
