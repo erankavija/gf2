@@ -153,15 +153,18 @@ impl Payload {
         vector: bool,
     ) -> Result<Data<F>> {
         let files = self.files();
-        read_data_with(
-            (self.rows, self.cols),
-            self.storage,
-            None,
-            vector,
-            CoordinateOrder::Power,
-            &F::zero(),
-            |i| read_payload_words(dir, &files[i]),
-        )
+        let read = |i: usize| read_payload_words(dir, &files[i]);
+        let shape = (self.rows, self.cols);
+        match self.storage {
+            Storage::Csr => Ok(Data::Sparse(
+                compressed_rows_with(shape, None, CoordinateOrder::Power, &F::zero(), read)?
+                    .take_matrix(),
+            )),
+            Storage::Dense => {
+                dense_data(shape, vector, CoordinateOrder::Power, &F::zero(), &read(0)?)
+            }
+            Storage::Indices => Err("expected field elements".into()),
+        }
     }
 }
 
@@ -169,6 +172,44 @@ pub(crate) enum Data<F: FieldIdentity> {
     Dense(FieldMatrix<F>),
     Vector(FieldVec<F>),
     Sparse(SpFieldMatrix<F>),
+}
+
+/// Caller-owned compressed rows, with indices in the same word format as the C++ clients.
+pub(crate) struct CompressedRows<F> {
+    rows: usize,
+    columns: usize,
+    offsets: Vec<u64>,
+    indices: Vec<u64>,
+    values: Vec<F>,
+}
+
+impl<F: FieldIdentity> CompressedRows<F> {
+    /// Moves the values out. The index arrays stay with the caller, whose
+    /// release of them is no part of the construction.
+    pub(crate) fn take_matrix(&mut self) -> SpFieldMatrix<F> {
+        let Self {
+            rows,
+            columns,
+            ref offsets,
+            ref indices,
+            ref mut values,
+        } = *self;
+        let values = std::mem::take(values);
+        // The public COO constructor accepts an iterator, so move values without
+        // allocating an intermediate triplet array.
+        let coordinates = offsets.windows(2).enumerate().flat_map(|(row, bounds)| {
+            indices[bounds[0] as usize..bounds[1] as usize]
+                .iter()
+                .map(move |&col| (row, col as usize))
+        });
+        SpFieldMatrix::from_coo(
+            rows,
+            columns,
+            coordinates
+                .zip(values)
+                .map(|((row, col), value)| (row, col, value)),
+        )
+    }
 }
 
 impl<F: FieldIdentity> Data<F> {
@@ -375,81 +416,97 @@ pub(crate) fn read_data<F: FieldIdentity>(
     order: CoordinateOrder,
     witness: &F,
 ) -> Result<Data<F>> {
-    let count = match record.storage {
-        Storage::Dense => 1,
-        Storage::Csr => 3,
-        Storage::Indices => return Err("expected field elements".into()),
-    };
-    if record.files.len() != count || (record.storage == Storage::Csr && record.nnz.is_none()) {
+    if record.storage == Storage::Csr {
+        return Ok(Data::Sparse(
+            read_compressed_rows(dir, record, order, witness)?.take_matrix(),
+        ));
+    }
+    if record.storage != Storage::Dense || record.files.len() != 1 {
         return Err("operand files/nnz mismatch".into());
     }
-    read_data_with(
+    dense_data(
         (record.rows, record.cols),
-        record.storage,
-        record.nnz,
         vector,
+        order,
+        witness,
+        &read_words(dir, &record.files[0])?,
+    )
+}
+
+fn dense_data<F: FieldIdentity>(
+    (rows, cols): (usize, usize),
+    vector: bool,
+    order: CoordinateOrder,
+    witness: &F,
+    words: &[u64],
+) -> Result<Data<F>> {
+    let vals = elements(words, order, witness)?;
+    if Some(vals.len()) != rows.checked_mul(cols) {
+        return Err("dense shape mismatch".into());
+    }
+    if vector {
+        return Ok(Data::Vector(vals.into()));
+    }
+    Ok(Data::Dense(FieldMatrix::from_row_major(
+        rows,
+        cols,
+        vals.into(),
+    )))
+}
+
+pub(crate) fn read_compressed_rows<F: FieldIdentity>(
+    dir: &Path,
+    record: &OperandRecord,
+    order: CoordinateOrder,
+    witness: &F,
+) -> Result<CompressedRows<F>> {
+    if record.storage != Storage::Csr || record.files.len() != 3 || record.nnz.is_none() {
+        return Err("sparse operand needs offsets/cols/vals files".into());
+    }
+    compressed_rows_with(
+        (record.rows, record.cols),
+        record.nnz,
         order,
         witness,
         |i| read_words(dir, &record.files[i]),
     )
 }
 
-fn read_data_with<F: FieldIdentity>(
+fn compressed_rows_with<F: FieldIdentity>(
     (rows, columns): (usize, usize),
-    storage: Storage,
     nnz: Option<usize>,
-    vector: bool,
     order: CoordinateOrder,
     witness: &F,
     mut read: impl FnMut(usize) -> Result<Vec<u64>>,
-) -> Result<Data<F>> {
-    if storage == Storage::Dense {
-        let vals = elements(&read(0)?, order, witness)?;
-        if Some(vals.len()) != rows.checked_mul(columns) {
-            return Err("dense shape mismatch".into());
-        }
-        if vector {
-            return Ok(Data::Vector(vals.into()));
-        }
-        return Ok(Data::Dense(FieldMatrix::from_row_major(
-            rows,
-            columns,
-            vals.into(),
-        )));
-    }
-    if storage != Storage::Csr {
-        return Err("sparse operand needs offsets/cols/vals files".into());
-    }
+) -> Result<CompressedRows<F>> {
     let offsets = read(0)?;
-    let cols = read(1)?;
-    let vals = elements(&read(2)?, order, witness)?;
-    if offsets.len() != rows + 1
+    let indices = read(1)?;
+    let values = elements(&read(2)?, order, witness)?;
+    if offsets.len().checked_sub(1) != Some(rows)
         || offsets.first() != Some(&0)
-        || offsets.last() != Some(&(vals.len() as u64))
-        || cols.len() != vals.len()
-        || nnz.is_some_and(|nnz| nnz != vals.len())
+        || offsets.last() != Some(&(values.len() as u64))
+        || indices.len() != values.len()
+        || nnz.is_some_and(|nnz| nnz != values.len())
         || offsets.windows(2).any(|w| w[0] > w[1])
     {
         return Err("CSR shape/offset/nnz mismatch".into());
     }
-    let mut triplets = Vec::with_capacity(vals.len());
-    let mut vals = vals.into_iter();
-    for row in 0..rows {
-        let range = offsets[row] as usize..offsets[row + 1] as usize;
-        let row_cols = &cols[range.clone()];
+    for bounds in offsets.windows(2) {
+        let row_cols = &indices[bounds[0] as usize..bounds[1] as usize];
         if row_cols.windows(2).any(|w| w[0] >= w[1])
             || row_cols.iter().any(|&c| c >= columns as u64)
         {
             return Err("CSR columns must be sorted, unique and in bounds".into());
         }
-        for (&column, value) in row_cols.iter().zip(vals.by_ref()) {
-            if value.is_zero() {
-                return Err("CSR stores a zero value".into());
-            }
-            triplets.push((row, column as usize, value));
-        }
     }
-    Ok(Data::Sparse(SpFieldMatrix::from_coo(
-        rows, columns, triplets,
-    )))
+    if values.iter().any(FiniteField::is_zero) {
+        return Err("CSR stores a zero value".into());
+    }
+    Ok(CompressedRows {
+        rows,
+        columns,
+        offsets,
+        indices,
+        values,
+    })
 }

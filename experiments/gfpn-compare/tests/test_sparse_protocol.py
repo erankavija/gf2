@@ -97,6 +97,7 @@ class SparseProtocolTests(unittest.TestCase):
         steady = forward and floor > 0
         self.assertEqual((reply["calls"], reply["total_ns"]), (2, 120_000_000) if steady else (1, 150_000_000))
         self.assertEqual(reply.get("cold_ns"), 150_000_000 if forward else None)
+        self.assertEqual(reply.get("cold_scope"), "compressed-rows" if forward else None)
         self.assertIn(f"timed calls {3 if steady else 1}\n", run.stderr)
         self.assertEqual({file.name: file.read_bytes() for file in out.iterdir()}, expected)
 

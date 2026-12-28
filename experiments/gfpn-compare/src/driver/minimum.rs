@@ -63,16 +63,29 @@ pub(super) fn minima(logs: &[PathBuf]) -> Result<Vec<Minimum>> {
             } else {
                 TimingKind::IncludingFirstCall
             };
+            let means = (!unit.samples.iter().any(|sample| {
+                timing == TimingKind::SteadyState
+                    && sample.timing_kind == Some(TimingKind::FirstUse)
+            }))
+            .then_some((Some(timing), &unit.medians_ns));
             let first = unit
                 .first_use
                 .as_ref()
-                .map(|summary| (TimingKind::FirstUse, &summary.medians_ns));
-            for (timing_kind, medians) in std::iter::once((timing, &unit.medians_ns)).chain(first) {
+                .map(|summary| (None, &summary.medians_ns));
+            for (kind, medians) in means.into_iter().chain(first) {
                 for (arm, &median_ns) in medians {
                     let base = ArmName(arm.0.split('/').next().unwrap_or_default().into());
                     if !references.contains_key(&base) {
                         continue;
                     }
+                    let timing_kind =
+                        kind.or_else(|| unit.first_use_kind(arm)).ok_or_else(|| {
+                            format!(
+                                "{}: {} changes first-use timing scope",
+                                path.display(),
+                                arm.0
+                            )
+                        })?;
                     let key = (unit.cell.id(), unit.budget == Budget::CoreSet, timing_kind);
                     if best.get(&key).is_none_or(|kept| median_ns < kept.median_ns) {
                         best.insert(

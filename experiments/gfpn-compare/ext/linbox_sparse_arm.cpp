@@ -4,6 +4,8 @@
 #include <linbox/matrix/matrix-domain.h>
 #include <linbox/vector/blas-vector.h>
 #include <linbox/ring/ntl.h>
+#include <optional>
+#include <type_traits>
 
 template<> struct SparseCoordinates<LinBox::NTL_GF2E> {
     static NTL::GF2E import(const LinBox::NTL_GF2E &, const uint64_t *v, const arm_args &a) {
@@ -19,9 +21,8 @@ template<> struct SparseCoordinates<LinBox::NTL_GF2E> {
     }
 };
 
-template<class F, class M> static void import_sparse(M &matrix, const F &field,
-                                                    const arm_csr &raw, const arm_args &a) {
-    auto values = sparse_values(field, raw, a);
+template<class M, class E> static void import_sparse(M &matrix, const arm_csr &raw,
+                                                    const std::vector<E> &values) {
     for (size_t r = 0; r < raw.rows; ++r)
         for (size_t k = raw.offsets[r]; k < raw.offsets[r + 1]; ++k)
             matrix.setEntry(r, raw.columns[k], values[k]);
@@ -50,77 +51,110 @@ template<class F, class M> static void export_sparse(const M &matrix, const F &f
     close_file(columns);
     close_file(values);
 }
-template<class F> static int run(const arm_args &a, const F &field, int workers) {
+#ifndef GFPN_PARALLEL_ENTRY
+template<class F> static int run_matmul(const arm_args &a, const F &field, int workers) {
     using Sparse = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::SparseSeq>;
-#ifdef GFPN_PARALLEL_ENTRY
-    using Triples = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::TPL_omp>;
-#else
-    using Triples = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::TPL>;
-#endif
-    using Dense = LinBox::DenseMatrix<F>;
-    auto raw = read_csr(&a, "A", a.rows, a.cols);
-    Sparse A(field, a.rows, a.cols);
-    Triples block(field, a.rows, a.cols);
-#ifdef GFPN_PARALLEL_ENTRY
-    import_sparse(block, field, raw, a);
-    block.finalize();
-#else
-    if (operation_is(&a, ARM_SPARSE_MATMAT)) {
-        import_sparse(block, field, raw, a);
-        block.finalize(Triples::cacheOpt);
-    } else
-        import_sparse(A, field, raw, a);
-#endif
-    free_csr(&raw);
-    size_t width = operation_is(&a, ARM_SPARSE_MATVEC) ? 1 : 16;
-    LinBox::DenseVector<F> x(field, a.cols), y(field, a.rows);
-    Dense B(field, a.cols, width), C(field, a.rows, width);
-    Sparse right(field, a.cols, a.cols);
-    if (operation_is(&a, ARM_SPARSE_MATMUL)) {
-        auto b = read_csr(&a, "B", a.cols, a.cols);
-        import_sparse(right, field, b, a);
-        free_csr(&b);
-    } else {
-        auto b = sparse_dense_input(field, width == 1 ? "b.bin" : "B.bin", a.cols * width, a);
-        for (size_t r = 0; r < a.cols; ++r)
-            if (width == 1)
-                x[r] = b[r];
-            else
-                for (size_t c = 0; c < width; ++c)
-                    B.setEntry(r, c, b[r * width + c]);
-    }
+    auto load = [&](const char *name, size_t rows) {
+        auto raw = read_csr(&a, name, rows, a.cols);
+        Sparse matrix(field, rows, a.cols);
+        import_sparse(matrix, raw, sparse_values(field, raw, a));
+        free_csr(&raw);
+        return matrix;
+    };
+    const auto A = load("A", a.rows);
+    const auto right = load("B", a.cols);
     LinBox::MatrixDomain<F> domain(field);
     arm_sample sample{};
     do {
-        // axpyin adds into a fresh zero SparseSeq; never accumulate prior calls.
+        // axpyin adds into a fresh zero SparseSeq.
         Sparse product(field, a.rows, a.cols);
         uint64_t start = now_ns();
-#ifdef GFPN_PARALLEL_ENTRY
-        if (operation_is(&a, ARM_SPARSE_MATVEC))
-            block.apply(y, x);
-#else
-        if (operation_is(&a, ARM_SPARSE_MATVEC))
-            A.apply(y, x);
-#endif
-        else if (operation_is(&a, ARM_SPARSE_MATMAT))
-            block.applyLeft(C, B);
-        else
-            domain.axpyin(product, A, right);
+        domain.axpyin(product, A, right);
         if (record_call(&a, &sample, now_ns() - start)) {
             output_dir(&a);
-            if (operation_is(&a, ARM_SPARSE_MATMUL))
-                export_sparse(product, field, a);
-            else {
-                FILE *f = file_at(a.out, width == 1 ? "y.bin" : "C.bin", "wb");
-                for (size_t r = 0; r < a.rows; ++r)
-                    for (size_t c = 0; c < width; ++c)
-                        SparseCoordinates<F>::write(f, field, width == 1 ? y[r] : C.getEntry(r, c), a);
-                close_file(f);
-            }
+            export_sparse(product, field, a);
         }
     } while (sample.total_ns < a.minimum_ns);
-    reply_with_first_use(&a, sample.calls, sample.total_ns, workers, sample.cold_ns);
+    reply(&a, sample.calls, sample.total_ns, workers);
     return 0;
+}
+#endif
+
+template<bool Matvec, class Matrix, class F> static int run_forward(const arm_args &a, const F &field,
+                                                                    int workers) {
+    using Dense = std::conditional_t<Matvec, LinBox::DenseVector<F>, LinBox::DenseMatrix<F>>;
+    constexpr size_t width = Matvec ? 1 : 16;
+    auto raw = read_csr(&a, "A", a.rows, a.cols);
+    // The source at timer entry is sorted 64-bit CSR with native field elements.
+    auto values = sparse_values(field, raw, a);
+    free(raw.values);
+    raw.values = nullptr;
+    auto dense = sparse_dense_input(field, Matvec ? "b.bin" : "B.bin", a.cols * width, a);
+    auto B = [&] {
+        if constexpr (Matvec) {
+            Dense x(field, a.cols);
+            for (size_t r = 0; r < a.cols; ++r)
+                x[r] = dense[r];
+            return x;
+        } else {
+            Dense block(field, a.cols, width);
+            for (size_t r = 0; r < a.cols; ++r)
+                for (size_t c = 0; c < width; ++c)
+                    block.setEntry(r, c, dense[r * width + c]);
+            return block;
+        }
+    }();
+    decltype(dense){}.swap(dense);
+    std::optional<Matrix> A;
+    std::optional<Dense> C;
+    auto build = [&] {
+        A.emplace(field, a.rows, a.cols);
+        import_sparse(*A, raw, values);
+        A->finalize();
+        if constexpr (Matvec)
+            C.emplace(field, a.rows);
+        else
+            C.emplace(field, a.rows, width);
+    };
+    auto product = [&] {
+        if constexpr (Matvec)
+            A->apply(*C, B);
+        else
+            A->applyLeft(*C, B);
+    };
+    arm_sample sample{};
+    do {
+        if (sparse_product_call(a, sample, build, product)) {
+            free_csr(&raw);
+            decltype(values){}.swap(values);
+            output_dir(&a);
+            FILE *f = file_at(a.out, Matvec ? "y.bin" : "C.bin", "wb");
+            for (size_t r = 0; r < a.rows; ++r)
+                if constexpr (Matvec)
+                    SparseCoordinates<F>::write(f, field, (*C)[r], a);
+                else
+                    for (size_t c = 0; c < width; ++c)
+                        SparseCoordinates<F>::write(f, field, C->getEntry(r, c), a);
+            close_file(f);
+        }
+    } while (sample.total_ns < a.minimum_ns);
+    reply_sparse_product(a, sample, workers);
+    return 0;
+}
+
+template<class F> static int run(const arm_args &a, const F &field, int workers) {
+#ifdef GFPN_PARALLEL_ENTRY
+    using VectorMatrix = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::TPL_omp>;
+    using BlockMatrix = VectorMatrix;
+#else
+    using VectorMatrix = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::SparseSeq>;
+    using BlockMatrix = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::TPL>;
+    if (operation_is(&a, ARM_SPARSE_MATMUL))
+        return run_matmul(a, field, workers);
+#endif
+    if (operation_is(&a, ARM_SPARSE_MATVEC))
+        return run_forward<true, VectorMatrix>(a, field, workers);
+    return run_forward<false, BlockMatrix>(a, field, workers);
 }
 int main(int argc, char **argv) {
     arm_args a = parse_args(argc, argv);

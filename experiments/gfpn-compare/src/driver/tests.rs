@@ -111,7 +111,7 @@ if behavior.startswith('sleep-'):
     if k < len(delays): time.sleep(float(delays[k]))
 out = pathlib.Path(args['--out'])
 shutil.copytree(source, out)
-if behavior in ('corrupt', 'broken-L', 'broken-E', 'bad-P', 'shape', 'reconstruct', 'rank'):
+if behavior in ('corrupt', 'forward-corrupt', 'broken-L', 'broken-E', 'bad-P', 'shape', 'reconstruct', 'rank'):
     if behavior == 'rank':
         p = out / 'rank.txt'
         p.write_text(str(int(p.read_text()) + 1))
@@ -130,10 +130,12 @@ if behavior in ('corrupt', 'broken-L', 'broken-E', 'bad-P', 'shape', 'reconstruc
         p.write_bytes(b)
 ns = times[min(k, len(times)-1)]
 reply = dict(cell=cell, calls=1, total_ns=ns, ns_per_call=ns)
-if behavior == 'forward':
+if behavior in ('forward', 'forward-legacy', 'forward-corrupt'):
     reply['cold_ns'] = times[0]
+if behavior in ('forward', 'forward-corrupt'):
+    reply['cold_scope'] = 'compressed-rows'
 floor = int(args['--min-sample-ms'])
-if behavior in ('forward', 'including-first-call') and floor:
+if behavior in ('forward', 'forward-legacy', 'including-first-call') and floor:
     calls = (floor + ns - 1) // ns
     reply.update(calls=calls, total_ns=ns * calls * 1000000, ns_per_call=ns * 1000000)
 if behavior == 'workers': reply['workers'] = 3
@@ -341,6 +343,26 @@ fn forward_sparse_driver_records_and_compares_both_figures() {
             .unwrap()
             .is_empty());
         unit.identity = earlier.identity.clone();
+        let legacy_path = write_minimum_log(&h, "legacy.jsonl", b"one-build", &[]);
+        let mut legacy = unit.clone();
+        for sample in &mut legacy.samples {
+            sample.cold_scope = None;
+            if sample.arm.0 == "flint" {
+                sample.cold_ns = Some(1);
+            }
+        }
+        legacy
+            .first_use
+            .as_mut()
+            .unwrap()
+            .medians_ns
+            .insert(ArmName("flint".into()), 1.);
+        ExecutionLog::open(&legacy_path)
+            .unwrap()
+            .append(&Event::Unit {
+                unit: Box::new(legacy),
+            })
+            .unwrap();
         ExecutionLog::open(&path)
             .unwrap()
             .append(&Event::Unit {
@@ -348,7 +370,14 @@ fn forward_sparse_driver_records_and_compares_both_figures() {
             })
             .unwrap();
         let mut output = Vec::new();
-        minimum::main(&[path.to_string_lossy().into_owned()], &mut output).unwrap();
+        minimum::main(
+            &[
+                path.to_string_lossy().into_owned(),
+                legacy_path.to_string_lossy().into_owned(),
+            ],
+            &mut output,
+        )
+        .unwrap();
         let output = String::from_utf8(output).unwrap();
         let readings: Vec<_> = output
             .lines()
@@ -361,10 +390,56 @@ fn forward_sparse_driver_records_and_compares_both_figures() {
             readings,
             [
                 ("steady-state", "50.000000", "flint"),
-                ("first-use", "0.000010", "ntl"),
+                ("first-use-product-only", "0.000001", "flint"),
+                ("first-use-from-csr", "0.000010", "ntl"),
             ]
         );
     }
+}
+
+#[test]
+fn forward_sparse_checks_the_first_product_before_sampling() {
+    let mut h = Harness::new(Operation::SparseMatmat);
+    let gf2 = h.stub("gf2", "forward", &[20]);
+    let reference = h.stub("reference", "forward-corrupt", &[10]);
+    let unit = h.measure(vec![gf2, reference]);
+    assert!(matches!(unit.checks[1].outcome, Check::Mismatch { .. }));
+    assert!(unit.samples.is_empty());
+}
+
+#[test]
+fn forward_sparse_legacy_gf2_keeps_steady_state_and_has_no_mixed_first_use_ratio() {
+    let mut h = Harness::new(Operation::SparseMatmat);
+    let variants = vec![
+        h.stub("gf2", "forward-legacy", &[20, 60]),
+        h.stub("reference", "forward", &[10, 50]),
+    ];
+    let unit = Engine {
+        previous_checks: &[],
+        log: &mut h.log,
+        identity: &h.identity,
+        variants,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Window,
+        deadline: ChildDeadline::FromStub,
+        minimum_ms: 100,
+    }
+    .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+    .unwrap();
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(unit.ratio, Some(1.2));
+    let first = unit.first_use.as_ref().unwrap();
+    assert_eq!(first.ratio, None);
+    assert_eq!(first.denominator_arm, Some(ArmName("reference".into())));
+    assert_eq!(first.medians_ns[&ArmName("gf2".into())], 20.);
+    assert_eq!(
+        unit.first_use_kind(&ArmName("gf2".into())),
+        Some(TimingKind::SparseProductOnly)
+    );
+    assert_eq!(
+        unit.first_use_kind(&ArmName("reference".into())),
+        Some(TimingKind::SparseFromCsr)
+    );
 }
 
 #[test]
@@ -391,6 +466,26 @@ fn pair_filter_checks_selected_cells_and_skips_other_pairs() {
         r#"{"arm":"excluded/workers-1/variant-0","outcome":{"status":"ineligible","reason":"not-selected"}}"#
     );
     assert!(!count.exists(), "unselected arm command was executed");
+}
+
+#[test]
+fn forward_sparse_does_not_inherit_the_frozen_pair_ranking() {
+    let cell = Harness::new(Operation::SparseMatmat).cell;
+    let mut arm = ArmConfig {
+        name: ArmName("reference".into()),
+        command: vec!["true".into()],
+        denominator: DenominatorKind::Native,
+        pairs: Some(vec![]),
+        budgets: None,
+        rules: vec![ArmRule::Operations {
+            allowed: vec![Operation::SparseMatmat],
+        }],
+    };
+    assert!(arm.applies(cell, Budget::OneCore));
+    arm.rules = vec![ArmRule::Operations {
+        allowed: vec![Operation::Gemm],
+    }];
+    assert!(!arm.selects(cell, Budget::OneCore));
 }
 
 #[test]
@@ -1610,6 +1705,29 @@ fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
     assert_eq!(completed_rounds(&unit), 5);
     assert_eq!(unit.samples.len(), 10);
     assert!(unit.samples.iter().all(|sample| sample.arm.0 != "too-far"));
+}
+
+#[test]
+fn off_grid_forward_sparse_times_a_fast_product_even_if_its_check_is_slow() {
+    let mut h = Harness::for_field(Operation::SparseMatvec, Field::OFF_GRID[0]);
+    let arms = vec![
+        h.stub("gf2", "forward", &[20]),
+        h.stub("fast-check", "forward", &[30]),
+        h.stub("fast-product", "forward", &[10]),
+    ];
+    let unit = off_grid_unit_within(&mut h, arms, Duration::from_secs(15), |arm, _| {
+        if arm == "fast-product" {
+            2_000_000
+        } else {
+            10_000
+        }
+    });
+    assert!(unit.complete, "{unit:?}");
+    assert!(unit.pruning.is_none());
+    assert_eq!(
+        unit.first_use.unwrap().denominator_arm,
+        Some(ArmName("fast-product".into()))
+    );
 }
 
 /// Runs one off-grid unit whose check calls take the scripted durations; the

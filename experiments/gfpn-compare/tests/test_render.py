@@ -135,6 +135,7 @@ class RenderTests(unittest.TestCase):
         cold = {"gf2": (20, 10, 8), "reference-fast": (20, 20, 20), "gf2-pool-worker": (30, 20, 10)}
         for sample in reading["samples"]:
             sample["cold_ns"] = cold[sample["arm"]][sample["round"]]
+            sample["cold_scope"] = "compressed-rows"
         steady = MODULE.cell_row("measured", "", reading, reading, "gf2", "steady-state", None, True)
         first = MODULE.cell_row("measured", "", reading, first_use, "gf2", "first-use", None, True)
         self.assertEqual(steady["ratio_bounds"], (0.25, 1.0))
@@ -168,6 +169,10 @@ class RenderTests(unittest.TestCase):
             "medians_ns": {"gf2": 20, "reference-other": 10},
             "denominator_arm": "reference-other", "denominator_kind": "native", "ratio": 2,
         }
+        current["unit"]["samples"] = [
+            {"arm": arm, "calls": 2, "cold_ns": ns, "cold_scope": "compressed-rows"}
+            for arm, ns in current["unit"]["first_use"]["medians_ns"].items()
+        ]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             grid = json.loads(GRID.read_text())
@@ -176,7 +181,7 @@ class RenderTests(unittest.TestCase):
             grid_path.write_text(json.dumps(grid))
             paths = write(root, {"earlier": [run("earlier"), legacy], "current": [run("current"), legacy, current]})
             minima = root / "minima.tsv"
-            minima.write_text(f"{cell}\tone-core\tfirst-use\t0.000010\treference-other\t{paths[1]}\n"
+            minima.write_text(f"{cell}\tone-core\tfirst-use-from-csr\t0.000010\treference-other\t{paths[1]}\n"
                               f"{cell}\tone-core\tsteady-state\t0.000004\treference-fast\t{paths[1]}\n"
                               f"{cell}\tone-core\t0.000020\treference-fast\t{paths[0]}\n")
             MODULE.render(grid_path, paths, root / "out", DATES, minimum=minima)
@@ -188,7 +193,36 @@ class RenderTests(unittest.TestCase):
             self.assertIn("| 2.000 | 4.000 | 0.5000 | reference-fast |", one_core[1])
             self.assertIn("| steady-state |", one_core[1])
             self.assertIn("| 20.000 | 10.000 | 2.0000 | reference-other |", one_core[2])
-            self.assertIn("| first-use |", one_core[2])
+            self.assertIn("| first-use-from-csr |", one_core[2])
+            minima.write_text(f"{cell}\tone-core\tfirst-use\t0.000010\treference-other\t{paths[1]}\n")
+            with self.assertRaisesRegex(MODULE.RenderError, "no first-use-product-only minimum"):
+                MODULE.minimum_readings(minima, {MODULE.canonical(workload): cell}, ["one-core"])
+
+    def test_sparse_legacy_baseline_cannot_use_the_csr_minimum(self):
+        workload = {**GEMM, "operation": "sparse-matvec"}
+        reading = unit(workload, "one-core", 2, 4)["unit"]
+        reading["samples"] = [
+            {"arm": "gf2", "calls": 2, "cold_ns": 10},
+            {"arm": "reference-fast", "calls": 2, "cold_ns": 20, "cold_scope": "compressed-rows"},
+        ]
+        reading["first_use"] = {
+            "medians_ns": {"gf2": 10, "reference-fast": 20},
+            "denominator_arm": "reference-fast", "denominator_kind": "native", "ratio": 0.5,
+        }
+        replacement = {"first-use-from-csr": ("reference-fast", 5, "native", False, None)}
+        first = MODULE.cell_row("measured", "", reading, reading["first_use"], "gf2",
+                                "first-use", replacement, False)
+        self.assertEqual(first["timing"], "first-use-product-only")
+        self.assertEqual(first["gf2_ns"], 10)
+        self.assertIsNone(first["ratio"])
+        self.assertIsNone(first["ref_ns"])
+        legacy_minimum = replacement | {
+            "first-use-product-only": ("older-reference", 8, "native", False, None),
+        }
+        first = MODULE.cell_row("measured", "", reading, reading["first_use"], "gf2",
+                                "first-use", legacy_minimum, False)
+        self.assertEqual(first["ratio"], 1.25)
+        self.assertEqual(first["ref_arm"], "older-reference")
 
     def test_earlier_inclusive_record_uses_its_stored_medians_and_names_single_call_arms(self):
         record = unit(GEMM, "one-core", 110, 150)
