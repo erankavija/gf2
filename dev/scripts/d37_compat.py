@@ -1,8 +1,11 @@
 """API bridge for the private checkouts of @/issue/73dbe96e.
 
 Remove this module and its call after the regression run of @/issue/47c1538f.
-Only the two baselines below need these additions. Their libraries provide
-the operations, and the harness (including the timed loops) stays unchanged.
+The additions for the two baselines below and the constructor for revisions
+without `SpFieldMatrix::from_csr` use operations of the revision's own library.
+A revision without `prepare_resources` gets an empty one: its first product
+builds the field's tables.
+The harness (including the timed loops) stays unchanged.
 """
 
 BASELINES = {
@@ -11,6 +14,20 @@ BASELINES = {
 }
 
 SPARSE = "crates/gf2-core/src/field/sparse_matrix.rs"
+ELEMENT = "crates/gf2-core/src/field/traits.rs"
+IDENTITY = "crates/gf2-core/src/field/extension.rs"
+IDENTITY_TRAIT = "pub trait FieldIdentity: FiniteField<Characteristic = u64> {\n"
+FROM_CSR = """
+impl<F: FiniteField> SpFieldMatrix<F> {
+    /// Builds through [`Self::from_coo`].
+    pub fn from_csr(
+        rows: usize, cols: usize, row_ptr: Vec<usize>, col_idx: Vec<usize>, values: Vec<F>,
+    ) -> Self {
+        let row = row_ptr.windows(2).enumerate().flat_map(|(r, b)| (b[0]..b[1]).map(move |_| r));
+        Self::from_coo(rows, cols, row.zip(col_idx).zip(values).map(|((r, c), v)| (r, c, v)))
+    }
+}
+"""
 DENSE = {
     # The harness supplies the preset alongside the seeded inputs.
     "crates/gf2-core/src/gf2m/mod.rs": """
@@ -56,9 +73,9 @@ impl SyndromeTableDecoder {
 
 def adapt(checkout, revision, dense):
     """Return the paths edited in the disposable arm for staging and restoration."""
-    if revision not in BASELINES:
-        return ()
-    additions = {SPARSE: """
+    additions = {}
+    if revision in BASELINES:
+        additions[SPARSE] = """
 pub use SparseFieldMatrix as SpFieldMatrix;
 impl<F: FiniteField> SpFieldMatrix<F> {
     /// See [`Self::from_triplets`].
@@ -69,10 +86,24 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         Self::from_triplets(rows, cols, entries)
     }
 }
-"""}
-    if dense:
-        additions.update(DENSE)
+"""
+        if dense:
+            additions.update(DENSE)
+    sparse = checkout / SPARSE
+    if not dense and sparse.exists():
+        library = sparse.read_text() + additions.get(SPARSE, "")
+        if "pub fn from_coo<" in library and "pub fn from_csr(" not in library:
+            additions[SPARSE] = additions.get(SPARSE, "") + FROM_CSR
     for name, source in additions.items():
         with (checkout / name).open("a") as out:
             out.write(source)
+    identity = checkout / IDENTITY
+    if (not dense and identity.exists()
+            and "fn prepare_resources(&self)" not in (checkout / ELEMENT).read_text()):
+        text = identity.read_text()
+        if text.count(IDENTITY_TRAIT) != 1:
+            raise ValueError(f"{revision}: no FieldIdentity trait to extend")
+        identity.write_text(text.replace(
+            IDENTITY_TRAIT, IDENTITY_TRAIT + "    fn prepare_resources(&self) {}\n"))
+        return (*additions, IDENTITY)
     return tuple(additions)
