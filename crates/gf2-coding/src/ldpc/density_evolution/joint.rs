@@ -192,6 +192,8 @@ impl Inputs {
         let mut scratch = [[0usize; LANES]; MAX_SOCKETS];
         let draws = &mut scratch[..self.slots];
         debug_assert!(block.len().is_multiple_of(LANES));
+        // `as_chunks_mut` compiles this measured loop differently; see REQ-03 of @/issue/0c529736.
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         for group in block.chunks_exact_mut(LANES) {
             let mut values = [0.0; LANES];
             let mut negative = [false; LANES];
