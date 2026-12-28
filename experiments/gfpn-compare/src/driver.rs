@@ -414,6 +414,8 @@ struct Sample {
     calls: u64,
     total_ns: u64,
     ns_per_call: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timing_kind: Option<TimingKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cold_ns: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -421,6 +423,45 @@ struct Sample {
     /// Absent from the records of drivers that did not state it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     calling_thread: Option<CallingThread>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum TimingKind {
+    IncludingFirstCall,
+    SteadyState,
+    FirstUse,
+}
+
+impl TimingKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::IncludingFirstCall => "including-first-call",
+            Self::SteadyState => "steady-state",
+            Self::FirstUse => "first-use",
+        }
+    }
+}
+
+const LEGACY_SPARSE: &str = "gf2 first call excluded, reference first call included";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TimingSummary {
+    medians_ns: BTreeMap<ArmName, f64>,
+    denominator_arm: Option<ArmName>,
+    denominator_kind: DenominatorKind,
+    ratio: Option<f64>,
+}
+
+impl Default for TimingSummary {
+    fn default() -> Self {
+        Self {
+            medians_ns: BTreeMap::new(),
+            denominator_arm: None,
+            denominator_kind: DenominatorKind::None,
+            ratio: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -434,6 +475,8 @@ struct Unit {
     denominator_arm: Option<ArmName>,
     denominator_kind: DenominatorKind,
     ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_use: Option<TimingSummary>,
     failure: Option<String>,
     complete: bool,
     /// Off-grid tie margin, the check spread behind it and every pruned reference.
@@ -486,13 +529,44 @@ struct PrunedArm {
 }
 
 impl Unit {
+    fn timing(&self) -> &'static str {
+        if self.first_use.is_some() {
+            TimingKind::SteadyState.label()
+        } else if self.cell.operation.is_forward_sparse() {
+            LEGACY_SPARSE
+        } else {
+            TimingKind::IncludingFirstCall.label()
+        }
+    }
+
+    fn first_use_arms(&self) -> Vec<&str> {
+        let mut arms = BTreeMap::new();
+        for sample in &self.samples {
+            *arms.entry(sample.arm.0.as_str()).or_insert(true) &= sample.calls == 1;
+        }
+        arms.into_iter()
+            .filter_map(|(arm, single)| single.then_some(arm))
+            .collect()
+    }
+
     fn ratio_for(&self, arm: &ArmName) -> Option<f64> {
         self.ratio_between(arm, self.denominator_arm.as_ref()?)
     }
 
     fn ratio_between(&self, arm: &ArmName, denominator: &ArmName) -> Option<f64> {
-        Some(self.medians_ns.get(arm)? / self.medians_ns.get(denominator)?)
+        if self.timing() == LEGACY_SPARSE {
+            return None;
+        }
+        ratio_between(&self.medians_ns, arm, denominator)
     }
+}
+
+fn ratio_between(
+    medians: &BTreeMap<ArmName, f64>,
+    arm: &ArmName,
+    denominator: &ArmName,
+) -> Option<f64> {
+    Some(medians.get(arm)? / medians.get(denominator)?)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1069,7 +1143,16 @@ fn invoke(
     cpus: &str,
     deadline: ChildDeadline,
 ) -> Result<std::result::Result<Measurement, String>> {
-    invoke_by_id(variant, &cell.id(), fixture, out, minimum, cpus, deadline)
+    let reply = invoke_by_id(variant, &cell.id(), fixture, out, minimum, cpus, deadline)?;
+    if let Ok(time) = &reply {
+        if cell.operation.is_forward_sparse()
+            && (time.cold_ns.is_none_or(|ns| ns == 0)
+                || (minimum == 0 && (time.calls != 1 || time.cold_ns != Some(time.total_ns))))
+        {
+            return Err("invalid or missing first-use timing in forward sparse arm reply".into());
+        }
+    }
+    Ok(reply)
 }
 
 fn invoke_by_id(
@@ -1415,6 +1498,10 @@ impl Engine<'_> {
             denominator_arm: None,
             denominator_kind: DenominatorKind::None,
             ratio: None,
+            first_use: cell
+                .operation
+                .is_forward_sparse()
+                .then(TimingSummary::default),
             failure: None,
             complete: false,
             pruning: None,
@@ -1744,6 +1831,15 @@ impl Engine<'_> {
                         calls: time.calls,
                         total_ns: time.total_ns,
                         ns_per_call: time.ns_per_call,
+                        timing_kind: Some(
+                            if cell.operation.is_forward_sparse() && self.minimum_ms > 0 {
+                                TimingKind::SteadyState
+                            } else if time.calls == 1 {
+                                TimingKind::FirstUse
+                            } else {
+                                TimingKind::IncludingFirstCall
+                            },
+                        ),
                         cold_ns: time.cold_ns,
                         workers: time.workers,
                         calling_thread: Some(time.calling_thread),
@@ -1759,25 +1855,45 @@ impl Engine<'_> {
         }
         let completed = completed_rounds(&unit);
         if unit.failure.is_none() && completed > 0 {
-            for &index in &eligible {
-                let arm = &self.variants[index];
-                let samples: Vec<_> = unit
-                    .samples
-                    .iter()
-                    .filter(|s| s.arm == arm.name && s.round < completed)
-                    .map(|s| s.ns_per_call)
-                    .collect();
-                unit.medians_ns.insert(arm.name.clone(), median(&samples));
+            let summarize = |value: fn(&Sample) -> f64| {
+                let mut summary = TimingSummary::default();
+                for &index in &eligible {
+                    let arm = &self.variants[index];
+                    let samples: Vec<_> = unit
+                        .samples
+                        .iter()
+                        .filter(|s| s.arm == arm.name && s.round < completed)
+                        .map(value)
+                        .collect();
+                    summary
+                        .medians_ns
+                        .insert(arm.name.clone(), median(&samples));
+                }
+                if let Some(index) = eligible_references().min_by(|&a, &b| {
+                    summary.medians_ns[&self.variants[a].name]
+                        .total_cmp(&summary.medians_ns[&self.variants[b].name])
+                }) {
+                    let denominator = &self.variants[index];
+                    summary.denominator_arm = Some(denominator.name.clone());
+                    summary.denominator_kind = denominator.denominator;
+                    summary.ratio = ratio_between(
+                        &summary.medians_ns,
+                        &self.variants[0].name,
+                        &denominator.name,
+                    );
+                }
+                summary
+            };
+            let steady_or_inclusive = summarize(|s| s.ns_per_call);
+            if unit.first_use.is_some() {
+                unit.first_use = Some(summarize(|s| {
+                    s.cold_ns.expect("checked forward sparse timing") as f64
+                }));
             }
-            if let Some(index) = eligible_references().min_by(|&a, &b| {
-                unit.medians_ns[&self.variants[a].name]
-                    .total_cmp(&unit.medians_ns[&self.variants[b].name])
-            }) {
-                let denominator = &self.variants[index];
-                unit.denominator_arm = Some(denominator.name.clone());
-                unit.denominator_kind = denominator.denominator;
-                unit.ratio = unit.ratio_for(&self.variants[0].name);
-            }
+            unit.medians_ns = steady_or_inclusive.medians_ns;
+            unit.denominator_arm = steady_or_inclusive.denominator_arm;
+            unit.denominator_kind = steady_or_inclusive.denominator_kind;
+            unit.ratio = steady_or_inclusive.ratio;
             unit.complete = completed == round_count;
         }
         self.log.append(&Event::Unit {
@@ -1792,12 +1908,16 @@ const GATE: f64 = 0.95;
 
 /// The report suffix that states, on a unit timed from both threads, whether both
 /// readings of `carrier` pass; empty on every other unit.
-fn both_readings(unit: &Unit, carrier: Carrier) -> &'static str {
+fn both_readings(
+    unit: &Unit,
+    carrier: Carrier,
+    ratio_for: impl Fn(&ArmName) -> Option<f64>,
+) -> &'static str {
     if !in_both_threads(unit.cell, unit.budget) || carrier == Carrier::Runtime {
         return "";
     }
-    let main = unit.ratio_for(&ArmName(carrier.arm_name().into()));
-    match (main, unit.ratio_for(&pool_worker_arm(carrier))) {
+    let main = ratio_for(&ArmName(carrier.arm_name().into()));
+    match (main, ratio_for(&pool_worker_arm(carrier))) {
         (Some(main), Some(pooled)) if main <= GATE && pooled <= GATE => " both_readings=pass",
         (Some(_), Some(_)) => " both_readings=fail",
         _ => " both_readings=missing",
@@ -2390,6 +2510,10 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                         denominator_arm: None,
                         denominator_kind: DenominatorKind::None,
                         ratio: None,
+                        first_use: cell
+                            .operation
+                            .is_forward_sparse()
+                            .then(TimingSummary::default),
                         failure: Some(failure.clone()),
                         complete: false,
                         pruning: None,
@@ -2450,8 +2574,18 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         } else {
             String::new()
         };
-        let arms_note = eligibility_note(&unit_variants, &unit).to_owned() + &named_arms;
-        let failure = format!("{arms_note}{failure}");
+        let eligibility = eligibility_note(&unit_variants, &unit).to_owned() + &named_arms;
+        let failure = format!("{eligibility}{failure}");
+        let timing = unit.timing();
+        let timing_note = match timing {
+            LEGACY_SPARSE => format!(" timing=\"{timing}\""),
+            _ => format!(" timing={timing}"),
+        };
+        let timing_note = if timing == TimingKind::IncludingFirstCall.label() {
+            timing_note + &arms_note("first-use-arms", &unit.first_use_arms())
+        } else {
+            timing_note
+        };
         if grid == Grid::OffGrid {
             let denominator = unit.denominator_arm.as_ref().map_or("none", |arm| &arm.0);
             let second = pool_worker_carriers(cell, budget, carriers);
@@ -2466,7 +2600,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             for (carrier, arm) in readings {
                 let thread = recorded_thread(&unit, &arm);
                 let both = if arm.0 == carrier.arm_name() {
-                    both_readings(&unit, carrier)
+                    both_readings(&unit, carrier, |arm| unit.ratio_for(arm))
                 } else {
                     ""
                 };
@@ -2498,7 +2632,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                     .map_or(String::new(), |reason| format!(" {reason}"));
                 writeln!(
                         out,
-                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{thread}{both}{gap}{failure}",
+                        "{label} {} {} arm={} ratio={ratio} denominator={denominator}{timing_note} rounds={}{}{carrier_comparison}{thread}{both}{gap}{failure}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         arm.0,
@@ -2514,21 +2648,22 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             };
             writeln!(
                 out,
-                "{label} {} {} ratio={} denominator={:?}{}{}{failure}{round_label}",
+                "{label} {} {} ratio={} denominator={:?}{timing_note}{}{}{failure}{round_label}",
                 cell.id(),
                 serde_json::to_string(&budget)?,
                 unit.ratio
+                    .filter(|_| timing != LEGACY_SPARSE)
                     .map(|r| format!("{r:.6}"))
                     .unwrap_or_else(|| "none".into()),
                 unit.denominator_kind,
                 recorded_thread(&unit, &ArmName(Carrier::Quotient.arm_name().into())),
-                both_readings(&unit, Carrier::Quotient),
+                both_readings(&unit, Carrier::Quotient, |arm| unit.ratio_for(arm)),
             )?;
             for carrier in pool_worker_carriers(cell, budget, carriers) {
                 let arm = pool_worker_arm(carrier);
                 writeln!(
                     out,
-                    "{label} {} {} arm={} ratio={} denominator={:?}{}{arms_note}{round_label}",
+                    "{label} {} {} arm={} ratio={} denominator={:?}{timing_note}{}{eligibility}{round_label}",
                     cell.id(),
                     serde_json::to_string(&budget)?,
                     arm.0,
@@ -2544,12 +2679,47 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                 let reduced_ns = unit.medians_ns[&ArmName(Carrier::Quotient.arm_name().into())];
                 writeln!(
                         out,
-                        "{label} {} {} arm={} median_ns={transform_ns:.6} reduced_over_transform={:.6}{round_label}",
+                        "{label} {} {} arm={} median_ns={transform_ns:.6} reduced_over_transform={:.6}{timing_note}{round_label}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         transform_arm.0,
                         reduced_ns / transform_ns,
                     )?;
+            }
+        }
+        if let Some(first) = &unit.first_use {
+            let ratio_for = |arm: &ArmName| {
+                ratio_between(&first.medians_ns, arm, first.denominator_arm.as_ref()?)
+            };
+            let denominator = if grid == Grid::OffGrid {
+                first
+                    .denominator_arm
+                    .as_ref()
+                    .map_or("none", |arm| &arm.0)
+                    .to_owned()
+            } else {
+                format!("{:?}", first.denominator_kind)
+            };
+            let rounds = if grid == Grid::OffGrid || matches!(mode, Mode::Indication) {
+                format!(" rounds={}", completed_rounds(&unit))
+            } else {
+                String::new()
+            };
+            for variant in unit_variants.iter().take_while(|v| v.reference.is_none()) {
+                let arm = &variant.name;
+                let arm_note = if grid == Grid::OffGrid || arm.0 != Carrier::Quotient.arm_name() {
+                    format!(" arm={}", arm.0)
+                } else {
+                    String::new()
+                };
+                let ratio = ratio_for(arm).map_or_else(|| "none".into(), |r| format!("{r:.6}"));
+                let both = carriers
+                    .iter()
+                    .find(|carrier| arm.0 == carrier.arm_name())
+                    .map_or("", |&carrier| both_readings(&unit, carrier, ratio_for));
+                let thread = recorded_thread(&unit, arm);
+                writeln!(out, "{label} {} {}{arm_note} ratio={ratio} denominator={denominator} timing=first-use{thread}{both}{failure}{rounds}",
+                    cell.id(), serde_json::to_string(&budget)?)?;
             }
         }
         if unit.complete && grid == Grid::OffGrid {

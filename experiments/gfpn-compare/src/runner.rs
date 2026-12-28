@@ -309,6 +309,36 @@ fn write_output<F: FieldIdentity>(
     Ok(())
 }
 
+#[derive(Debug, PartialEq)]
+struct Repeated {
+    calls: u64,
+    total: Duration,
+    cold: Option<Duration>,
+}
+
+/// The rule of `record_call` in `ext/protocol.h`.
+fn sample(
+    split_first: bool,
+    minimum: Duration,
+    mut call: impl FnMut() -> Result<Duration>,
+) -> Result<Repeated> {
+    let mut call = || -> Result<Duration> { Ok(call()?.max(Duration::from_nanos(1))) };
+    let first = call()?;
+    let mut sample = Repeated {
+        calls: 1,
+        total: first,
+        cold: split_first.then_some(first),
+    };
+    if split_first && !minimum.is_zero() {
+        (sample.calls, sample.total) = (0, Duration::ZERO);
+    }
+    while sample.total < minimum {
+        sample.total += call()?;
+        sample.calls += 1;
+    }
+    Ok(sample)
+}
+
 struct Run<'a> {
     cell: Cell,
     fixture: &'a Path,
@@ -337,24 +367,15 @@ impl RuntimeFieldTask for Run<'_> {
     type Output = Timing;
     fn run_with<F: FieldIdentity>(self, witness: F) -> Result<Timing> {
         let inputs = load(self.cell, self.fixture, self.order, &witness)?;
-        let (output, mut total) = call(self.cell.operation, &inputs, self.rref_mode)?;
-        write_output(self.out, output, self.order)?;
-        let forward_sparse = matches!(
-            self.cell.operation,
-            Operation::SparseMatvec | Operation::SparseMatmat
-        );
-        let cold_ns = forward_sparse.then_some(total.as_nanos());
-        let mut calls = 1;
-        if forward_sparse && !self.minimum.is_zero() {
-            total = Duration::ZERO;
-            calls = 0;
-        }
-        while total < self.minimum {
+        let forward_sparse = self.cell.operation.is_forward_sparse();
+        let mut first = true;
+        let sample = sample(forward_sparse, self.minimum, || {
             let (output, elapsed) = call(self.cell.operation, &inputs, self.rref_mode)?;
-            total += elapsed;
-            calls += 1;
-            drop(output);
-        }
+            if std::mem::take(&mut first) {
+                write_output(self.out, output, self.order)?;
+            }
+            Ok(elapsed)
+        })?;
         // Characteristic-2 carriers take no prime-field route.
         let routes = (self.cell.field.spec().p != 2
             && (forward_sparse || Grid::for_field(self.cell.field) == Grid::OffGrid))
@@ -363,10 +384,10 @@ impl RuntimeFieldTask for Run<'_> {
             cell: self.cell.id(),
             workers: rayon::current_num_threads(),
             calling_thread: CallingThread::current(),
-            calls,
-            cold_ns,
-            total_ns: total.as_nanos(),
-            ns_per_call: total.as_nanos() as f64 / calls as f64,
+            calls: sample.calls,
+            cold_ns: sample.cold.map(|cold| cold.as_nanos()),
+            total_ns: sample.total.as_nanos(),
+            ns_per_call: sample.total.as_nanos() as f64 / sample.calls as f64,
             routes,
         })
     }

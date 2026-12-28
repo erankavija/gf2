@@ -72,6 +72,7 @@ class ScalingBuildTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         row, = map(json.loads, (self.root / "out/timings.jsonl").read_text().splitlines())
         self.assertEqual((row["ns"], row["gf2_core_features"], row["calling_thread"]), (5, FEATURES, "main"))
+        self.assertEqual(row["timing_kind"], "first-use")
 
     @unittest.skipUnless(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").exists(),
                          "the harness samples cpufreq")
@@ -88,6 +89,7 @@ class ScalingBuildTests(unittest.TestCase):
                          and row["order"] == "1024" and row["workers"] == "1")
         self.assertEqual((curve["gf2_ms"], curve["gf2_pool_worker_ms"]), ("5e-06", "5e-06"))
         self.assertEqual(curve["fastest_reference_ms"], "")
+        self.assertEqual(curve["timing_kind"], "first-use")
 
     @unittest.skipUnless(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").exists(),
                          "the harness samples cpufreq")

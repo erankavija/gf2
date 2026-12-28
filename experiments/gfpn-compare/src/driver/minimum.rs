@@ -1,4 +1,4 @@
-//! Reading mode: the smallest reference median per cell and budget across logs.
+//! Reading mode: the smallest reference median per cell, budget and timing across logs.
 
 use super::*;
 
@@ -7,6 +7,7 @@ use super::*;
 pub(super) struct Minimum {
     pub(super) cell: Cell,
     pub(super) budget: Budget,
+    pub(super) timing_kind: TimingKind,
     pub(super) median_ns: f64,
     pub(super) arm: ArmName,
     pub(super) log: PathBuf,
@@ -14,10 +15,10 @@ pub(super) struct Minimum {
 
 /// Reads each log, checks that every record names the same reference builds and
 /// returns the smallest median of any reference arm of each complete unit,
-/// ordered by cell identifier and budget. Equal medians keep the earlier log.
+/// ordered by cell identifier, budget and timing. Equal medians keep the earlier log.
 pub(super) fn minima(logs: &[PathBuf]) -> Result<Vec<Minimum>> {
     let mut builds: Option<(&Path, BTreeMap<ArmName, ReferenceIdentity>)> = None;
-    let mut best: BTreeMap<(String, bool), Minimum> = BTreeMap::new();
+    let mut best: BTreeMap<(String, bool, TimingKind), Minimum> = BTreeMap::new();
     for path in logs {
         let events: Vec<Event> = ExecutionLog::read(path)?;
         let mut seen = false;
@@ -54,23 +55,38 @@ pub(super) fn minima(logs: &[PathBuf]) -> Result<Vec<Minimum>> {
             if !unit.complete || unit.failure.is_some() {
                 continue;
             }
-            for (arm, &median_ns) in &unit.medians_ns {
-                let base = ArmName(arm.0.split('/').next().unwrap_or_default().into());
-                if !references.contains_key(&base) {
+            let timing = if unit.cell.operation.is_forward_sparse() {
+                if unit.first_use.is_none() {
                     continue;
                 }
-                let key = (unit.cell.id(), unit.budget == Budget::CoreSet);
-                if best.get(&key).is_none_or(|kept| median_ns < kept.median_ns) {
-                    best.insert(
-                        key,
-                        Minimum {
-                            cell: unit.cell,
-                            budget: unit.budget,
-                            median_ns,
-                            arm: arm.clone(),
-                            log: path.clone(),
-                        },
-                    );
+                TimingKind::SteadyState
+            } else {
+                TimingKind::IncludingFirstCall
+            };
+            let first = unit
+                .first_use
+                .as_ref()
+                .map(|summary| (TimingKind::FirstUse, &summary.medians_ns));
+            for (timing_kind, medians) in std::iter::once((timing, &unit.medians_ns)).chain(first) {
+                for (arm, &median_ns) in medians {
+                    let base = ArmName(arm.0.split('/').next().unwrap_or_default().into());
+                    if !references.contains_key(&base) {
+                        continue;
+                    }
+                    let key = (unit.cell.id(), unit.budget == Budget::CoreSet, timing_kind);
+                    if best.get(&key).is_none_or(|kept| median_ns < kept.median_ns) {
+                        best.insert(
+                            key,
+                            Minimum {
+                                cell: unit.cell,
+                                budget: unit.budget,
+                                timing_kind,
+                                median_ns,
+                                arm: arm.clone(),
+                                log: path.clone(),
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -78,8 +94,7 @@ pub(super) fn minima(logs: &[PathBuf]) -> Result<Vec<Minimum>> {
     Ok(best.into_values().collect())
 }
 
-/// Writes one tab-separated line per cell and budget to `out`: cell, budget, median in
-/// milliseconds, configuration and log.
+/// Writes tab-separated cell, budget, timing, milliseconds, configuration and log.
 pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
     if args.is_empty() {
         return Err("usage: gfpn-compare minimum LOG...".into());
@@ -88,9 +103,10 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
     for m in minima(&logs)? {
         writeln!(
             out,
-            "{}\t{}\t{:.6}\t{}\t{}",
+            "{}\t{}\t{}\t{:.6}\t{}\t{}",
             m.cell.id(),
             serde_json::to_value(m.budget)?.as_str().unwrap_or_default(),
+            m.timing_kind.label(),
             m.median_ns / 1e6,
             m.arm.0,
             m.log.display()

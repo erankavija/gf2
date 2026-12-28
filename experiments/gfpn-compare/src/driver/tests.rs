@@ -39,7 +39,9 @@ impl Harness {
             cols: 4,
             regime: match operation {
                 Operation::Ple => Regime::Rank(2),
-                Operation::SparseRref => Regime::RowWeight(2),
+                Operation::SparseRref | Operation::SparseMatvec | Operation::SparseMatmat => {
+                    Regime::RowWeight(2)
+                }
                 _ => Regime::DenseRandom,
             },
         };
@@ -130,6 +132,12 @@ if behavior in ('corrupt', 'broken-L', 'broken-E', 'bad-P', 'shape', 'reconstruc
         p.write_bytes(b)
 ns = times[min(k, len(times)-1)]
 reply = dict(cell=cell, calls=1, total_ns=ns, ns_per_call=ns)
+if behavior == 'forward':
+    reply['cold_ns'] = times[0]
+floor = int(args['--min-sample-ms'])
+if behavior in ('forward', 'including-first-call') and floor:
+    calls = (floor + ns - 1) // ns
+    reply.update(calls=calls, total_ns=ns * calls * 1000000, ns_per_call=ns * 1000000)
 if behavior == 'workers': reply['workers'] = 3
 if behavior in ('main', 'pool-worker'): reply['calling_thread'] = behavior
 print(json.dumps(reply))
@@ -214,6 +222,150 @@ print(json.dumps(reply))
     }
     fn events(&self) -> Vec<Event> {
         ExecutionLog::read(&self.root.path().join("execution.jsonl")).unwrap()
+    }
+}
+
+#[test]
+fn including_first_call_uses_all_rounds_despite_different_call_counts() {
+    for (times, expected_ns) in [
+        ([60; 5], 60_000_000.),
+        ([60, 110, 50, 130, 120], 110_000_000.),
+    ] {
+        let mut h = Harness::new(Operation::Gemm);
+        let mut gf2_times = vec![1];
+        gf2_times.extend(times);
+        let variants = vec![
+            h.stub("gf2", "including-first-call", &gf2_times),
+            h.stub("ref", "including-first-call", &[1, 150]),
+        ];
+        let unit = Engine {
+            previous_checks: &[],
+            log: &mut h.log,
+            identity: &h.identity,
+            variants,
+            affinity: h.cpus.affinity(Budget::OneCore),
+            mode: Mode::Window,
+            deadline: ChildDeadline::FromStub,
+            minimum_ms: 100,
+        }
+        .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+        .unwrap();
+        assert!(unit.complete, "{unit:?}");
+        assert_eq!(unit.medians_ns[&ArmName("gf2".into())], expected_ns);
+        assert_eq!(unit.ratio, Some(expected_ns / 150_000_000.));
+        assert_eq!(unit.denominator_arm, Some(ArmName("ref".into())));
+        assert_eq!(unit.timing(), "including-first-call");
+        assert_eq!(unit.first_use_arms(), ["ref"]);
+        assert!(unit.first_use.is_none());
+        for sample in &unit.samples {
+            assert_eq!(
+                sample.timing_kind,
+                Some(if sample.calls == 1 {
+                    TimingKind::FirstUse
+                } else {
+                    TimingKind::IncludingFirstCall
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn forward_sparse_driver_records_and_compares_both_figures() {
+    for operation in [Operation::SparseMatvec, Operation::SparseMatmat] {
+        let mut h = Harness::new(operation);
+        let variants = vec![
+            h.stub("gf2", "forward", &[20, 60]),
+            h.stub("flint", "forward", &[30, 50]),
+            h.stub("ntl", "forward", &[10, 90]),
+        ];
+        let affinity = h.cpus.affinity(Budget::OneCore);
+        let earlier = h.stub("earlier", "good", &[20]);
+        let error = invoke(
+            &earlier,
+            h.cell,
+            &h.fixture,
+            &h.root.path().join("old-output"),
+            0,
+            &affinity,
+            ChildDeadline::FromStub,
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("missing first-use timing"));
+        let mut unit = Engine {
+            previous_checks: &[],
+            log: &mut h.log,
+            identity: &h.identity,
+            variants,
+            affinity,
+            mode: Mode::Window,
+            deadline: ChildDeadline::FromStub,
+            minimum_ms: 100,
+        }
+        .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+        .unwrap();
+        assert!(unit.complete, "{unit:?}");
+        for sample in &unit.samples {
+            assert_eq!(sample.calls, 2);
+            assert_eq!(sample.timing_kind, Some(TimingKind::SteadyState));
+            let (first, mean) = match sample.arm.0.as_str() {
+                "gf2" => (20, 60),
+                "flint" => (30, 50),
+                "ntl" => (10, 90),
+                arm => panic!("unexpected arm {arm}"),
+            };
+            assert_eq!(sample.cold_ns, Some(first));
+            assert_eq!(sample.ns_per_call, f64::from(mean) * 1_000_000.);
+        }
+        let first = unit.first_use.as_ref().unwrap();
+        assert_eq!(first.denominator_arm, Some(ArmName("ntl".into())));
+        assert_eq!(first.ratio, Some(2.));
+        assert_eq!(unit.denominator_arm, Some(ArmName("flint".into())));
+        assert_eq!(unit.ratio, Some(1.2));
+        assert_eq!(unit.timing(), "steady-state");
+
+        let path = write_minimum_log(
+            &h,
+            "minimum.jsonl",
+            b"one-build",
+            &[(Budget::OneCore, &[("flint", 1.)])],
+        );
+        let events: Vec<Event> = ExecutionLog::read(&path).unwrap();
+        let Event::Unit { unit: earlier } = &events[1] else {
+            panic!("expected earlier unit")
+        };
+        assert_eq!(
+            earlier.timing(),
+            "gf2 first call excluded, reference first call included"
+        );
+        assert!(minimum::minima(std::slice::from_ref(&path))
+            .unwrap()
+            .is_empty());
+        unit.identity = earlier.identity.clone();
+        ExecutionLog::open(&path)
+            .unwrap()
+            .append(&Event::Unit {
+                unit: Box::new(unit),
+            })
+            .unwrap();
+        let mut output = Vec::new();
+        minimum::main(&[path.to_string_lossy().into_owned()], &mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let readings: Vec<_> = output
+            .lines()
+            .map(|line| {
+                let columns: Vec<_> = line.split('\t').collect();
+                (columns[2], columns[3], columns[4])
+            })
+            .collect();
+        assert_eq!(
+            readings,
+            [
+                ("steady-state", "50.000000", "flint"),
+                ("first-use", "0.000010", "ntl"),
+            ]
+        );
     }
 }
 
@@ -1844,6 +1996,7 @@ fn write_minimum_log(
                 denominator_arm: None,
                 denominator_kind: DenominatorKind::Native,
                 ratio: None,
+                first_use: None,
                 failure: None,
                 complete: true,
                 pruning: None,
@@ -1894,6 +2047,9 @@ fn minimum_reading_reports_the_smallest_reference_median_with_its_source() {
         .iter()
         .map(|m| (m.budget, m.median_ns, m.arm.0.as_str(), &m.log))
         .collect();
+    assert!(minima
+        .iter()
+        .all(|m| m.timing_kind == TimingKind::IncludingFirstCall));
     assert_eq!(
         got,
         [
@@ -2767,10 +2923,16 @@ fn a_listed_cell_passes_only_with_both_readings() {
         .into_iter()
         .filter_map(|(arm, ns)| Some((ArmName(arm.into()), ns?)))
         .collect();
-        assert_eq!(both_readings(&unit, Carrier::Quotient), expected);
+        assert_eq!(
+            both_readings(&unit, Carrier::Quotient, |arm| unit.ratio_for(arm)),
+            expected
+        );
     }
     unit.budget = Budget::OneCore;
-    assert_eq!(both_readings(&unit, Carrier::Quotient), "");
+    assert_eq!(
+        both_readings(&unit, Carrier::Quotient, |arm| unit.ratio_for(arm)),
+        ""
+    );
 }
 
 #[test]

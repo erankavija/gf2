@@ -14,6 +14,8 @@ import sys
 import tempfile
 import time
 
+from timing_kind import FIRST_USE
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "experiments/common"))
@@ -133,7 +135,7 @@ def summary(rows, expected, out, seed_times):
                          "fastest_reference_ms", "reference_speedup", "reference_build",
                          "one_worker_reference_build", "fixed_reference_ms",
                          "fixed_reference_speedup", "pending_arms",
-                         "gf2_pool_worker_ms", "gf2_pool_worker_speedup"])
+                         "gf2_pool_worker_ms", "gf2_pool_worker_speedup", "timing_kind"])
         for point, names in expected.items():
             baseline = (*point[:3], 1)
             gf2 = rows.get((*point, "gf2"))
@@ -155,7 +157,7 @@ def summary(rows, expected, out, seed_times):
                              fixed / 1e6 if fixed else "",
                              fixed_one / fixed if fixed and fixed_one else "", ",".join(pending),
                              pooled / 1e6 if pooled else "",
-                             pooled_one / pooled if pooled and pooled_one else ""])
+                             pooled_one / pooled if pooled and pooled_one else "", FIRST_USE])
 
 
 def main():
@@ -339,6 +341,7 @@ def main():
                                          start_ns=start_ns, end_ns=end_ns,
                                          host=socket.gethostname(), cpus=cpus, image=image_id,
                                          sha256=executable_digest(binary), calling_thread=thread,
+                                         timing_kind=FIRST_USE,
                                          **(dict(gf2_core_features=gf2_build["gf2_core_features"])
                                             if name in GF2_THREADS else {})))
                     rows[key] = ns
