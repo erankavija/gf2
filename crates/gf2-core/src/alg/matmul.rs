@@ -5,9 +5,8 @@
 use crate::matrix::BitMatrix;
 use crate::reference::Choices;
 
-/// The product behind `BitMatrix` multiplication: with `parallel`, the
-/// automatic row-strip selection on the current Rayon pool, otherwise the
-/// serial route.
+/// With `parallel`, select row strips for the current Rayon pool under the
+/// choices of this call. Otherwise multiply on the calling thread.
 pub(crate) fn multiply(choice: impl Choices, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     #[cfg(feature = "parallel")]
     {

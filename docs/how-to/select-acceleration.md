@@ -305,6 +305,16 @@ Results do not depend on the thread count
 Library calls use the rayon pool of the calling context: the global pool,
 sized by `RAYON_NUM_THREADS`, or a pool the caller installs.
 
+### Choose row strips for one bit-matrix product
+
+For tests and comparisons, use
+[`Routes::with_m4rm_split`](../../crates/gf2-core/src/reference.rs)
+to set the minimum estimated output traffic per strip. Pass
+`M4rmSplit::AtLeastWorkerBytes(bytes)` with a `NonZeroUsize` and multiply
+with `routes.on(&a) * &b`. With `parallel`, the product takes the most strips
+that meet the minimum, up to one per Rayon worker. It runs serially if
+fewer than two qualify or skinny parity applies.
+
 ### Decode LDPC frames in parallel
 
 `PooledBatchDecoder` implements `BatchSoftDecoder` over one inner decoder per

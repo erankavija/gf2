@@ -218,8 +218,6 @@ pub enum ProfileFamily {
     BitMatrix,
     /// The structure-of-arrays batch selector family.
     SoaBatch,
-    /// The M4RM selector family.
-    M4rm,
     /// The GEMM selector family.
     Gemm,
     /// The polynomial selector family.
@@ -239,7 +237,6 @@ impl ProfileFamily {
         match self {
             Self::BitMatrix => "bit_matrix",
             Self::SoaBatch => "soa_batch",
-            Self::M4rm => "m4rm",
             Self::Gemm => "gemm",
             Self::Polynomial => "polynomial",
             Self::PrimeRoute => "prime_route",
@@ -262,8 +259,6 @@ pub enum ProfileField {
     TransposeMacroTileBlocks,
     /// The structure-of-arrays parallel chunk length.
     ParallelChunkLen,
-    /// The output work threshold per row strip for the Rayon M4RM product.
-    ParallelMinWorkerBytes,
     /// The cap on concurrently staged recursive Karatsuba pairs.
     PanelParallelBatchCap,
     /// The GEMM AXPY fast-path volume threshold.
@@ -289,7 +284,6 @@ impl ProfileField {
             Self::SubproductMinLen => "subproduct_min_len",
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
             Self::ParallelChunkLen => "parallel_chunk_len",
-            Self::ParallelMinWorkerBytes => "parallel_min_worker_bytes",
             Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::ResidentMinOrder => "resident_min_order",
@@ -585,33 +579,6 @@ impl SoaBatchSelectors {
     /// Returns the parallel batch chunk length.
     pub fn parallel_chunk_len(&self) -> usize {
         self.parallel_chunk_len
-    }
-}
-
-/// Selector values for M4RM algorithms.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct M4rmSelectors {
-    parallel_min_worker_bytes: Option<NonZeroUsize>,
-}
-
-impl M4rmSelectors {
-    /// Overrides the minimum estimated output bytes per row strip for Rayon
-    /// multiplication, which takes the most strips that meet it, up to one per
-    /// worker.
-    ///
-    /// `None` takes the table bytes the strip builds, or the L2 capacity for a
-    /// single inner column, which builds no tables. It also keeps a product
-    /// serial unless the table lookups that leave the caller exceed a modelled
-    /// cost of using the pool. An explicit minimum replaces both conditions.
-    #[must_use]
-    pub fn with_parallel_min_worker_bytes(mut self, minimum: Option<NonZeroUsize>) -> Self {
-        self.parallel_min_worker_bytes = minimum;
-        self
-    }
-
-    /// Returns the optional override of the estimated work threshold.
-    pub fn parallel_min_worker_bytes(&self) -> Option<NonZeroUsize> {
-        self.parallel_min_worker_bytes
     }
 }
 
@@ -1035,8 +1002,6 @@ pub struct CoreSelectors {
     pub bit_matrix: BitMatrixSelectors,
     /// Structure-of-arrays batch selectors.
     pub soa_batch: SoaBatchSelectors,
-    /// M4RM algorithm selectors.
-    pub m4rm: M4rmSelectors,
     /// GEMM algorithm selectors.
     pub gemm: GemmSelectors,
     /// Polynomial algorithm selectors.
@@ -1053,9 +1018,6 @@ impl CoreSelectors {
         },
         soa_batch: SoaBatchSelectors {
             parallel_chunk_len: crate::compute::SOA_PARALLEL_CHUNK_LEN,
-        },
-        m4rm: M4rmSelectors {
-            parallel_min_worker_bytes: None,
         },
         gemm: GemmSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
@@ -1133,11 +1095,6 @@ impl CoreTuning {
         &self.selectors.soa_batch
     }
 
-    /// Returns the M4RM selector family.
-    pub fn m4rm(&self) -> &M4rmSelectors {
-        &self.selectors.m4rm
-    }
-
     /// Returns the GEMM selector family.
     pub fn gemm(&self) -> &GemmSelectors {
         &self.selectors.gemm
@@ -1201,13 +1158,12 @@ struct CorePresence {
 
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
-    const M4RM_PARALLEL_MIN_WORKER_BYTES: u128 = 1 << 58;
     const SKINNY_OUTPUT_MAX_BYTES: u128 = 1 << 59;
     const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
     const TRANSPOSE_MACRO_TILE_BLOCKS: u128 = 1 << 3;
     const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
     const CONSERVATIVE: Self = Self {
-        families: (1 << 1) | (1 << 2) | (1 << 3) | (1 << 7) | (1 << 10) | (1 << 11),
+        families: (1 << 1) | (1 << 2) | (1 << 7) | (1 << 10) | (1 << 11),
         fields: (1 << 5)
             | (1 << 25)
             | (1 << 29)
@@ -1232,9 +1188,6 @@ impl CorePresence {
         }
         if gemm.skinny_output_max_bytes.is_some() {
             presence.fields |= Self::SKINNY_OUTPUT_MAX_BYTES;
-        }
-        if selectors.m4rm.parallel_min_worker_bytes.is_some() {
-            presence.fields |= Self::M4RM_PARALLEL_MIN_WORKER_BYTES;
         }
         presence
     }
@@ -1318,13 +1271,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 return Err(SectionError::InvalidBody("null soa_batch family".into()))
             }
         };
-        let m4rm = match selectors.m4rm {
-            Present::Missing => JsonM4rm::default(),
-            Present::Value(Some(m4rm)) => m4rm,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody("null m4rm family".into()))
-            }
-        };
         let gemm = match selectors.gemm {
             Present::Missing => JsonGemm::default(),
             Present::Value(Some(gemm)) => gemm,
@@ -1358,19 +1304,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
-        let parallel_min_worker_bytes = section_optional(m4rm.parallel_min_worker_bytes)?
-            .map(|bytes| {
-                NonZeroUsize::new(bytes).ok_or_else(|| {
-                    core_section_error(out_of_range(
-                        ProfileFamily::M4rm,
-                        ProfileField::ParallelMinWorkerBytes,
-                        bytes as u64,
-                    ))
-                })
-            })
-            .transpose()?;
-        let m4rm =
-            M4rmSelectors::default().with_parallel_min_worker_bytes(parallel_min_worker_bytes);
         let batch_cap = section_optional(gemm.panel_parallel_batch_cap)?
             .map(|n| {
                 NonZeroUsize::new(n).ok_or_else(|| {
@@ -1442,7 +1375,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         let selectors = CoreSelectors {
             bit_matrix,
             soa_batch,
-            m4rm,
             gemm,
             polynomial,
             prime_route,
@@ -1519,13 +1451,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         [parallel_chunk_len => 1 << 5]
     );
     family!(
-        m4rm,
-        1 << 3,
-        [
-            parallel_min_worker_bytes => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES,
-        ]
-    );
-    family!(
         gemm,
         1 << 7,
         [
@@ -1589,13 +1514,6 @@ fn encode_core_body(
         1 << 2,
         [
             "parallel_chunk_len" => 1 << 5 => selectors.soa_batch.parallel_chunk_len,
-        ]
-    );
-    family!(
-        "m4rm",
-        1 << 3,
-        [
-            "parallel_min_worker_bytes" => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES => selectors.m4rm.parallel_min_worker_bytes.expect("declared M4RM threshold").get(),
         ]
     );
     family!(
@@ -1758,7 +1676,6 @@ where
 struct JsonSelectors {
     bit_matrix: Present<JsonBitMatrix>,
     soa_batch: Present<JsonSoaBatch>,
-    m4rm: Present<JsonM4rm>,
     gemm: Present<JsonGemm>,
     polynomial: Present<JsonPolynomial>,
     prime_route: Present<JsonPrimeRoute>,
@@ -1776,13 +1693,6 @@ struct JsonBitMatrix {
 #[serde(default, deny_unknown_fields)]
 struct JsonSoaBatch {
     parallel_chunk_len: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonM4rm {
-    parallel_min_worker_bytes: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

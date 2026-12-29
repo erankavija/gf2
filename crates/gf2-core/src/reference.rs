@@ -287,6 +287,21 @@ impl M4rmShape {
     }
 }
 
+/// Row-strip selection for bit-matrix products using the current Rayon pool
+/// with `parallel`. Admitted skinny parity products run serially.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum M4rmSplit {
+    /// Use the structural strip minimum and pool hand-over rule.
+    #[default]
+    Automatic,
+    /// Take the most strips, up to one per worker, whose estimated output
+    /// traffic each reaches this many bytes. Charge a read and a write per
+    /// table group, or one write for direct row XOR with a single inner
+    /// column. This replaces the structural minimum and hand-over rule.
+    /// Run serially if fewer than two strips qualify.
+    AtLeastWorkerBytes(NonZeroUsize),
+}
+
 /// Bit-sliced Karatsuba products over binary fields of degree 8 and above.
 /// For tests and comparisons, bypass the order test with the same result. The
 /// carrier, field and enclosing-batch conditions remain.
@@ -782,6 +797,7 @@ pub struct Routes {
     pub(crate) bit_inverse: BitInverse,
     pub(crate) bit_backend: BitBackend,
     pub(crate) m4rm: M4rmShape,
+    pub(crate) m4rm_split: M4rmSplit,
     pub(crate) sliced_product: SlicedProduct,
     pub(crate) skinny_output: SkinnyOutput,
     pub(crate) panel_schedule: PanelSchedule,
@@ -816,6 +832,7 @@ impl Routes {
         bit_inverse: BitInverse::Automatic,
         bit_backend: BitBackend::Automatic,
         m4rm: M4rmShape::AUTOMATIC,
+        m4rm_split: M4rmSplit::Automatic,
         sliced_product: SlicedProduct::Automatic,
         skinny_output: SkinnyOutput::Automatic,
         panel_schedule: PanelSchedule::AUTOMATIC,
@@ -936,6 +953,14 @@ impl Routes {
     #[must_use]
     pub const fn with_m4rm(mut self, shape: M4rmShape) -> Self {
         self.m4rm = shape;
+        self
+    }
+
+    /// Select how eligible bit-matrix products split rows. Without
+    /// `parallel`, all products run serially.
+    #[must_use]
+    pub const fn with_m4rm_split(mut self, split: M4rmSplit) -> Self {
+        self.m4rm_split = split;
         self
     }
 
@@ -1679,17 +1704,17 @@ impl std::ops::Mul<&BitMatrix> for Reference<'_, BitMatrix> {
     type Output = BitMatrix;
 
     /// Multiply as the [`BitMatrix`] operator does, under the chosen
-    /// [`M4rmShape`] and [`BitBackend`]. Same result, panics and row-strip
-    /// selection, with O(m·k·⌈n/64⌉) word operations.
+    /// [`M4rmShape`], [`M4rmSplit`] and [`BitBackend`]. Same result and
+    /// panics, with O(m·k·⌈n/64⌉) word operations.
     fn mul(self, rhs: &BitMatrix) -> Self::Output {
         crate::alg::matmul::multiply(self.routes, self.matrix, rhs)
     }
 }
 
 /// Bit-matrix elimination and invariants for tests and comparisons under the
-/// chosen [`BitBackend`] and, in products, [`M4rmShape`], with the results and
-/// panics of the corresponding [`BitMatrix`] methods. Row buffers keep their
-/// ordinary layout.
+/// chosen [`BitBackend`] and, in products, [`M4rmShape`] and [`M4rmSplit`], with the
+/// results and panics of the corresponding [`BitMatrix`] methods. Row buffers
+/// keep their ordinary layout.
 impl Reference<'_, BitMatrix> {
     /// [`BitMatrix::charpoly`] at the same cost.
     pub fn charpoly(&self) -> BitPoly {

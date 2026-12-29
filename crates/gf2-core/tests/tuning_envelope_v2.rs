@@ -776,7 +776,7 @@ fn retired_keys_are_rejected() {
 
 #[test]
 fn empty_diagnostic_families_are_rejected() {
-    for family in ["bit_backend", "charpoly", "ple", "sparse"] {
+    for family in ["bit_backend", "charpoly", "m4rm", "ple", "sparse"] {
         let body = serde_json::from_value(serde_json::json!({family: {}})).unwrap();
         let unknown = format!("unknown field `{family}`");
         assert!(
@@ -984,10 +984,11 @@ fn core_codec_rejects_diagnostic_routes_as_profile_keys() {
         ("sparse", "rref_pivot_lookahead", "0"),
     ]
     .into_iter()
+    .chain(["4096", "0", "null"].map(|value| ("m4rm", "parallel_min_worker_bytes", value)))
     .filter(|(family, key, value)| {
         let body = format!(r#"{{"{family}":{{"{key}":{value}}}}}"#);
         let removed = match *family {
-            "bit_backend" | "charpoly" | "ple" | "sparse" => family,
+            "bit_backend" | "charpoly" | "m4rm" | "ple" | "sparse" => family,
             _ => key,
         };
         let unknown = format!("unknown field `{removed}`");
@@ -1001,42 +1002,9 @@ fn core_codec_rejects_diagnostic_routes_as_profile_keys() {
 }
 
 #[test]
-fn tuning_m4rm_parallel_threshold_round_trips_independently() {
-    use std::num::NonZeroUsize;
-
-    let body: CanonicalValue =
-        serde_json::from_str(r#"{"m4rm":{"parallel_min_worker_bytes":4096}}"#).unwrap();
-    let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-    assert_eq!(
-        section.m4rm().parallel_min_worker_bytes(),
-        NonZeroUsize::new(4096)
-    );
-    assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
-
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.m4rm = selectors
-        .m4rm
-        .with_parallel_min_worker_bytes(NonZeroUsize::new(1));
-    let section = CoreTuning::from_selectors(selectors);
-    let encoded = CoreTuningCodec::encode_body(&section).unwrap();
-    assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), section);
-
-    let zero = serde_json::from_str(r#"{"m4rm":{"parallel_min_worker_bytes":0}}"#).unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(zero),
-        Err(SectionError::SelectorOutOfRange {
-            family: "m4rm",
-            field: "parallel_min_worker_bytes",
-            value: 0
-        })
-    ));
-}
-
-#[test]
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"gemm":{"skinny_output_max_bytes":null}}"#,
-        r#"{"m4rm":{"parallel_min_worker_bytes":null}}"#,
         r#"{"bit_matrix":null}"#,
         r#"{"bit_matrix":{"transpose_macro_tile_blocks":null}}"#,
     ] {

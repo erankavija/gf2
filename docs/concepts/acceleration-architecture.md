@@ -275,9 +275,10 @@ last strip, $h = 2$. A caller outside the pool also pays for its own wake-up,
 $h = 3$. The cost grows with the pool, so a small product can run in
 parallel on a small pool and serially on a larger one.
 
-The `m4rm.parallel_min_worker_bytes` selector replaces the strip minimum and
-the hand-over condition. A pool of one worker runs serially, and
-`alg::m4rm::multiply` always runs on the calling thread.
+A pool of one worker runs serially, and `alg::m4rm::multiply` always runs on
+the calling thread. For tests and comparisons,
+[`M4rmSplit::AtLeastWorkerBytes`](../../crates/gf2-core/src/reference.rs)
+replaces the strip minimum and the hand-over condition for one product.
 
 Results do not depend on worker count or scheduling
 (`@/inv/deterministic-seeded-execution`):
