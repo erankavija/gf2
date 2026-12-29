@@ -1117,6 +1117,28 @@ mod tests {
             let selection = with(format, rule);
             assert_eq!(selection.validate().is_ok(), accepted, "{selection:?}");
         }
+        // The largest offset each message type holds, one quantum more, a
+        // product past f32 and one that vanishes.
+        for (scale, format, largest) in [
+            (4.0, Format::I8 as fn(f32) -> Format, 127.0),
+            (64.0, Format::I16, 32767.0),
+        ] {
+            for (scale, offset, reason) in [
+                (scale, largest / scale, None),
+                (scale, (largest + 1.0) / scale, Some("exceeds")),
+                (1e30, 1e30, Some("exceeds")),
+                (1e-30, 1e-30, Some("vanishes")),
+            ] {
+                let selection = with(format(scale), Rule::Offset(offset));
+                match (selection.validate(), reason) {
+                    (Ok(()), None) => assert_eq!(selection.offset(), largest),
+                    (Err(error), Some(word)) => assert!(error.contains(word), "{error}"),
+                    (result, _) => panic!("{selection:?}: {result:?}"),
+                }
+            }
+        }
+        let parsed = Selection::parse("flooding:oms-64:50", "none", "i8q4").expect("words");
+        assert!(parsed.validate().is_err());
         assert!(matched(0).validate().is_err());
         assert_eq!(with(Format::I8(4.0), Rule::Offset(0.5)).offset(), 2.0);
         assert_eq!(with(Format::I16(64.0), Rule::Offset(0.5)).offset(), 32.0);

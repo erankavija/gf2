@@ -143,6 +143,16 @@ impl Format {
         }
     }
 
+    /// The largest value a fixed-point message holds. AFF3CT converts the
+    /// offset to the message type.
+    fn largest_message(self) -> Option<f32> {
+        match self {
+            Self::I8(_) => Some(f32::from(i8::MAX)),
+            Self::I16(_) => Some(f32::from(i16::MAX)),
+            Self::F32 | Self::F64 => None,
+        }
+    }
+
     /// Parses the [`fmt::Display`] form, such as `f32` or `i8q0.5`.
     fn parse(text: &str) -> Result<Self, String> {
         let bad = || format!("no AFF3CT precision {text}");
@@ -336,6 +346,17 @@ impl Selection {
             }
             Rule::Offset(offset) if !(offset >= 0.0 && offset.is_finite()) => {
                 refuse("the offset is finite and not negative")
+            }
+            Rule::Offset(_)
+                if self
+                    .format
+                    .largest_message()
+                    .is_some_and(|largest| self.offset() > largest) =>
+            {
+                refuse("the offset exceeds the largest fixed-point message")
+            }
+            Rule::Offset(offset) if offset > 0.0 && self.offset() == 0.0 => {
+                refuse("the offset vanishes at the quantizer scale")
             }
             Rule::Offset(_) if fixed && self.offset().fract() != 0.0 => {
                 refuse("a fixed-point offset is a whole number of quanta")
