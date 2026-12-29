@@ -166,9 +166,9 @@ To keep both curves, choose another `output_dir` and `checkpoint_dir` or
 another curve name.
 
 A library sweep describes its code, channel and decoder in
-`SimulationConfig::link`, because the runner cannot derive them from the
-encoder, channel and decoder it is given. The library's decoder configurations
-convert into their description. A sweep without a link runs and writes its CSV.
+`SimulationConfig::link`. The library's decoder configurations convert into
+their description, and `LinkIdentity::uncoded` describes an uncoded sweep. A
+sweep without a link runs and writes its CSV.
 It cannot continue a CSV that holds rows, and it cannot use a checkpoint
 directory.
 
@@ -200,7 +200,8 @@ in-flight work reach a checkpoint boundary before the sweep stops. SIGTERM
 ends the process without requesting a flush. Repeat the same command with
 `--resume` to continue from the last checkpoint on disk. The checkpoint identity covers the run configuration, link and
 effective CPU or hybrid decode route, including the injected fallback schedule.
-A mismatch on resume leaves the saved checkpoint intact. A checkpoint of
+A mismatch on resume names the differing part of the link, or both hashes when
+the links agree, and leaves the saved checkpoint intact. A checkpoint of
 another schema version is refused, because its frames may come from other
 random streams: run the sweep from the start in a new output directory. The
 output directory can be relocated. Starting a run without

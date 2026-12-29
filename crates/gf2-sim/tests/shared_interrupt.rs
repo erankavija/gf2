@@ -12,7 +12,7 @@ use gf2_coding::simulation::{
 use gf2_coding::EbN0Db;
 use gf2_sim::parallel::FrameOutcome;
 use gf2_sim::snr_checkpoint::{
-    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV4, CheckpointWriter,
+    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV5, CheckpointWriter,
     CheckpointedRun,
 };
 use gf2_sim::PipelineConfig;
@@ -38,7 +38,7 @@ fn configs(root: &Path) -> (SimulationConfig, PipelineConfig) {
 
 fn run_sim(
     sim: &PipelineConfig,
-    resume: Option<CheckpointV4>,
+    resume: Option<CheckpointV5>,
     observe: impl Fn(usize) + Sync,
 ) -> CheckpointedRun {
     let writer = CheckpointWriter::new(sim.checkpoint_dir.as_ref().unwrap()).unwrap();

@@ -14,7 +14,8 @@ use std::sync::Mutex;
 
 use gf2_sim::error::{BuildError, FatalError};
 use gf2_sim::snr_checkpoint::{
-    checkpoint_path, pipeline_config_hash, CheckpointReader, CheckpointV4, SweepError,
+    checkpoint_path, pipeline_config_hash, pipeline_link, CheckpointReader, CheckpointV5,
+    SweepError,
 };
 use gf2_sim::{EsN0Db, Pipeline, Scheduler, SimulationResults};
 
@@ -45,7 +46,7 @@ fn interrupt_at(
     pipeline: &Pipeline,
     scheduler: &Scheduler,
     (point, frame): (usize, usize),
-) -> CheckpointV4 {
+) -> CheckpointV5 {
     let interrupt = &pipeline.config().interrupt;
     let partial = scheduler
         .run_sweep_checkpointed(pipeline, false, &|snr_idx, g| {
@@ -59,12 +60,13 @@ fn interrupt_at(
 
     let dir = pipeline.config().checkpoint_dir.as_ref().unwrap();
     CheckpointReader::new(dir, pipeline_config_hash(pipeline))
+        .with_link(pipeline_link(pipeline))
         .load(point)
         .expect("the checkpoint loads")
         .expect("the checkpoint was flushed")
 }
 
-fn frames_in_workers(checkpoint: &CheckpointV4) -> Vec<u64> {
+fn frames_in_workers(checkpoint: &CheckpointV5) -> Vec<u64> {
     checkpoint
         .worker_states
         .iter()

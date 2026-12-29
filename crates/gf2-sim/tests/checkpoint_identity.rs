@@ -11,7 +11,7 @@ use gf2_coding::CodeRate;
 
 use gf2_sim::error::{BuildError, FatalError};
 use gf2_sim::presets::{dvb_t2::Modcod, Channel};
-use gf2_sim::snr_checkpoint::{checkpoint_path, pipeline_config_hash, SweepError};
+use gf2_sim::snr_checkpoint::{checkpoint_path, pipeline_config_hash, pipeline_link, SweepError};
 use gf2_sim::{ConfigHash, Pipeline, Scheduler};
 
 #[derive(Clone, Copy)]
@@ -169,7 +169,6 @@ fn resume_under_a_different_identity_reuses_no_checkpoint() {
     let dir = gf2_core::test_scratch::scratch("gf2sim-ck-identity-mismatch");
 
     let written = Link::base().pipeline(Some(dir.path().to_path_buf()));
-    let written_identity = pipeline_config_hash(&written);
     let sweep = Scheduler::from_pipeline(&written)
         .unwrap()
         .run_sweep_checkpointed(&written, false, &|_, _| {})
@@ -177,24 +176,27 @@ fn resume_under_a_different_identity_reuses_no_checkpoint() {
     assert_eq!(sweep.results.per_point[0].frames, 1);
     let on_disk = checkpoint_bytes(dir.path());
 
-    // The `identity_separates_*` cases cover the other link fields.
-    let resumed = variant("demapper").pipeline(Some(dir.path().to_path_buf()));
-    let error = Scheduler::from_pipeline(&resumed)
-        .unwrap()
-        .run_sweep_checkpointed(&resumed, true, &|_, _| panic!("refused resume ran a frame"))
-        .unwrap_err();
-    assert!(
-        matches!(&error,
-            SweepError::Load(FatalError::BuildError(BuildError::ConfigHashMismatch { loaded, expected }))
-            if *loaded == written_identity && *expected == pipeline_config_hash(&resumed)
-        ),
-        "{error}"
-    );
-    assert_eq!(
-        checkpoint_bytes(dir.path()),
-        on_disk,
-        "the rejected resume leaves the checkpoint untouched"
-    );
+    let base = pipeline_link(&written);
+    for (field, link) in single_field_variants() {
+        let resumed = link.pipeline(Some(dir.path().to_path_buf()));
+        let error = Scheduler::from_pipeline(&resumed)
+            .unwrap()
+            .run_sweep_checkpointed(&resumed, true, &|_, _| panic!("refused resume ran a frame"))
+            .unwrap_err();
+        assert!(
+            matches!(&error,
+                SweepError::Load(FatalError::BuildError(BuildError::LinkMismatch { loaded, expected, .. }))
+                if loaded.as_deref() == base.as_ref()
+                    && expected.as_deref() == pipeline_link(&resumed).as_ref()
+            ),
+            "{field}: {error}"
+        );
+        assert_eq!(
+            checkpoint_bytes(dir.path()),
+            on_disk,
+            "{field}: the rejected resume leaves the checkpoint untouched"
+        );
+    }
 }
 
 #[test]

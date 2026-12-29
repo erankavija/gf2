@@ -12,10 +12,10 @@ use std::sync::Arc;
 use gf2_coding::simulation::LinkIdentity;
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
-use gf2_sim::checkpoint::{ConfigHash, UnknownWritePhase, WritePhase};
+use gf2_sim::checkpoint::{UnknownWritePhase, WritePhase};
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
-    kernel_config_hash, run_sweep_checkpointed, CheckpointV4, CheckpointWriter, SweepError,
+    kernel_config_hash, run_sweep_checkpointed, CheckpointV5, CheckpointWriter, SweepError,
     WorkerState, SCHEMA_VERSION,
 };
 use gf2_sim::EsN0Db;
@@ -58,13 +58,12 @@ impl Channel {
     /// The uncoded link over this channel, with every channel parameter that
     /// shapes the sweep's results.
     fn link(self) -> LinkIdentity {
-        let part = |text: &str| text.parse().expect("a valid identity part");
         let channel = match self {
             Channel::Awgn => "awgn".to_string(),
             Channel::Rayleigh => "rayleigh".to_string(),
             Channel::Rician => format!("rician k={RICIAN_K}"),
         };
-        LinkIdentity::new(part("uncoded"), part(&channel), part("none"))
+        LinkIdentity::uncoded(channel.parse().expect("a valid identity part"))
     }
 }
 
@@ -316,7 +315,8 @@ fn run(
 }
 
 /// SNR-0 checkpoint of `frames` frames.
-fn crash_checkpoint(config: &PipelineConfig, hash: ConfigHash, frames: u64) -> CheckpointV4 {
+fn crash_checkpoint(config: &PipelineConfig, link: LinkIdentity, frames: u64) -> CheckpointV5 {
+    let hash = kernel_config_hash(config, &link);
     let worker_states = vec![
         WorkerState {
             worker_idx: 0,
@@ -327,7 +327,7 @@ fn crash_checkpoint(config: &PipelineConfig, hash: ConfigHash, frames: u64) -> C
             frames_in_worker: frames / 2,
         },
     ];
-    CheckpointV4 {
+    CheckpointV5 {
         schema_version: SCHEMA_VERSION,
         snr_index: 0,
         es_n0_db: config
@@ -336,6 +336,7 @@ fn crash_checkpoint(config: &PipelineConfig, hash: ConfigHash, frames: u64) -> C
             .copied()
             .unwrap_or(EsN0Db(3.0)),
         config_hash: hash,
+        link: Some(link),
         frames_target: config.max_frames,
         errors_target: config.target_errors,
         max_frames: config.max_frames,
@@ -361,8 +362,7 @@ fn crash_at(
 ) -> ! {
     use std::io::Write as _;
 
-    let hash = kernel_config_hash(config, &channel.link());
-    let ckpt = crash_checkpoint(config, hash, 2);
+    let ckpt = crash_checkpoint(config, channel.link(), 2);
     writer
         .write_with_phase_hook(&ckpt, |reached| {
             if reached == phase {
@@ -397,7 +397,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let writer = match CheckpointWriter::new(&args.checkpoint_dir) {
-        Ok(w) => w,
+        Ok(w) => w.with_link(args.channel.link()),
         Err(e) => {
             eprintln!("error: cannot open checkpoint dir: {e}");
             return ExitCode::FAILURE;
