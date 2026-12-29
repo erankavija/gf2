@@ -736,9 +736,7 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     blocks: TriangularBlocks,
 ) -> bool {
     let (m, n) = (a.rows(), b.cols());
-    if !F::ELIGIBLE
-        || panel_lane::<F>().is_none()
-        || !admits_triangle(choice.fused_admission, m, n)
+    if !F::ELIGIBLE || panel_lane::<F>().is_none() || !admits_triangle(choice.fused_admission, m, n)
     {
         return false;
     }

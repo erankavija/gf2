@@ -1189,7 +1189,10 @@ mod tests {
                 for blocking in blockings() {
                     let order = blocking.width() / 64 * 64;
                     assert!(!takes(Routes::AUTOMATIC, order, blocking), "{blocking:?}");
-                    assert!(takes(Routes::AUTOMATIC, 2 * order, blocking), "{blocking:?}");
+                    assert!(
+                        takes(Routes::AUTOMATIC, 2 * order, blocking),
+                        "{blocking:?}"
+                    );
                 }
             });
         }
