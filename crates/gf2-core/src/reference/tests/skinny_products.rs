@@ -54,13 +54,24 @@ fn check(
 }
 
 fn check_bits() {
-    check((64, 64, 8), (5, 7, 3), |routes, (m, k, n)| {
+    let parity = |routes: Routes, (m, k, n)| {
         let a = BitMatrix::random_seeded(m, k, 97);
         let b = BitMatrix::random_seeded(k, n, 101);
         let (product, kernel) = observed(|| routes.on(&a) * &b);
         assert_eq!(product, a.mul_row_xor_for_test(&b));
         kernel == Observed::Parity
-    });
+    };
+    let narrow = (64, 64, 8);
+    check(narrow, (5, 7, 3), parity);
+    let byte = SkinnyBytes::AtMost(NonZeroUsize::MIN);
+    assert!(!parity(
+        admit(SkinnyLimits::AUTOMATIC).with_skinny_bytes(byte),
+        narrow
+    ));
+    assert!(parity(
+        force(Extent::Automatic).with_skinny_bytes(byte),
+        narrow
+    ));
 }
 
 fn field_product<F: FiniteField>(
@@ -143,13 +154,24 @@ fn check_slab() {
 }
 
 #[test]
-fn a_forced_skinny_choice_keeps_the_byte_budget() {
+fn skinny_options_preserve_the_configured_admission_budget() {
     let size = NonZeroUsize::new;
     let ordinary = SkinnyOutputGemm {
         max_bytes: size(5),
         ..Default::default()
     };
-    assert_eq!(SkinnyOutput::Automatic.over(ordinary.max_bytes), ordinary);
+    let resolve = |route| {
+        tuning::skinny_output(
+            Routes::AUTOMATIC
+                .with_skinny_bytes(SkinnyBytes::AtMost(size(5).unwrap()))
+                .with_skinny_output(route),
+        )
+    };
+    assert_eq!(
+        tuning::skinny_output(Routes::AUTOMATIC),
+        SkinnyOutputGemm::default()
+    );
+    assert_eq!(resolve(SkinnyOutput::Automatic), ordinary);
     let limits = SkinnyLimits::AUTOMATIC
         .with_min_rows(exactly(11))
         .with_min_inner(exactly(12))
@@ -157,7 +179,7 @@ fn a_forced_skinny_choice_keeps_the_byte_budget() {
         .with_max_cols(exactly(14))
         .with_slab_bytes(exactly(16));
     assert_eq!(
-        SkinnyOutput::Admit(limits).over(ordinary.max_bytes),
+        resolve(SkinnyOutput::Admit(limits)),
         SkinnyOutputGemm {
             route: SkinnyOutputRoute::Auto,
             min_rows: size(11),
@@ -173,7 +195,7 @@ fn a_forced_skinny_choice_keeps_the_byte_budget() {
         slab_bytes: exactly(16),
     };
     assert_eq!(
-        forced.over(ordinary.max_bytes),
+        resolve(forced),
         SkinnyOutputGemm {
             route: SkinnyOutputRoute::ForceSkinny,
             max_cols: size(14),

@@ -457,10 +457,7 @@ pub(crate) fn multiply_with_row_strips(
     let kernel = None;
     let group = if kernel.is_some() { 4 } else { 1 };
     let params = parity_params(k, group, crate::tuning::host_caches().l1d);
-    let options = choice
-        .routes()
-        .skinny_output
-        .over(tuning.gemm().skinny_output_max_bytes());
+    let options = crate::tuning::skinny_output(choice);
     #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
     let options = if matches!(row_strips, RowStrips::Rayon) {
         crate::tuning::SkinnyOutputGemm {

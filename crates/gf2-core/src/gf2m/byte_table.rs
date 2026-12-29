@@ -815,13 +815,7 @@ mod tests {
                     use crate::gfp::{simd_ops::m31_rows_fill_pool, Fp};
                     // Seven rows give a third task only after the fourteenth row.
                     fn fills<B: crate::field::FiniteField>(m: usize) -> bool {
-                        let active = crate::tuning::active();
-                        m31_rows_fill_pool::<B>(
-                            crate::reference::Routes::AUTOMATIC,
-                            active.gemm(),
-                            (m, 3, 5),
-                            3,
-                        )
+                        m31_rows_fill_pool::<B>(crate::reference::Routes::AUTOMATIC, (m, 3, 5), 3)
                     }
                     type M31<M = Ordinary> = Fp<2147483647, M>;
                     assert!(!fills::<M31>(14));

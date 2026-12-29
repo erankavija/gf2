@@ -478,7 +478,6 @@ fn m31_pack_panel<const P: u64, M: ResourceMarker>(
 #[cfg(all(feature = "parallel", feature = "simd", not(verify_lean)))]
 pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
     choice: crate::reference::Routes,
-    gemm: &tuning::GemmSelectors,
     (m, k, n): (usize, usize, usize),
     workers: usize,
 ) -> bool {
@@ -496,12 +495,8 @@ pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
         return false;
     }
     let caches = tuning::host_caches();
-    let (depth, cols) = M31GemmPlan::new(
-        (m, k, n),
-        choice.skinny_output.over(gemm.skinny_output_max_bytes()),
-        caches,
-    )
-    .map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
+    let (depth, cols) = M31GemmPlan::new((m, k, n), tuning::skinny_output(choice), caches)
+        .map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
     let grain = m31_row_grain(
         (m, depth, cols),
         crate::field::matrix::forced_gemm_task_rows(),
@@ -657,13 +652,7 @@ pub(super) fn fp_m31_try_gemm<const P: u64, M: ResourceMarker>(
         return false;
     };
     let caches = tuning::host_caches();
-    let active = tuning::active();
-    let gemm = active.gemm();
-    let Some(plan) = M31GemmPlan::new(
-        shape,
-        choice.skinny_output.over(gemm.skinny_output_max_bytes()),
-        caches,
-    ) else {
+    let Some(plan) = M31GemmPlan::new(shape, tuning::skinny_output(choice), caches) else {
         return false;
     };
     let requested = crate::field::matrix::forced_gemm_task_rows();

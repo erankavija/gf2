@@ -68,9 +68,9 @@ detected bundle is used:
 Owned products over one-word and byte-wide binary extension carriers of
 degrees 2 through 8 can use a row-major route after panel selection and
 before transposing the right operand.
-Use `GemmSelectors::with_skinny_output_max_bytes` to budget the working set.
 For comparisons, `Routes::with_skinny_output` selects the shape limits or
-forces one route.
+forces one route. `Routes::with_skinny_bytes` sets the working-set budget
+for the same call.
 
 - **Degrees 2 through 7.** The shared packed Newton–John route reuses
   right-row tables across output rows and builds them in cache-sized groups.
@@ -120,7 +120,7 @@ The default panel width is at most $g\lfloor H_1/(f g s)\rfloor$ columns, where
 $g$ is the strip width, $f$ the fold group size and $s$ the source residue
 size in bytes. The `slab_bytes` extent of `SkinnyOutput::Force` sets $H_1$ for the source rows
 and the kernel slab, defaulting to half of private L1 data cache.
-`gemm.skinny_output_max_bytes` budgets the resident packed right block, defaulting to half of
+`Routes::with_skinny_bytes` bounds the resident packed right block, defaulting to half of
 private L2. A tight budget narrows the panel until one fold group fits.
 The panel width then determines how many depth rows fit.
 `SkinnyLimits::with_max_cols` sets the panel width limit and caps the whole

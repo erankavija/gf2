@@ -153,15 +153,19 @@ support::fresh_tuning_test!(conservative_owned_products, {
     owned_products();
 });
 
-#[cfg(all(feature = "parallel", feature = "tuning-profile"))]
-mod serial {
-    use super::*;
-    support::fresh_tuning_test!(installed_serial_cap_and_generic_finish, {
-        support::install_serial_panel_batches();
-        let [a, b] = carriers::degree_five_product(65, 64, 63);
-        let (_, observed) = observe_gemm(|| GENERAL.on(&a) * &b);
-        assert_eq!(observed.signed_fold, Some(false));
-    });
+#[cfg(feature = "parallel")]
+#[test]
+fn scoped_serial_cap_and_generic_finish() {
+    let [a, b] = carriers::degree_five_product(65, 64, 63);
+    let routes = GENERAL
+        .with_panel_schedule(
+            PanelSchedule::AUTOMATIC
+                .with_recursive_grain(Extent::Exactly(NonZeroUsize::MIN))
+                .with_min_transform_bytes(Extent::Exactly(NonZeroUsize::MIN)),
+        )
+        .with_panel_batch_cap(PanelBatchCap::AtMost(NonZeroUsize::MIN));
+    let (_, observed) = observe_gemm(|| routes.on(&a) * &b);
+    assert_eq!(observed.signed_fold, Some(false));
 }
 
 #[test]

@@ -42,8 +42,8 @@ use gf2_core::gfpn::{
     QuotientField,
 };
 use gf2_core::reference::{
-    self, BytePrimeKernel, Extent, KaratsubaFold, MontgomeryKernel, Routes, SkinnyLimits,
-    SkinnyOutput,
+    self, BytePrimeKernel, Extent, KaratsubaFold, MontgomeryKernel, Routes, SkinnyBytes,
+    SkinnyLimits, SkinnyOutput,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 #[allow(unused_imports)]
@@ -1031,23 +1031,6 @@ fn f64_cascade_crosses_maximum_chunk_cap() {
     assert_eq!(usize::from(out[0]), k % usize::from(p));
 }
 
-#[cfg(feature = "tuning-profile")]
-#[test]
-fn mersenne31_profile_without_skinny_output_uses_auto() {
-    let profile =
-        support::prepared_core_json(r#"{"gemm":{"panel_workspace_retention_bytes":3}}"#).unwrap();
-    assert_eq!(
-        profile
-            .section::<CoreTuning>()
-            .unwrap()
-            .unwrap()
-            .section
-            .gemm()
-            .skinny_output_max_bytes(),
-        None
-    );
-}
-
 #[cfg(feature = "parallel")]
 #[test]
 fn mersenne31_gemm_fringes_in_each_pool() {
@@ -1635,20 +1618,15 @@ fn mersenne31_gemm_boundaries(
         max_cols.map_or(Extent::Automatic, exact),
         slab_override.map_or(Extent::Automatic, exact),
     );
-    let routes = Routes::AUTOMATIC.with_skinny_output(options);
+    let routes = Routes::AUTOMATIC
+        .with_skinny_output(options)
+        .with_skinny_bytes(max_bytes.map_or(SkinnyBytes::Automatic, SkinnyBytes::AtMost));
     let ordinary = options == SkinnyOutput::Automatic && max_bytes.is_none();
     #[cfg(all(feature = "simd", not(verify_lean)))]
     use gf2_core::gfp::simd_ops::PrimeGemmRoute;
     use gf2_kernels_simd::mersenne::{M31_GEMM_FOLD_GROUP, M31_GEMM_ROWS, M31_GEMM_STRIP};
 
     type F = Fp<M31>;
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_skinny_output_max_bytes(max_bytes);
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
-
     let caches = tuning::host_caches();
     let strip = M31_GEMM_STRIP;
     let fold = M31_GEMM_FOLD_GROUP;
@@ -3750,6 +3728,14 @@ support::fresh_tuning_test!(
     },
     mersenne31_auto_matches_schoolbook,
     {
+        #[cfg(feature = "tuning-profile")]
+        {
+            // An unrelated installed workspace limit leaves skinny admission automatic.
+            let profile =
+                support::prepared_core_json(r#"{"gemm":{"panel_workspace_retention_bytes":3}}"#)
+                    .unwrap();
+            tuning::install(profile).unwrap();
+        }
         mersenne31_gemm_boundaries(admit_skinny, None, None, None);
     },
     mersenne31_forced_matches_schoolbook,

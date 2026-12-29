@@ -801,54 +801,37 @@ fn retired_extension_family_is_rejected_even_without_overrides() {
 }
 
 #[test]
-fn optional_gemm_limits_round_trip_independently() {
-    use std::num::NonZeroUsize;
+fn core_codec_rejects_removed_product_caps() {
+    let mut recognized = Vec::new();
+    for key in ["skinny_output_max_bytes", "panel_parallel_batch_cap"] {
+        let unknown = format!("unknown field `{key}`");
+        for value in [0, 1] {
+            let body = serde_json::from_value(serde_json::json!({"gemm": {key: value}})).unwrap();
+            if !matches!(
+                CoreTuningCodec::decode_body(body),
+                Err(SectionError::InvalidBody(message)) if message.contains(&unknown)
+            ) {
+                recognized.push((key, value));
+            }
+        }
+    }
+    assert!(recognized.is_empty(), "recognized caps {recognized:?}");
+}
 
-    for (json, cap, retention, skinny) in [
-        (r#"{"gemm":{}}"#, None, None, None),
+#[test]
+fn optional_workspace_retention_round_trips() {
+    for (json, retention) in [
+        (r#"{"gemm":{}}"#, None),
+        (r#"{"gemm":{"panel_workspace_retention_bytes":0}}"#, Some(0)),
         (
-            r#"{"gemm":{"panel_parallel_batch_cap":1}}"#,
-            Some(1),
-            None,
-            None,
-        ),
-        (
-            r#"{"gemm":{"panel_workspace_retention_bytes":0}}"#,
-            None,
-            Some(0),
-            None,
-        ),
-        (
-            r#"{"gemm":{"skinny_output_max_bytes":0}}"#,
-            None,
-            None,
-            None,
-        ),
-        (
-            r#"{"gemm":{"skinny_output_max_bytes":8192}}"#,
-            None,
-            None,
-            Some(8192),
-        ),
-        (
-            r#"{"gemm":{"panel_parallel_batch_cap":2,"panel_workspace_retention_bytes":32,"skinny_output_max_bytes":16}}"#,
-            Some(2),
+            r#"{"gemm":{"panel_workspace_retention_bytes":32}}"#,
             Some(32),
-            Some(16),
         ),
     ] {
         let body: CanonicalValue = serde_json::from_str(json).unwrap();
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
         let gemm = section.gemm();
-        assert_eq!(
-            gemm.panel_parallel_batch_cap(),
-            cap.and_then(NonZeroUsize::new)
-        );
         assert_eq!(gemm.panel_workspace_retention_bytes(), retention);
-        assert_eq!(
-            gemm.skinny_output_max_bytes(),
-            skinny.and_then(NonZeroUsize::new)
-        );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
 
         let mut selectors = CoreSelectors::CONSERVATIVE;
@@ -857,15 +840,6 @@ fn optional_gemm_limits_round_trip_independently() {
         let encoded = CoreTuningCodec::encode_body(&typed).unwrap();
         assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), typed);
     }
-    let body = serde_json::from_str(r#"{"gemm":{"panel_parallel_batch_cap":0}}"#).unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(body),
-        Err(SectionError::SelectorOutOfRange {
-            family: "gemm",
-            field: "panel_parallel_batch_cap",
-            value: 0,
-        })
-    ));
 }
 
 #[test]
@@ -1004,7 +978,7 @@ fn core_codec_rejects_diagnostic_routes_as_profile_keys() {
 #[test]
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
-        r#"{"gemm":{"skinny_output_max_bytes":null}}"#,
+        r#"{"gemm":{"panel_workspace_retention_bytes":null}}"#,
         r#"{"bit_matrix":null}"#,
         r#"{"bit_matrix":{"transpose_macro_tile_blocks":null}}"#,
     ] {

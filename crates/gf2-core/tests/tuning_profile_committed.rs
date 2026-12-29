@@ -23,9 +23,6 @@ fn committed_core_owner_envelope_is_strict_canonical_and_complete() {
         prepared.section::<CoreTuning>().unwrap().unwrap().section,
         &CoreTuning::CONSERVATIVE
     );
-    let section = prepared.section::<CoreTuning>().unwrap().unwrap().section;
-    assert_eq!(section.gemm().panel_parallel_batch_cap(), None);
-    assert_eq!(section.gemm().skinny_output_max_bytes(), None);
 
     let assembly = prepared.verified_assembly().unwrap().provenance.clone();
     assert_eq!(
