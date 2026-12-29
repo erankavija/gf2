@@ -7,7 +7,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from timing_kind import FIRST_USE, INCLUDING_FIRST_CALL, STEADY_STATE
 
@@ -310,6 +310,24 @@ def table(grid: list[dict[str, Any]], budgets: list[str], rows: dict, labels: li
     return "\n".join(lines) + "\n"
 
 
+def single_reference_variants(unit, medians, timing):
+    """Count eligible worker variants when one configuration supplies them all."""
+    references = unit["identity"].get("references", {})
+    eligible = [arm.split("/", 1)[0] for arm in medians
+                if timing not in SPARSE_FIRST_USE or first_use_kind(unit, arm) == timing]
+    names = [name for name in eligible if name in references]
+    return len(names) if len(set(names)) == 1 else 0
+
+
+class Minimum(NamedTuple):
+    arm: str
+    ns: float
+    kind: str
+    single_call: bool
+    bounds: tuple[float, float] | None
+    single_reference_variants: int = 0
+
+
 def minimum_readings(path, cells, budgets):
     # The minimum command selects the build-matched winner. Recover its exact
     # nanoseconds and denominator kind from the source named in its TSV.
@@ -339,10 +357,11 @@ def minimum_readings(path, cells, budgets):
         if not winners:
             raise RenderError(f"{source} has no {timing} minimum for {cell} {budget} {arm}")
         winner, unit = min(winners, key=lambda pair: (pair[0]["medians_ns"][arm], canonical(pair[1])))
-        readings.setdefault((cell, budget), {})[timing] = (
+        readings.setdefault((cell, budget), {})[timing] = Minimum(
             arm, winner["medians_ns"][arm], kinds.get(arm.split("/")[0], winner["denominator_kind"]),
             arm in first_use_arms(unit),
-            arm_bounds(round_times(unit, timing), arm))
+            arm_bounds(round_times(unit, timing), arm),
+            single_reference_variants(unit, winner["medians_ns"], timing))
     return readings
 
 
@@ -421,24 +440,23 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
         else:
             if minimum is not None and (timing in minimum or
                                         (kind != "none" and timing == INCLUDING_FIRST_CALL)):
-                arm, ref_ns, kind, reference_single_call, reference_bounds = minimum[timing]
+                winner = minimum[timing]
+                arm, ref_ns, kind, reference_bounds = winner.arm, winner.ns, winner.kind, winner.bounds
                 fixed_ref_ns = ref_ns
                 # Only gf2 is read from this window.
                 single_call = {name for name in single_call if name.split("-")[0] == "gf2"}
-                if timing == INCLUDING_FIRST_CALL and reference_single_call:
+                if timing == INCLUDING_FIRST_CALL and winner.single_call:
                     single_call.add(arm)
             status = {"fallback": "fallback", "none": "no-reference"}.get(kind, "measured")
     details = [detail] if detail else []
     paired = status in {"measured", "fallback"}
     if paired and minimum is not None:
         details.append("fixed cross-window minimum" if fixed_ref_ns is not None else "same-window reference")
-    if paired and fixed_ref_ns is None:
-        # A reference may contribute both worker variants to the same timing scope.
-        references = unit["identity"].get("references", {})
-        variants = [name.split("/", 1)[0] for name in medians]
-        eligible = [name for name in variants if name in references]
-        if len(set(eligible)) == 1:
-            suffix = f" ({len(eligible)} worker variants)" if len(eligible) > 1 else ""
+    if paired:
+        variants = (minimum[timing].single_reference_variants if fixed_ref_ns is not None
+                    else single_reference_variants(unit, medians, timing))
+        if variants:
+            suffix = f" ({variants} worker variants)" if variants > 1 else ""
             details.append("single eligible reference" + suffix)
     if paired and unit["cell"]["operation"] == "sparse-matmul" and arm.startswith("linbox-sparse-"):
         details.append("weaker output contract (canonicalization after timing)")
