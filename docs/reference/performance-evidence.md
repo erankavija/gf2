@@ -142,9 +142,13 @@ the main thread includes the hand-over to the pool and the wait for it.
 
   ```sh
   GF2_AFF3CT_ROOT="$GF2_EXT_ROOT/c077a88b/aff3ct" \
-  GF2_LDPC_BUNDLES="$GF2_EXT_ROOT/c077a88b/inputs" \
+  GF2_LDPC_BUNDLES="$BUNDLES" \
       bash experiments/aff3ct-ldpc-gaps/quick-compare.sh --window
   ```
+
+  `BUNDLES` holds one bundle per code of at least $\max(32P, 16T)$ frames, so
+  that every worker decodes frames of its own. The harness documentation says
+  how to write one.
 
 
 <a id="integrated-bch-encode"></a>

@@ -3,7 +3,7 @@
 # the recorded bundles, at (workers, batch) = (1, 1), (1, 16) and (12, 16).
 #
 # Environment: GF2_LDPC_BUNDLES names the directory holding the bundle
-# directories named in arms.json; QUICK_COMPARE_CALLS sets the timed calls per
+# directories named in arms.json, of at least 192 frames each; QUICK_COMPARE_CALLS sets the timed calls per
 # run (default 30). The script builds gf2-fast-bench with target-cpu=native and
 # debug line tables, then profiles on the full host; the caller arranges the
 # quiet host a stated result needs. Each profile writes perf.data, the fast-bench JSON line and

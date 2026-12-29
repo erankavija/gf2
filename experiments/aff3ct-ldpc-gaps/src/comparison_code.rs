@@ -31,6 +31,15 @@ impl ComparisonCode {
         }
     }
 
+    /// The name [`Self::parse`] reads.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DvbT2R12 => "dvb-t2-r12",
+            Self::NrBg1R12 => "nr-bg1-r12",
+        }
+    }
+
     /// Builds the `LdpcCode` for this configuration.
     ///
     /// # Complexity

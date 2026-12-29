@@ -5,12 +5,12 @@
 //! [`aff3ct_ldpc_gaps::fast`], and `aff3ct-fast-bench --candidates CODE BATCH`
 //! lists the configurations of a cell. `aff3ct-fast-bench --errors BUNDLE CODE
 //! KIND SIMD PRECISION` runs the quality pass alone and names the erroneous
-//! frames. [`Selection::parse`] gives the words of
-//! `KIND SIMD PRECISION`. The quality pass decodes the bundle's whole native
-//! waves untimed.
+//! frames. [`Selection::parse`] gives the words of `KIND SIMD PRECISION`. The
+//! quality pass decodes the bundle's whole native waves on one worker, so its
+//! count holds for every cell and a timed run carries none.
 
 use aff3ct_ldpc_arm::{candidates, lanes, Aff3ctWorker, Handle, Selection};
-use aff3ct_ldpc_gaps::fast::{self, FastCell};
+use aff3ct_ldpc_gaps::fast::{self, FastCell, Slices};
 use aff3ct_ldpc_gaps::workload::Workload;
 use std::io::Write;
 use std::process::ExitCode;
@@ -54,6 +54,7 @@ fn errors(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let (frames, erroneous) = quality(&workload, &prototype)?;
     let line = serde_json::json!({
         "code": code, "kind": kind, "simd": simd, "precision": precision,
+        "llrs_sha256": workload.manifest.llrs_sha256,
         "quality_frames": frames,
         "frame_errors": erroneous.len(),
         "erroneous_frames": erroneous,
@@ -70,27 +71,27 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let selection = Selection::parse(&cell.kind, &cell.simd, &cell.precision)?;
     selection.validate()?;
     let workload = cell.load()?;
+    let frames = workload.manifest.frames;
+    let slices = Slices::new(frames, cell.workers, cell.batch)?;
     let k = workload.manifest.k;
     let prototype = build(&workload, &selection)?;
-    let (quality_frames, erroneous) = quality(&workload, &prototype)?;
     let (name, settings) = (prototype.name(), settings(&selection, &prototype));
 
-    let llrs = workload.frames(0, cell.batch);
     let prototype = Mutex::new(prototype);
-    let (median_call_ns, _) = cell.median_call_ns(
+    let (times, _) = cell.time_calls(
+        &slices,
         |_| {
             let prototype = prototype.lock().map_err(|e| e.to_string())?;
             Aff3ctWorker::new(&prototype, cell.batch, k)
         },
-        |worker| worker.decode_batch(llrs),
+        |worker, first| worker.decode_batch(workload.frames(first, cell.batch)),
     )?;
     cell.report(
+        &workload.manifest,
         &name,
         selection.iteration_cap as usize,
-        k,
-        median_call_ns,
-        quality_frames,
-        erroneous.len(),
+        &times,
+        None,
         &settings,
         out,
     )

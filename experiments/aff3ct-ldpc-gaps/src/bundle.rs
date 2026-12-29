@@ -1,5 +1,8 @@
 //! Digest-verified LDPC bundles and the AList format.
 
+use crate::comparison_code::ComparisonCode;
+use crate::frames::{chunk_frames, noise_variance, CHUNK};
+use gf2_coding::ldpc::LdpcEncoder;
 use gf2_core::sparse::SpBitMatrixDual;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -162,6 +165,74 @@ pub fn read_codewords(dir: &Path, frames: usize, n: usize) -> io::Result<Vec<u8>
         )));
     }
     Ok(bytes)
+}
+
+/// Writes a bundle of `frames` random codewords of `code` at `ebn0_db` into
+/// the new directory `dir`: the first frames of [`chunk_frames`] at `seed`.
+///
+/// # Errors
+///
+/// Returns an error when `frames` is zero, when `dir` exists or when writing
+/// fails.
+///
+/// # Panics
+///
+/// Panics when the code has no encoder with its information bits first, which
+/// every [`ComparisonCode`] has.
+pub fn write_bundle(
+    code: ComparisonCode,
+    frames: usize,
+    ebn0_db: f64,
+    seed: u64,
+    dir: &Path,
+) -> io::Result<BundleManifest> {
+    if frames == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a bundle holds at least one frame",
+        ));
+    }
+    fs::create_dir(dir)?;
+    let built = code.build();
+    let (n, k, rate) = (built.n(), built.k(), built.rate());
+    assert!(built.systematic_positions().iter().copied().eq(0..k));
+    let encoder = LdpcEncoder::new(built.clone()).expect("a comparison code encodes");
+    let variance = noise_variance(rate, ebn0_db);
+    let mut codewords = Vec::with_capacity(frames * n);
+    let mut llrs = Vec::with_capacity(4 * frames * n);
+    for (word, received) in (0..frames.div_ceil(CHUNK))
+        .flat_map(|chunk| chunk_frames(&encoder, variance, seed, chunk))
+        .take(frames)
+    {
+        codewords.extend((0..n).map(|bit| u8::from(word.get(bit))));
+        for llr in received {
+            llrs.extend_from_slice(&llr.value().to_le_bytes());
+        }
+    }
+    let h = built.tanner_matrix();
+    write_alist(h, &dir.join(ALIST_FILE))?;
+    fs::write(dir.join(CODEWORDS_FILE), &codewords)?;
+    fs::write(dir.join(LLRS_FILE), &llrs)?;
+    let manifest = BundleManifest {
+        schema: BUNDLE_SCHEMA.to_owned(),
+        code: code.name().to_owned(),
+        n,
+        k,
+        m: h.rows(),
+        nnz: h.nnz(),
+        h_sha256: sha256_file(&dir.join(ALIST_FILE))?,
+        codewords_sha256: sha256_hex(&codewords),
+        llrs_sha256: sha256_hex(&llrs),
+        frames,
+        seed,
+        esn0_db: ebn0_db + 10.0 * rate.log10(),
+        sigma: variance.sqrt(),
+        codeword_source: CodewordSource::Random,
+        punctured_prefix: 0,
+    };
+    let text = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
+    fs::write(dir.join(MANIFEST_FILE), text)?;
+    Ok(manifest)
 }
 
 /// Writes `h` to `path` in the AList format of `@/citation/MacKay2006`.
@@ -359,6 +430,39 @@ mod alist_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_written_bundle_loads_and_holds_the_stream_of_its_seed() {
+        let dir = std::env::temp_dir().join(format!("ldpc-bundle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let code = ComparisonCode::NrBg1R12;
+        let written = write_bundle(code, 3, 2.0, 7, &dir).unwrap();
+        let manifest = load_manifest(&dir).unwrap();
+        assert_eq!(manifest, written);
+        verify_digests(&dir, &manifest).unwrap();
+        let (n, encoder) = (manifest.n, LdpcEncoder::new(code.build()).unwrap());
+        assert_eq!(read_alist_code(&dir.join(ALIST_FILE)).unwrap().n(), n);
+        let variance = noise_variance(code.build().rate(), 2.0);
+        assert!((manifest.sigma.powi(2) - variance).abs() < 1e-12);
+        // Es/N0 of BPSK is 1 / (2 sigma^2).
+        let esn0 = 10.0 * (1.0 / (2.0 * variance)).log10();
+        assert!((manifest.esn0_db - esn0).abs() < 1e-9);
+        let llrs = read_llrs(&dir, 3, n).unwrap();
+        let words = read_codewords(&dir, 3, n).unwrap();
+        for (frame, (word, received)) in chunk_frames(&encoder, variance, 7, 0).take(3).enumerate()
+        {
+            for bit in 0..n {
+                assert_eq!(words[frame * n + bit], u8::from(word.get(bit)));
+                assert_eq!(llrs[frame * n + bit], received[bit].value());
+            }
+        }
+        assert!(
+            write_bundle(code, 3, 2.0, 7, &dir).is_err(),
+            "replaced a bundle"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(write_bundle(code, 0, 2.0, 7, &dir).is_err() && !dir.exists());
+    }
 
     fn alist_string(h: &SpBitMatrixDual) -> String {
         let mut buf = Vec::new();
