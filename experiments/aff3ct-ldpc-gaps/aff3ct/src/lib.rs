@@ -821,6 +821,41 @@ mod tests {
         }
     }
 
+    /// The grid's largest batch, which whole INTER i8 waves fill.
+    #[test]
+    fn every_candidate_of_a_batch_32_cell_decodes_the_whole_batch() {
+        const BATCH: usize = 32;
+        let fixture = Fixture::new();
+        let mut inter_i8 = Vec::new();
+        for candidate in candidates("nr-bg1-r12", BATCH, lanes).expect("candidates") {
+            if candidate.excluded.is_some() {
+                continue;
+            }
+            let [kind, simd, precision] = &candidate.words;
+            let selection = Selection::parse(kind, simd, precision).expect("words");
+            let prototype = fixture.build(&selection);
+            let mut worker = Aff3ctWorker::new(&prototype, BATCH, Fixture::K).expect("clone");
+            worker.decode_batch(&Fixture::weak_reversals(BATCH, Fixture::STRONG));
+            assert_eq!(
+                worker.decisions,
+                Fixture::information(BATCH),
+                "{selection:?}"
+            );
+            if (simd.as_str(), precision.as_str()) == ("INTER", "i8") {
+                inter_i8.push(kind.clone());
+            }
+        }
+        let mut expected = Vec::new();
+        if BATCH.is_multiple_of(lanes(Precision::I8)) {
+            for schedule in ["flooding", "horizontal-layered", "vertical-layered"] {
+                for rule in ["ms", "oms-0.5", "ams-min"] {
+                    expected.extend([25, 50].map(|cap| format!("{schedule}:{rule}:{cap}")));
+                }
+            }
+        }
+        assert_eq!(inter_i8, expected);
+    }
+
     #[test]
     fn every_runnable_candidate_saturates_large_llrs() {
         let fixture = Fixture::new();
@@ -1110,7 +1145,7 @@ mod tests {
         };
         for corpus in ["dvb-t2-r12", "nr-bg1-r12"] {
             let selections = inventory(corpus).expect("inventory");
-            for batch in [1, 8, 16] {
+            for batch in [1, 8, 16, 32] {
                 let cell = candidates(corpus, batch, lanes).expect("candidates");
                 assert_eq!(cell.len(), selections.len());
                 for (candidate, selection) in cell.iter().zip(&selections) {

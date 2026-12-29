@@ -127,10 +127,10 @@ the main thread includes the hand-over to the pool and the wait for it.
 - **Harness:** [`experiments/aff3ct-ldpc-gaps`](../../experiments/aff3ct-ldpc-gaps/README.md),
   with `aff3ct-fast-bench` and `gf2-fast-bench` as the two arms, both built with
   `-C target-cpu=native`. For $P$ available physical cores and $T$ logical CPUs,
-  pinned (workers, batch) cells are $(1,1)$, $(1,8)$, $(1,16)$, $(P,8)$,
-  $(P,16)$ and $(T,16)$. The last two also run unpinned. The harness merges
-  duplicate cells and excludes, by name, AFF3CT configurations whose native wave
-  does not divide the batch.
+  pinned (workers, batch) cells are $(1,1)$, $(1,8)$, $(1,16)$, $(1,32)$,
+  $(P,8)$, $(P,16)$, $(P,32)$ and $(T,16)$. $(P,16)$ and $(T,16)$ also run
+  unpinned. The harness merges duplicate cells and excludes, by name, AFF3CT
+  configurations whose native wave does not divide the batch.
 - **Output:** the host line, the SHA-256 of both executables and of AFF3CT's
   static library, then per code a table of frames per second, information
   throughput, frame errors, iteration cap and executed gf2 route per decoder, and

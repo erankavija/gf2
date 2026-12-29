@@ -486,7 +486,7 @@ mod tests {
         let default = LdpcBatchDecoder::new(standard);
         for route in runnable() {
             let code = route.code(&raw, corpus).unwrap();
-            for batch in [1, 8, 11, 16] {
+            for batch in [1, 8, 11, 16, 32] {
                 let mut worker = route.build(&code, corpus, batch).unwrap();
                 worker.decode(&frame.repeat(batch), NonZeroUsize::MIN);
                 assert_eq!(
