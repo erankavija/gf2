@@ -22,7 +22,11 @@ fn detected() -> bool {
 }
 
 /// Each forced backend reaches every binding of `run` and keeps its result.
-fn check<T: std::fmt::Debug + PartialEq>(expected: &T, case: &str, run: impl Fn(Routes) -> T) {
+pub(super) fn check<T: std::fmt::Debug + PartialEq>(
+    expected: &T,
+    case: &str,
+    run: impl Fn(Routes) -> T,
+) {
     // The order returns to each backend after the other.
     for backend in [
         BitBackend::Scalar,

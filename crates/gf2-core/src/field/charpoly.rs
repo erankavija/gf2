@@ -826,6 +826,7 @@ fn charpoly_dispatch<F: FiniteField>(choice: Routes, a: &FieldMatrix<F>) -> Fiel
 /// successful charpoly that satisfies the Cayley–Hamilton check, or
 /// `None` if every attempt failed.
 fn keller_gehrig_charpoly<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     base_seed: u64,
     resolve_product: impl FnOnce() -> SchurProduct,
@@ -852,7 +853,7 @@ fn keller_gehrig_charpoly<F: FiniteField>(
     let product = resolve_product();
     for retry in 0..KG_MAX_RETRIES {
         let seed = base_seed.wrapping_add(retry as u64);
-        if let Some(p) = keller_gehrig_attempt(a, seed, product) {
+        if let Some(p) = keller_gehrig_attempt(choice, a, seed, product) {
             return Some(p);
         }
     }
@@ -870,6 +871,7 @@ std::thread_local! {
 /// Returns `None` when the seeded vector `v` is not cyclic for `A`, and
 /// `Some(p)` only after verifying `p.eval_at_matrix(A) == 0`.
 fn keller_gehrig_attempt<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     seed: u64,
     product: SchurProduct,
@@ -906,12 +908,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
         if rhs_cols > 0 {
             let k_prefix = k_mat.submat(.., 0..rhs_cols);
             let mut prod = FieldMatrix::<F>::new(n, rhs_cols, zero.clone());
-            crate::field::matrix::gemm_into_view(
-                Routes::AUTOMATIC,
-                &b,
-                &k_prefix,
-                prod.submat_mut(.., ..),
-            );
+            crate::field::matrix::gemm_into_view(choice, &b, &k_prefix, prod.submat_mut(.., ..));
             for i in 0..n {
                 for j in 0..rhs_cols {
                     new_k.set(i, cols + j, prod.get(i, j));
@@ -921,7 +918,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
         k_mat = new_k;
         cols = new_cols;
         if cols < n {
-            b = crate::field::matrix::gemm_nonempty_resolved(Routes::AUTOMATIC, &b, &b, None);
+            b = crate::field::matrix::gemm_nonempty_resolved(choice, &b, &b, None);
         }
     }
     debug_assert_eq!(k_mat.cols(), n);
@@ -938,7 +935,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
 
     // Step 4: solve K · y = w. `None` ⇒ K is rank-deficient ⇒ `v` is
     // not cyclic.
-    let y = k_mat.solve_with_product(Routes::AUTOMATIC, &w, product)?;
+    let y = k_mat.solve_with_product(choice, &w, product)?;
 
     // Step 5: charpoly = x^n − y_{n−1} x^{n−1} − … − y_0. The relation
     // `A · K[:, n−1] = K · y` rearranges to
@@ -951,7 +948,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
     coeffs.push(one.clone());
     let cp = FieldPoly::new(coeffs);
 
-    let pa = cp.eval_at_matrix_dispatch(Routes::AUTOMATIC, a);
+    let pa = cp.eval_at_matrix_dispatch(choice, a);
     for i in 0..n {
         for j in 0..n {
             if !pa.get(i, j).is_zero() {
@@ -1954,8 +1951,16 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Winograd levels under the rule of [`gemm_winograd`](super::winograd::gemm_winograd). The exact annihilation check applies
     /// [`FieldPoly::eval_at_matrix`] with `n` dense products.
     pub fn charpoly_keller_gehrig(&self, seed: u64) -> Option<FieldPoly<F>> {
+        self.charpoly_keller_gehrig_dispatch(Routes::AUTOMATIC, seed)
+    }
+
+    pub(crate) fn charpoly_keller_gehrig_dispatch(
+        &self,
+        choice: Routes,
+        seed: u64,
+    ) -> Option<FieldPoly<F>> {
         self.with_krylov_input(|a| {
-            keller_gehrig_charpoly(a, seed, || {
+            keller_gehrig_charpoly(choice, a, seed, || {
                 SchurProduct::Winograd(super::winograd::WinogradAdmission::Structural)
             })
         })
@@ -3272,6 +3277,50 @@ mod tests {
     }
 
     #[test]
+    fn test_kg_scoped_products_and_solve() {
+        use crate::field::matrix::observe_gemm;
+        use crate::field::ple::{
+            last_effective_ple_base_route, reset_last_effective_ple_base_route, PleBaseRoute,
+        };
+        use crate::reference::{Extent, PleShape};
+
+        let exact = |n: usize| Extent::Exactly(n.try_into().unwrap());
+        let routes = Routes::AUTOMATIC
+            .with_transpose_tile(exact(3))
+            .with_ple(PleShape::AUTOMATIC.with_scalar_base(exact(17)));
+        // A noncyclic input stops before verification. At order two the only
+        // product is the Krylov prefix, and at order three A is also squared.
+        for n in [2, 3] {
+            let a = FieldMatrix::<Fp<65521>>::identity(n);
+            reset_last_effective_ple_base_route();
+            let (p, seen) = observe_gemm(|| routes.on(&a).charpoly_keller_gehrig(1));
+            assert_eq!(p, None);
+            assert_eq!(seen.transpose_tile, Some(3));
+            assert_eq!(
+                last_effective_ple_base_route(),
+                Some((17, PleBaseRoute::ScalarBase))
+            );
+        }
+        // Only the owned square reaches the byte panels at this order.
+        let a = FieldMatrix::<Fp<31>>::identity(3);
+        let choice = routes.with_byte_panels(exact(1));
+        let (p, seen) = observe_gemm(|| choice.on(&a).charpoly_keller_gehrig(1));
+        assert_eq!(p, None);
+        assert_eq!(seen.byte_panel_cols, Some(1));
+
+        let a = random_fp::<65521>(8, 8, 0xABCD);
+        let expected = a.charpoly_keller_gehrig(0x101);
+        assert_eq!(expected, Some(a.charpoly_cubic()));
+        for bytes in [3, 5] {
+            let choice = routes.with_transpose_tile(exact(bytes));
+            let (p, seen) = observe_gemm(|| choice.on(&a).charpoly_keller_gehrig(0x101));
+            assert_eq!(p, expected);
+            assert_eq!(seen.transpose_tile, Some(bytes));
+        }
+        assert_eq!(a.charpoly_keller_gehrig(0x101), expected);
+    }
+
+    #[test]
     fn test_kg_products_match_cubic_on_panel_and_generic_fields() {
         fn compare<const P: u64>() {
             for n in [2, 3, 4, 8, 16, 32] {
@@ -3284,7 +3333,8 @@ mod tests {
                             4,
                         )),
                     ] {
-                        let kg = keller_gehrig_charpoly(&a, 0x100 + seed, || product);
+                        let kg =
+                            keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x100 + seed, || product);
                         assert_eq!(kg.as_ref(), Some(&cubic), "p={P} n={n} seed={seed}");
                     }
                 }
@@ -3301,11 +3351,12 @@ mod tests {
         let cubic = a.charpoly_cubic();
         WINOGRAD_SPLITS.set(0);
         assert_eq!(
-            keller_gehrig_charpoly(&a, 0x100, || { SchurProduct::Fused }).as_ref(),
+            keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x100, || { SchurProduct::Fused })
+                .as_ref(),
             Some(&cubic)
         );
         assert_eq!(WINOGRAD_SPLITS.get(), 0);
-        let kg = keller_gehrig_charpoly(&a, 0x100, || {
+        let kg = keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x100, || {
             SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(4))
         });
         assert_eq!(kg, Some(cubic));
@@ -3322,7 +3373,7 @@ mod tests {
         const MERSENNE_61: u64 = (1 << 61) - 1;
         let a = random_fp::<MERSENNE_61>(80, 80, 0x4b61);
         let cubic = a.charpoly_cubic();
-        let kg = keller_gehrig_charpoly(&a, 0x161, || {
+        let kg = keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x161, || {
             SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(4))
         });
         assert_eq!(kg, Some(cubic));
@@ -3338,10 +3389,16 @@ mod tests {
             SchurProduct::Fused,
             SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(2)),
         ] {
-            assert!(keller_gehrig_attempt(&a, 0, product).is_none());
+            assert!(keller_gehrig_attempt(Routes::AUTOMATIC, &a, 0, product).is_none());
             let expected = Some(a.charpoly_cubic());
-            assert_eq!(keller_gehrig_attempt(&a, 1, product), expected);
-            assert_eq!(keller_gehrig_charpoly(&a, 0, || product), expected);
+            assert_eq!(
+                keller_gehrig_attempt(Routes::AUTOMATIC, &a, 1, product),
+                expected
+            );
+            assert_eq!(
+                keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0, || product),
+                expected
+            );
         }
     }
 

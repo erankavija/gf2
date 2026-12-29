@@ -802,7 +802,7 @@ impl Gf2mField_ {
     /// The table path restores `b` to row order in square tiles, `O(k · n)` byte moves,
     /// then runs [`Self::gf256_gemm`]'s product, in the blocks and tiles of
     /// [`Gf256GemmBlocking::structural`](crate::gf2m::Gf256GemmBlocking::structural).
-    /// Allocates the `k · n` bytes of the restored operand.
+    /// Scratch holds the restored operand, row padding and alignment slack.
     ///
     /// # Panics
     ///
@@ -844,6 +844,25 @@ impl Gf2mField_ {
         c: &mut [u8],
         blocking: crate::gf2m::Gf256GemmBlocking,
     ) {
+        self.gf256_gemm_transposed_dispatch(
+            crate::reference::Ordinary,
+            (m, k, n),
+            a,
+            b_t,
+            c,
+            blocking,
+        );
+    }
+
+    pub(crate) fn gf256_gemm_transposed_dispatch(
+        &self,
+        choice: impl crate::reference::Choices,
+        (m, k, n): (usize, usize, usize),
+        a: &[u8],
+        b_t: &[u8],
+        c: &mut [u8],
+        blocking: crate::gf2m::Gf256GemmBlocking,
+    ) {
         let tables = self.gf256_split_tables();
         assert_eq!(a.len(), m * k, "gf256_gemm: a holds m * k bytes");
         assert_eq!(b_t.len(), n * k, "gf256_gemm: b_t holds n * k bytes");
@@ -851,15 +870,7 @@ impl Gf2mField_ {
         let shape = crate::gf2m::byte_table::GemmShape { m, k, n };
         if let Some(tables) = tables {
             crate::gf2m::byte_table::gemm_transposed_bytes(
-                crate::reference::Ordinary,
-                tables,
-                &shape,
-                blocking,
-                a,
-                b_t,
-                c,
-                false,
-                None,
+                choice, tables, &shape, blocking, a, b_t, c, false, None,
             );
         } else {
             self.gf256_raw_product::<true>(&shape, a, b_t, c);

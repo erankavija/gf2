@@ -1288,6 +1288,21 @@ pub fn gf256_gemm_with(
     field.gf256_gemm_dispatch(routes, shape, a, b, c, blocking);
 }
 
+/// Multiply with a transposed right operand as in
+/// [`Gf2mField::gf256_gemm_transposed_with`] under the selected routes.
+/// The slice lengths, panics and cost are the same.
+pub fn gf256_gemm_transposed_with(
+    routes: Routes,
+    field: &Gf2mField,
+    shape: (usize, usize, usize),
+    a: &[u8],
+    b_t: &[u8],
+    c: &mut [u8],
+    blocking: Gf256GemmBlocking,
+) {
+    field.gf256_gemm_transposed_dispatch(routes, shape, a, b_t, c, blocking);
+}
+
 impl<F: FiniteField> std::ops::Mul<&FieldMatrix<F>> for Reference<'_, FieldMatrix<F>> {
     type Output = FieldMatrix<F>;
 
@@ -1394,6 +1409,13 @@ impl<F: FiniteField> Reference<'_, FieldMatrix<F>> {
         self.matrix.charpoly_with_routes(self.routes)
     }
 
+    /// [`FieldMatrix::charpoly_keller_gehrig`] with the chosen routes for
+    /// basis products, the solve and the annihilation check. Same cost and panics.
+    pub fn charpoly_keller_gehrig(&self, seed: u64) -> Option<FieldPoly<F>> {
+        self.matrix
+            .charpoly_keller_gehrig_dispatch(self.routes, seed)
+    }
+
     /// [`FieldMatrix::minpoly`] via projection and cyclic decomposition.
     /// A degree-d candidate may take O(d·n³) operations to verify.
     pub fn minpoly(&self) -> FieldPoly<F> {
@@ -1482,6 +1504,39 @@ pub fn popcount(routes: Routes, words: &[u64]) -> u64 {
 #[must_use]
 pub fn and_popcount(routes: Routes, lhs: &[u64], rhs: &[u64]) -> u64 {
     ops::bind_and_popcount(routes, lhs.len().min(rhs.len()))(lhs, rhs)
+}
+
+/// Build the row combinations of [`m4rm::build_gray_table_flat`] under
+/// the chosen [`BitBackend`]. Takes O(2^width · stride) word operations.
+/// Panics on table size overflow or a short buffer.
+pub fn build_gray_table_flat(
+    routes: Routes,
+    b: &BitMatrix,
+    start: usize,
+    width: usize,
+    buffer: &mut [u64],
+) {
+    m4rm::build_gray_table_dispatch(routes, b, start, width, buffer);
+}
+
+/// Multiply as in [`BitMatrix::strassen_mul_for_test`] with the chosen
+/// routes for sums and leaf products. Panics unless both operands are
+/// square and of equal order. Each recursive level uses seven products.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn strassen_mul(
+    routes: Routes,
+    a: &BitMatrix,
+    b: &BitMatrix,
+    leaf_n: usize,
+    max_depth: usize,
+) -> BitMatrix {
+    crate::alg::strassen::multiply_square_dispatch(
+        routes,
+        a,
+        b,
+        crate::alg::strassen::StrassenConfig { leaf_n, max_depth },
+    )
 }
 
 /// The schedule of a [`BitMatrix`] product when skinny-output admission declines, as

@@ -108,6 +108,13 @@ fn check_padding() {
         gf256_gemm_with(routes, &field, (3, 5, N), &a, &b, &mut out, blocking);
         assert_eq!(out, expected, "{routes:?}");
     });
+    let b_t: Vec<_> = (0..5 * N).map(|i| b[i % 5 * N + i / 5]).collect();
+    check_padded(|routes| {
+        let mut out = vec![0xff; 3 * N];
+        let blocking = Gf256GemmBlocking::structural();
+        gf256_gemm_transposed_with(routes, &field, (3, 5, N), &a, &b_t, &mut out, blocking);
+        assert_eq!(out, expected, "{routes:?}");
+    });
 
     fn check_product<F: FiniteField>(element: impl Fn(u64) -> F) {
         let a = random(9, 5, 179, &element);

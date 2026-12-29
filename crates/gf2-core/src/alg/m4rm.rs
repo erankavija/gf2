@@ -196,6 +196,16 @@ fn build_gray_table(b: &BitMatrix, row_start: usize, k_block: usize, n: usize) -
 /// Panics before storing if the table size overflows or the buffer is short.
 #[doc(hidden)]
 pub fn build_gray_table_flat(b: &BitMatrix, start: usize, width: usize, buffer: &mut [u64]) {
+    build_gray_table_dispatch(Ordinary, b, start, width, buffer);
+}
+
+pub(crate) fn build_gray_table_dispatch(
+    choice: impl Choices,
+    b: &BitMatrix,
+    start: usize,
+    width: usize,
+    buffer: &mut [u64],
+) {
     let stride = b.stride_words();
     if stride == 0 {
         return;
@@ -217,7 +227,7 @@ pub fn build_gray_table_flat(b: &BitMatrix, start: usize, width: usize, buffer: 
         start,
         width,
         buffer,
-        ops::extend_table_kernel(Ordinary, stride),
+        ops::extend_table_kernel(choice, stride),
     );
 }
 

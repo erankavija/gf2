@@ -213,3 +213,64 @@ fn binary_field_products_take_the_forced_slicing() {
     check_sliced(|x| field.element(x & 0xffff));
     check_sliced_bytes();
 }
+
+#[test]
+fn gray_tables_bind_the_forced_backend() {
+    for cols in [0, 1, 63, 64, 65, 257] {
+        let b = BitMatrix::random_seeded(4, cols, 73);
+        // The last of the four selected rows is absent.
+        let mut expected = vec![u64::MAX; 16 * b.stride_words()];
+        m4rm::build_gray_table_flat(&b, 1, 4, &mut expected);
+        let build = |routes| {
+            let mut table = vec![u64::MAX; expected.len()];
+            build_gray_table_flat(routes, &b, 1, 4, &mut table);
+            table
+        };
+        if cols == 0 {
+            assert_eq!(
+                build(Routes::AUTOMATIC.with_bit_backend(BitBackend::Scalar)),
+                expected
+            );
+        } else {
+            super::bit_backend::check(&expected, &format!("{cols} columns"), build);
+        }
+    }
+}
+
+#[test]
+fn strassen_binds_the_forced_backend_and_leaf_schedule() {
+    let shape = M4rmShape::AUTOMATIC
+        .with_table_width(exactly(3))
+        .with_table_count(exactly(2))
+        .with_row_block(exactly(7));
+    // Two levels of aligned quadrant XORs and a ragged leaf.
+    for n in [256, 260] {
+        let a = BitMatrix::random_seeded(n, n, 79);
+        let b = BitMatrix::random_seeded(n, n, 83);
+        let expected = a.mul_row_xor_for_test(&b);
+        assert_eq!(a.strassen_mul_for_test(&b, 1, 2), expected);
+        let routes = Routes::AUTOMATIC
+            .with_m4rm(shape)
+            .with_skinny_output(SkinnyOutput::Baseline);
+        let leaf = m4rm_schedule(routes, n / 4, n / 4);
+        super::bit_backend::check(&expected, &format!("order {n}"), |forced| {
+            reset_m4rm_effective_schedule_observation();
+            let product = strassen_mul(routes.with_bit_backend(forced.bit_backend), &a, &b, 1, 2);
+            assert_eq!(
+                m4rm_effective_schedule_observation(),
+                Observed::Completed(leaf)
+            );
+            product
+        });
+        if n == 256 {
+            let parity = routes.with_skinny_output(SkinnyOutput::Force {
+                tile_cols: Extent::Automatic,
+                slab_bytes: Extent::Automatic,
+            });
+            assert_eq!(
+                observed(|| strassen_mul(parity, &a, &b, 1, 2)),
+                (expected, Observed::Parity)
+            );
+        }
+    }
+}
