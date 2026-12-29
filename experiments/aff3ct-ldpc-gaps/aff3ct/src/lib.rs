@@ -486,6 +486,9 @@ mod tests {
         candidates, inventory, lanes, Aff3ctWorker, Handle, Kind, MinStar, ObservedDecoder,
         Precision, Rule, Selection,
     };
+    use aff3ct_ldpc_gaps::bundle::write_alist;
+    use aff3ct_ldpc_gaps::frames::chunk_frames;
+    use gf2_coding::ldpc::{nr_5g::NrBaseGraph, LdpcCode, LdpcEncoder};
     use std::os::raw::c_int;
     use std::path::Path;
 
@@ -870,6 +873,104 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// AMS with the plain minimum decodes as MS: on noisy frames, some
+    /// converging and some not, every hard decision after every iteration is
+    /// equal. A wave stops after the first iteration whose decisions satisfy
+    /// all checks in all its lanes, so equal decisions at each cap also mean
+    /// equal iteration counts and equal wave stopping.
+    fn plain_minimum_ams_iterates_and_stops_as_min_sum(kind: Kind) {
+        const CAPS: u32 = 50;
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 4);
+        let n = code.n();
+        let directory = gf2_core::test_scratch::scratch("aff3ct-ldpc-gaps");
+        let path = directory.join("h.alist");
+        write_alist(code.tanner_matrix(), &path).expect("alist");
+        let encoder = LdpcEncoder::new(code.clone()).expect("encoder");
+        let noisy = |variance, scale: f32| -> Vec<Vec<f32>> {
+            chunk_frames(&encoder, variance, 1, 0)
+                .take(32)
+                .map(|(_, llrs)| llrs.iter().map(|llr| llr.value() * scale).collect())
+                .collect()
+        };
+        // Min-sum is invariant to the LLR scale. The small one keeps the i8
+        // decoders in range at the code's high variable degrees; at full scale
+        // they saturate or wrap.
+        const IN_RANGE: f32 = 1.0 / 16.0;
+        let (mild, severe) = (noisy(0.4, IN_RANGE), noisy(4.0, IN_RANGE));
+        let mut mixed = mild.clone();
+        for (frame, severe) in mixed.iter_mut().zip(severe).step_by(2) {
+            *frame = severe;
+        }
+        let llrs = [mild, mixed, noisy(0.4, 1.0)].concat().concat();
+        let frames = llrs.len() / n;
+        let satisfied = |word: &[u8]| {
+            (0..code.m()).all(|row| {
+                let ones = code.tanner_matrix().row_iter(row).filter(|&v| word[v] == 1);
+                ones.count() % 2 == 0
+            })
+        };
+
+        let mut compared = 0;
+        for min_sum in runnable() {
+            // The inventory's caps are 25 and 50; take each configuration once.
+            if (min_sum.kind, min_sum.rule, min_sum.iteration_cap) != (kind, Rule::MinSum, CAPS) {
+                continue;
+            }
+            // With every position in the information window, the decisions are
+            // the whole hard-decided word.
+            let decisions = |rule, iteration_cap| {
+                let selection = Selection {
+                    rule,
+                    iteration_cap,
+                    ..min_sum
+                };
+                let mut handle = Handle::build(&path, n, n, true, &selection)
+                    .unwrap_or_else(|error| panic!("{selection:?}: {error}"));
+                let mut words = vec![2; frames * n];
+                handle.decode(&llrs, &mut words, frames);
+                (handle.wave(), words)
+            };
+            let mut stops: Vec<Option<u32>> = Vec::new();
+            let mut mixed_wave = false;
+            for cap in 1..=CAPS {
+                let (wave, words) = decisions(Rule::MinSum, cap);
+                let ams = decisions(Rule::MinStar(MinStar::Min), cap);
+                assert!(ams == (wave, words.clone()), "{min_sum:?} at cap {cap}");
+                stops.resize(frames / wave, None);
+                for (stop, words) in stops.iter_mut().zip(words.chunks(wave * n)) {
+                    let valid = words.chunks(n).filter(|word| satisfied(word)).count();
+                    if valid == wave {
+                        stop.get_or_insert(cap);
+                    }
+                    mixed_wave |= valid > 0 && valid < wave;
+                }
+            }
+            // The frames exercise early stops, failures at the cap and, with
+            // several lanes, converged companions of a failing one.
+            assert!(stops.iter().flatten().any(|&stop| stop > 1), "{min_sum:?}");
+            assert!(stops.contains(&None), "{min_sum:?}");
+            assert_eq!(mixed_wave, min_sum.inter, "{min_sum:?}");
+            compared += 1;
+        }
+        // Scalar in four precisions and INTER in three.
+        assert_eq!(compared, 7);
+    }
+
+    #[test]
+    fn plain_minimum_ams_is_min_sum_under_flooding() {
+        plain_minimum_ams_iterates_and_stops_as_min_sum(Kind::Flooding);
+    }
+
+    #[test]
+    fn plain_minimum_ams_is_min_sum_under_horizontal_layers() {
+        plain_minimum_ams_iterates_and_stops_as_min_sum(Kind::HorizontalLayered);
+    }
+
+    #[test]
+    fn plain_minimum_ams_is_min_sum_under_vertical_layers() {
+        plain_minimum_ams_iterates_and_stops_as_min_sum(Kind::VerticalLayered);
     }
 
     #[test]

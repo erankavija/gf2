@@ -99,7 +99,10 @@ flooding decoders only, of the best flooding arm. The raw lines name every
 excluded configuration with its reason, and each cell of the table counts them by reason.
 The full AFF3CT inventory holds hundreds of configurations per cell.
 `QUICK_COMPARE_AFF3CT` restricts it, for example to `:nms-` for normalized
-min-sum, and the table's header states the restriction.
+min-sum, and the table's header states the restriction. A restricted run is
+an indication and supports no claim about AFF3CT's fastest configuration.
+Scalar i8 decoders add without saturation, so sums at high-degree variable nodes
+may wrap; the inventory keeps them, and their frame errors show the effect.
 The ratios compare the recorded bundles and are not matched in error rate. The
 script's header names the environment it reads.
 [profile-routes.sh](profile-routes.sh) records user-space perf profiles of
