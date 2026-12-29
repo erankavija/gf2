@@ -9,6 +9,11 @@ keywords = ["bitset", "gf2", "bitvec", "galois-field"]
 categories = ["algorithms", "data-structures", "mathematics", "no-std"]
 rust-version = "1.95"
 
+[lib]
+# Benchmarks live in standalone targets. Cargo bench and --benches can
+# skip the release build of the library test harness.
+bench = false
+
 [lints]
 workspace = true
 

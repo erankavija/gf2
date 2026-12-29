@@ -72,7 +72,7 @@ jobs:
       run: CARGO_CI_STEPS='^doctest$' ./scripts/cargo-ci.sh --all
 
     - name: Build benchmarks
-      run: CARGO_CI_STEPS='^bench-build$' ./scripts/cargo-ci.sh --all
+      run: CARGO_CI_STEPS='^bench-build$' python3 scripts/hosted-cargo.py -- ./scripts/cargo-ci.sh --all
 
     # The typestate compile-fail guard uses trybuild, whose .stderr snapshots are
     # rustc-version-specific. The test step above runs on the workspace toolchain
