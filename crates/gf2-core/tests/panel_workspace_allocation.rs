@@ -1768,7 +1768,7 @@ mod concurrent_workspace {
                     panic!("{label}: {route:?}");
                 };
                 #[cfg(feature = "simd")]
-                if split_order == Some(m) {
+                if split_order.is_some() && (m, k, n) == (order, order, order) {
                     assert!(_observed.base_row_tasks().is_some(), "{label}");
                 }
                 // Each call describes its products, their storage, tasks and
