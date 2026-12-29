@@ -557,21 +557,18 @@ def test_quick_compare_counts_each_configuration_once_outside_the_timed_runs(qui
 
 
 def test_quick_compare_skips_a_scalar_configuration_the_incumbent_dominates(quick_compare, tmp_path):
-    _, rows, _, _ = quick_compare(QUICK_COMPARE_CELLS="^1 8 ")
-    assert {(run["workers"], run["batch"]) for run in (row["run"] for row in rows if "run" in row)} \
-        == {(1, 8)}
-    physical = max(run["workers"] for run in (row["run"] for row in quick_compare()[1] if "run" in row))
-    if physical == 1:
-        pytest.skip("the host offers one CPU, so the grid has no cell of several workers")
-    timed = quick_compare(QUICK_COMPARE_CELLS="^([2-9]|[0-9]{2,}) 8 ")[1]
-    ((_, workers, _, _), *_) = orders(timed)
+    cells = list(orders(quick_compare(QUICK_COMPARE_CELLS="^[0-9]+ 8 ")[1]))
+    assert {batch for _, _, batch, _ in cells} == {8}
+    workers = max(workers for _, workers, _, _ in cells)
+    if workers == 1:
+        pytest.skip("on one physical core no cell of several workers has batch 8")
     prior, qualified = tmp_path / "prior.jsonl", tmp_path / "qualified"
     single = reading("aff3ct", "a", [[1000]], code="nr-bg1-r12")
     fast = reading("aff3ct", "b", [[1] * 100] * workers, code="nr-bg1-r12")
     prior.write_text("".join(json.dumps(row) + "\n" for row in (single, fast)))
     qualified.write_text("nr-bg1-r12 b none f32\n")
     _, rows, calls, table = quick_compare(
-        QUICK_COMPARE_CELLS="^([2-9]|[0-9]{2,}) 8 ", QUICK_COMPARE_PRIOR=str(prior),
+        QUICK_COMPARE_CELLS=f"^{workers} 8 ", QUICK_COMPARE_PRIOR=str(prior),
         QUICK_COMPARE_QUALIFIED=str(qualified))
     (skipped,) = [row for row in rows if "skipped" in row]
     assert (skipped["code"], skipped["configuration"]) == ("nr-bg1-r12", "a none f32")

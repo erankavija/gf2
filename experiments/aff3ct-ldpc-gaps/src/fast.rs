@@ -243,8 +243,8 @@ impl FastCell {
                             }
                         };
                         let nanoseconds = (0..self.calls)
-                            .map(|timed| {
-                                let first = slices.first(index, WARM_CALLS + timed);
+                            .map(|nth| {
+                                let first = slices.first(index, WARM_CALLS + nth);
                                 let begin = Instant::now();
                                 call(&mut worker, first);
                                 begin.elapsed().as_nanos() as u64

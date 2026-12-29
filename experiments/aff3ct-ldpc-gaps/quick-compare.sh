@@ -5,13 +5,13 @@
 # Environment: GF2_AFF3CT_ROOT names the staged AFF3CT tree (as for the AFF3CT
 # arm) and GF2_LDPC_BUNDLES the directory holding the bundle directories named
 # in arms.json; a run is refused where a bundle is too small to give every
-# worker frames of its own. QUICK_COMPARE_CALLS sets the timed calls per run (default 100, the
-# fewest a ratio needs).
+# worker frames of its own. QUICK_COMPARE_CALLS sets the timed calls per run
+# (default 100, the fewest a ratio needs).
 # QUICK_COMPARE_AFF3CT, an extended regular expression, keeps the AFF3CT
 # configurations whose "KIND SIMD PRECISION" it matches (default: all), and
 # QUICK_COMPARE_CELLS the cells whose "WORKERS BATCH PINNING" it matches.
-# QUICK_COMPARE_PRIOR lists raw files of earlier runs of the same executables,
-# separated by colons, for their error counts and call bounds.
+# QUICK_COMPARE_PRIOR lists raw files of earlier runs of the same executables on
+# this host, separated by colons, for their error counts and call bounds.
 # QUICK_COMPARE_QUALIFIED names a file of "CODE KIND SIMD PRECISION" lines, the
 # AFF3CT configurations whose bounds may leave a scalar one untimed.
 #
@@ -25,8 +25,8 @@
 # SHA-256 of both executables, AFF3CT's static library included in its arm's.
 # Each executable lists the configurations of a cell with `--candidates`; the
 # raw lines hold a run, an exclusion with its reason, a skipped entry with its
-# bounds, or a failure for every one of them. Each code's table goes to stdout and
-# target/aff3ct-ldpc-gaps/quick-compare/<UTC>.txt as soon as that code's runs
+# bounds, or a failure for every one of them. Each code's table goes to stdout
+# and target/aff3ct-ldpc-gaps/quick-compare/<UTC>.txt as soon as that code's runs
 # finish, beside the raw lines. The ratio is best gf2 frames/s over best AFF3CT
 # frames/s, so a value above 1 means gf2 is faster; the public default ratio
 # takes gf2's default arm, and the flooding ratio restricts both sides to

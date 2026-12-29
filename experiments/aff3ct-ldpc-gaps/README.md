@@ -148,7 +148,8 @@ AFF3CT's frame errors on the bundle once per configuration with `--errors`, and
 every cell of the table shows that count. `quick-compare.sh --errors` makes the
 counts alone, on the indication CPUs. A later run takes them from the raw files
 in `QUICK_COMPARE_PRIOR` when they are of the same bundle, identified by the
-digest of its LLRs. A configuration without a count shows `missing`, with the
+digest of its LLRs. These files must come from the same executables, and from
+the same host where bounds are read. A configuration without a count shows `missing`, with the
 reason below the table. gf2's counts belong to their cell.
 
 **Bounds.** Each reading has bounds from its ordered call times. For every
