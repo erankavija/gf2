@@ -23,9 +23,9 @@ use crate::gf2m::Gf2mElement;
 use crate::gfp::Fp;
 use crate::gfpn::quotient::{HANDLE_COMPARISONS, POLICY_READS};
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement};
-use crate::reference::{self, Routes, SparseProduct, TowerPresentation};
+use crate::reference::{self, Routes, RowStrips, SparseProduct, TowerPresentation};
 use crate::tuning;
-use rayon::{ThreadPool, ThreadPoolBuilder};
+use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use std::any::type_name;
 use std::marker::PhantomData;
 use TableKind::{
@@ -154,6 +154,142 @@ fn convolution_policies() {
     assert_eq!(run::<Ordinary>(), expected);
     assert_eq!(run::<Prepare>(), expected);
     assert_eq!(run::<Prohibit>(), expected);
+}
+
+#[test]
+fn first_products_match_serial_across_pool_widths() {
+    use tuning_campaign_support::transport;
+
+    // Outside callers use the process-wide pool.
+    let Some(width) = transport::child_case::<usize>().unwrap() else {
+        for width in [1usize, 2, 4, 6, 12] {
+            transport::run_libtest_child::<_, ()>(
+                module_path!(),
+                "first_products_match_serial_across_pool_widths",
+                &width,
+                &[("RAYON_NUM_THREADS", width.to_string())],
+            )
+            .unwrap();
+        }
+        return;
+    };
+    assert_eq!(rayon::current_num_threads(), width);
+    assert!(rayon::current_thread_index().is_none());
+    let check = || {
+        fn products<M: ResourceMarker>(strips: RowStrips) -> Vec<u64> {
+            let one = Quotient::one::<M>();
+            let routes = Routes::AUTOMATIC.with_row_strips(strips);
+            let b = block(&one, 96, 3);
+            let x: FieldVec<_> = (0..96).map(|i| b.get(i, 0)).collect();
+            let mut out = Vec::new();
+            for vector in [true, false] {
+                let a = sparse(&one, 96);
+                for first in [true, false] {
+                    use crate::field::sparse_matrix::log_products::LOG_PACK_STRIPS;
+                    LOG_PACK_STRIPS.take();
+                    take_table_observations();
+                    let product = if vector {
+                        routes.on(&a).matvec(&x)
+                    } else {
+                        routes.on(&a).matmat(&b).into_row_major()
+                    };
+                    let counts = take_table_observations();
+                    let packing = LOG_PACK_STRIPS.take();
+                    if M::POLICY == ResourcePolicy::Prohibit {
+                        assert_eq!(packing, None);
+                        assert_eq!(counts, TableObservations::default());
+                        assert_eq!(a.product_packing(), (SparseProductPacking::Native, 0));
+                    } else {
+                        let actual = crate::field::sparse_matrix::last_row_strips().unwrap();
+                        assert_eq!(packing, first.then_some(actual));
+                        match strips {
+                            RowStrips::Rayon => assert_eq!(actual, rayon::current_num_threads()),
+                            RowStrips::Serial => assert_eq!(actual, 1),
+                            RowStrips::Automatic => {}
+                        }
+                        assert_eq!(counts[MatrixLogs].build, usize::from(first));
+                        assert_eq!(counts[MatrixLogs].local, usize::from(!first));
+                        if !first {
+                            assert_eq!(counts[PackedPowers], TableCounts::default());
+                        }
+                    }
+                    out.extend(digits(product.as_slice()));
+                }
+            }
+            out
+        }
+        let expected = products::<Prohibit>(RowStrips::Serial);
+        assert_eq!(products::<Prohibit>(RowStrips::Rayon), expected);
+        for route in [RowStrips::Serial, RowStrips::Automatic, RowStrips::Rayon] {
+            assert_eq!(products::<Ordinary>(route), expected);
+        }
+        use crate::field::sparse_matrix::log_products::LOG_PACK_STRIPS;
+        let one = Quotient::one::<Ordinary>();
+        let x = block(&one, 96, 1).into_row_major();
+        let mut prepared = sparse(&one, 96);
+        let cold = prepared.clone();
+        LOG_PACK_STRIPS.take();
+        prepared.prepare_resources();
+        assert_eq!(LOG_PACK_STRIPS.take(), Some(1));
+        let expected = prepared.matvec_transpose(&x);
+        assert_eq!(LOG_PACK_STRIPS.take(), None);
+        assert_eq!(cold.matvec_transpose(&x), expected);
+        assert_eq!(LOG_PACK_STRIPS.take(), Some(1));
+    };
+    check();
+    workers(width).install(check);
+    transport::write_result_line(std::io::stdout(), &()).unwrap();
+}
+
+#[test]
+fn racing_first_products_publish_one_packing() {
+    const CALLERS: usize = 4;
+    fn race<F: FiniteField>(one: F, kind: TableKind, routes: Routes) {
+        let b = block(&one, 256, 1);
+        let x = b.into_row_major();
+        let a = sparse(&one, x.len());
+        let expected = routes
+            .with_row_strips(RowStrips::Serial)
+            .on(&a.clone())
+            .matvec(&x);
+        let routes = routes.with_row_strips(RowStrips::Rayon);
+        for in_pool in [false, true] {
+            let matrix = a.clone();
+            let start = std::sync::Barrier::new(CALLERS);
+            let run = || {
+                take_table_observations();
+                start.wait();
+                let product = routes.on(&matrix).matvec(&x);
+                assert_eq!(product, expected);
+                take_table_observations()[kind].build
+            };
+            let builds = if in_pool {
+                workers(CALLERS).broadcast(|_| run())
+            } else {
+                std::thread::scope(|scope| {
+                    let calls: Vec<_> = (0..CALLERS).map(|_| scope.spawn(run)).collect();
+                    calls.into_iter().map(|call| call.join().unwrap()).collect()
+                })
+            };
+            assert_eq!(builds.into_iter().sum::<usize>(), 1);
+            assert_ne!(matrix.product_packing().0, SparseProductPacking::Native);
+        }
+        // With more products than workers, a worker waiting for its strips can
+        // steal another first product of the same matrix.
+        for _ in 0..16 {
+            let matrix = a.clone();
+            workers(CALLERS).install(|| {
+                (0..8 * CALLERS).into_par_iter().for_each(|_| {
+                    assert_eq!(routes.on(&matrix).matvec(&x), expected);
+                });
+            });
+        }
+    }
+    race(
+        RuntimeQuotient::one::<Ordinary>(),
+        MatrixLogs,
+        Routes::AUTOMATIC,
+    );
 }
 
 /// A forced table product decodes one period per call. Prohibit wins over

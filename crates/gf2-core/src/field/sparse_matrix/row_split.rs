@@ -1,7 +1,8 @@
 //! The one place where forward sparse products use the Rayon pool.
 //!
 //! A product prepares on the caller: it resolves policies, admits tables and
-//! reads tuning. It then encodes the right operand, split over its cells, and
+//! reads tuning. CSR logarithms share the accepted product strips.
+//! It then encodes the right operand, split over its cells, and
 //! computes its rows, split over the stored entries. Workers borrow what the
 //! caller prepared.
 
@@ -346,29 +347,13 @@ impl RowStrips {
         scratch: impl Fn() -> W + Sync,
         encode: impl Fn(&mut W, &S) -> Option<T> + Sync,
     ) -> Option<Vec<T>> {
-        // One pass without an early exit.
-        if let Some(plan) = self.plan_cells(values.len(), units) {
-            return plan.cells(blank, |cells, out| {
-                let (mut scratch, mut valid) = (scratch(), true);
-                for (cell, value) in out.iter_mut().zip(&values[cells]) {
-                    match encode(&mut scratch, value) {
-                        Some(code) => *cell = code,
-                        None => valid = false,
-                    }
-                }
-                valid
-            });
-        }
-        let (mut scratch, mut valid) = (scratch(), true);
-        let cells = values.iter().map(|value| {
-            encode(&mut scratch, value).unwrap_or_else(|| {
-                valid = false;
-                blank
-            })
-        });
-        // The exact length fills the allocation without capacity checks.
-        let cells = cells.collect();
-        valid.then_some(cells)
+        Plan::encode(
+            self.plan_cells(values.len(), units),
+            values,
+            blank,
+            scratch,
+            encode,
+        )
     }
 
     /// Maps `values` to a compile-time field by `convert`, which keeps length and
@@ -436,18 +421,87 @@ pub(crate) struct Plan {
 pub(crate) enum Plan {}
 
 impl Plan {
+    /// Projects the product's row cuts onto its CSR entries. Empty strips
+    /// retain their place and write an empty slice.
+    #[cfg(not(verify_lean))]
+    pub(super) fn entries(&self, row_ptr: &[usize]) -> Self {
+        #[cfg(feature = "parallel")]
+        {
+            #[cfg(test)]
+            super::log_products::LOG_PACK_STRIPS.set(Some(self.strips.bounds.len() - 1));
+            let bounds = self
+                .strips
+                .bounds
+                .iter()
+                .map(|&r| row_ptr[r] - row_ptr[0])
+                .collect();
+            Self {
+                route: self.route,
+                pool: self.pool,
+                strips: Strips {
+                    bounds,
+                    total: self.strips.total,
+                    heaviest: self.strips.heaviest,
+                },
+            }
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = row_ptr;
+            match *self {}
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn encode<S: Sync, W, T: Copy + Send + Sync>(
+        plan: Option<Self>,
+        values: &[S],
+        blank: T,
+        scratch: impl Fn() -> W + Sync,
+        encode: impl Fn(&mut W, &S) -> Option<T> + Sync,
+    ) -> Option<Vec<T>> {
+        // One pass without an early exit.
+        if let Some(plan) = plan {
+            return plan.cells(blank, |cells, out| {
+                let (mut scratch, mut valid) = (scratch(), true);
+                for (cell, value) in out.iter_mut().zip(&values[cells]) {
+                    match encode(&mut scratch, value) {
+                        Some(code) => *cell = code,
+                        None => valid = false,
+                    }
+                }
+                valid
+            });
+        }
+        let (mut scratch, mut valid) = (scratch(), true);
+        let cells = values.iter().map(|value| {
+            encode(&mut scratch, value).unwrap_or_else(|| {
+                valid = false;
+                blank
+            })
+        });
+        // The exact length fills the allocation without capacity checks.
+        let cells = cells.collect();
+        valid.then_some(cells)
+    }
+
     #[cfg(not(verify_lean))]
     pub(super) fn shares_convolution(
         &self,
         rhs: &[super::convolution::Halves],
         width: usize,
     ) -> bool {
-        self.shares_packed_rhs(rhs, width, super::convolution::PRODUCTS, true)
+        self.shares_packed_rhs::<super::convolution::Halves>(
+            rhs.len(),
+            width,
+            super::convolution::PRODUCTS,
+            true,
+        )
     }
 
     #[cfg(not(verify_lean))]
-    pub(super) fn shares_logs(&self, rhs: &[u32], width: usize) -> bool {
-        self.shares_packed_rhs(rhs, width, 1, false)
+    pub(super) fn shares_logs(&self, rhs_len: usize, width: usize) -> bool {
+        self.shares_packed_rhs::<u32>(rhs_len, width, 1, false)
     }
 
     /// A caller that packs alone shares newly written lines with the strips.
@@ -455,23 +509,23 @@ impl Plan {
     #[cfg(not(verify_lean))]
     fn shares_packed_rhs<T>(
         &self,
-        rhs: &[T],
+        rhs_len: usize,
         width: usize,
         products: usize,
         convolution: bool,
     ) -> bool {
+        let bytes = rhs_len as u128 * size_of::<T>() as u128;
         #[cfg(feature = "parallel")]
         {
             let pool = self.pool;
             if self.route == RowStrips::Rayon
-                || pool.pays(rhs.len(), rhs.len().div_ceil(pool.workers), products)
+                || pool.pays(rhs_len, rhs_len.div_ceil(pool.workers), products)
             {
                 return true;
             }
             // Only a positive line size admits a plan.
             let line = pool.caches.line as u128;
             let l1 = pool.caches.l1d as u128;
-            let bytes = size_of_val(rhs) as u128;
             let operand = bytes.div_ceil(line) * line;
             let private = if convolution { 2 * l1.min(bytes) } else { 0 };
             let row = size_of::<T>() as u128 * width as u128;
@@ -493,7 +547,7 @@ impl Plan {
         }
         #[cfg(not(feature = "parallel"))]
         {
-            let _ = (rhs, width, products, convolution);
+            let _ = (bytes, width, products, convolution);
             match *self {}
         }
     }
@@ -676,7 +730,7 @@ mod tests {
                 pool,
                 strips,
             };
-            assert_eq!(plan.shares_logs(&vec![0u32; n], 1), expected, "{n}");
+            assert_eq!(plan.shares_logs(n, 1), expected, "{n}");
         }
     }
 
@@ -971,6 +1025,29 @@ mod tests {
             let b = FieldMatrix::from_row_major(order, 1, x);
             assert_eq!(a.matmat(&b).as_data_slice(), a.values);
             assert_eq!(SPARSE_ROW_STRIPS.take(), Some(2));
+        });
+    }
+
+    #[test]
+    fn packing_preserves_each_row_strips_entry_range() {
+        let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        pool.install(|| {
+            let ptr = pointers([0, 0, 1, 0, 63, 2, 0, 64, 0, 65, 1]);
+            let plan = RowStrips::Rayon.plan_rows(&ptr, 1).unwrap();
+            let entries = plan.entries(&ptr);
+            let expected: Vec<_> = plan
+                .strips
+                .bounds
+                .windows(2)
+                .flat_map(|b| std::iter::repeat_n(ptr[b[0]], ptr[b[1]] - ptr[b[0]]))
+                .collect();
+            let actual = entries
+                .cells(0, |range, out| {
+                    out.fill(range.start);
+                    true
+                })
+                .unwrap();
+            assert_eq!(actual, expected);
         });
     }
 

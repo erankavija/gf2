@@ -81,7 +81,8 @@ threads-required = 4
 [[profile.default.overrides]]
 filter = '''
     package(gf2-core) and (binary(=sparse_row_split) or (kind(lib)
-        and test(=field::sparse_matrix::row_split::tests::one_mixed_strip_discards_the_rows_of_every_strip)))
+        and (test(=field::sparse_matrix::row_split::tests::one_mixed_strip_discards_the_rows_of_every_strip)
+            or test(/^field::resources::conformance::extension_matrix::(first_products_match_serial_across_pool_widths|racing_first_products_publish_one_packing)$/))))
 '''
 threads-required = 12
 
