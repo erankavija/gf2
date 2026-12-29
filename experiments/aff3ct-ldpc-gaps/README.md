@@ -42,32 +42,66 @@ to set `GF2_AFF3CT_ROOT` and build its static libraries. Use the same recorder
 with `--arm aff3ct-flooding-nms-f32-iterations`. Ordinary
 workspace builds and tests need no AFF3CT installation.
 
-The adapter's second executable, `aff3ct-fast-bench`, times one AFF3CT NMS
-decoder outside the campaign lifecycle: scalar or inter-frame SIMD, flooding,
-horizontal-layered or the layered ONMS decoder, in f32 or i16. It takes a
-bundle directory, the code name, the decoder type, `none` or `INTER`, the
+The adapter's second executable, `aff3ct-fast-bench`, times one AFF3CT decoder
+outside the campaign lifecycle. It takes a bundle directory, the code name,
+`<schedule>:<rule>:<cap>`, `none` or `INTER` for inter-frame SIMD, the
 precision, the worker, batch and call counts, and `pinned` (worker `i` on the
 `i`-th CPU in an order that lists one CPU of every physical core before any
 SMT sibling) or `unpinned`, decodes the whole bundle untimed for frame errors,
-and prints one JSON line with the median call time.
-The shim compiles as C++17, which AFF3CT's SIMD update rules require.
-`gf2-fast-bench` takes the same arguments for a gf2 route: `single`, `lanes`,
-`qc` (`QcDecoder` one frame at a time), `default` (`LdpcBatchDecoder` as
-shipped) or `layered` (`LayeredDecoder` in i8 under the corpus code's
-`LayeredConfig`, cap 25), with SIMD `none` or `avx2` (`none` for `single`,
-`auto` for `default`) and input precision `f32`; its JSON line adds the
-iteration cap. It attaches the corpus block description after
-an exact parity-check comparison. Both executables share the argument parsing,
-call loop and JSON line of `src/fast.rs`.
+and prints one JSON line with the median call time and the decoder's observed
+C++ type, wave, factor, offset and quantizer.
+
+AFF3CT's own factory in the linked archive constructs the decoder, and the
+adapter refuses one whose C++ type differs from the selected schedule, rule and
+precision. The inter-frame flooding and vertical-layered decoders and the
+inter-frame AMS rules exist only in an archive built with aligned `new`.
+[selection.rs](aff3ct/src/selection.rs) holds the inventory of AFF3CT
+configurations: every schedule, SIMD mode, precision, update rule and cap the
+comparison considers. `Selection::validate` states why a configuration is left
+out, and refuses it before any AFF3CT constructor runs.
+`aff3ct-fast-bench --candidates CODE BATCH` lists them for one cell, one per
+line, with a reason after the tab for each excluded one. The adapter's tests
+decode through every runnable configuration of the same inventory.
+
+`gf2-fast-bench` takes the same arguments for a gf2 arm, with input precision
+`f32`, and has the same `--candidates` listing:
+
+| Arm | Decoder | Code | Settings |
+|---|---|---|---|
+| `default auto` | `LdpcBatchDecoder::new` | standard's constructor | the library's |
+| `auto-route auto` | `LdpcBatchDecoder`, route chosen by the library | AList edges with block description | explicit |
+| `single none` | `LdpcBatchDecoder` held on the single-frame route | as above | explicit |
+| `lanes none\|avx2` | `LdpcBatchDecoder` held on the inter-frame lanes | as above | explicit |
+| `qc none\|avx2` | `QcDecoder`, one frame at a time | as above | explicit |
+| `layered none\|avx2` | `LayeredDecoder` in i8, one frame at a time | as above | explicit |
+| `raw-layered none\|avx2` | as `layered` | AList edges alone | explicit |
+
+The explicit flooding settings are `NORMALIZATION` and `ITERATION_CAP` of
+[src/fast.rs](src/fast.rs); the layered ones are the corpus code's
+`LayeredConfig` and `LAYERED_ITERATION_CAP` of [src/batch.rs](src/batch.rs).
+Standard constructors and block descriptions are used only after an exact
+parity-check comparison with the bundle's AList. The `settings` of a JSON line
+hold the check rule, the code's origin, whether the arm is the library's default
+configuration and, per worker and distinct wave of the batch, the executed route
+beside the route of `default auto` at the same batch and worker count. The
+routes are observed after timing by decoding one wave of each size.
+Both executables share the argument parsing, call loop and JSON line of
+`src/fast.rs`.
 For an indication, run `QUICK_COMPARE_CALLS=1 bash experiments/aff3ct-ldpc-gaps/quick-compare.sh`
 with the staged bundle and library paths set; a stated result passes `--window`
 on a quiet host, which the caller arranges.
-[quick-compare.sh](quick-compare.sh) builds both, runs every gf2 route and
-AFF3CT configuration whose wave divides the batch over both bundles and a fixed
-worker, batch and pinning grid, and writes a table per code of
-frames per second, information throughput, frame errors and the best-gf2 to
-best-AFF3CT ratio, overall and over flooding decoders only, under `target/`; its
-header names the environment it reads.
+[quick-compare.sh](quick-compare.sh) builds both, runs the listed
+configurations of both over both bundles and a fixed worker, batch and pinning
+grid, and writes under `target/` a table per code of frames per second,
+information throughput, frame errors, executed gf2 routes, and the ratio to the
+best AFF3CT configuration of the best gf2 arm, of the public default and, over
+flooding decoders only, of the best flooding arm. The raw lines name every
+excluded configuration with its reason, and each cell of the table counts them by reason.
+The full AFF3CT inventory holds hundreds of configurations per cell.
+`QUICK_COMPARE_AFF3CT` restricts it, for example to `:nms-` for normalized
+min-sum, and the table's header states the restriction.
+The ratios compare the recorded bundles and are not matched in error rate. The
+script's header names the environment it reads.
 [profile-routes.sh](profile-routes.sh) records user-space perf profiles of
 gf2's QC and layered routes in `gf2-fast-bench` on the full host and
 writes each profile's top self-time symbols under `target/`.

@@ -1,22 +1,22 @@
-// AFF3CT v4.7.0 NMS decoders: scalar flooding with a counting replay prototype,
-// and the flooding and horizontal-layered decoders with inter-frame SIMD in
-// f32, i16 and i8.
+// AFF3CT v4.7.0 LDPC decoders: any belief-propagation decoder the archive's own
+// factory builds, and scalar flooding f32 NMS with a counting replay prototype.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <numeric>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <typeinfo>
 #include <vector>
 
-#include <typeinfo>
+#include <cxxabi.h>
 
+#include "Factory/Module/Decoder/LDPC/Decoder_LDPC.hpp"
 #include "Module/Decoder/LDPC/BP/Flooding/Decoder_LDPC_BP_flooding.hpp"
-#include "Module/Decoder/LDPC/BP/Flooding/Decoder_LDPC_BP_flooding_inter.hpp"
-#include "Module/Decoder/LDPC/BP/Horizontal_layered/Decoder_LDPC_BP_horizontal_layered.hpp"
-#include "Module/Decoder/LDPC/BP/Horizontal_layered/Decoder_LDPC_BP_horizontal_layered_inter.hpp"
-#include "Module/Decoder/LDPC/BP/Horizontal_layered/ONMS/Decoder_LDPC_BP_horizontal_layered_ONMS_inter.hpp"
-#include "Tools/Code/LDPC/Update_rule/NMS/Update_rule_NMS_simd.hpp"
 #include "Tools/Code/LDPC/AList/AList.hpp"
 #include "Tools/Code/LDPC/Update_rule/NMS/Update_rule_NMS.hpp"
 
@@ -25,6 +25,11 @@ namespace {
 // AFF3CT pairs each LLR type with a decision type of the same width.
 template<typename Q>
 struct Bit_type;
+template<>
+struct Bit_type<double>
+{
+    typedef int64_t type;
+};
 template<>
 struct Bit_type<float>
 {
@@ -40,22 +45,26 @@ struct Bit_type<int8_t>
 {
     typedef int8_t type;
 };
-/// Fixed-point types round `value * scale` and saturate at `limit`.
+
+/// Fixed-point types round `value * scale` and saturate at `limit`;
+/// floating-point types take the value unchanged.
 template<typename Q>
-struct Quantize
+Q quantize(float value, float scale, float limit)
 {
-    static Q apply(float value, float scale, Q limit)
-    {
-        const float scaled = std::nearbyint(value * scale);
-        if (scaled > (float)limit) return limit;
-        if (scaled < -(float)limit) return (Q)-limit;
-        return (Q)scaled;
-    }
-};
-template<>
-struct Quantize<float> {
-    static float apply(float value, float, float) { return value; }
-};
+    if (std::is_floating_point<Q>::value) return (Q)value;
+    return (Q)std::max(-limit, std::min(limit, std::nearbyint(value * scale)));
+}
+
+/// The demangled dynamic type of `object`.
+template<typename T>
+std::string type_name(const T& object)
+{
+    int status = 0;
+    std::unique_ptr<char, decltype(&std::free)> name(
+      abi::__cxa_demangle(typeid(object).name(), 0, 0, &status), &std::free);
+    if (status != 0) throw std::runtime_error("cannot demangle a decoder type");
+    return name.get();
+}
 
 /// The counter a flooding decoder fills while it iterates.
 struct Iteration_counter
@@ -105,6 +114,8 @@ struct Handle_base
     virtual ~Handle_base() {}
     virtual int frames_per_wave() const = 0;
     virtual const char* name() const = 0;
+    /// The decoder's C++ type, which names its schedule, rule and LLR type.
+    virtual const char* specialization() const = 0;
     /// Whether this decoder reports its own iteration count.
     virtual bool has_counter() const = 0;
     /// Decodes `frames` frames; `ites` may be null when counts are not wanted.
@@ -114,7 +125,7 @@ struct Handle_base
 };
 
 template<typename Q, class Decoder>
-Handle_base* make_handle(Decoder* built, Iteration_counter* counter, int K, int N, int wave, float scale, Q limit);
+Handle_base* make_handle(Decoder* built, Iteration_counter* counter, int K, int N, int wave, float scale, float limit);
 
 /// A handle owning one AFF3CT decoder and the buffers its calls need.
 template<typename Q, class Decoder>
@@ -126,12 +137,13 @@ struct Owned_handle : Handle_base
     int N;
     int wave;
     float scale;
-    Q limit;
+    float limit;
     std::string decoder_name;
+    std::string decoder_type;
     std::vector<Q> input;
     std::vector<typename Bit_type<Q>::type> output;
 
-    Owned_handle(Decoder* built, Iteration_counter* counter_, int K_, int N_, int wave_, float scale_, Q limit_)
+    Owned_handle(Decoder* built, Iteration_counter* counter_, int K_, int N_, int wave_, float scale_, float limit_)
       : decoder(built)
       , counter(counter_)
       , K(K_)
@@ -140,6 +152,7 @@ struct Owned_handle : Handle_base
       , scale(scale_)
       , limit(limit_)
       , decoder_name(built->get_name() + " backend=" + mipp::InstructionFullType + " wave=" + std::to_string(wave_))
+      , decoder_type(type_name(*built))
       , input((size_t)wave_ * (size_t)N_)
       , output((size_t)wave_ * (size_t)K_)
     {
@@ -150,6 +163,7 @@ struct Owned_handle : Handle_base
 
     int frames_per_wave() const { return wave; }
     const char* name() const { return decoder_name.c_str(); }
+    const char* specialization() const { return decoder_type.c_str(); }
     bool has_counter() const { return counter != 0; }
     Handle_base* clone() const { return make_handle<Q>(decoder->clone(), 0, K, N, wave, scale, limit); }
 
@@ -160,7 +174,7 @@ struct Owned_handle : Handle_base
         {
             const float* source = llrs + (size_t)w * (size_t)wave * (size_t)N;
             for (size_t i = 0; i < input.size(); i++)
-                input[i] = Quantize<Q>::apply(source[i], scale, limit);
+                input[i] = quantize<Q>(source[i], scale, limit);
             if (counter != 0) counter->iterations = 0;
             const int status = decoder->decode_siho(input.data(), output.data(), -1, false);
             unsigned char* target = bits + (size_t)w * (size_t)wave * (size_t)K;
@@ -177,7 +191,7 @@ struct Owned_handle : Handle_base
 };
 
 template<typename Q, class Decoder>
-Handle_base* make_handle(Decoder* built, Iteration_counter* counter, int K, int N, int wave, float scale, Q limit)
+Handle_base* make_handle(Decoder* built, Iteration_counter* counter, int K, int N, int wave, float scale, float limit)
 {
     return new Owned_handle<Q, Decoder>(built, counter, K, N, wave, scale, limit);
 }
@@ -200,84 +214,58 @@ void report(char* err, int errlen, const std::string& message)
     err[length] = '\0';
 }
 
-/// What `a3_new` passes to every decoder constructor.
-struct Build
-{
-    int K;
-    int N;
-    int n_ite;
-    const aff3ct::tools::Sparse_matrix* H;
-    float norm_factor;
-    bool enable_syndrome;
-    int syndrome_depth;
-    float scale;
-    float limit;
-};
-
-template<typename Q, template<class, class, class> class Family, class Rule>
-Handle_base* build_ruled(const Build& b, const Rule& rule, int wave)
+/// The decoder the archive's factory builds, owned with its buffers.
+template<typename Q>
+Handle_base* build(const aff3ct::factory::Decoder_LDPC& factory,
+                   const aff3ct::tools::Sparse_matrix& H,
+                   float scale,
+                   float limit)
 {
     typedef typename Bit_type<Q>::type B;
-    Family<B, Q, Rule>* decoder =
-      new Family<B, Q, Rule>(b.K, b.N, b.n_ite, *b.H, iota_positions(b.K), rule, b.enable_syndrome, b.syndrome_depth);
-    return make_handle<Q>(decoder, 0, b.K, b.N, wave, b.scale, (Q)b.limit);
+    typedef aff3ct::module::Decoder_SIHO<B, Q> Decoder;
+    std::unique_ptr<Decoder> decoder(factory.build_siso<B, Q>(H, iota_positions(factory.K)));
+    const int wave = (int)decoder->get_n_frames_per_wave();
+    const int lanes = factory.simd_strategy == "INTER" ? mipp::N<Q>() : 1;
+    if (wave != lanes)
+        throw std::runtime_error("the archive decodes waves of " + std::to_string(wave) +
+                                 " frames where this build has " + std::to_string(lanes) + " lanes");
+    return make_handle<Q>(decoder.release(), 0, factory.K, factory.N, wave, scale, limit);
 }
 
-/// AFF3CT's fixed-point SIMD rule takes the factor as a count of eighths.
-template<typename Q, template<class, class, class> class Family>
-Handle_base* build_inter(const Build& b)
+/// Scalar flooding f32 NMS that counts its iterations.
+Handle_base* build_counting(const aff3ct::factory::Decoder_LDPC& factory, const aff3ct::tools::Sparse_matrix& H)
 {
-    using aff3ct::tools::Update_rule_NMS_simd;
-    const int wave = mipp::N<Q>();
-    if (typeid(Q) == typeid(float))
-        return build_ruled<Q, Family, Update_rule_NMS_simd<Q> >(b, Update_rule_NMS_simd<Q>(b.norm_factor), wave);
-    const float eighths = b.norm_factor * 8.f;
-#define GF2_EIGHTHS(F)                                                                                                 \
-    if (eighths == (float)F)                                                                                           \
-        return build_ruled<Q, Family, Update_rule_NMS_simd<Q, F> >(b, Update_rule_NMS_simd<Q, F>(b.norm_factor), wave);
-    GF2_EIGHTHS(1) GF2_EIGHTHS(2) GF2_EIGHTHS(3) GF2_EIGHTHS(4)
-    GF2_EIGHTHS(5) GF2_EIGHTHS(6) GF2_EIGHTHS(7) GF2_EIGHTHS(8)
-#undef GF2_EIGHTHS
-    throw std::invalid_argument("a fixed-point normalization factor is a whole number of eighths");
-}
-
-template<typename Q>
-Handle_base* build_onms(const Build& b)
-{
-    typedef typename Bit_type<Q>::type B;
-    typedef aff3ct::module::Decoder_LDPC_BP_horizontal_layered_ONMS_inter<B, Q> Decoder;
-    Decoder* decoder = new Decoder(b.K, b.N, b.n_ite, *b.H, iota_positions(b.K), b.norm_factor, (Q)0,
-                                   b.enable_syndrome, b.syndrome_depth);
-    return make_handle<Q>(decoder, 0, b.K, b.N, mipp::N<Q>(), b.scale, (Q)b.limit);
-}
-
-template<typename Q>
-Handle_base* build_simd(const std::string& kind, const Build& b)
-{
-    if (kind == "flooding") return build_inter<Q, aff3ct::module::Decoder_LDPC_BP_flooding_inter>(b);
-    if (kind == "layered") return build_inter<Q, aff3ct::module::Decoder_LDPC_BP_horizontal_layered_inter>(b);
-    if (kind == "layered-onms") return build_onms<Q>(b);
-    throw std::invalid_argument("unknown decoder type " + kind);
+    typedef aff3ct::tools::Update_rule_NMS<float> Rule;
+    typedef Counting_flooding<float, Rule> Decoder;
+    Decoder* decoder =
+      new Decoder(factory.K, factory.N, factory.n_ite, H, iota_positions(factory.K), Rule(factory.norm_factor),
+                  factory.enable_syndrome, factory.syndrome_depth);
+    return make_handle<float>(decoder, &decoder->counter, factory.K, factory.N, 1, 1.f, 0.f);
 }
 
 } // namespace
 
 extern "C" {
 
+/// Builds the decoder that AFF3CT's factory names `type`, `implem`, `min` and
+/// `simd`, over LLRs of `bits` bits. `offset` is in units of the decoder's
+/// LLRs. The caller refuses the combinations AFF3CT constructs with undefined
+/// behavior.
 void* a3_new(const char* alist_path,
              int K,
              int N,
              int n_ite,
-             const char* kind,
+             const char* type,
              const char* implem,
+             const char* min,
              const char* simd,
-             const char* precision,
+             int bits,
              float norm_factor,
-             float /*offset*/,
+             float offset,
              int enable_syndrome,
-             int syndrome_depth,
              float quant_scale,
              float quant_limit,
+             int counting,
              char* err,
              int errlen)
 {
@@ -289,7 +277,7 @@ void* a3_new(const char* alist_path,
             report(err, errlen, std::string("cannot open ") + alist_path);
             return 0;
         }
-        aff3ct::tools::Sparse_matrix H = aff3ct::tools::AList::read(stream);
+        const aff3ct::tools::Sparse_matrix H = aff3ct::tools::AList::read(stream);
         if ((int)H.get_n_rows() != N)
         {
             report(err, errlen,
@@ -297,31 +285,27 @@ void* a3_new(const char* alist_path,
                      " variable nodes, not " + std::to_string(N));
             return 0;
         }
-        if (std::string(implem) != "NMS" || syndrome_depth != 1)
-            throw std::invalid_argument("only NMS at syndrome depth one is supported");
-        const std::string type(kind), strategy(simd), width(precision);
-        const Build b = { K, N, n_ite, &H, norm_factor, enable_syndrome != 0, syndrome_depth, quant_scale, quant_limit };
-        if (strategy == "INTER")
+        aff3ct::factory::Decoder_LDPC factory;
+        factory.K = K;
+        factory.N_cw = factory.N = N;
+        factory.n_ite = n_ite;
+        factory.type = type;
+        factory.implem = implem;
+        factory.min = min;
+        factory.simd_strategy = simd;
+        factory.norm_factor = norm_factor;
+        factory.offset = offset;
+        factory.enable_syndrome = enable_syndrome != 0;
+        factory.syndrome_depth = 1;
+        if (counting != 0) return build_counting(factory, H);
+        switch (bits)
         {
-            if (width == "f32") return build_simd<float>(type, b);
-            if (width == "i16") return build_simd<int16_t>(type, b);
-            if (width == "i8") return build_simd<int8_t>(type, b);
-            throw std::invalid_argument("unknown precision " + width);
+            case 8: return build<int8_t>(factory, H, quant_scale, quant_limit);
+            case 16: return build<int16_t>(factory, H, quant_scale, quant_limit);
+            case 32: return build<float>(factory, H, quant_scale, quant_limit);
+            case 64: return build<double>(factory, H, quant_scale, quant_limit);
         }
-        if (strategy != "" || width != "f32")
-            throw std::invalid_argument("a decoder without SIMD is f32");
-        if (type == "layered")
-        {
-            typedef aff3ct::tools::Update_rule_NMS<float> Rule;
-            return build_ruled<float, aff3ct::module::Decoder_LDPC_BP_horizontal_layered, Rule>(b, Rule(norm_factor), 1);
-        }
-        if (type != "flooding") throw std::invalid_argument("unknown decoder type " + type);
-        typedef aff3ct::tools::Update_rule_NMS<float> Rule;
-        typedef Counting_flooding<float, Rule> Decoder;
-        Decoder* decoder = new Decoder(K, N, n_ite, H, iota_positions(K), Rule(norm_factor),
-                                        enable_syndrome != 0, syndrome_depth);
-        Handle_base* handle = new Owned_handle<float, Decoder>(decoder, &decoder->counter, K, N, 1, 1.f, 0.f);
-        return handle;
+        throw std::invalid_argument("no LLR type of " + std::to_string(bits) + " bits");
     }
     catch (const std::exception& error)
     {
@@ -333,6 +317,19 @@ void* a3_new(const char* alist_path,
         report(err, errlen, "aff3ct threw a non-standard exception");
         return 0;
     }
+}
+
+/// Frames one inter-frame SIMD wave of `bits`-bit LLRs holds.
+int a3_lanes(int bits)
+{
+    switch (bits)
+    {
+        case 8: return mipp::N<int8_t>();
+        case 16: return mipp::N<int16_t>();
+        case 32: return mipp::N<float>();
+        case 64: return mipp::N<double>();
+    }
+    return 0;
 }
 
 int a3_has_counter(void* h)
@@ -351,6 +348,12 @@ const char* a3_name(void* h)
 {
     if (h == 0) return "";
     return static_cast<Handle_base*>(h)->name();
+}
+
+const char* a3_specialization(void* h)
+{
+    if (h == 0) return "";
+    return static_cast<Handle_base*>(h)->specialization();
 }
 
 int a3_decode(void* h, const float* llrs, unsigned char* bits, int frames)

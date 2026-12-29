@@ -313,6 +313,38 @@ def test_closing_table_checks_receipt_binding_and_quality_inputs(tmp_path):
         closing.render(pilot, [], quality)
 
 
+def test_quick_compare_table_states_routes_ratios_and_every_exclusion():
+    cell = {"code": "c", "workers": 1, "batch": 8, "pinning": "pinned"}
+
+    def run(side, kind, fps, settings):
+        return {"side": side, "run": {**cell, "kind": kind, "simd": "none", "precision": "f32",
+                                      "iteration_cap": 50, "frame_errors": 1, "quality_frames": 8,
+                                      "frames_per_second": fps, "info_mbps": 1.0,
+                                      "settings": settings}}
+
+    def workers(*routes):
+        return [[{"route": route, "is_default_route": default}] for route, default in routes]
+
+    rows = [
+        run("gf2", "default", 30.0, {"is_default_configuration": True,
+                                     "workers": workers(("Qc(Avx2)", True))}),
+        run("gf2", "raw-layered", 80.0, {"is_default_configuration": False,
+                                         "workers": workers(("Layered(Avx2)", False))}),
+        run("aff3ct", "flooding:ms:50", 20.0, {}),
+        run("aff3ct", "legacy-layered:ms:50", 40.0, {}),
+        *[{"side": "aff3ct", **cell, "configuration": name, "excluded": "too wide"}
+          for name in ("a", "b")],
+        {"side": "aff3ct", **cell, "configuration": "d", "failed": "no memory"},
+        {"side": "aff3ct", **cell, "code": "other", "configuration": "e", "excluded": "elsewhere"},
+    ]
+    table = load("quick-compare-table").render(rows, "c")
+    for line in ("  ratio 2.000", "  public default ratio 0.750", "  flooding ratio 1.500",
+                 "  excluded aff3ct 2: too wide", "  failed aff3ct d: no memory"):
+        assert line in table.splitlines()
+    assert "  Qc(Avx2)*" in table and "  Layered(Avx2)\n" in table
+    assert "elsewhere" not in table
+
+
 def test_output_under_a_linked_target_is_accepted(tmp_path, monkeypatch):
     """A repository whose target/ is a symbolic link to another disk still owns its output."""
     import campaign

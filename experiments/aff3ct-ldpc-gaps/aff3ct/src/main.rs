@@ -13,27 +13,14 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("case does not decode: {error}"))?;
     let workload = Workload::load(&case)?;
     check_request(&request, &case, workload.manifest.frames)?;
-    let selection = Selection::from_environment()?;
+    let selection = Selection::from_environment(&case)?;
     let (n, k) = (workload.manifest.n, workload.manifest.k);
     let batch = case.batch_size as usize;
     let llrs = workload.frames(0, batch);
 
     let setup_start = Instant::now();
-    let prototype = Handle::build(
-        &workload.alist(),
-        k,
-        n,
-        case.iteration_cap,
-        case.normalization_factor,
-        case.syndrome_stopping,
-        &selection,
-    )?;
-    let settings = selection.settings(
-        case.normalization_factor,
-        case.iteration_cap,
-        case.syndrome_stopping,
-        prototype.wave() as u32,
-    );
+    let prototype = Handle::counting(&workload.alist(), k, n, case.syndrome_stopping, &selection)?;
+    let settings = selection.settings(case.syndrome_stopping, prototype.wave() as u32);
     if quality.settings != settings {
         return Err("the prepared quality was produced under other settings".to_owned());
     }
@@ -74,13 +61,7 @@ fn run() -> Result<(), String> {
         workers_observed: cell.workers_observed,
         cpus_observed: arm::observed_cpus(),
         selected_path: Some(format!(
-            "{name} simd={} precision={}, clone per worker; {} pinned workers, {} process threads",
-            if selection.simd.is_empty() {
-                "none"
-            } else {
-                &selection.simd
-            },
-            selection.precision,
+            "{name} simd=none precision=f32, clone per worker; {} pinned workers, {} process threads",
             cell.workers_observed,
             cell.threads.ready
         )),

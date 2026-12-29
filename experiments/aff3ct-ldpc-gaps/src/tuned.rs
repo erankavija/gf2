@@ -2,7 +2,9 @@
 //! candidate envelope of the QC route's confirmation.
 
 use crate::arm;
-use crate::batch::{probe_stages, run_with_policy, ArmPolicy, CellContext, STAGE_PROBES};
+use crate::batch::{
+    probe_stages, run_with_policy, wave_routes, ArmPolicy, CellContext, WaveRoute, STAGE_PROBES,
+};
 use crate::driver::CellRun;
 use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::{
@@ -12,7 +14,7 @@ use gf2_coding::ldpc::{
 use gf2_coding::tuning::{self, CodingTuning, CodingTuningCodec, DecodeSelectors};
 use gf2_core::tuning::{ProfileRegistryBuilder, SectionResolution};
 use gf2_kernels_simd::ldpc_lanes::LANES;
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use tuning_campaign_support::protocol::sha256_hex;
@@ -62,27 +64,6 @@ pub fn install_envelope(envelope: &str) -> Result<EnvelopeIdentity, String> {
         }),
         other => Err(format!("the coding section resolves as {other:?}")),
     }
-}
-
-/// The route production selects for the first wave of a batch of `batch`
-/// frames, from the whole batch's context. A shorter final wave takes a route
-/// of its own, which the decoder reports only as it decodes.
-fn wave_routes(decoder: &LdpcBatchDecoder, batch: usize, workers: NonZeroUsize) -> Vec<WaveRoute> {
-    vec![WaveRoute {
-        frames: batch.min(LANES),
-        route: decoder.batch_route_with_workers(batch, workers),
-    }]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-struct WaveRoute {
-    frames: usize,
-    #[serde(serialize_with = "debug_name")]
-    route: BatchRoute,
-}
-
-fn debug_name<S: Serializer>(route: &BatchRoute, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(&format_args!("{route:?}"))
 }
 
 /// Untimed diagnostics, journalled by the runner as a child diagnostic.
@@ -148,9 +129,9 @@ fn verify_executed_routes(
     for (worker, (route, reported)) in context.executed_routes.iter().zip(observations).enumerate()
     {
         let route = route.ok_or_else(|| format!("worker {worker} decoded no wave"))?;
-        // A final wave that takes another route than the first leaves the
-        // stage probe without one route to measure.
-        if reported.last().map(|wave| wave.route) != Some(route) {
+        // Waves on several routes leave the stage probe without one route to
+        // measure.
+        if reported.iter().any(|wave| wave.route != route) {
             return Err(format!(
                 "worker {worker} decoded on {route:?} after reporting {reported:?}"
             ));
@@ -228,7 +209,7 @@ impl ArmPolicy for TunedProfile {
         let selected_path = format!(
             "gf2-coding LdpcBatchDecoder f32 flooding normalized min-sum, default construction \
          under tuning profile {} (lane_min_frames {} lane_max_edges {}), QC structure attached \
-         {}, first-wave route {}, executed routes by worker {:?}, batches of {batch} frames in waves of {LANES}, lane workspace {} bytes per worker, \
+         {}, wave routes {}, executed routes by worker {:?}, batches of {batch} frames in waves of {LANES}, lane workspace {} bytes per worker, \
          reused decoder per worker; {} pinned workers, {} process threads",
             self.envelope.id,
             selectors.lane_min_frames(),
@@ -744,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn the_route_report_names_the_first_wave_of_the_batch() {
+    fn the_route_report_names_every_distinct_wave_of_the_batch() {
         let decoder = LdpcBatchDecoder::with_selectors(
             batch_code(),
             config(0.75, true),
@@ -759,7 +740,7 @@ mod tests {
         };
         assert_eq!(sizes(3), [3]);
         assert_eq!(sizes(LANES), [LANES]);
-        assert_eq!(sizes(2 * LANES + 3), [LANES]);
+        assert_eq!(sizes(2 * LANES + 3), [LANES, 3]);
         assert!(wave_routes(&decoder, LANES + 1, NonZeroUsize::MIN)
             .iter()
             .all(|wave| wave.route == BatchRoute::SingleFrame));

@@ -104,31 +104,38 @@ the main thread includes the hand-over to the pool and the wait for it.
 
 - **Issues:** @/issue/07ca8585 (check-node update and decode cells),
   @/issue/1358d6ab (integrated tree), @/issue/de311215 (QC route).
-- **Reference:** AFF3CT v4.7.0 (`@/citation/Cassagne2019`) normalized min-sum
+- **Reference:** AFF3CT v4.7.0 (`@/citation/Cassagne2019`) belief-propagation
   decoders, built as in [Reference builds](#reference-builds). The fastest
-  configuration is the best over scalar f32 flooding and horizontal-layered, and
-  inter-frame SIMD flooding, horizontal-layered and layered ONMS at f32 and i16,
-  at each worker, batch and pinning cell. The flooding f32 scalar decoder is the
-  matched algorithm and the other configurations bound it from above.
+  configuration is the best, at each worker, batch and pinning cell, over the
+  harness's inventory of schedules, scalar and inter-frame SIMD modes,
+  precisions, update rules and iteration caps. The harness names every
+  configuration it leaves out with the reason. Scalar flooding f32 normalized
+  min-sum is the matched algorithm and the other configurations bound it from
+  above.
 - **gf2 path:** on the DVB-T2 rate-$1/2$ normal frame (`@/citation/Etsi2015`) and
   the NR base graph 1 mother code at lifting $Z = 384$
   (`@/citation/ThreeGpp2017`), over recorded f32 LLR bundles with syndrome
-  stopping, the harness runs five route configurations:
-  `single`, `lanes` (SIMD none and AVX2), `qc` (`QcDecoder`, one frame at a
-  time; SIMD none and AVX2) and `default` (`LdpcBatchDecoder` as shipped, SIMD
-  auto) are flooding normalized min-sum with factor $0.75$ and iteration cap
-  $50$; `layered` is a separate i8 `LayeredDecoder` under the corpus code's
-  `LayeredConfig` with cap $25$ (SIMD none and AVX2).
+  stopping. `default` is `LdpcBatchDecoder::new` on the standard's constructor.
+  `auto-route`, `single`, `lanes` and `qc` are flooding normalized min-sum with
+  factor $0.75$ and iteration cap $50$; `layered` and `raw-layered` are the i8
+  `LayeredDecoder` under the corpus code's `LayeredConfig` with cap $25$, the
+  latter on the parity-check edges alone. Every arm records the route each
+  worker executed and whether it is the library's default for the code, batch
+  and worker count. The
+  [harness documentation](../../experiments/aff3ct-ldpc-gaps/README.md) says
+  which arms select a route or settings explicitly.
 - **Harness:** [`experiments/aff3ct-ldpc-gaps`](../../experiments/aff3ct-ldpc-gaps/README.md),
   with `aff3ct-fast-bench` and `gf2-fast-bench` as the two arms, both built with
   `-C target-cpu=native`. For $P$ available physical cores and $T$ logical CPUs,
   pinned (workers, batch) cells are $(1,1)$, $(1,8)$, $(1,16)$, $(P,8)$,
   $(P,16)$ and $(T,16)$. The last two also run unpinned. The harness merges
-  duplicate cells and skips batches that cannot fill whole native waves.
+  duplicate cells and excludes, by name, AFF3CT configurations whose native wave
+  does not divide the batch.
 - **Output:** the host line, the SHA-256 of both executables and of AFF3CT's
   static library, then per code a table of frames per second, information
-  throughput, frame errors and iteration cap per decoder, and the ratio of best
-  gf2 to best AFF3CT frames per second overall and over flooding decoders only,
+  throughput, frame errors, iteration cap and executed gf2 route per decoder, and
+  the ratio to the best AFF3CT frames per second of the best gf2 arm, of the
+  public default, and over flooding decoders only,
   at `target/aff3ct-ldpc-gaps/quick-compare/<UTC>.txt`.
 - **Command:**
 
