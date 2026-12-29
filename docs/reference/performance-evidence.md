@@ -42,11 +42,11 @@ configurations of one reference, it selects the fastest checked one per cell.
 | gf2x 1.3.0 | [Carry-less product staging script](../../experiments/clmul-compare/stage-references.sh) | PCLMULQDQ low-level multiplication, detected by configure; the fastest prefix per size |
 | ISA-L | [GF(2^8) staging script](../../experiments/gf256-baselines/stage-references.sh) | The multibinary entry point `gf_vect_mad` selects among its SSE, AVX, AVX2 and AVX-512 variants, GFNI ones included, by CPUID at load |
 | M4RI | [GF(2^8) staging script](../../experiments/gf256-baselines/stage-references.sh) | The library's SSE2 kernels |
-| M4RIE | [GF(2^8) staging script](../../experiments/gf256-baselines/stage-references.sh) | The three multiplication routines named by the entry that uses it |
-| FLINT 3.6.0 | Installed system library or native `--enable-shared --disable-static --enable-pthread --enable-assembly --enable-avx2` with `-O3 -march=native`, OpenBLAS and required `fft_small` detection. Both C11 clients use `-O3 -march=native` | Eligible `fq_nmod`, `fq_zech` and `fq` configurations with automatic selection or forced KS or classical GEMM. The system `fq_nmod` dense conversion serves as the sparse RREF fallback |
-| NTL 11.6.0 | Both reference image builds use `SHARED=on NTL_GMP_LIP=on` and NTL's default compiler flags. The `/opt/ntl-gf2x` build also uses `NTL_GF2X_LIB=on GF2X_PREFIX=/usr/local`. The independent $\mathrm{GF}(p^n)$ harness uses a staged or system NTL. The C++17 clients use `-O3 -march=native` | `ntl_bitpoly_bench` runs against every configuration `benchmarks/run.sh` is given, by default both image builds, and the fastest is the denominator per cell; it tests irreducibility with `IterIrredTest`, NTL's only `GF2X` irreducibility test. The other image clients use `/usr/local` because gf2x speeds up `GF2X` and slows GF(2^32) matrix multiplication. The $\mathrm{GF}(p^n)$ comparison evaluates eligible `zz_pE` and `ZZ_pE` configurations |
-| LinBox 1.7.1 with Givaro 4.2.2 | System libraries. C++17 clients use `-O3 -march=native` and OpenBLAS. Dense clients use `pkg-config` flags, with sequential and `-fopenmp` builds. The sparse client uses `-fopenmp -DDISABLE_COMMENTATOR` | Eligible `MatrixDomain`, Toom–Cook and sparse configurations |
-| fflas-ffpack 2.5.0 with Givaro 4.2.2 | System libraries and the same dense and sparse client options as LinBox | Eligible Classic `fgemm` and CSR sparse configurations |
+| M4RIE | The [GF(2^8) staging script](../../experiments/gf256-baselines/stage-references.sh) builds the byte-field reference. The $\mathrm{GF}(p^n)$ C11 client uses `pkg-config --cflags --libs m4rie` against the system library | The byte-field comparison names its three multiplication routines. The $\mathrm{GF}(p^n)$ client uses sliced Karatsuba and bilinear GEMM |
+| FLINT 3.6.0 | The $\mathrm{GF}(p^n)$ stages are `system`, `native` and `native-lto`. Native FLINT uses `--enable-shared --disable-static --enable-pthread --enable-assembly --enable-avx2`, `-O3 -march=native`, OpenBLAS and required `fft_small` detection. `native-lto` adds `--enable-lto` and `-funroll-loops` and builds only the dense client | Eligible `fq_nmod`, `fq_zech` and `fq` configurations with automatic selection or forced KS or classical GEMM. The system stage also builds the `fq_nmod` dense conversion client for sparse RREF |
+| NTL 11.6.0, reference image | Both builds use `SHARED=on NTL_GMP_LIP=on` and NTL's default compiler flags. The `/opt/ntl-gf2x` build also uses `NTL_GF2X_LIB=on GF2X_PREFIX=/usr/local` | `ntl_bitpoly_bench` runs against every configuration `benchmarks/run.sh` is given, by default both image builds, and the fastest is the denominator per cell. It tests irreducibility with `IterIrredTest`, NTL's only `GF2X` irreducibility test. The other image clients use `/usr/local` because gf2x speeds up `GF2X` and slows GF(2^32) matrix multiplication |
+| NTL 11.6.0, $\mathrm{GF}(p^n)$ | Installed system library or `native` with `SHARED=on NATIVE=on NTL_GMP_LIP=on NTL_GF2X_LIB=on NTL_THREADS=on NTL_THREAD_BOOST=on`, `CXXFLAGS=-O3`, and system GMP and gf2x | Eligible `zz_pE`, `ZZ_pE` and `GF2E` configurations |
+| LinBox 1.7.1 and fflas-ffpack 2.5.0 with Givaro 4.2.2 | System libraries and OpenBLAS. The Givaro dense and LinBox Toom–Cook clients use `pkg-config` flags and build in sequential and `-fopenmp` variants. Both sparse clients use `-fopenmp -DDISABLE_COMMENTATOR`. The system `-parallel` builds add `-DGFPN_PARALLEL_ENTRY`. The `native` stage also builds the LinBox sparse client against native NTL | Dense `MatrixDomain`, Classic `fgemm` and Toom–Cook, plus CSR sparse products. The system LinBox sparse builds and the native LinBox sparse client include `GF2E` arms |
 
 ISA-L, M4RI and M4RIE install into one prefix, `$GF2_EXT_ROOT/6c6b09b1/prefix`.
 
@@ -54,12 +54,13 @@ The pinned reference image uses its own [gf2x build recipe](../../benchmarks/Con
 The image build checks for the gf2x shared library and compiles probes against
 both NTL configuration headers to verify where `NTL_GF2X_LIB` is enabled.
 
-For $\mathrm{GF}(p^n)$, the driver selects the fastest checked reference
-configuration as the denominator for each workload and worker budget.
-The core-set budget includes each reference at one worker and at the size
-of the CPU set. The client and native library options are defined by the
-[client build script](../../experiments/gfpn-compare/ext/build.sh) and
-[reference staging script](../../experiments/gfpn-compare/ext/stage-references.sh).
+For $\mathrm{GF}(p^n)$, the denominator is the lowest eligible timed reference
+median within the workload and worker budget. The core-set budget considers
+one worker and the size of the CPU set. The
+[client build script](../../experiments/gfpn-compare/ext/build.sh) compiles the
+C11 and C++17 clients with `-O3 -march=native`. The
+[reference staging script](../../experiments/gfpn-compare/ext/stage-references.sh)
+builds the libraries and clients for all three stages by default.
 
 <a id="timed-gf2-executables"></a>
 
@@ -293,15 +294,15 @@ the main thread includes the hand-over to the pool and the wait for it.
 
 <a id="gfpn-matrix-operations"></a>
 
-### $\mathrm{GF}(p^n)$ matrix operations against FLINT, NTL, LinBox and fflas-ffpack
+### $\mathrm{GF}(p^n)$ matrix operations against FLINT, NTL, LinBox, fflas-ffpack and M4RIE
 
 - **Issue:** @/issue/47c1538f records the measured values.
-- **Reference:** FLINT and NTL, plus LinBox and fflas-ffpack with Givaro,
-  built as in [Reference builds](#reference-builds). Binary extensions also
-  use M4RIE sliced Karatsuba and bilinear GEMM, NTL `GF2E` for GEMM, RREF,
-  inversion and solving, and LinBox with `GF2E` for sparse products. The driver checks reference
-  outputs against gf2 before timing. PLE checks rank and reconstruction with
-  valid factors. Sparse RREF uses the labelled FLINT fallback when eligible.
+- **Reference:** The [reference builds](#reference-builds) cover FLINT, NTL,
+  LinBox and fflas-ffpack with Givaro, and M4RIE. For binary
+  extensions, NTL `GF2E` covers GEMM, RREF, inversion and solving, and LinBox
+  with `GF2E` covers sparse products. The driver checks reference outputs
+  against gf2 before timing. PLE checks rank and reconstruction with valid
+  factors. Sparse RREF uses the labelled FLINT fallback when eligible.
   [`arms.json`](../../experiments/gfpn-compare/arms.json) lists the candidates.
 - **gf2 path:** `gfpn-gf2-arm` calls the dense and sparse matrix APIs with
   default settings on pre-imported operands. The frozen grid uses certified
@@ -313,16 +314,19 @@ the main thread includes the hand-over to the pool and the wait for it.
   `parallel`. The driver checks that both gf2-core and gf2-kernels-simd are built
   without `test-support`.
 - **Harness:** [`experiments/gfpn-compare/`](../../experiments/gfpn-compare/README.md)
-  defines the workload grid, worker budgets and reference selection. Set
-  `GF2_EXT_ROOT` to the reference staging root.
+  defines the workload grid, worker budgets and reference selection. Stage
+  the reference clients under `GF2_EXT_ROOT` before running the window.
 - **Output:** Each snapshot appends to `<snapshot>/execution.jsonl` under
   `GF2_GFPN_COMPARE_OUT`. `indicate` runs one cell with
   the binaries of `run.sh build`. The host line goes to stderr and
   `execution.jsonl.report` beside the journal.
-- **Command:**
+- **Command:** Set `GF2_EXT_ROOT` to the staging root. Optionally export
+  `GF2_GFPN_COMPARE_OUT` to choose the output root. This window uses the
+  snapshot name `gfpn-repro` and a deadline of 28,800 seconds.
 
   ```sh
-  bash experiments/gfpn-compare/run.sh window <snapshot> --deadline-s <N>
+  export GF2_EXT_ROOT="${GF2_EXT_ROOT:?set the reference staging root}"
+  bash experiments/gfpn-compare/run.sh window gfpn-repro --deadline-s 28800
   ```
 
 <a id="f3-permanent-batched-avx2"></a>

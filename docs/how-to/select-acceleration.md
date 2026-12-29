@@ -136,10 +136,49 @@ staged Karatsuba pairs or `with_skinny_bytes` to limit the packed working set
 for skinny product admission. `SkinnyOutput::Force` bypasses admission.
 Forced Newton–John uses its slab budget with room for at least one word's table.
 
-A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
-The compiled flat carrier's prime base carries the tower's resource marker.
-Tower matrix operations weigh the basis change against panel work at the
-prime kernel’s lane width or sparse products at the available table budget.
+A tower configuration can supply a power-basis generator to
+`ConstQuotient::for_tower`. This lets owned GEMM, dense PLE, RREF, inverse,
+vector solve and the characteristic and minimal polynomials, forward CSR
+products, sparse-times-sparse products and sparse RREF use a compiled flat
+quotient over the prime field. Batched solve
+can use flat PLE for its factorization. The flat carrier uses the tower's
+resource marker and results return in tower coordinates. Automatic selection
+prices the basis change at absolute degree $d$ as follows.
+
+- **Owned GEMM.** The flat panels must be admitted and the product volume
+  must cover at least $d$ times the combined input and output entries.
+  The work estimate divides prime-field product work by the kernel's lane
+  width. When serial flat panels replace tower panels, the estimate credits
+  the intermediate gathers and base products saved by the change.
+  [`field::flat`](../../crates/gf2-core/src/field/flat.rs),
+  [`field::matrix`](../../crates/gf2-core/src/field/matrix.rs)
+- **Dense elimination.** The estimate multiplies the number of input entries
+  by the maximum pivot count, then weighs that work against the number of
+  entries converted for the input and operation-specific outputs.
+  [`field::flat`](../../crates/gf2-core/src/field/flat.rs),
+  [`field::ple`](../../crates/gf2-core/src/field/ple.rs),
+  [`field::inverse`](../../crates/gf2-core/src/field/inverse.rs),
+  [`field::charpoly`](../../crates/gf2-core/src/field/charpoly.rs)
+- **Sparse products and RREF.** Products require at least $3d$ pairs, one
+  per coordinate across two operands and a result. They compare the pair
+  count against converted entries, using the average right-hand row weight
+  to estimate pairs for sparse-times-sparse. Each pair counts as one unit
+  when the flat packed table is eligible within the resource budget and
+  $d^2$ units otherwise. RREF estimates pivot-row width from average row
+  occupancy. When the average exceeds two and nonzeros outnumber columns,
+  the estimate also allows a tail as wide as the columns in excess of rows.
+  It counts the estimated width less the $d^2$ pivot-map cost per nonzero
+  and prices conversion at twice the input nonzeros.
+  [`field::flat`](../../crates/gf2-core/src/field/flat.rs),
+  [`field::sparse_matrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
+
+After the setup allowance, the per-entry budget must cover $d$ for a
+coordinate permutation or $d^2$ for a general basis map. General maps use
+packed lanes when a full coordinate sum fits and dense maps otherwise.
+Permutations can gather directly into GEMM panels or fuse conversion with
+forward convolution. A converted tower matvec that skips fused convolution
+computes CSR dots in the flat basis and converts the results back.
+[`field::flat`](../../crates/gf2-core/src/field/flat.rs)
 
 Choose the [resource policy](../../crates/gf2-core/src/field/resources.rs)
 on the base field. `Ordinary` admits packed powers up to the private L2
