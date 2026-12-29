@@ -2274,80 +2274,74 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
 /// `SpFieldMatrix::matmat`.
 #[cfg(feature = "simd")]
 pub(crate) fn fp_try_spmm<const P: u64, M: ResourceMarker>(
-    a_row_ptr: &[usize],
-    a_col_idx: &[usize],
-    a_values: &[Fp<P, M>],
+    (row_ptr, cols, values): (&[usize], &[usize], &[Fp<P, M>]),
     b: &[Fp<P, M>],
-    b_rows: usize,
     n: usize,
     out: &mut [Fp<P, M>],
+    strips: crate::reference::RowStrips,
 ) -> bool {
-    let m = a_row_ptr.len().saturating_sub(1);
-    debug_assert_eq!(a_col_idx.len(), a_values.len());
-    debug_assert_eq!(b.len(), b_rows * n);
-    debug_assert_eq!(out.len(), m * n);
-
-    if m == 0 || n == 0 {
+    debug_assert_eq!(cols.len(), values.len());
+    debug_assert_eq!(out.len(), row_ptr.len().saturating_sub(1) * n);
+    if out.is_empty() {
         return true;
     }
-
+    macro_rules! product {
+        ($word:ty, $kernel:expr) => {{
+            let kernel = $kernel;
+            let word = |x: &Fp<P, M>| x.value() as $word;
+            let b = strips
+                .encode(b, 1, 0, || (), |(), x| Some(word(x)))
+                .expect("a prime residue fits its kernel word");
+            let sums = |ptr: &[usize], entries: std::ops::Range<usize>, cells: &mut [Fp<P, M>]| {
+                let words: Vec<$word> = values[entries.clone()].iter().map(word).collect();
+                let mut sums = vec![0; cells.len()];
+                kernel(ptr, &cols[entries], &words, &b, n, P as $word, &mut sums);
+                for (cell, &sum) in cells.iter_mut().zip(sums.iter()) {
+                    *cell = Fp::new(u64::from(sum));
+                }
+            };
+            // Both kernels multiply 16 columns at once, widening bytes first.
+            const AVX2_LANES: usize = 32 / size_of::<u16>();
+            let units = n.div_ceil(AVX2_LANES);
+            if let Some(plan) = strips.plan_rows(row_ptr, units) {
+                plan.fill(n, out, |rows, cells| {
+                    let entries = row_ptr[rows.start]..row_ptr[rows.end];
+                    let ptr: Vec<_> = row_ptr[rows.start..=rows.end]
+                        .iter()
+                        .map(|end| end - entries.start)
+                        .collect();
+                    sums(&ptr, entries, cells);
+                    true
+                });
+            } else {
+                sums(row_ptr, 0..values.len(), out);
+            }
+            return true;
+        }};
+    }
     if fp_small_enabled::<P>() {
         let Some(fns) = crate::simd::maybe_fp_small() else {
             return false;
         };
-        let b_u8: Vec<u8> = b.iter().map(|x| x.value() as u8).collect();
-        let a_vals_u8: Vec<u8> = a_values.iter().map(|x| x.value() as u8).collect();
-        let mut out_u8 = vec![0u8; out.len()];
-        (fns.spmm_fn)(
-            a_row_ptr,
-            a_col_idx,
-            &a_vals_u8,
-            &b_u8,
-            n,
-            P as u8,
-            &mut out_u8,
-        );
-        for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-            *slot = Fp::<P, M>::new(byte as u64);
-        }
-        return true;
+        product!(u8, fns.spmm_fn);
     }
-
     if fp_medium_eligible::<P>() {
         let Some(fns) = crate::simd::maybe_fp_medium() else {
             return false;
         };
-        let b_u16: Vec<u16> = b.iter().map(|x| x.value() as u16).collect();
-        let a_vals_u16: Vec<u16> = a_values.iter().map(|x| x.value() as u16).collect();
-        let mut out_u16 = vec![0u16; out.len()];
-        (fns.spmm_fn)(
-            a_row_ptr,
-            a_col_idx,
-            &a_vals_u16,
-            &b_u16,
-            n,
-            P as u16,
-            &mut out_u16,
-        );
-        for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
-            *slot = Fp::<P, M>::new(word as u64);
-        }
-        return true;
+        product!(u16, fns.spmm_fn);
     }
-
     false
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
 pub(crate) fn fp_try_spmm<const P: u64, M: ResourceMarker>(
-    _a_row_ptr: &[usize],
-    _a_col_idx: &[usize],
-    _a_values: &[Fp<P, M>],
+    _csr: (&[usize], &[usize], &[Fp<P, M>]),
     _b: &[Fp<P, M>],
-    _b_rows: usize,
     _n: usize,
     _out: &mut [Fp<P, M>],
+    _strips: crate::reference::RowStrips,
 ) -> bool {
     false
 }

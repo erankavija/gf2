@@ -1488,7 +1488,10 @@ fn owned_and_borrowed_scalar_forms_resolve_alike() {
 }
 
 /// Four entries in every row but the second, which is empty.
-fn banded(n: usize, entry: impl Fn(usize, usize) -> Gf2mElement) -> SpFieldMatrix<Gf2mElement> {
+fn banded<V: UintExt>(
+    n: usize,
+    entry: impl Fn(usize, usize) -> Gf2mElement_<V>,
+) -> SpFieldMatrix<Gf2mElement_<V>> {
     let columns = |i: usize| (0..4).map(move |j| (i + j * n.div_ceil(4)) % n);
     let rows = (0..n).filter(|&i| i != 1);
     let mut cells: Vec<_> = rows.flat_map(|i| columns(i).map(move |j| (i, j))).collect();
@@ -1499,12 +1502,12 @@ fn banded(n: usize, entry: impl Fn(usize, usize) -> Gf2mElement) -> SpFieldMatri
 }
 
 /// The cells of all rows, computed `step` rows at a time, and the outcomes.
-fn rows_in_parts(
-    a: &SpFieldMatrix<Gf2mElement>,
-    rhs: &[Gf2mElement],
+fn rows_in_parts<V: UintExt>(
+    a: &SpFieldMatrix<Gf2mElement_<V>>,
+    rhs: &[Gf2mElement_<V>],
     width: usize,
     step: usize,
-) -> (Vec<Gf2mElement>, Vec<RowsOutcome>) {
+) -> (Vec<Gf2mElement_<V>>, Vec<RowsOutcome>) {
     let csr = a.as_raw_parts();
     let handles = (&csr.2[0], &rhs[csr.1[0] * width]);
     let mut cells = vec![handles.0.zero_like(); a.rows() * width];
@@ -1514,7 +1517,7 @@ fn rows_in_parts(
         .map(|(part, out)| {
             let start = part * step;
             let rows = start..start + out.len() / width;
-            Gf2mElement::try_one_policy_rows_unchecked(csr, rhs, width, handles, rows, out)
+            Gf2mElement_::try_one_policy_rows_unchecked(csr, rhs, width, handles, rows, out)
         })
         .collect();
     (cells, outcomes)
@@ -1522,28 +1525,35 @@ fn rows_in_parts(
 
 #[test]
 fn row_kernel_computes_any_range_of_rows() {
-    let n = 65;
     for field in [Gf2mField::new(8, 0x11d), Gf2mField::new(16, 0x1002d)] {
-        let element = |k: usize| field.element(1 + (k as u64 * 37) % 255);
-        let a = banded(n, |i, j| element(i * n + j));
-        for width in [1, 8, 9] {
-            let rhs: Vec<_> = (0..n * width).map(element).collect();
-            let expected: Vec<u64> = (0..n * width)
-                .map(|cell| {
-                    let (i, c) = (cell / width, cell % width);
-                    let terms = a.row_iter(i).map(|(j, v)| v * &rhs[j * width + c]);
-                    terms.fold(0, |sum, term| sum ^ term.value())
-                })
-                .collect();
-            for step in [1, 2, 64, 65] {
-                let (cells, outcomes) = rows_in_parts(&a, &rhs, width, step);
-                assert!(cells
-                    .iter()
-                    .map(Gf2mElement::value)
-                    .eq(expected.iter().copied()));
-                assert!(cells.iter().all(|cell| same(cell, &a.as_raw_parts().2[0])));
-                assert!(outcomes.iter().all(|&o| o == RowsOutcome::Matched));
-            }
+        check_row_ranges(&field);
+    }
+}
+
+pub(super) fn check_row_ranges<V: UintExt>(field: &Gf2mField_<V>) {
+    let n = 65;
+    let limit = V::low_mask((field.params.m as u32).min(8)).as_u64_truncated();
+    let element = |k: usize| field.element(V::from_u64(1 + (k as u64 * 37) % limit));
+    let a = banded(n, |i, j| element(i * n + j));
+    for width in [1, 8, 9] {
+        let rhs: Vec<_> = (0..n * width).map(element).collect();
+        let expected: Vec<V> = (0..n * width)
+            .map(|cell| {
+                let (i, c) = (cell / width, cell % width);
+                let terms = a.row_iter(i).map(|(j, v)| v * &rhs[j * width + c]);
+                terms.fold(V::ZERO, |sum, term| sum ^ term.value())
+            })
+            .collect();
+        for step in [1, 2, 64, 65] {
+            let (cells, outcomes) = rows_in_parts(&a, &rhs, width, step);
+            assert!(cells
+                .iter()
+                .map(Gf2mElement_::value)
+                .eq(expected.iter().copied()));
+            assert!(cells
+                .iter()
+                .all(|cell| cell.shares_handle(&a.as_raw_parts().2[0])));
+            assert!(outcomes.iter().all(|&o| o == RowsOutcome::Matched));
         }
     }
 }
@@ -1851,7 +1861,9 @@ fn row_kernel_probe_agrees_with_a_real_call() {
     }
     use RowsOutcome::{Declined, Matched};
     let field = Gf2mField::new(8, 0x11d);
-    let without_kernel = Gf2mField_::<u32>::new(8, 0x11d);
+    let narrow = Gf2mField_::<u32>::new(8, 0x11d);
+    assert_eq!(outcomes(&narrow, &narrow), [Matched; 2]);
+    let without_kernel = Gf2mField_::<u128>::new(64, (1 << 64) | 0x1b);
     assert_eq!(outcomes(&field, &field), [Matched; 2]);
     assert_eq!(outcomes(&field, &Gf2mField::new(8, 0x11d)), [Matched; 2]);
     assert_eq!(outcomes(&without_kernel, &without_kernel), [Declined; 2]);
@@ -2103,5 +2115,111 @@ fn a_transposed_product_keeps_its_addend() {
             let expected = terms.fold(c.get(i, j), |sum, x| sum + x);
             assert_eq!(out.get(i, j), expected, "{modulus:#x} ({i}, {j})");
         }
+    }
+}
+
+#[test]
+fn wide_products_honor_a_forced_losing_operand() {
+    use crate::gf2m::wide::{last_clmul_wide_lane, WideProductLane::Portable};
+
+    let field = Gf2mField_::<u128>::new(65, (1 << 65) | (1 << 18) | 1);
+    let forced = field.clone().with_scalar_dispatch(true);
+    let strict = field.clone().with_resources(Prohibit);
+    // An automatic product before each check replaces the lane it left.
+    let automatic = || &field.element(1 << 64) * &field.element(2);
+    let expected = automatic();
+    for (left, right) in [(&forced, &strict), (&strict, &forced)] {
+        let (a, b) = (left.element(1 << 64), right.element(2));
+        automatic();
+        let product = &a * &b;
+        assert_eq!(last_clmul_wide_lane(), Portable);
+        automatic();
+        let mut sum = strict.zero();
+        sum.mul_add_assign(&a, &b, &mut strict.zero());
+        assert_eq!(last_clmul_wide_lane(), Portable);
+        for x in [&product, &sum] {
+            assert_eq!(x, &expected);
+            assert!(x.shares_handle(&strict.zero()));
+        }
+    }
+}
+
+#[test]
+fn wide_storage_accumulates_like_full_width_shift_and_reduce() {
+    for (degree, tail) in [
+        (1, 1),
+        (63, 3),
+        (64, 0x1b),
+        (65, (1 << 18) | 1),
+        (128, 0x87),
+    ] {
+        let field = Gf2mField_::<u128>::from_modulus_tail(degree, tail);
+        let strict = field.clone().with_resources(Prohibit);
+        let high = 1 << (degree - 1);
+        let mask = field.unit_group_order();
+        for a in [0, 1, high, mask] {
+            for b in [0, 1, high, mask] {
+                let expected = mask ^ Gf2mField_::<u128>::mul_raw(a, b, degree, tail);
+                for dest in [&field, &strict] {
+                    let mut sum = dest.element(mask);
+                    sum.mul_add_assign(&field.element(a), &field.element(b), &mut field.zero());
+                    assert_eq!(sum.value(), expected);
+                    assert!(sum.shares_handle(&dest.zero()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn copying_adopts_the_source_handle_and_accumulating_meets_all_three() {
+    let ordinary = Gf2mField::gf256();
+    let fields = [
+        ordinary.clone(),
+        Gf2mField::gf256(),
+        ordinary.clone().with_resources(Prepare),
+        ordinary.clone().with_resources(Prohibit),
+        ordinary.clone().with_scalar_dispatch(true),
+    ];
+    let foreign = Gf2mField::new(4, 0x13);
+    for dest in fields.iter().chain([&foreign]) {
+        for source in fields.iter().chain([&foreign]) {
+            let mut x = dest.element(7);
+            let y = source.element(5);
+            x.clone_from(&y);
+            assert_eq!(x, y);
+            assert!(same(&x, &y));
+        }
+    }
+    for dest in &fields {
+        for left in &fields {
+            for right in &fields {
+                let a = left.element(2);
+                let b = right.element(3);
+                let mut x = dest.element(6);
+                let expected = &x + &(&a * &b);
+                take_table_observations();
+                x.mul_add_assign(&a, &b, &mut foreign.one());
+                assert_eq!(
+                    take_table_observations() == Default::default(),
+                    expected.resource_policy() != Prepare
+                );
+                assert!(x.is_zero());
+                assert!(same(&x, &expected));
+            }
+        }
+    }
+    for (a, b) in [
+        (foreign.one(), ordinary.zero()),
+        (foreign.zero(), foreign.one()),
+        (ordinary.one(), foreign.zero()),
+    ] {
+        let mut x = ordinary.one();
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            x.mul_add_assign(&a, &b, &mut ordinary.zero());
+        }))
+        .is_err());
+        assert_eq!(x, ordinary.one());
+        assert!(same(&x, &ordinary.one()));
     }
 }

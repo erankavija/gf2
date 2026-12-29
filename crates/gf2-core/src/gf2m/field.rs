@@ -71,6 +71,10 @@ pub(crate) fn small_field_log_tables<F>(
 /// `u64` case. A `u128`-backed field can carry degree 128. Elements are
 /// created via [`Self::element`].
 ///
+/// Sparse row products can defer reduction of carry-less products
+/// through degree 63 on every storage type. Dense sums and solves use
+/// this route only with `u64` storage.
+///
 /// At degree 8 with `u64` storage, [`FieldMatrix`](crate::field::matrix::FieldMatrix)
 /// elimination sends Schur updates and PLE panels to the packed GF(2^8)
 /// kernels when all operands admit tables and belong to one field.
@@ -102,6 +106,40 @@ impl<V: UintExt> PartialEq for Gf2mField_<V> {
 
 impl<V: UintExt> Eq for Gf2mField_<V> {}
 
+mod products {
+    use super::{simd_word::WordModulus, UintExt};
+
+    pub(super) struct Modulus(Option<WordModulus>);
+
+    impl Modulus {
+        pub(super) fn new<V: UintExt>(degree: usize, polynomial: V) -> Self {
+            Self(
+                ((1..u64::BITS as usize).contains(&degree)
+                    && degree < V::BITS as usize
+                    && (polynomial >> degree as u32) == V::ONE)
+                    .then(|| {
+                        WordModulus::new(
+                            polynomial.as_u64_truncated() ^ (1 << degree),
+                            degree as u32,
+                        )
+                    }),
+            )
+        }
+
+        pub(super) fn sparse(&self) -> Option<WordModulus> {
+            self.0
+        }
+
+        pub(super) fn dense<V: UintExt>(&self) -> Option<WordModulus> {
+            if V::IS_U64 {
+                self.0
+            } else {
+                None
+            }
+        }
+    }
+}
+
 struct FieldParams_<V: UintExt = u64> {
     m: usize,
     // At full width the monic term is implicit.
@@ -123,7 +161,7 @@ struct FieldParams_<V: UintExt = u64> {
     barrett_reducer: Option<BarrettReducer>,
     wide_reducer: Option<BarrettReducerWide<2>>,
     /// Barrett constants of a one-word modulus with its degree-`m` term.
-    word_modulus: Option<gf2_kernels_simd::gf2m::WordModulus>,
+    word_modulus: products::Modulus,
     /// The field's [`FieldId`], built when the descriptor is constructed so
     /// no identity lookup allocates. It stays empty only for a defining
     /// polynomial without its degree-`m` term, whose lookup then panics.
@@ -198,10 +236,23 @@ impl<V: UintExt> Eq for FieldParams_<V> {}
 ///
 /// The type parameter `V` controls the underlying integer representation.
 /// Use [`Gf2mElement`] (alias for `Gf2mElement_<u64>`) for the common case.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Gf2mElement_<V: UintExt = u64> {
     value: V,
     params: Arc<FieldParams_<V>>,
+}
+
+impl<V: UintExt> Clone for Gf2mElement_<V> {
+    fn clone(&self) -> Self {
+        self.with_raw_value(self.value)
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        if let Some(params) = self.replacement_handle(source) {
+            self.params = params;
+        }
+        self.value = source.value;
+    }
 }
 
 /// Convenience alias: `Gf2mElement` is `Gf2mElement_<u64>`.
@@ -307,15 +358,7 @@ impl<V: UintExt> Gf2mField_<V> {
             None
         };
 
-        let word_modulus = (V::IS_U64
-            && (1..u64::BITS as usize).contains(&m)
-            && (modulus_repr >> m as u32) == V::ONE)
-            .then(|| {
-                gf2_kernels_simd::gf2m::WordModulus::new(
-                    modulus_repr.as_u64_truncated() ^ (1 << m),
-                    m as u32,
-                )
-            });
+        let word_modulus = products::Modulus::new(m, modulus_repr);
 
         Gf2mField_ {
             params: Arc::new(FieldParams_ {
@@ -900,6 +943,11 @@ impl<V: UintExt> Gf2mElement_<V> {
         })
     }
 
+    #[inline]
+    fn replacement_handle(&self, source: &Self) -> Option<Arc<FieldParams_<V>>> {
+        (!Arc::ptr_eq(&self.params, &source.params)).then(|| Arc::clone(&source.params))
+    }
+
     /// Called only after checking field compatibility.
     #[inline]
     fn resolved<'a>(&'a self, rhs: &'a Self) -> &'a Self {
@@ -1126,6 +1174,35 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
 }
 
 impl<V: UintExt> Gf2mElement_<V> {
+    /// Keep policy resolution and possible handle replacement out of the
+    /// single-handle multiply-add loop.
+    #[inline(never)]
+    fn mul_add_distinct(&mut self, a: &Self, b: &Self) {
+        assert!(
+            a.same_field(b),
+            "Cannot multiply elements from different fields"
+        );
+        assert!(
+            self.same_field(a),
+            "Cannot add elements from different fields"
+        );
+        let scalar = self.params.scalar_dispatch()
+            || a.params.scalar_dispatch()
+            || b.params.scalar_dispatch();
+        // When the accumulator already holds the left handle and the right one
+        // is no stricter, no handle changes.
+        if Arc::ptr_eq(&self.params, &a.params) && std::ptr::eq(self.resolved(b), self) {
+            self.value ^= self.product_value(a.value, b.value, scalar);
+            return;
+        }
+        let winner = self.resolved(a.resolved(b));
+        let product = winner.product_value(a.value, b.value, scalar);
+        if let Some(params) = self.replacement_handle(winner) {
+            self.params = params;
+        }
+        self.value ^= product;
+    }
+
     #[inline]
     fn product(&self, left: V, right: V, scalar_only: bool) -> Self {
         self.with_raw_value(self.product_value(left, right, scalar_only))
@@ -1202,6 +1279,15 @@ impl<V: UintExt> Gf2mElement_<V> {
             let [lo, hi] =
                 mul_with_wide_reducer(reducer, &wide_words(left), &wide_words(right), scalar_only);
             V::from_u64(lo) | (V::from_u64(hi) << u64::BITS)
+        } else if V::BITS > u64::BITS && self.params.m <= u64::BITS as usize {
+            // Shift-and-reduce needs only the residue width. At degree 64
+            // the shift discards the monic bit that reduction cancels.
+            V::from_u64(Gf2mField_::<u64>::mul_raw(
+                left.as_u64_truncated(),
+                right.as_u64_truncated(),
+                self.params.m,
+                self.params.modulus_repr.as_u64_truncated(),
+            ))
         } else {
             Gf2mField_::<V>::mul_raw(left, right, self.params.m, self.params.modulus_repr)
         }
@@ -1386,8 +1472,8 @@ impl<V: UintExt> AddAssign<&Gf2mElement_<V>> for Gf2mElement_<V> {
             "Cannot add elements from different fields"
         );
         let winner = self.resolved(rhs);
-        if !Arc::ptr_eq(&self.params, &winner.params) {
-            self.params = Arc::clone(&winner.params);
+        if let Some(params) = self.replacement_handle(winner) {
+            self.params = params;
         }
         self.value ^= rhs.value;
     }
@@ -1711,20 +1797,13 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         self.clone()
     }
 
+    #[inline]
     fn mul_add_assign(&mut self, a: &Self, b: &Self, _: &mut Self) {
-        assert!(
-            a.same_field(b),
-            "Cannot multiply elements from different fields"
-        );
-        assert!(
-            self.same_field(a),
-            "Cannot add elements from different fields"
-        );
-        let winner = self.resolved(a).resolved(b);
-        let scalar = self.params.scalar_dispatch()
-            || a.params.scalar_dispatch()
-            || b.params.scalar_dispatch();
-        *self += winner.product(a.value, b.value, scalar);
+        if self.shares_handle(a) && self.shares_handle(b) {
+            self.value ^= self.product_value(a.value, b.value, self.params.scalar_dispatch());
+        } else {
+            self.mul_add_distinct(a, b);
+        }
     }
 
     /// One handle needs no temporary element: only the product takes a count.
@@ -1915,7 +1994,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// policies, of all entries before they read a table.
     #[inline]
     fn product_resolves_policy(&self) -> bool {
-        self.params.word_modulus.is_some()
+        self.params.word_modulus.dense::<V>().is_some()
     }
 
     fn try_one_policy_products(
@@ -2027,9 +2106,6 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         Some(context.with_word(value))
     }
 
-    /// Runs for `u64` words only, the one storage type with a word modulus.
-    /// Fields over other words decline.
-    ///
     /// The word sums of a foreign entry are meaningless but panic nowhere:
     /// its raw word needs no conversion, and the reduction accepts any sum.
     fn try_one_policy_rows_unchecked(
@@ -2043,9 +2119,10 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         if !left.interchangeable(right) {
             return RowsOutcome::Declined;
         }
-        let Some(dot) = left.word_dot() else {
+        let Some(modulus) = left.params.word_modulus.sparse() else {
             return RowsOutcome::Declined;
         };
+        let dot = super::word_dot(modulus, left.params.scalar_dispatch());
         debug_assert!(
             out.iter().all(|cell| left.shares_handle(cell)),
             "every output cell carries the handle of `left`"
@@ -2091,32 +2168,29 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     }
 
     fn try_simd_spmv(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        csr: (&[usize], &[usize], &[Self]),
         x: &[Self],
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
-        Self::word_csr(a_row_ptr, a_col_idx, a_values, x, 1, out)
+        Self::word_csr(csr, x, 1, out, strips)
     }
 
     fn try_simd_spmm(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        csr: (&[usize], &[usize], &[Self]),
         b: &[Self],
-        _b_rows: usize,
         n: usize,
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
-        Self::word_csr(a_row_ptr, a_col_idx, a_values, b, n, out)
+        Self::word_csr(csr, b, n, out, strips)
     }
 }
 
 impl<V: UintExt> Gf2mElement_<V> {
     /// Delayed-reduction sums over this element's one-word field.
     fn word_dot(&self) -> Option<simd_word::WordDot> {
-        let modulus = self.params.word_modulus?;
+        let modulus = self.params.word_modulus.dense::<V>()?;
         Some(super::word_dot(modulus, self.params.scalar_dispatch()))
     }
 
@@ -2147,17 +2221,16 @@ impl<V: UintExt> Gf2mElement_<V> {
     /// runs on the portable one-word lane, which is scalar execution. Every
     /// output cell carries the resolved handle.
     fn word_csr(
-        row_ptr: &[usize],
-        cols: &[usize],
-        values: &[Self],
+        (row_ptr, cols, values): (&[usize], &[usize], &[Self]),
         rhs: &[Self],
         width: usize,
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
         let Some(context) = out.first().cloned() else {
             return false;
         };
-        if context.params.word_modulus.is_none() {
+        if context.params.word_modulus.sparse().is_none() {
             return false;
         }
         let mut witness = crate::field::resources::PolicyWitness::new();
@@ -2169,23 +2242,16 @@ impl<V: UintExt> Gf2mElement_<V> {
         let winner = witness.winner().copied().unwrap_or(&context).clone();
         // Without participants the destination makes the request.
         scalar_only |= winner.params.scalar_dispatch();
-        let Some(modulus) = winner.params.word_modulus else {
+        let Some(modulus) = winner.params.word_modulus.sparse() else {
             return false;
         };
         winner.bind_cells(out);
         let write = |cell: &mut Self, value| cell.value = V::from_u64(value);
         let word = |_, x: &Self| winner.word_operand(x);
-        super::word_dot(modulus, scalar_only).csr(
-            row_ptr,
-            cols,
-            values,
-            rhs,
-            width,
-            out,
-            |_| {},
-            word,
-            write,
-        );
+        let dot = super::word_dot(modulus, scalar_only);
+        strips.fill_rows(row_ptr, width, width, out, |row_ptr, out| {
+            dot.csr(row_ptr, cols, values, rhs, width, out, |_| {}, word, write);
+        });
         true
     }
 
@@ -2352,6 +2418,73 @@ mod tests {
     use crate::field::FiniteField;
     #[cfg(feature = "parallel")]
     use std::num::NonZeroUsize;
+
+    #[test]
+    fn sparse_word_rows_by_degree_preserve_dense_dispatch() {
+        use crate::reference::RowStrips;
+
+        fn check<V: UintExt>(field: Gf2mField_<V>) {
+            for scalar in [false, true] {
+                let f = field.clone().with_scalar_dispatch(scalar);
+                let m = f.params.m;
+                let x = f.element(V::low_mask(m as u32));
+                let y = f.element(V::ONE << (m as u32 - 1));
+                let eligible = m < 64;
+                assert_eq!(x.product_resolves_policy(), V::IS_U64 && eligible);
+                assert_eq!(x.word_dot().is_some(), V::IS_U64 && eligible);
+                let left = [x.clone()];
+                let right = [y.clone(), x.clone()];
+                let csr = (&[0, 0, 1][..], &[0][..], &left[..]);
+                let expected = if eligible {
+                    RowsOutcome::Matched
+                } else {
+                    RowsOutcome::Declined
+                };
+                let rows = |range, out: &mut [_]| {
+                    Gf2mElement_::try_one_policy_rows_unchecked(
+                        csr,
+                        &right,
+                        2,
+                        (&x, &y),
+                        range,
+                        out,
+                    )
+                };
+                assert_eq!(rows(0..0, &mut []), expected);
+                let mut out = vec![f.zero(); 4];
+                assert_eq!(rows(0..2, &mut out), expected);
+                if eligible && scalar {
+                    assert_eq!(
+                        crate::gf2m::take_last_word_dot_lane(),
+                        Some(crate::gf2m::WordDotLane::Portable)
+                    );
+                    super::policy_tests::check_row_ranges(&f);
+                }
+                let product = [f.zero(), f.zero(), &x * &y, &x * &x];
+                if eligible {
+                    assert_eq!(out, product);
+                }
+                out.fill(f.zero());
+                assert_eq!(
+                    Gf2mElement_::word_csr(csr, &right, 2, &mut out, RowStrips::Serial),
+                    eligible
+                );
+                if eligible {
+                    assert_eq!(out, product);
+                }
+            }
+        }
+
+        check(Gf2mField_::<u64>::new(63, (1 << 63) | 3));
+        check(Gf2mField_::<u128>::new(64, (1 << 64) | 0x1b));
+        check(Gf2mField_::<u128>::from_modulus_tail(128, 0x87));
+        check(Gf2mField_::<u32>::new(8, 0x11d));
+        check(Gf2mField_::<u8>::new(1, 3));
+        check(Gf2mField_::<u8>::new(7, 0x83));
+        check(Gf2mField_::<u16>::new(8, 0x11d));
+        check(Gf2mField_::<u32>::new(16, 0x1_002d));
+        check(Gf2mField_::<u128>::new(63, (1 << 63) | 3));
+    }
 
     /// Element multiplication reads its kernels from the parameters, so a
     /// scalar-dispatch field holds none while the dispatched field holds the

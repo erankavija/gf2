@@ -1050,6 +1050,20 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
     }
 
     #[cfg(not(verify_lean))]
+    fn product_units<const PREFLIGHT: bool>(
+        &self,
+        _tower: crate::reference::TowerPresentation,
+    ) -> usize {
+        let base = self.coefficients.first().map_or(1, |c| {
+            c.product_units::<PREFLIGHT>(crate::reference::TowerPresentation::Native)
+        });
+        self.coefficients
+            .len()
+            .saturating_pow(2)
+            .saturating_mul(base)
+    }
+
+    #[cfg(not(verify_lean))]
     fn presentation_coordinates(
         &self,
     ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
@@ -1944,6 +1958,22 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     }
 
     #[cfg(not(verify_lean))]
+    fn product_units<const PREFLIGHT: bool>(
+        &self,
+        tower: crate::reference::TowerPresentation,
+    ) -> usize {
+        let base = self.coefficients.first().map_or(1, |c| {
+            c.product_units::<PREFLIGHT>(crate::reference::TowerPresentation::Native)
+        });
+        let native = self
+            .coefficients
+            .len()
+            .saturating_pow(2)
+            .saturating_mul(base);
+        tower.product_bound(self, native)
+    }
+
+    #[cfg(not(verify_lean))]
     fn presentation_coordinates(
         &self,
     ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
@@ -2149,60 +2179,73 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     /// Each output then accumulates two coordinates instead of a convolution.
     #[cfg(not(verify_lean))]
     fn try_simd_spmm(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        (a_row_ptr, a_col_idx, a_values): (&[usize], &[usize], &[Self]),
         b: &[Self],
-        _b_rows: usize,
         n: usize,
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
         // Reuse the second column of the multiplication map across outputs.
         if R != 2 || n < 2 || C::BaseField::max_unreduced_additions() < R {
             return false;
         }
         let limit = Self::max_unreduced_additions();
-        let zero = <C::BaseField as ConstField>::zero();
-        let blank = std::array::from_fn::<_, R, _>(|_| zero.mul_product_sum_wide(&zero));
-        let mut sums = vec![blank.clone(); n];
-        for (bounds, row) in a_row_ptr.windows(2).zip(out.chunks_exact_mut(n)) {
-            let range = bounds[0]..bounds[1];
-            if range.is_empty() {
-                row.fill(Self::new([zero; R]));
-                continue;
-            }
-            let chunks = a_col_idx[range.clone()]
-                .chunks(limit)
-                .zip(a_values[range].chunks(limit));
-            for (chunk, (cols, values)) in chunks.enumerate() {
-                sums.fill(blank.clone());
-                for (&k, a) in cols.iter().zip(values) {
-                    let left = a.coefficients;
-                    let mut shifted = left;
-                    shifted.rotate_right(1);
-                    shifted[0] = zero;
-                    for (slot, coefficient) in shifted.iter_mut().zip(C::MODULUS) {
-                        subtract_modulus_term(slot, left[1], coefficient);
+        let units = n.saturating_mul(
+            <Self as ConstField>::zero()
+                .product_units::<false>(crate::reference::TowerPresentation::Native),
+        );
+        // Capture the width by value to avoid a reload per sparse entry.
+        // Keep the serial call direct even when strip tasks share the body.
+        strips.fill_rows(
+            a_row_ptr,
+            n,
+            units,
+            out,
+            #[inline(always)]
+            move |a_row_ptr, out| {
+                let zero = <C::BaseField as ConstField>::zero();
+                let blank = std::array::from_fn::<_, R, _>(|_| zero.mul_product_sum_wide(&zero));
+                let mut sums = vec![blank.clone(); n];
+                for (bounds, row) in a_row_ptr.windows(2).zip(out.chunks_exact_mut(n)) {
+                    let range = bounds[0]..bounds[1];
+                    if range.is_empty() {
+                        row.fill(Self::new([zero; R]));
+                        continue;
                     }
-                    for (sum, right) in sums.iter_mut().zip(&b[k * n..][..n]) {
-                        for i in 0..R {
-                            sum[i] += left[i].mul_product_sum_wide(&right.coefficients[0])
-                                + shifted[i].mul_product_sum_wide(&right.coefficients[1]);
+                    let chunks = a_col_idx[range.clone()]
+                        .chunks(limit)
+                        .zip(a_values[range].chunks(limit));
+                    for (chunk, (cols, values)) in chunks.enumerate() {
+                        sums.fill(blank.clone());
+                        for (&k, a) in cols.iter().zip(values) {
+                            let left = a.coefficients;
+                            let mut shifted = left;
+                            shifted.rotate_right(1);
+                            shifted[0] = zero;
+                            for (slot, coefficient) in shifted.iter_mut().zip(C::MODULUS) {
+                                subtract_modulus_term(slot, left[1], coefficient);
+                            }
+                            for (sum, right) in sums.iter_mut().zip(&b[k * n..][..n]) {
+                                for i in 0..R {
+                                    sum[i] += left[i].mul_product_sum_wide(&right.coefficients[0])
+                                        + shifted[i].mul_product_sum_wide(&right.coefficients[1]);
+                                }
+                            }
+                        }
+                        for (cell, sum) in row.iter_mut().zip(&sums) {
+                            let part = Self::new(std::array::from_fn(|i| {
+                                C::BaseField::reduce_product_sum_wide(&sum[i])
+                            }));
+                            if chunk == 0 {
+                                *cell = part;
+                            } else {
+                                *cell += part;
+                            }
                         }
                     }
                 }
-                for (cell, sum) in row.iter_mut().zip(&sums) {
-                    let part = Self::new(std::array::from_fn(|i| {
-                        C::BaseField::reduce_product_sum_wide(&sum[i])
-                    }));
-                    if chunk == 0 {
-                        *cell = part;
-                    } else {
-                        *cell += part;
-                    }
-                }
-            }
-        }
+            },
+        );
         true
     }
 
@@ -2211,30 +2254,38 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     /// Declines when the base field reduces every product.
     #[cfg(not(verify_lean))]
     fn try_simd_spmv(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        csr: (&[usize], &[usize], &[Self]),
         x: &[Self],
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
         if C::BaseField::max_unreduced_additions() < R {
             return false;
         }
         let zero = <Self as ConstField>::zero();
         out.fill(zero);
-        csr_matvec_into(
-            (a_row_ptr, a_col_idx, a_values),
-            x,
-            &zero,
-            |v| v,
-            |sum: &mut Self::Wide, a: &Self, b: &Self| {
-                sum.add_product(
-                    &a.coefficients,
-                    &b.coefficients,
-                    C::BaseField::mul_product_sum_wide,
-                )
-            },
+        let (row_ptr, a_col_idx, a_values) = csr;
+        strips.fill_rows(
+            row_ptr,
+            1,
+            zero.product_units::<false>(crate::reference::TowerPresentation::Native),
             out,
+            |a_row_ptr, out| {
+                csr_matvec_into(
+                    (a_row_ptr, a_col_idx, a_values),
+                    x,
+                    &zero,
+                    |v| v,
+                    |sum: &mut Self::Wide, a: &Self, b: &Self| {
+                        sum.add_product(
+                            &a.coefficients,
+                            &b.coefficients,
+                            C::BaseField::mul_product_sum_wide,
+                        )
+                    },
+                    out,
+                );
+            },
         );
         true
     }
@@ -2646,7 +2697,12 @@ mod tests {
         assert_eq!(default, reduced);
 
         let mut hooked = vec![value(0); weights.len()];
-        let ran = F::<R, C>::try_simd_spmv(row_ptr, col_idx, values, &x, &mut hooked);
+        let ran = F::<R, C>::try_simd_spmv(
+            (row_ptr, col_idx, values),
+            &x,
+            &mut hooked,
+            crate::reference::RowStrips::Serial,
+        );
         assert_eq!(ran, overridden);
         if ran {
             assert_eq!(hooked, default);

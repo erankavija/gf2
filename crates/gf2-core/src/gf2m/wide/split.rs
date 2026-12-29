@@ -109,6 +109,35 @@ impl ClmulSplit {
     }
 }
 
+// A structural leaf costs at most 9² including padding. For n ≤ 2^d,
+// both halves and both aligned widths h and n-h fit depth d-1 (alignment
+// is a power of two). Thus even the aligned sum before min costs at most
+// 9² · 3^d. Reserving one width bit also keeps 2*h representable.
+const fn sparse_limit(bits: u32) -> usize {
+    let depth = (u64::MAX / (9 * 9)).ilog(3);
+    1 << if depth < bits { depth } else { bits - 1 }
+}
+
+#[inline]
+pub(super) fn sparse_units<const PREFLIGHT: bool, const BITS: u32>(
+    n: usize,
+    scalar_only: bool,
+) -> usize {
+    match n {
+        0 | 1 => n,
+        2 => 3,
+        _ => {
+            let max = usize::MAX >> (usize::BITS - BITS);
+            let limit = sparse_limit(BITS);
+            if PREFLIGHT && n > limit {
+                return max;
+            }
+            let plan = Plan::new(ClmulSplit::structural_for(scalar_only));
+            plan.cost(n.min(limit)).min(max as u64) as usize
+        }
+    }
+}
+
 /// The basecase, alignment and kernels one product splits by.
 struct Plan {
     basecase: usize,
@@ -570,6 +599,70 @@ impl Kernels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_product_charges_selected_leaves() {
+        for scalar in [true, false] {
+            let plan = Plan::new(ClmulSplit::structural_for(scalar));
+            for n in 0..=17 {
+                let expected = match n {
+                    0 | 1 => n,
+                    2 => 3,
+                    _ => usize::try_from(plan.cost(n)).unwrap_or(usize::MAX),
+                };
+                assert_eq!(
+                    sparse_units::<false, { usize::BITS }>(n, scalar),
+                    expected,
+                    "{n} words, scalar={scalar}"
+                );
+                assert_eq!(sparse_units::<true, { usize::BITS }>(n, scalar), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_product_at_word_count_limit() {
+        fn check<const BITS: u32>(scalar: bool) {
+            let max = usize::MAX >> (usize::BITS - BITS);
+            let limit = sparse_limit(BITS);
+            let plan = Plan::new(ClmulSplit::structural_for(scalar));
+            if scalar {
+                assert_eq!(sparse_units::<false, BITS>(65536, true), 3usize.pow(16));
+                if BITS == 32 {
+                    assert_eq!(sparse_units::<false, BITS>(1 << 21, true), max);
+                }
+            }
+            if plan.basecase >= 8 && plan.leaf == 8 {
+                assert_eq!(sparse_units::<false, BITS>(16, scalar), 3 * 8 * 8);
+            }
+            for n in [
+                65535,
+                65536,
+                65537,
+                1 << 21,
+                limit - 1,
+                limit,
+                limit + 1,
+                max,
+            ] {
+                let cost = plan.cost(n.min(limit));
+                let charge = if BITS == 32 {
+                    u32::try_from(cost).unwrap_or(u32::MAX) as usize
+                } else {
+                    usize::try_from(cost).unwrap_or(usize::MAX)
+                };
+                assert_eq!(sparse_units::<false, BITS>(n, scalar), charge);
+                assert_eq!(
+                    sparse_units::<true, BITS>(n, scalar),
+                    if n > limit { max } else { charge }
+                );
+            }
+        }
+        for scalar in [true, false] {
+            check::<32>(scalar);
+            check::<{ usize::BITS }>(scalar);
+        }
+    }
 
     /// Runs every split on exactly [`Plan::scratch_words`] words, so a
     /// recursion that needs more panics on its `split_at_mut`.

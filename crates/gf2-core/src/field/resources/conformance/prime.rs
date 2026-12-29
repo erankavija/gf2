@@ -711,7 +711,13 @@ fn tower_sparse<M: ResourceMarker>(pool: &ThreadPool) {
     let flat = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
     let FlatPresentation(plan) =
         Tower::<M>::flat_presentation(FlatShape::sparse(flat, a.nnz(), n)).unwrap();
-    let packed = plan.packed_csr_product(flat, &a, b.as_data_slice(), 2);
+    let packed = plan.packed_csr_product(
+        flat,
+        &a,
+        b.as_data_slice(),
+        2,
+        crate::reference::RowStrips::Serial,
+    );
     assert_eq!(packed.is_some(), admitted, "{:?}", M::POLICY);
     if let Some(packed) = packed {
         assert_eq!(packed.as_slice(), expected.as_data_slice());

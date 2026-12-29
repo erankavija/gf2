@@ -8,7 +8,7 @@ pub mod cpu;
 #[cfg(feature = "parallel")]
 pub mod field;
 pub mod partition;
-mod row_strips;
+pub(crate) mod row_strips;
 
 /// Value of `soa_batch.parallel_chunk_len()` in
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`]: extension elements per rayon

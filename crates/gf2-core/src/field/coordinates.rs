@@ -33,7 +33,8 @@ pub enum ResolvedCoordinates<D, I> {
 /// coefficient first, with the innermost base varying fastest. Encoding and
 /// decoding each take O(absolute degree) digit operations. A runtime carrier
 /// can additionally compare presentation identities for distinct descriptors.
-pub trait PresentationCoordinates<F> {
+/// The workers of a split product share one converter.
+pub trait PresentationCoordinates<F>: Sync {
     /// Selects the concrete converter for a batch. Both variants implement the
     /// same conversions. A quotient uses the second when its coefficient field
     /// supplies coordinates through [`FieldIdentity`](super::FieldIdentity).
@@ -219,7 +220,7 @@ impl<F> PresentationCoordinates<F> for std::convert::Infallible {
 }
 
 #[cfg(not(verify_lean))]
-pub(crate) trait ExtensionIdentity<F: PanelCarrier> {
+pub(crate) trait ExtensionIdentity<F: PanelCarrier>: Sync {
     fn field_id(&self, witness: &F, base: &impl PresentationCoordinates<F::Base>) -> FieldId;
 
     /// See [`PresentationCoordinates::packed_powers_slot`].
@@ -232,7 +233,7 @@ pub(crate) trait ExtensionIdentity<F: PanelCarrier> {
 }
 
 #[cfg(not(verify_lean))]
-impl<F: PanelCarrier, I: Fn(&F) -> FieldId> ExtensionIdentity<F> for I {
+impl<F: PanelCarrier, I: Fn(&F) -> FieldId + Sync> ExtensionIdentity<F> for I {
     fn field_id(&self, witness: &F, _: &impl PresentationCoordinates<F::Base>) -> FieldId {
         self(witness)
     }
@@ -290,8 +291,8 @@ where
     F: PanelCarrier,
     B: PresentationCoordinates<F::Base>,
     I: ExtensionIdentity<F>,
-    M: Fn(&mut F, usize) -> &mut F::Base,
-    T: Fn(&F, &F) -> bool,
+    M: Fn(&mut F, usize) -> &mut F::Base + Sync,
+    T: Fn(&F, &F) -> bool + Sync,
 {
     fn resolve(
         self,
@@ -429,8 +430,8 @@ where
     F: PanelCarrier,
     B: PresentationCoordinates<F::Base> + 'a,
     I: ExtensionIdentity<F> + 'a,
-    M: Fn(&mut F, usize) -> &mut F::Base + 'a,
-    T: Fn(&F, &F) -> bool + 'a,
+    M: Fn(&mut F, usize) -> &mut F::Base + Sync + 'a,
+    T: Fn(&F, &F) -> bool + Sync + 'a,
 {
     ExtensionGeometry {
         witness,
@@ -576,8 +577,11 @@ pub(crate) struct BinaryCoordinates<'a, F, C, E> {
     pub index: E,
 }
 
-impl<F: super::FieldIdentity, C: Fn(&F, &F) -> bool, E: Fn(&F) -> u16> PresentationCoordinates<F>
-    for BinaryCoordinates<'_, F, C, E>
+impl<F, C, E> PresentationCoordinates<F> for BinaryCoordinates<'_, F, C, E>
+where
+    F: super::FieldIdentity,
+    C: Fn(&F, &F) -> bool + Sync,
+    E: Fn(&F) -> u16 + Sync,
 {
     fn field_id(&self) -> FieldId {
         self.witness.field_id()

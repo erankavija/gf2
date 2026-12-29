@@ -1,14 +1,16 @@
 //! Carry-free Kronecker substitution of two polynomial halves.
 
+use super::row_split::Plan;
 use super::{FieldVec, FiniteField, SpFieldMatrix, SparseProductPacking};
 #[cfg(test)]
 use crate::field::resources::TableKind;
 use crate::field::resources::{Resolution, TablePermit};
 use crate::field::{CoordinateLayout, PresentationCoordinates};
 use crate::gfp::Fp;
-use crate::reference::{Routes, SparseForward};
+use crate::reference::{Routes, RowStrips, SparseForward};
+use std::ops::Range;
 
-type Halves = [u64; 2];
+pub(super) type Halves = [u64; 2];
 const WORD_BITS: usize = u64::BITS as usize;
 
 #[derive(Clone, Copy)]
@@ -20,6 +22,9 @@ struct Geometry {
     mask: u64,
     chunk: usize,
 }
+
+/// Widening products per entry, which also bound the work of packing one.
+pub(super) const PRODUCTS: usize = 3;
 
 impl Geometry {
     #[inline]
@@ -44,21 +49,50 @@ impl Geometry {
     }
 
     #[inline]
-    fn pack<F>(
+    fn pack<F: Sync>(
         self,
         values: &[F],
-        encode: impl Fn(&F, &mut [u64]) -> Option<()>,
+        strips: RowStrips,
+        encode: impl Fn(&F, &mut [u64]) -> Option<()> + Sync,
     ) -> Option<Vec<Halves>> {
+        if let Some(plan) = strips.plan_cells(values.len(), PRODUCTS) {
+            return self.pack_strips(plan, values, encode);
+        }
         let mut scratch = [0; WORD_BITS];
         let digits = &mut scratch[..self.degree];
-        let pack_half = |digits: &[u64]| digits.iter().rev().fold(0, |v, d| (v << self.bits) | d);
         let mut result = Vec::with_capacity(values.len());
         for value in values {
             encode(value, digits)?;
-            let (lo, hi) = digits.split_at(self.half);
-            result.push([pack_half(lo), pack_half(hi)]);
+            result.push(self.halves(digits));
         }
         Some(result)
+    }
+
+    #[inline(always)]
+    fn halves(self, digits: &[u64]) -> Halves {
+        let pack_half = |digits: &[u64]| digits.iter().rev().fold(0, |v, d| (v << self.bits) | d);
+        let (lo, hi) = digits.split_at(self.half);
+        [pack_half(lo), pack_half(hi)]
+    }
+
+    /// [`pack`](Self::pack) on the pool. Outlined with its own copy of the
+    /// geometry, whose fields stay constants in the loop of the caller.
+    #[inline(never)]
+    fn pack_strips<F: Sync>(
+        self,
+        plan: Plan,
+        values: &[F],
+        encode: impl Fn(&F, &mut [u64]) -> Option<()> + Sync,
+    ) -> Option<Vec<Halves>> {
+        plan.cells([0; 2], |cells, out| {
+            let mut scratch = [0; WORD_BITS];
+            let digits = &mut scratch[..self.degree];
+            out.iter_mut().zip(&values[cells]).all(|(cell, value)| {
+                let encoded = encode(value, digits);
+                *cell = self.halves(digits);
+                encoded.is_some()
+            })
+        })
     }
 }
 
@@ -77,44 +111,56 @@ impl<T> Fold<T> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ConvolutionRows {
+    All,
+    Mixed,
+}
+
+impl ConvolutionRows {
+    fn classify(row_ptr: &[usize], chunk: usize) -> Option<Self> {
+        let mut fits = false;
+        let mut mixed = false;
+        for bounds in row_ptr.windows(2) {
+            let weight = bounds[1] - bounds[0];
+            fits |= (1..=chunk).contains(&weight);
+            mixed |= weight > chunk;
+            if fits && mixed {
+                return Some(Self::Mixed);
+            }
+        }
+        fits.then_some(Self::All)
+    }
+}
+
 pub(super) struct Packing {
     values: Vec<Halves>,
     // Coefficients of x^degree mod f.
     fold: Fold<u64>,
-    mixed: bool,
+    rows: ConvolutionRows,
 }
 
 impl Packing {
     fn build<F: FiniteField>(
         matrix: &SpFieldMatrix<F>,
         geometry: Geometry,
+        rows: ConvolutionRows,
         coefficients: &[u64],
         pack: impl FnOnce(&[F]) -> Option<Vec<Halves>>,
     ) -> Option<Self> {
-        let mut fits = false;
-        let mut mixed = false;
-        for bounds in matrix.row_ptr.windows(2) {
-            let weight = bounds[1] - bounds[0];
-            fits |= (1..=geometry.chunk).contains(&weight);
-            mixed |= weight > geometry.chunk;
-        }
-        if !fits {
-            return None;
-        }
         let negative = |c| if c == 0 { 0 } else { geometry.prime - c };
         let fold = Fold::from_modulus(coefficients, negative);
         Some(Self {
             values: pack(&matrix.values)?,
             fold,
-            mixed,
+            rows,
         })
     }
 
     pub(super) fn report(&self) -> (SparseProductPacking, usize) {
-        let route = if self.mixed {
-            SparseProductPacking::MixedConvolution
-        } else {
-            SparseProductPacking::Convolution
+        let route = match self.rows {
+            ConvolutionRows::All => SparseProductPacking::Convolution,
+            ConvolutionRows::Mixed => SparseProductPacking::MixedConvolution,
         };
         (route, self.values.len() * size_of::<Halves>())
     }
@@ -140,19 +186,20 @@ impl FlatPacking {
 
 impl<F: FiniteField> SpFieldMatrix<F> {
     /// The caller states in `shared` that all of `rhs` shares a handle.
-    pub(super) fn convolution_product(
+    pub(super) fn convolution_product<const POOL: bool>(
         &self,
         choice: Routes,
         rhs: &[F],
         width: usize,
         shared: bool,
+        strips: RowStrips,
     ) -> Option<FieldVec<F>> {
         if choice.sparse_forward == SparseForward::Native {
             return None;
         }
         let (codec, permit) = self.convolution_permit()?;
         crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| self
-            .convolve(codec, permit, rhs, width, shared))
+            .convolve::<POOL>(codec, permit, rhs, width, shared, strips))
     }
 
     /// Packs the entries where forward products convolve.
@@ -160,7 +207,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         if let Some((codec, permit)) = self.convolution_permit() {
             if let Some(geometry) = Geometry::new(codec.characteristic(), codec.degree()) {
                 crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| {
-                    self.convolution_packing(&codec, geometry, permit);
+                    if let Some(rows) = self.convolution_rows(geometry, permit) {
+                        self.convolution_packing(&codec, geometry, rows, permit);
+                    }
                 });
             }
         }
@@ -179,12 +228,20 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         Some((codec, permit))
     }
 
-    fn convolution_packing(
-        &self,
-        codec: &impl PresentationCoordinates<F>,
-        geometry: Geometry,
-        _permit: TablePermit,
-    ) -> Option<&Packing> {
+    fn convolution_rows(&self, geometry: Geometry, permit: TablePermit) -> Option<ConvolutionRows> {
+        if let Some(retained) = self.products.get().and_then(|p| p.convolution.get()) {
+            return Some(retained.as_ref()?.rows);
+        }
+        let rows = ConvolutionRows::classify(&self.row_ptr, geometry.chunk);
+        if rows.is_none() {
+            // Refusal depends only on the matrix. A fitting matrix waits for
+            // validation of the right-hand side before retaining its packing.
+            self.convolution_slot(permit).get_or_init(|| None);
+        }
+        rows
+    }
+
+    fn convolution_slot(&self, _permit: TablePermit) -> &std::sync::OnceLock<Option<Packing>> {
         #[cfg(test)]
         TableKind::Convolution.record_lock(self.products.get().is_none());
         let slot = &self.products.get_or_init(Default::default).convolution;
@@ -194,6 +251,17 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         }
         #[cfg(test)]
         TableKind::Convolution.record_lock(slot.get().is_none());
+        slot
+    }
+
+    fn convolution_packing(
+        &self,
+        codec: &impl PresentationCoordinates<F>,
+        geometry: Geometry,
+        rows: ConvolutionRows,
+        permit: TablePermit,
+    ) -> Option<&Packing> {
+        let slot = self.convolution_slot(permit);
         let packing = slot.get_or_init(|| {
             let id = codec.field_id();
             if id.base()?.degree() != 1 {
@@ -202,8 +270,13 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             let packing = Packing::build(
                 self,
                 geometry,
+                rows,
                 &id.modulus()?.coefficients()[..geometry.degree],
-                |values| geometry.pack(values, |v, digits| codec.encode(v, digits)),
+                |values| {
+                    geometry.pack(values, RowStrips::Serial, |v, digits| {
+                        codec.encode(v, digits)
+                    })
+                },
             )?;
             #[cfg(test)]
             TableKind::Convolution.record(|counts| counts.build += 1);
@@ -212,45 +285,51 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         packing.as_ref()
     }
 
-    fn convolve(
+    fn convolve<const POOL: bool>(
         &self,
         codec: impl PresentationCoordinates<F>,
         permit: TablePermit,
         rhs: &[F],
         width: usize,
         shared: bool,
+        strips: RowStrips,
     ) -> Option<FieldVec<F>> {
-        let retained = self.products.get().and_then(|p| p.convolution.get());
-        if matches!(retained, Some(None)) {
-            return None;
-        }
-        // An operand holding another field's entry declines here, before the
-        // matrix retains a packing that its product cannot use.
+        let strips = if POOL { strips } else { RowStrips::Serial };
         let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
+        let rows = self.convolution_rows(geometry, permit)?;
         let fixed = F::zero_hint().is_some();
+        #[cfg(test)]
+        TableKind::ConvolutionRhs.record(|counts| counts.build += 1);
         let packed_rhs = if fixed || shared {
             if !fixed {
                 codec.encode(rhs.first()?, &mut [0; WORD_BITS][..codec.degree()])?;
             }
-            geometry.pack(rhs, |v, digits| {
-                codec.encode_same_field_unchecked(v, digits);
-                Some(())
-            })?
+            // The converter runs once per right entry, inside each strip.
+            geometry.pack(
+                rhs,
+                strips,
+                #[inline(always)]
+                |v, digits| {
+                    codec.encode_same_field_unchecked(v, digits);
+                    Some(())
+                },
+            )?
         } else {
-            geometry.pack(rhs, |v, digits| codec.encode(v, digits))?
+            geometry.pack(rhs, strips, |v, digits| codec.encode(v, digits))?
         };
-        let packing = self.convolution_packing(&codec, geometry, permit)?;
-        let decode = |value: &mut F, digits: &[u64]| codec.decode_residues(value, |i| digits[i]);
-        Some(self.packed_product(rhs, width, geometry, packing, &packed_rhs, decode))
+        let packing = self.convolution_packing(&codec, geometry, rows, permit)?;
+        let write = |cell: &mut F, digits: &[u64]| codec.decode_residues(cell, |i| digits[i]);
+        let derive = || Geometry::new(codec.characteristic(), codec.degree());
+        Some(self.packed_product((rhs, &packed_rhs), width, derive, packing, strips, write))
     }
 
     pub(in crate::field) fn permuted_convolution<const P: u64, const D: usize>(
         &self,
         rhs: &[F],
         width: usize,
-        enter: &[usize; D],
-        leave: &[usize; D],
+        (enter, leave): (&[usize; D], &[usize; D]),
         modulus: &[Fp<P>; D],
+        strips: RowStrips,
     ) -> Option<FieldVec<F>> {
         let geometry = Geometry::new(P, D)?;
         let witness = self.values.first()?;
@@ -263,8 +342,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         };
         let build = || {
             let modulus = modulus.map(Fp::value);
-            let packing = Packing::build(self, geometry, &modulus, |v| {
-                geometry.pack(v, |x, out| {
+            let rows = ConvolutionRows::classify(&self.row_ptr, geometry.chunk)?;
+            let packing = Packing::build(self, geometry, rows, &modulus, |v| {
+                geometry.pack(v, RowStrips::Serial, |x, out| {
                     out.copy_from_slice(&coordinates(x)?.map(Fp::value));
                     Some(())
                 })
@@ -298,106 +378,92 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         };
         // Canonical matrix coefficients preserve the RHS's prime-storage scale
         // through convolution and folding, so reduction gives raw output coordinates.
-        let packed_rhs = geometry.pack(rhs, |x, out| {
+        #[cfg(test)]
+        TableKind::ConvolutionRhs.record(|counts| counts.build += 1);
+        let packed_rhs = geometry.pack(rhs, strips, |x, out| {
             out.copy_from_slice(&coordinates(x)?.map(Fp::raw_storage));
             Some(())
         })?;
-        let decode = |value: &mut F, digits: &[u64]| {
+        let write = |cell: &mut F, digits: &[u64]| {
             codec.decode_prime(
-                value,
+                cell,
                 &leave.map(|i| Fp::<P>::from_raw_storage(digits[i] % P)),
             );
         };
-        Some(self.packed_product(rhs, width, geometry, packing, &packed_rhs, decode))
+        let derive = || Geometry::new(P, D);
+        Some(self.packed_product((rhs, &packed_rhs), width, derive, packing, strips, write))
     }
 
     fn packed_product(
         &self,
-        rhs: &[F],
+        operand: (&[F], &[Halves]),
         width: usize,
-        geometry: Geometry,
+        derive: impl Fn() -> Option<Geometry> + Sync,
         packing: &Packing,
-        packed_rhs: &[Halves],
-        decode: impl Fn(&mut F, &[u64]),
+        strips: RowStrips,
+        write: impl Fn(&mut F, &[u64]) + Sync,
     ) -> FieldVec<F> {
-        let row_ptr = &self.row_ptr;
-        let columns = &self.col_idx;
-        let row = |r: usize| {
-            let range = row_ptr[r]..row_ptr[r + 1];
-            (&columns[range.clone()], &packing.values[range])
+        let zero = self.values[0].zero_like();
+        let kernel = |rows: Range<usize>, out: &mut [F]| {
+            self.packed_rows(operand, width, &derive, packing, &write, rows, out);
         };
-        let row_kernel = |cols: &[usize], values: &[Halves], lane: usize, digits: &mut [u64]| {
-            geometry.dot(
-                cols,
-                values,
-                &packed_rhs[lane..],
-                width,
-                &packing.fold,
-                digits,
-            );
-        };
-        let witness = &self.values[0];
-        let native = |r: usize, lane: usize| {
-            let range = row_ptr[r]..row_ptr[r + 1];
-            super::native_row_dot(
-                &self.values[range.clone()],
-                &columns[range],
-                witness,
-                F::max_unreduced_additions(),
-                |v| v,
-                |col| &rhs[col * width + lane],
-                super::add_whole_product,
-            )
-        };
-        // Workers exchange only digit slices: field descriptors can be thread-local.
-        #[cfg(feature = "parallel")]
-        if rayon::current_num_threads() > 1 {
-            use rayon::prelude::*;
-            let row_digits = width * geometry.degree;
-            let mut digits = vec![0; self.rows * row_digits];
-            digits
-                .par_chunks_mut(row_digits)
-                .enumerate()
-                .for_each(|(r, out)| {
-                    let (cols, values) = row(r);
-                    if cols.len() <= geometry.chunk {
-                        for (lane, digits) in out.chunks_exact_mut(geometry.degree).enumerate() {
-                            row_kernel(cols, values, lane, digits);
-                        }
-                    }
-                });
-            let mut result = Vec::with_capacity(self.rows * width);
-            for (r, out) in digits.chunks_exact(row_digits).enumerate() {
-                if row_ptr[r + 1] - row_ptr[r] > geometry.chunk {
-                    result.extend((0..width).map(|lane| native(r, lane)));
-                } else {
-                    result.extend(out.chunks_exact(geometry.degree).map(|digits| {
-                        let mut value = witness.clone();
-                        decode(&mut value, digits);
-                        value
-                    }));
-                }
-            }
-            return result.into();
+        let units = PRODUCTS.saturating_mul(width);
+        if let Some(plan) = strips
+            .plan_rows(&self.row_ptr, units)
+            .filter(|p| p.shares_convolution(operand.1, width))
+        {
+            return plan.rows(width, &zero, kernel).into();
         }
+        let mut out = vec![zero; self.rows * width];
+        kernel(0..self.rows, &mut out);
+        out.into()
+    }
+
+    /// Writes `rows` into `out`, for the serial route and for each strip. It
+    /// calls `derive` for its own geometry: over a compile-time field that makes
+    /// the degree a constant of the loops, which a value from the caller is not.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn packed_rows(
+        &self,
+        (rhs, packed_rhs): (&[F], &[Halves]),
+        width: usize,
+        derive: &impl Fn() -> Option<Geometry>,
+        packing: &Packing,
+        write: &impl Fn(&mut F, &[u64]),
+        rows: Range<usize>,
+        out: &mut [F],
+    ) {
+        let geometry = derive().expect("both operands are packed");
         let mut scratch = [0; WORD_BITS];
         let digits = &mut scratch[..geometry.degree];
-        let mut result = Vec::with_capacity(self.rows * width);
-        for r in 0..self.rows {
-            let (cols, values) = row(r);
-            for lane in 0..width {
+        for (r, cells) in rows.zip(out.chunks_exact_mut(width)) {
+            let range = self.row_ptr[r]..self.row_ptr[r + 1];
+            let (cols, values) = (&self.col_idx[range.clone()], &packing.values[range.clone()]);
+            for (lane, cell) in cells.iter_mut().enumerate() {
                 if cols.len() > geometry.chunk {
-                    result.push(native(r, lane));
+                    *cell = super::native_row_dot(
+                        &self.values[range.clone()],
+                        cols,
+                        &self.values[0],
+                        F::max_unreduced_additions(),
+                        |v| v,
+                        |col| &rhs[col * width + lane],
+                        super::add_whole_product,
+                    );
                 } else {
-                    row_kernel(cols, values, lane, digits);
-                    // Decoding a stack temporary here would copy each result with
-                    // loads that may straddle a cache line, depending on the frame.
-                    result.push(witness.clone());
-                    decode(result.last_mut().expect("pushed above"), digits);
+                    geometry.dot(
+                        cols,
+                        values,
+                        &packed_rhs[lane..],
+                        width,
+                        &packing.fold,
+                        digits,
+                    );
+                    write(cell, digits);
                 }
             }
         }
-        result.into()
     }
 }
 
@@ -467,6 +533,119 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::field::matrix::FieldMatrix;
+    use crate::field::resources::take_table_observations;
+    use crate::field::sparse_matrix::SPARSE_CARRIER;
+    use crate::field::{ConstField, FlatPresentation, FlatShape};
+    use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
+    use crate::reference::{Routes, TowerPresentation};
+
+    // z^2 = y and y^3 = 3 over the 31-element field give z^6 = 3.
+    struct Cubic;
+    impl ExtConfig for Cubic {
+        type BaseField = Fp<31>;
+        const NON_RESIDUE: Fp<31> = Fp::new(3);
+    }
+    struct Tower;
+    impl ExtConfig for Tower {
+        type BaseField = CubicExt<Cubic>;
+        const NON_RESIDUE: Self::BaseField = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+        fn quadratic_flat(
+            shape: FlatShape,
+        ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+            let generator = QuadraticExt::new(CubicExt::zero(), CubicExt::one());
+            ConstQuotient::<6, Flat>::for_tower(shape, generator)
+        }
+    }
+    struct Flat;
+    impl ConstQuotientConfig<6> for Flat {
+        type BaseField = Fp<31>;
+        const MODULUS: [Fp<31>; 6] = {
+            let mut modulus = [Fp::new(0); 6];
+            modulus[0] = Fp::new(28);
+            modulus
+        };
+    }
+
+    /// Right-hand sides packed by each of two products by one matrix whose
+    /// rows have the given weights, times a vector and times two columns.
+    fn packed_right_sides<F: ConstField>(generator: F, weights: &[usize]) -> [[usize; 2]; 2] {
+        const COLS: usize = 200;
+        let mut power = F::one();
+        let mut next = || {
+            power = power * (generator + F::one());
+            power
+        };
+        let mut entries = Vec::new();
+        for (row, &weight) in weights.iter().enumerate() {
+            entries.extend((0..weight).map(|col| (row, col, next())));
+        }
+        let routes = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
+        [1, 2].map(|width| {
+            let a = SpFieldMatrix::from_coo(weights.len(), COLS, entries.clone());
+            let b: Vec<F> = (0..COLS * width).map(|_| next()).collect();
+            let mut expected = vec![F::zero(); weights.len() * width];
+            for (row, col, value) in &entries {
+                for lane in 0..width {
+                    expected[row * width + lane] += *value * b[col * width + lane];
+                }
+            }
+            [(); 2].map(|()| {
+                take_table_observations();
+                SPARSE_CARRIER.take();
+                let product = if width == 1 {
+                    a.matvec_dispatch(routes, &b.clone().into())
+                } else {
+                    let b = FieldMatrix::from_row_major(COLS, width, b.clone().into());
+                    let product = a.matmat_dispatch(routes, &b);
+                    product.as_data_slice().to_vec().into()
+                };
+                assert_eq!(product.as_slice(), expected);
+                let flat = std::any::type_name::<ConstQuotient<6, Flat>>();
+                assert_eq!(SPARSE_CARRIER.take(), Some(flat));
+                take_table_observations()[TableKind::ConvolutionRhs].build
+            })
+        })
+    }
+
+    #[test]
+    fn rows_that_all_exceed_the_convolution_pack_no_right_hand_side() {
+        let chunk = Geometry::new(31, 6).unwrap().chunk;
+        assert_eq!(chunk, 194);
+        let flat = ConstQuotient::<6, Flat>::indeterminate();
+        let tower = QuadraticExt::<Tower>::new(CubicExt::zero(), CubicExt::one());
+        for long in [vec![0, 0], vec![chunk + 1], vec![chunk + 1, 0, chunk + 6]] {
+            assert_eq!(packed_right_sides(flat, &long), [[0; 2]; 2], "{long:?}");
+            assert_eq!(packed_right_sides(tower, &long), [[0; 2]; 2], "{long:?}");
+        }
+        // One row that fits brings the convolution back in every product.
+        for mixed in [
+            vec![chunk],
+            vec![chunk + 1, 0, chunk],
+            vec![0, 1, chunk + 1],
+        ] {
+            assert_eq!(packed_right_sides(flat, &mixed), [[1; 2]; 2], "{mixed:?}");
+            assert_eq!(packed_right_sides(tower, &mixed), [[1; 2]; 2], "{mixed:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_convolution_is_retained() {
+        let one = ConstQuotient::<6, Flat>::one();
+        let row = |weight| SpFieldMatrix::from_coo(1, 200, (0..weight).map(|c| (0, c, one)));
+        let refused = |a: &SpFieldMatrix<_>| {
+            let slot = a.products.get().and_then(|p| p.convolution.get());
+            slot.map(Option::is_none)
+        };
+        let x = FieldVec::from(vec![one; 200]);
+        for (weight, expected) in [(194, false), (195, true)] {
+            let a = row(weight);
+            assert_eq!(refused(&a), None);
+            a.matvec(&x);
+            assert_eq!(refused(&a), Some(expected), "{weight}");
+        }
+    }
 
     #[test]
     fn sparse_digit_bound_and_reused_output() {

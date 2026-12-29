@@ -6,13 +6,14 @@ use super::panel_gemm::{
     base_product_count, panel_route_with_policy, PanelCarrier, PanelRoute, PanelThreshold,
 };
 use super::resources::{Ordinary, Rebound, Resolution, ResourceMarker};
-use super::sparse_matrix::{csr_matvec, SpFieldMatrix};
+use super::sparse_matrix::{csr_matvec_into, SpFieldMatrix};
 use super::vec::clone_slice;
 use super::FieldVec;
 use super::{ConstField, FiniteField, PresentationCoordinates};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
-use crate::reference::{Routes, SparseForward, TowerPresentation};
+use crate::reference::{Routes, RowStrips, SparseForward, TowerPresentation};
+
 use std::sync::Arc;
 
 /// Work, conversion volume and route choices at a tower operation's outer boundary.
@@ -179,9 +180,11 @@ pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
         matrix: &SpFieldMatrix<T>,
         rhs: &[T],
         width: usize,
+        strips: RowStrips,
     ) -> Option<FieldVec<T>>;
 
-    fn csr_product(&self, matrix: &SpFieldMatrix<T>, rhs: &[F], zero: &F) -> FieldVec<F>;
+    /// The product with the converted vector `rhs`, back in the tower.
+    fn csr_product(&self, matrix: &SpFieldMatrix<T>, rhs: &[F], strips: RowStrips) -> FieldVec<T>;
 }
 
 enum LinearMap<const P: u64, const D: usize, R: ResourceMarker = Ordinary> {
@@ -446,6 +449,7 @@ where
         matrix: &SpFieldMatrix<T>,
         rhs: &[T],
         width: usize,
+        strips: RowStrips,
     ) -> Option<FieldVec<T>> {
         let (LinearMap::Permutation(enter), LinearMap::Permutation(leave)) =
             (&self.enter, &self.leave)
@@ -462,7 +466,7 @@ where
         // The matrix retains its packing, which Prohibit excludes.
         Resolution::of(R::POLICY).admit(true)?;
         let modulus = self.modulus.map(Rebound::<Ordinary>::rebound);
-        let product = matrix.permuted_convolution(rhs, width, enter, leave, &modulus);
+        let product = matrix.permuted_convolution(rhs, width, (enter, leave), &modulus, strips);
         #[cfg(test)]
         if product.is_some() {
             super::sparse_matrix::record_sparse_carrier::<ConstQuotient<D, C>>();
@@ -474,25 +478,67 @@ where
         &self,
         matrix: &SpFieldMatrix<T>,
         rhs: &[ConstQuotient<D, C>],
-        zero: &ConstQuotient<D, C>,
-    ) -> FieldVec<ConstQuotient<D, C>> {
+        strips: RowStrips,
+    ) -> FieldVec<T> {
         #[cfg(test)]
         super::sparse_matrix::record_sparse_carrier::<ConstQuotient<D, C>>();
-        let (rows, cols, values) = matrix.as_raw_parts();
         let witness = T::zero();
         let reader = Self::digits(&witness);
         match &self.enter {
-            LinearMap::Permutation(order) => csr_matvec(rows, cols, values, rhs, zero, |v| {
+            LinearMap::Permutation(order) => self.csr_rows(matrix, rhs, strips, |v| {
                 let a = reader(v);
                 ConstQuotient::new(order.map(|i| a[i]))
             }),
-            LinearMap::Packed(cols_map) => csr_matvec(rows, cols, values, rhs, zero, |v| {
+            LinearMap::Packed(cols_map) => self.csr_rows(matrix, rhs, strips, |v| {
                 ConstQuotient::new(LinearMap::packed(cols_map, &reader(v)))
             }),
-            LinearMap::Dense(rows_map) => csr_matvec(rows, cols, values, rhs, zero, |v| {
+            LinearMap::Dense(rows_map) => self.csr_rows(matrix, rhs, strips, |v| {
                 ConstQuotient::new(LinearMap::dense(rows_map, &reader(v)))
             }),
         }
+    }
+}
+
+impl<const P: u64, const D: usize, R: ResourceMarker> Basis<P, D, R> {
+    /// Each strip computes in the flat basis and leaves it for its own cells.
+    fn csr_rows<T, C>(
+        &self,
+        matrix: &SpFieldMatrix<T>,
+        rhs: &[ConstQuotient<D, C>],
+        strips: RowStrips,
+        enter: impl Fn(&T) -> ConstQuotient<D, C> + Sync,
+    ) -> FieldVec<T>
+    where
+        T: ConstField,
+        C: ConstQuotientConfig<D, BaseField = Fp<P, R>>,
+    {
+        let (row_ptr, cols, values) = matrix.as_raw_parts();
+        let zero = ConstQuotient::<D, C>::zero();
+        let product = |rows: std::ops::Range<usize>| {
+            let mut flat = vec![zero; rows.len()];
+            let row_ptr = &row_ptr[rows.start..=rows.end];
+            csr_matvec_into(
+                (row_ptr, cols, values),
+                rhs,
+                &zero,
+                &enter,
+                super::sparse_matrix::add_whole_product,
+                &mut flat,
+            );
+            self.leave(flat)
+        };
+        let Some(plan) = strips.plan_rows(
+            row_ptr,
+            zero.product_units::<false>(crate::reference::TowerPresentation::Native),
+        ) else {
+            return product(0..matrix.rows()).into();
+        };
+        plan.rows(1, &T::zero(), |rows, out| {
+            for (cell, value) in out.iter_mut().zip(product(rows)) {
+                *cell = value;
+            }
+        })
+        .into()
     }
 }
 

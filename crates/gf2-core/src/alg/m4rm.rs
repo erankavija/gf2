@@ -451,6 +451,8 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
     let route = m4rm_schedule_route_for_selectors(m4rm, k, n);
     let strips = match row_strips {
         RowStrips::Serial => 1,
+        #[cfg(not(feature = "parallel"))]
+        RowStrips::Automatic | RowStrips::Rayon => 1,
         #[cfg(feature = "parallel")]
         RowStrips::Automatic => select_row_strips(
             m4rm,
@@ -460,7 +462,7 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
             Caller::current(),
             crate::tuning::host_caches(),
         ),
-        #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
+        #[cfg(feature = "parallel")]
         RowStrips::Rayon => rayon::current_num_threads(),
     };
     let result = multiply_groups(a, b, route, strips);

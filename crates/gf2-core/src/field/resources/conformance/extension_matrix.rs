@@ -252,7 +252,13 @@ fn basis_orders() {
         let other = [5, 0, 0, 0].map(Fp::<7>::new);
         let product = |a: &SpFieldMatrix<_>, order: &[usize; 4], modulus: &[Fp<7>; 4]| {
             take_table_observations();
-            let product = a.permuted_convolution(b.as_data_slice(), 2, order, order, modulus);
+            let product = a.permuted_convolution(
+                b.as_data_slice(),
+                2,
+                (order, order),
+                modulus,
+                crate::reference::RowStrips::Serial,
+            );
             (product, take_table_observations()[TowerConvolution])
         };
         let counts = |build, local, lock| TableCounts {
