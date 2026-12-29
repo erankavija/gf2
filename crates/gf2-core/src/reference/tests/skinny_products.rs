@@ -54,13 +54,24 @@ fn check(
 }
 
 fn check_bits() {
-    check((64, 64, 8), (5, 7, 3), |routes, (m, k, n)| {
+    let parity = |routes: Routes, (m, k, n)| {
         let a = BitMatrix::random_seeded(m, k, 97);
         let b = BitMatrix::random_seeded(k, n, 101);
         let (product, kernel) = observed(|| routes.on(&a) * &b);
         assert_eq!(product, a.mul_row_xor_for_test(&b));
         kernel == Observed::Parity
-    });
+    };
+    let narrow = (64, 64, 8);
+    check(narrow, (5, 7, 3), parity);
+    let byte = SkinnyBytes::AtMost(NonZeroUsize::MIN);
+    assert!(!parity(
+        admit(SkinnyLimits::AUTOMATIC).with_skinny_bytes(byte),
+        narrow
+    ));
+    assert!(parity(
+        force(Extent::Automatic).with_skinny_bytes(byte),
+        narrow
+    ));
 }
 
 fn field_product<F: FiniteField>(
@@ -143,7 +154,7 @@ fn check_slab() {
 }
 
 #[test]
-fn a_forced_skinny_choice_keeps_the_byte_budget() {
+fn skinny_options_preserve_the_configured_admission_budget() {
     let size = NonZeroUsize::new;
     let ordinary = SkinnyOutputGemm {
         max_bytes: size(5),

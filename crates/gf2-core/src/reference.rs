@@ -83,13 +83,13 @@ pub enum PanelBatchCap {
     AtMost(NonZeroUsize),
 }
 
-/// Packed working-set limit for skinny products.
+/// Packed working-set limit for skinny product admission.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SkinnyBytes {
     /// Use the field's structural cache bound.
     #[default]
     Automatic,
-    /// Bound the packed operand or tables in bytes.
+    /// Admit a packed operand or tables of at most this many bytes.
     AtMost(NonZeroUsize),
 }
 
@@ -399,8 +399,7 @@ impl SkinnyLimits {
 
 /// Kernels for products with few output columns, including fused updates. For
 /// tests and comparisons, bypass automatic admission with the same result. The
-/// carrier, backend, layout and storage conditions remain, as does the byte
-/// budget selected by [`Routes::with_skinny_bytes`].
+/// carrier, backend, layout and storage conditions still apply.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SkinnyOutput {
     /// Follow ordinary dispatch.
@@ -410,7 +409,9 @@ pub enum SkinnyOutput {
     Baseline,
     /// Admit by shape and byte budget.
     Admit(SkinnyLimits),
-    /// Bypass the shape limits.
+    /// Bypass shape and packed working-set admission. Forced parity skips
+    /// the cache budget. Newton–John uses the slab budget with room for at
+    /// least one word's table.
     Force {
         /// Output columns per tile, where the kernel tiles its output.
         tile_cols: Extent,
@@ -1005,7 +1006,7 @@ impl Routes {
         self
     }
 
-    /// Set the packed byte limit independently of the skinny product route.
+    /// Set the packed byte limit for automatic and [`SkinnyOutput::Admit`] decisions.
     #[must_use]
     pub const fn with_skinny_bytes(mut self, bytes: SkinnyBytes) -> Self {
         self.skinny_bytes = bytes;

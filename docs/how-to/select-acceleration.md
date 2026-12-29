@@ -132,8 +132,9 @@ For comparisons, [`gf2_core::reference::Routes`](../../crates/gf2-core/src/refer
 selects an execution for a single operation. For example, use
 `Routes::AUTOMATIC.with_pivot_products(PivotProducts::Direct).on(&a).rref()`
 to exercise direct sparse pivot products. Use `with_panel_batch_cap` to limit
-staged Karatsuba pairs or `with_skinny_bytes` to bound the packed operand or
-tables for skinny products.
+staged Karatsuba pairs or `with_skinny_bytes` to limit the packed working set
+for skinny product admission. `SkinnyOutput::Force` bypasses admission.
+Forced Newton–John uses its slab budget with room for at least one word's table.
 
 A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
 The compiled flat carrier's prime base carries the tower's resource marker.
