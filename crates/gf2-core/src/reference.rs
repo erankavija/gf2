@@ -1057,7 +1057,7 @@ impl Routes {
         self
     }
 
-    /// Move a matrix into a view for consuming operations without a clone.
+    /// Move a matrix or expression into a view for consuming operations without a clone.
     pub fn own<M>(self, matrix: M) -> Owned<M> {
         Owned {
             matrix,
@@ -1065,7 +1065,7 @@ impl Routes {
         }
     }
 
-    /// Borrow a matrix for operations under these choices.
+    /// Borrow a matrix or polynomial for operations under these choices.
     pub fn on<M>(self, matrix: &M) -> Reference<'_, M> {
         Reference {
             matrix,
@@ -1098,7 +1098,7 @@ impl Choices for Ordinary {
     }
 }
 
-/// A matrix borrowed under [`Routes`] for tests and comparisons.
+/// A matrix or polynomial borrowed under [`Routes`] for tests and comparisons.
 pub struct Reference<'a, M> {
     matrix: &'a M,
     routes: Routes,
@@ -1112,7 +1112,7 @@ impl<M> std::fmt::Debug for Reference<'_, M> {
     }
 }
 
-/// A matrix moved into a reference operation for tests and comparisons.
+/// A matrix or expression moved into a reference operation for tests and comparisons.
 pub struct Owned<M> {
     matrix: M,
     routes: Routes,
@@ -1123,6 +1123,25 @@ impl<M> std::fmt::Debug for Owned<M> {
         f.debug_struct("Owned")
             .field("routes", &self.routes)
             .finish_non_exhaustive()
+    }
+}
+
+impl<E> Owned<E> {
+    /// Evaluate a matrix expression under the chosen product and transpose
+    /// routes, with the cost and panics of [`crate::field::expr::Evaluate::evaluate_into`].
+    pub fn evaluate_into<F: FiniteField>(self, out: &mut FieldMatrix<F>)
+    where
+        E: crate::field::expr::Evaluate<F>,
+    {
+        self.matrix.evaluate_into_dispatch(self.routes, out);
+    }
+}
+
+impl<F: FiniteField> Reference<'_, FieldPoly<F>> {
+    /// [`FieldPoly::eval_at_matrix`] with the chosen routes for each
+    /// Horner product. Same cost and panics.
+    pub fn eval_at_matrix(&self, a: &FieldMatrix<F>) -> FieldMatrix<F> {
+        self.matrix.eval_at_matrix_dispatch(self.routes, a)
     }
 }
 
@@ -1404,6 +1423,41 @@ impl<F: FiniteField> Reference<'_, FieldMatrix<F>> {
         self.matrix.solve_batch_dispatch(self.routes, b)
     }
 
+    /// [`FieldMatrix::matvec_transpose`] under the chosen transpose tile.
+    /// Same cost and panics.
+    pub fn matvec_transpose(&self, x: &FieldVec<F>) -> FieldVec<F> {
+        self.matrix.matvec_transpose_dispatch(self.routes, x)
+    }
+
+    /// [`FieldMatrix::minpoly_annihilation_check`] under the chosen routes.
+    /// Same cost and panics.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn minpoly_annihilation_check(&self, p: &FieldPoly<F>) -> Option<usize> {
+        self.matrix
+            .minpoly_annihilation_check_dispatch(self.routes, p)
+    }
+
+    /// [`FieldMatrix::minpoly_generic_route`] under the chosen routes.
+    /// Same cost and panics.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn minpoly_generic_route(&self) -> FieldPoly<F> {
+        self.matrix.minpoly_generic_route_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::charpoly_cubic_generic_route`] under the chosen routes.
+    /// Same cost and panics.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn charpoly_cubic_generic_route(&self) -> FieldPoly<F> {
+        self.matrix
+            .charpoly_cubic_generic_route_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::frobenius_form`] under the chosen reduction routes.
+    /// Same cost and panics.
+    pub fn frobenius_form(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        self.matrix.frobenius_form_dispatch(self.routes)
+    }
+
     /// [`FieldMatrix::charpoly`] via projection with O(n³) cubic fallback.
     pub fn charpoly(&self) -> FieldPoly<F> {
         self.matrix.charpoly_with_routes(self.routes)
@@ -1504,6 +1558,74 @@ pub fn popcount(routes: Routes, words: &[u64]) -> u64 {
 #[must_use]
 pub fn and_popcount(routes: Routes, lhs: &[u64], rhs: &[u64]) -> u64 {
     ops::bind_and_popcount(routes, lhs.len().min(rhs.len()))(lhs, rhs)
+}
+
+/// Multiply by XORing rows as in [`BitMatrix::mul_row_xor_for_test`],
+/// using the selected bit backend. Panics when the inner dimensions differ.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn mul_row_xor(routes: Routes, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+    a.mul_row_xor_dispatch(routes, b, 1)
+}
+
+/// Run the baseline M4RM product on the current Rayon pool, including
+/// one-worker pools, with the selected table geometry and bit backend.
+/// Panics when the inner dimensions differ.
+#[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
+#[must_use]
+pub fn m4rm_multiply_parallel(routes: Routes, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+    m4rm::multiply_with_row_strips(routes, a, b, RowStrips::Rayon)
+}
+
+/// Multiply row-major GF(256) squares with the chosen XOR kernels and
+/// a caller-supplied binary product. The modulus omits its leading bit.
+/// The callback marks splitting, multiplication, reduction and joining.
+/// With `parallel`, `PARALLEL` schedules independent subproducts on Rayon.
+/// Panics unless buffers hold squares of positive order divisible by 64.
+/// The leaf must preserve the order. Plane storage is quadratic.
+#[cfg(any(test, feature = "test-support"))]
+pub fn gf256_karatsuba<const PARALLEL: bool>(
+    routes: Routes,
+    operands: [&[u8]; 2],
+    n: usize,
+    modulus: u8,
+    out: &mut [u8],
+    leaf: impl Fn(&BitMatrix, &BitMatrix) -> BitMatrix + Sync,
+    phase_done: impl FnMut(),
+) {
+    crate::gf2m::gf256_karatsuba_dispatch::<PARALLEL>(
+        routes, operands, n, modulus, out, leaf, phase_done,
+    )
+}
+
+/// [`FieldVec::axpy`] under the chosen base product routes.
+/// Same cost and panics.
+pub fn axpy<F: FiniteField>(routes: Routes, dst: &mut FieldVec<F>, factor: &F, rhs: &FieldVec<F>) {
+    dst.axpy_dispatch(routes, factor, rhs);
+}
+
+/// [`FieldMatrix::axpy_row`] under the chosen base product routes.
+/// Same cost and panics.
+pub fn axpy_row<F: FiniteField>(
+    routes: Routes,
+    a: &mut FieldMatrix<F>,
+    dst: usize,
+    src: usize,
+    factor: F,
+) {
+    a.axpy_row_dispatch(routes, dst, src, factor);
+}
+
+/// Run a GEMM update with quiet matrix witnesses under the chosen routes.
+/// Same cost and panics as [`matrix::run_gemm_axpy_quiet_for_test`].
+#[cfg(feature = "test-support")]
+pub fn run_gemm_axpy_quiet_for_test<F: FiniteField>(
+    routes: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    out: &mut FieldMatrix<F>,
+) {
+    matrix::run_gemm_axpy_with_policy::<F, matrix::QuietObservations>(routes, a, b, out);
 }
 
 /// Build the row combinations of [`m4rm::build_gray_table_flat`] under

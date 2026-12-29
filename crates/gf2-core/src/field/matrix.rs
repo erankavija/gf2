@@ -846,6 +846,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Panics if operands it reads belong to different runtime fields, leaving
     /// the destination's contents unspecified.
     pub fn axpy_row(&mut self, dst: usize, src: usize, factor: F) {
+        self.axpy_row_dispatch(Routes::AUTOMATIC, dst, src, factor);
+    }
+
+    pub(crate) fn axpy_row_dispatch(&mut self, choice: Routes, dst: usize, src: usize, factor: F) {
         assert!(
             dst < self.rows,
             "dst row index {} out of bounds (rows={})",
@@ -878,7 +882,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         } else {
             (hi_slice, &*lo_slice)
         };
-        FieldVec::axpy_slices(Routes::AUTOMATIC, dst_slice, &factor, src_slice);
+        FieldVec::axpy_slices(choice, dst_slice, &factor, src_slice);
     }
 }
 
@@ -1059,6 +1063,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// O(rows · cols) multiply-adds, plus one transposed copy of `self`.
     pub fn matvec_transpose(&self, x: &FieldVec<F>) -> FieldVec<F> {
+        self.matvec_transpose_dispatch(Routes::AUTOMATIC, x)
+    }
+
+    pub(crate) fn matvec_transpose_dispatch(&self, choice: Routes, x: &FieldVec<F>) -> FieldVec<F> {
         assert_eq!(
             x.len(),
             self.rows,
@@ -1072,12 +1080,12 @@ impl<F: FiniteField> FieldMatrix<F> {
         if let Some(w) = mixed_slices([self.as_data_slice(), x.as_slice()]) {
             return self
                 .rebind_like(w)
-                .matvec_transpose_resolved(&x.rebind_like(w));
+                .matvec_transpose_resolved(choice, &x.rebind_like(w));
         }
-        self.matvec_transpose_resolved(x)
+        self.matvec_transpose_resolved(choice, x)
     }
 
-    fn matvec_transpose_resolved(&self, x: &FieldVec<F>) -> FieldVec<F> {
+    fn matvec_transpose_resolved(&self, choice: Routes, x: &FieldVec<F>) -> FieldVec<F> {
         // The zero witness follows the rule of `matvec`.
         let zero: F = if self.rows > 0 {
             x.as_slice()[0].zero_like()
@@ -1094,7 +1102,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         let mut y: FieldVec<F> = FieldVec::zeros_from(self.cols, &zero);
         // Dot products over the transposed copy keep both operands contiguous
         // for the delayed-reduction kernel.
-        let self_t = self.transpose();
+        let self_t = self.transpose_reusing(choice, None);
         for j in 0..self.cols {
             let row = &self_t.as_data_slice()[j * self_t.cols..(j + 1) * self_t.cols];
             y.set(
@@ -2646,13 +2654,14 @@ fn gemm_nonempty_with<F: FiniteField, O: ObservationPolicy>(
 /// Tries the whole-product hooks on validated, nonempty shapes. On decline,
 /// returns the transpose of `b` for the per-cell dot products.
 pub(super) fn try_whole_gemm<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) -> Result<(), FieldMatrix<F>> {
     let mut transpose = None;
     if F::with_gemm_scratch(|fields| {
-        try_whole_gemm_with(&Routes::AUTOMATIC, a, b, out, &mut transpose, fields)
+        try_whole_gemm_with(&choice, a, b, out, &mut transpose, fields)
     }) {
         Ok(())
     } else {
@@ -3789,7 +3798,7 @@ pub fn run_gemm_axpy_dispatch_for_test<F: FiniteField>(
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) {
-    run_gemm_axpy_with_policy::<F, RecordObservations>(a, b, out);
+    run_gemm_axpy_with_policy::<F, RecordObservations>(Routes::AUTOMATIC, a, b, out);
 }
 
 /// Computes the same product as [`run_gemm_axpy_dispatch_for_test`] with
@@ -3804,11 +3813,12 @@ pub fn run_gemm_axpy_quiet_for_test<F: FiniteField>(
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) {
-    run_gemm_axpy_with_policy::<F, QuietObservations>(a, b, out);
+    run_gemm_axpy_with_policy::<F, QuietObservations>(Routes::AUTOMATIC, a, b, out);
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
+pub(crate) fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
@@ -3820,7 +3830,7 @@ fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
     let b_view = b.submat(.., ..);
     let out_view = out.submat_mut(.., ..);
     gemm_update_entry::<F, O>(
-        Routes::AUTOMATIC,
+        choice,
         one,
         &a_view,
         &b_view,

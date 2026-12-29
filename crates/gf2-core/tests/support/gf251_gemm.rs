@@ -13,6 +13,7 @@ pub(crate) fn check_parity(m: usize, k: usize, n: usize, seed_a: u64, seed_b: u6
 
     let mut baseline = vec![Fp::new(0); m * n];
     assert!(try_canonical_byte_lane_gemm(
+        gf2_core::reference::Routes::AUTOMATIC,
         &a_flat,
         &b_t_flat,
         m,

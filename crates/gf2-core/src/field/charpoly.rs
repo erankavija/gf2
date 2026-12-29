@@ -380,6 +380,7 @@ fn cyclic_decomposition_inner<F: FiniteField>(
 /// `basis` under the action of `a`. That is, the unique monic
 /// polynomial `p ∈ F[x]` of smallest degree with `p(A) · v ∈ span(basis)`.
 fn vector_minpoly_in_quotient<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     v: &FieldVec<F>,
     basis: &[FieldVec<F>],
@@ -392,7 +393,7 @@ fn vector_minpoly_in_quotient<F: FiniteField>(
     }
     let zero = v.get(0).zero_like();
     // Reduce v first; if zero in the quotient, minpoly = 1.
-    let (residual0, _) = reduce(Routes::AUTOMATIC, v, basis, pivot_row_of_col);
+    let (residual0, _) = reduce(choice, v, basis, pivot_row_of_col);
     if residual0.iter().all(|c| c.is_zero()) {
         return FieldPoly::one_like(&zero);
     }
@@ -415,12 +416,8 @@ fn vector_minpoly_in_quotient<F: FiniteField>(
 
     loop {
         let next_in_v = a.matvec_resolved(&local_basis[local_basis.len() - 1]);
-        let (residual_next, coeffs) = reduce(
-            Routes::AUTOMATIC,
-            &next_in_v,
-            &local_basis,
-            &local_pivot_row_of_col,
-        );
+        let (residual_next, coeffs) =
+            reduce(choice, &next_in_v, &local_basis, &local_pivot_row_of_col);
 
         let last = chain_polys.len() - 1;
         let mut next_poly = poly_shift_x(&chain_polys[last]);
@@ -456,6 +453,7 @@ fn vector_minpoly_in_quotient<F: FiniteField>(
 /// `α(A) · u + β(A) · v` with `α`, `β` derived from a [`coprime_split`]
 /// of `(p, q)`, which works in any characteristic.
 fn find_max_minpoly_generator<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     basis: &[FieldVec<F>],
     pivot_row_of_col: &[usize],
@@ -471,11 +469,11 @@ fn find_max_minpoly_generator<F: FiniteField>(
         let mut e = FieldVec::<F>::zeros_from(n, zero);
         e.set(i, one.clone());
         // Skip if in span(basis).
-        let (residual, _) = reduce(Routes::AUTOMATIC, &e, basis, pivot_row_of_col);
+        let (residual, _) = reduce(choice, &e, basis, pivot_row_of_col);
         if residual.iter().all(|c| c.is_zero()) {
             continue;
         }
-        let p = vector_minpoly_in_quotient(a, &e, basis, pivot_row_of_col);
+        let p = vector_minpoly_in_quotient(choice, a, &e, basis, pivot_row_of_col);
         if let Some(prev) = &lcm_so_far {
             lcm_so_far = Some(prev.lcm(&p));
         } else {
@@ -510,11 +508,12 @@ fn find_max_minpoly_generator<F: FiniteField>(
         let (a_div, b_div) = coprime_split(&u_min, v_min);
         let alpha = poly_div_exact(&u_min, &a_div);
         let beta = poly_div_exact(v_min, &b_div);
-        let u_action = poly_action_on_vector(&alpha, a, &u);
-        let v_action = poly_action_on_vector(&beta, a, v);
+        let u_action = poly_action_on_vector(choice, &alpha, a, &u);
+        let v_action = poly_action_on_vector(choice, &beta, a, v);
         let mut combined = u_action;
-        combined.axpy_resolved(Routes::AUTOMATIC, &one, &v_action);
-        let combined_min = vector_minpoly_in_quotient(a, &combined, basis, pivot_row_of_col);
+        combined.axpy_resolved(choice, &one, &v_action);
+        let combined_min =
+            vector_minpoly_in_quotient(choice, a, &combined, basis, pivot_row_of_col);
         let new_lcm = u_min.lcm(v_min);
         // The construction guarantees `combined_min == new_lcm`. Accept
         // unconditionally if so; otherwise fall back to plain `u + v`
@@ -525,8 +524,8 @@ fn find_max_minpoly_generator<F: FiniteField>(
             u_min = combined_min;
         } else {
             let mut fallback = u.clone();
-            fallback.axpy_resolved(Routes::AUTOMATIC, &one, v);
-            let fb_min = vector_minpoly_in_quotient(a, &fallback, basis, pivot_row_of_col);
+            fallback.axpy_resolved(choice, &one, v);
+            let fb_min = vector_minpoly_in_quotient(choice, a, &fallback, basis, pivot_row_of_col);
             // Accept whichever of (combined, fallback) has higher
             // degree, breaking ties towards the LCM exactly.
             if fb_min == new_lcm
@@ -546,12 +545,13 @@ fn find_max_minpoly_generator<F: FiniteField>(
 /// Returns `p(A) · v` via Horner: `((c_d · A + c_{d-1}) · A + … + c_0) · v`,
 /// in `O(deg(p) · n²)` field operations.
 pub(crate) fn poly_action_on_vector<F: FiniteField>(
+    choice: Routes,
     p: &FieldPoly<F>,
     a: &FieldMatrix<F>,
     v: &FieldVec<F>,
 ) -> FieldVec<F> {
     let driver = MatvecDriver::new(a);
-    poly_action_on_vector_via_driver(Routes::AUTOMATIC, p, &driver, v)
+    poly_action_on_vector_via_driver(choice, p, &driver, v)
 }
 
 fn poly_action_on_vector_via_driver<F: FiniteField>(
@@ -1716,7 +1716,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
 
     // On Aᵀ an upper-triangular Jordan input becomes lower-triangular,
     // where `e_0` generates the full Krylov chain.
-    let at = a.transpose();
+    let at = a.transpose_reusing(choice, None);
     let blocks_at = cyclic_decomposition_inner(choice, &at, packed, packed);
     let mut p_at = FieldPoly::one_like(&zero);
     for blk in &blocks_at {
@@ -1893,6 +1893,11 @@ impl<F: FiniteField> FieldMatrix<F> {
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn charpoly_cubic_generic_route(&self) -> FieldPoly<F> {
+        self.charpoly_cubic_generic_route_dispatch(Routes::AUTOMATIC)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn charpoly_cubic_generic_route_dispatch(&self, choice: Routes) -> FieldPoly<F> {
         let (m, n) = self.shape();
         assert_eq!(
             m, n,
@@ -1903,8 +1908,8 @@ impl<F: FiniteField> FieldMatrix<F> {
                 .expect("FieldMatrix::charpoly_cubic_generic_route: empty matrix needs ConstField");
             return FieldPoly::one_like(&zero);
         }
-        let blocks = self
-            .with_krylov_input(|a| cyclic_decomposition_inner(Routes::AUTOMATIC, a, false, false));
+        let blocks =
+            self.with_krylov_input(|a| cyclic_decomposition_inner(choice, a, false, false));
         let polys: Vec<FieldPoly<F>> = blocks.into_iter().map(|b| b.poly).collect();
         FieldPoly::product(&polys)
     }
@@ -2048,6 +2053,11 @@ impl<F: FiniteField> FieldMatrix<F> {
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn minpoly_generic_route(&self) -> FieldPoly<F> {
+        self.minpoly_generic_route_dispatch(Routes::AUTOMATIC)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn minpoly_generic_route_dispatch(&self, choice: Routes) -> FieldPoly<F> {
         let (m, n) = self.shape();
         assert_eq!(
             m, n,
@@ -2058,7 +2068,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 .expect("FieldMatrix::minpoly_generic_route: empty matrix needs ConstField");
             return FieldPoly::one_like(&zero);
         }
-        self.with_krylov_input(|a| minpoly_dispatch(Routes::AUTOMATIC, a, false))
+        self.with_krylov_input(|a| minpoly_dispatch(choice, a, false))
     }
 
     /// The early-terminating Krylov sequence of [`minpoly`](Self::minpoly)
@@ -2122,6 +2132,15 @@ impl<F: FiniteField> FieldMatrix<F> {
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn minpoly_annihilation_check(&self, p: &FieldPoly<F>) -> Option<usize> {
+        self.minpoly_annihilation_check_dispatch(Routes::AUTOMATIC, p)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn minpoly_annihilation_check_dispatch(
+        &self,
+        choice: Routes,
+        p: &FieldPoly<F>,
+    ) -> Option<usize> {
         let n = self.rows();
         assert_eq!(n, self.cols(), "minpoly_annihilation_check: square input");
         assert!(
@@ -2136,7 +2155,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             (self, p)
         };
         let driver = MatvecDriver::new(a);
-        annihilates_on_generators(Routes::AUTOMATIC, p, &driver)
+        annihilates_on_generators(choice, p, &driver)
     }
 
     /// Returns `(P, F)` such that `F = P⁻¹ · self · P` is the Frobenius
@@ -2160,6 +2179,13 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// reductions (up to `n` quotient minimal polynomials per invariant
     /// factor), plus polynomial gcd and lcm arithmetic.
     pub fn frobenius_form(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        self.frobenius_form_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn frobenius_form_dispatch(
+        &self,
+        choice: Routes,
+    ) -> (FieldMatrix<F>, FieldMatrix<F>) {
         let (m, n) = self.shape();
         assert_eq!(
             m, n,
@@ -2169,10 +2195,10 @@ impl<F: FiniteField> FieldMatrix<F> {
         if n == 0 {
             return (self.clone(), self.clone());
         }
-        self.with_krylov_input(Self::frobenius_resolved)
+        self.with_krylov_input(|a| a.frobenius_resolved(choice))
     }
 
-    fn frobenius_resolved(&self) -> (Self, Self) {
+    fn frobenius_resolved(&self, choice: Routes) -> (Self, Self) {
         let n = self.rows();
         let zero: F = self.get(0, 0).zero_like();
 
@@ -2189,13 +2215,13 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         while basis.len() < n {
             let (gen, gen_minpoly) =
-                find_max_minpoly_generator(self, &basis, &pivot_row_of_col, &zero);
+                find_max_minpoly_generator(choice, self, &basis, &pivot_row_of_col, &zero);
             let d = gen_minpoly
                 .degree()
                 .expect("max minpoly must be non-zero on a non-empty quotient");
             let block_start = basis.len();
             let initial = {
-                let (r, _c) = reduce(Routes::AUTOMATIC, &gen, &basis, &pivot_row_of_col);
+                let (r, _c) = reduce(choice, &gen, &basis, &pivot_row_of_col);
                 r
             };
             // The residual must be non-zero because gen ∉ span(W).
@@ -2209,7 +2235,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             let mut chain_residuals: Vec<FieldVec<F>> = vec![initial];
             for _ in 1..d {
                 let next_in_v = self.matvec_resolved(chain_residuals.last().unwrap());
-                let (r, _c) = reduce(Routes::AUTOMATIC, &next_in_v, &basis, &pivot_row_of_col);
+                let (r, _c) = reduce(choice, &next_in_v, &basis, &pivot_row_of_col);
                 debug_assert!(
                     r.iter().any(|c| !c.is_zero()),
                     "chain residual unexpectedly hit zero before reaching the predicted minpoly degree"
@@ -2852,6 +2878,33 @@ mod tests {
         check_cayley_hamilton(&a);
     }
 
+    #[test]
+    fn cyclic_lcm_transpose_uses_scoped_tile() {
+        use crate::field::matrix::observe_gemm;
+        use crate::reference::Extent;
+
+        // A = e₀ rᵀ kills the initial projections. Its diagonal blocks give
+        // only x, while e₀ generates a chain of length two for Aᵀ.
+        let n = 36;
+        let mut probes = FieldMatrix::<Fp<3>>::zeros(n - 1, n);
+        for (row, col) in [0, n - 1, n / 2].into_iter().enumerate() {
+            probes.set(row, col, Fp::new(1));
+        }
+        let mut state = CYCLIC_LCM_VERIFY_SEED;
+        for i in 3..n - 1 {
+            let v = seeded_projection_vector(&mut state, n, &Fp::<3>::new(0));
+            probes.row_mut(i).clone_from_slice(v.as_slice());
+        }
+        let mut a = FieldMatrix::<Fp<3>>::zeros(n, n);
+        a.row_mut(0)
+            .clone_from_slice(probes.nullspace()[0].as_slice());
+        let routes =
+            Routes::AUTOMATIC.with_transpose_tile(Extent::Exactly(3usize.try_into().unwrap()));
+        let (p, seen) = observe_gemm(|| routes.on(&a).minpoly());
+        assert_eq!(p, FieldPoly::monomial(Fp::new(1), 2));
+        assert_eq!(seen.transpose_tile, Some(3));
+    }
+
     fn cyclic_lcm_random_check<const P: u64>(n: usize, seeds: &[u64]) {
         for &seed in seeds {
             let a = random_fp::<P>(n, n, seed);
@@ -3274,6 +3327,64 @@ mod tests {
         assert_eq!(p.degree(), Some(1));
         assert_eq!(p.coeff(1), Fp::<MERSENNE_31>::new(1));
         assert_eq!(p.coeff(0), Fp::<MERSENNE_31>::new(MERSENNE_31 - 42));
+    }
+
+    #[test]
+    fn scoped_frobenius_reductions_take_byte_panels() {
+        use crate::carrier_families::Gf961;
+        use crate::field::matrix::observe_gemm;
+        use crate::gfpn::ConstQuotient;
+        use crate::reference::Extent;
+
+        // The generator joins the x and x − 2 eigenspaces. All nontrivial
+        // reductions start in the first two rows.
+        let mut a = FieldMatrix::<ConstQuotient<2, Gf961>>::zeros(8, 8);
+        a.set(0, 0, ConstQuotient::new([Fp::new(2), Fp::new(0)]));
+        let expected = a.frobenius_form();
+        for width in [1usize, 2] {
+            let choice =
+                Routes::AUTOMATIC.with_byte_panels(Extent::Exactly(width.try_into().unwrap()));
+            let (pair, seen) = observe_gemm(|| choice.on(&a).frobenius_form());
+            assert_eq!(pair, expected);
+            assert_eq!(seen.byte_panel_cols, Some(width));
+        }
+    }
+
+    #[test]
+    fn scoped_generic_krylov_and_annihilation_take_byte_panels() {
+        use crate::carrier_families::{diagonal, Gf961};
+        use crate::field::matrix::observe_gemm;
+        use crate::gfpn::ConstQuotient;
+        use crate::reference::Extent;
+
+        let two = ConstQuotient::<2, Gf961>::new([Fp::new(2), Fp::new(0)]);
+        let a = diagonal(8, &two.zero_like(), |_| two);
+        let p = a.minpoly();
+        // Only the first pivot scales a residual, so the final observed
+        // panel still spans the full vector in the generic decomposition.
+        let mut first = a.clone();
+        for i in 1..first.rows() {
+            first.set(i, i, two.zero_like());
+        }
+        let expected = first.charpoly_cubic();
+        for width in [1usize, 2] {
+            let choice =
+                Routes::AUTOMATIC.with_byte_panels(Extent::Exactly(width.try_into().unwrap()));
+            let (cp, cubic) = observe_gemm(|| choice.on(&first).charpoly_cubic_generic_route());
+            let (mp, generic) = observe_gemm(|| choice.on(&a).minpoly_generic_route());
+            let (count, check) = observe_gemm(|| choice.on(&a).minpoly_annihilation_check(&p));
+            assert_eq!(cp, expected);
+            assert_eq!(mp, p);
+            assert_eq!(count, Some(a.rows()));
+            assert_eq!(
+                [
+                    cubic.byte_panel_cols,
+                    generic.byte_panel_cols,
+                    check.byte_panel_cols
+                ],
+                [Some(width); 3]
+            );
+        }
     }
 
     #[test]
@@ -3826,6 +3937,27 @@ mod tests {
         check_wiedemann_shortcut::<65521>();
         check_wiedemann_shortcut::<MERSENNE_31>();
         check_wiedemann_shortcut::<4_611_686_018_427_387_847>();
+    }
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn block_krylov_transpose_uses_scoped_tile() {
+        use crate::field::matrix::observe_gemm;
+        use crate::reference::Extent;
+
+        gf2_kernels_simd::contract::require_detected(
+            "avx2+fma",
+            crate::simd::maybe_fp_medium_f64(),
+        );
+        let n = 64;
+        let a = random_fp::<65521>(n, n, 0x5EED ^ n as u64);
+        let choice = Routes::AUTOMATIC
+            .with_krylov_width(Extent::Exactly(2usize.try_into().unwrap()))
+            .with_transpose_tile(Extent::Exactly(3usize.try_into().unwrap()));
+        let (p, seen) = observe_gemm(|| choice.on(&a).charpoly());
+        assert_eq!(p, a.charpoly_cubic());
+        assert_eq!(seen.krylov_width, Some(2));
+        assert_eq!(seen.transpose_tile, Some(3));
     }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]

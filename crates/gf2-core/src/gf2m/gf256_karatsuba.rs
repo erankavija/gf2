@@ -173,7 +173,7 @@ pub fn product<const PARALLEL: bool>(
     );
 }
 
-fn product_dispatch<const PARALLEL: bool>(
+pub(crate) fn product_dispatch<const PARALLEL: bool>(
     choice: impl Choices,
     [a, b]: [&[u8]; 2],
     n: usize,

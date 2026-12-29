@@ -59,6 +59,30 @@ fn check_byte_panels() {
         assert_eq!(product, ordinary(&a, &b), "{cols} columns");
         assert_eq!(seen.byte_panel_cols, width, "{cols} columns");
 
+        #[cfg(feature = "test-support")]
+        {
+            // The canonical helper detects the vector kernel independently
+            // of production SIMD dispatch. It packs groups of four columns.
+            let b_t = b.transpose();
+            let mut out = vec![Fp::new(1); 5 * n];
+            let (ran, seen) = observe_gemm(|| {
+                crate::gfp::simd_ops::try_canonical_byte_lane_gemm(
+                    routes,
+                    a.as_data_slice(),
+                    b_t.as_data_slice(),
+                    5,
+                    9,
+                    n,
+                    &mut out,
+                )
+            });
+            if ran {
+                assert_eq!(out, product.as_data_slice());
+                let grouped = if cols < 4 { cols } else { cols / 4 * 4 };
+                assert_eq!(seen.byte_panel_cols, Some(grouped.min(n)), "{cols} columns");
+            }
+        }
+
         // Compact evaluation multiplies the same residues.
         let element = |x: u64| {
             let limb = |t: u64| Fp::new((x >> (8 * t)) % 31);
@@ -192,4 +216,90 @@ fn products_take_the_forced_byte_panels() {
 #[test]
 fn products_take_the_forced_padding() {
     check_padding();
+}
+
+#[test]
+fn horner_products_take_scoped_routes() {
+    let a = random(17, 17, 183, Fp::<31>::new);
+    let p = FieldPoly::monomial(Fp::new(1), 2);
+    let routes = Routes::AUTOMATIC.with_byte_panels(exactly(3));
+    let (actual, seen) = observe_gemm(|| routes.on(&p).eval_at_matrix(&a));
+    assert_eq!(actual, p.eval_at_matrix(&a));
+    assert_eq!(seen.byte_panel_cols, Some(3));
+}
+
+macro_rules! check_expression {
+    ($routes:expr, $actual:ident, $expected:ident, $witness:ident, $expr:expr) => {{
+        use crate::field::expr::{kernel_counts, reset_kernel_counts, Evaluate};
+        reset_kernel_counts();
+        ($expr).evaluate_into(&mut $expected);
+        let counts = kernel_counts();
+        reset_kernel_counts();
+        let (_, seen) = observe_gemm(|| $routes.own($expr).evaluate_into(&mut $actual));
+        assert_eq!(kernel_counts(), counts);
+        assert_eq!($actual, $expected);
+        assert_eq!(seen.$witness, Some(3));
+    }};
+}
+
+#[test]
+fn fused_products_take_scoped_routes() {
+    let a = random(7, 9, 181, Fp::<31>::new);
+    let b = random(9, 17, 183, Fp::<31>::new);
+    let c = random(7, 17, 185, Fp::<31>::new);
+    let routes = Routes::AUTOMATIC.with_byte_panels(exactly(3));
+    let mut actual = c.clone();
+    let mut expected = c.clone();
+    check_expression!(routes, actual, expected, byte_panel_cols, &a * &b);
+    check_expression!(routes, actual, expected, byte_panel_cols, (&a * &b) + &c);
+    check_expression!(routes, actual, expected, byte_panel_cols, &c + (&a * &b));
+    check_expression!(
+        routes,
+        actual,
+        expected,
+        byte_panel_cols,
+        (&a * &b) + (&c * Fp::new(3))
+    );
+    check_expression!(
+        routes,
+        actual,
+        expected,
+        byte_panel_cols,
+        (&c * Fp::new(3)) + (&a * &b)
+    );
+}
+
+#[test]
+fn transposed_products_take_scoped_routes() {
+    let a = random(9, 7, 181, Fp::<31>::new);
+    let b = random(9, 17, 183, Fp::<31>::new);
+    let c = random(7, 17, 185, Fp::<31>::new);
+    let routes = Routes::AUTOMATIC.with_transpose_tile(exactly(3));
+    let mut actual = c.clone();
+    let mut expected = c.clone();
+    check_expression!(routes, actual, expected, transpose_tile, a.t() * &b);
+    check_expression!(routes, actual, expected, transpose_tile, (a.t() * &b) + &c);
+    let alpha = Fp::<31>::new(2);
+    let beta = Fp::<31>::new(3);
+    check_expression!(
+        routes,
+        actual,
+        expected,
+        transpose_tile,
+        (alpha * a.t()) * &b
+    );
+    check_expression!(
+        routes,
+        actual,
+        expected,
+        transpose_tile,
+        (alpha * a.t()) * &b + beta * &c
+    );
+    check_expression!(
+        routes,
+        actual,
+        expected,
+        transpose_tile,
+        beta * &c + (alpha * a.t()) * &b
+    );
 }

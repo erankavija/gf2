@@ -420,7 +420,7 @@ fn parity_params(inner: usize, group: usize, l1d: usize) -> crate::tuning::Skinn
     }
 }
 
-fn multiply_with_row_strips(
+pub(crate) fn multiply_with_row_strips(
     choice: impl Choices,
     a: &BitMatrix,
     b: &BitMatrix,

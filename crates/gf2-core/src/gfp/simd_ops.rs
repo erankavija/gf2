@@ -2262,7 +2262,8 @@ pub fn montgomery_byte_lane_gemm_with<const P: u64, const COLUMN_GROUP: usize>(
     });
 }
 
-/// Runs byte-lane GEMM with both operands in canonical bytes. Returns `false`
+/// Runs byte-lane GEMM with both operands in canonical bytes under the
+/// selected row-panel width. Returns `false`
 /// when the byte-lane kernel is unavailable or the prime is outside `3..=251`.
 /// Detects the kernel even when production SIMD dispatch is disabled.
 ///
@@ -2273,6 +2274,7 @@ pub fn montgomery_byte_lane_gemm_with<const P: u64, const COLUMN_GROUP: usize>(
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn try_canonical_byte_lane_gemm<const P: u64>(
+    routes: crate::reference::Routes,
     a: &[Fp<P>],
     b_t: &[Fp<P>],
     m: usize,
@@ -2288,7 +2290,7 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
     };
     <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
         fp_small_gemm_row_panel::<P, true, FP_SMALL_AVX2_COLUMN_GROUP, _>(
-            crate::reference::Routes::AUTOMATIC,
+            routes,
             a,
             RightOperand::Transposed(b_t),
             (m, k, n),

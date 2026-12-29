@@ -122,7 +122,9 @@ pub(super) fn full_degree<F: FiniteField>(
     // omitted power in the retained monomials A^(j/k) V[:, j%k].
     // These are the minimal matrix generator's columns: a relation
     // among the retained monomials would contradict independence of K.
-    let feedback = basis.solve_batch_dispatch(choice, &ends)?.transpose();
+    let feedback = basis
+        .solve_batch_dispatch(choice, &ends)?
+        .transpose_reusing(choice, None);
     let packed = F::try_prepack_matvec(feedback.as_data_slice(), k, n)?;
     let mut history = clone_slice(basis.row(projection), 0);
     let mut tail = vec![zero.clone(); k];

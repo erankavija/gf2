@@ -319,6 +319,7 @@ fn prime_byte_lane_products_under<const P: u64>(routes: Routes) {
                         (0..n).flat_map(|j| b_t.row(j).iter().copied()).collect();
                     let mut canonical = vec![Fp::new(1); m * n];
                     assert!(try_canonical_byte_lane_gemm(
+                        routes,
                         &a_flat,
                         &b_t_flat,
                         m,

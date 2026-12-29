@@ -97,6 +97,71 @@ fn products_take_the_forced_table_geometry() {
     check_bit_products();
 }
 
+#[test]
+fn row_xor_binds_the_forced_backend() {
+    for k in [0, 1, 63, 64, 65] {
+        let a = BitMatrix::random_seeded(9, k, 61);
+        let b = BitMatrix::random_seeded(k, 257, 67);
+        let expected = m4rm::multiply(&a, &b);
+        if k == 0 {
+            assert_eq!(mul_row_xor(Routes::AUTOMATIC, &a, &b), expected);
+        } else {
+            super::bit_backend::check(&expected, &format!("inner {k}"), |routes| {
+                mul_row_xor(routes, &a, &b)
+            });
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn parallel_m4rm_binds_the_forced_backend_and_schedule() {
+    let a = BitMatrix::random_seeded(9, 65, 61);
+    let b = BitMatrix::random_seeded(65, 257, 67);
+    let expected = a.mul_row_xor_for_test(&b);
+    for workers in [1, 2] {
+        on_pool(workers, || {
+            super::bit_backend::check(&expected, &format!("{workers} workers"), |forced| {
+                let routes = forced.with_m4rm(shapes()[4]);
+                reset_m4rm_effective_schedule_observation();
+                let product = m4rm_multiply_parallel(routes, &a, &b);
+                assert_eq!(
+                    m4rm_effective_schedule_observation(),
+                    Observed::Completed(m4rm_schedule(routes, a.cols(), b.cols()))
+                );
+                assert_eq!(m4rm::m4rm_row_strips_observation(), Some(workers));
+                product
+            });
+        });
+    }
+}
+
+#[test]
+fn custom_karatsuba_binds_the_forced_backend() {
+    const N: usize = 64;
+    let field = Gf2mField::gf256();
+    let mut rng = Lcg::new(73);
+    let mut bytes = || (0..N * N).map(|_| rng.next_u64() as u8).collect::<Vec<_>>();
+    let (a, b) = (bytes(), bytes());
+    let mut expected = vec![0; N * N];
+    field.gf256_gemm(N, N, N, &a, &b, &mut expected);
+    super::bit_backend::check(&expected, "custom serial leaf", |routes| {
+        let mut out = vec![0xff; N * N];
+        let mut phases = 0;
+        gf256_karatsuba::<false>(
+            routes,
+            [&a, &b],
+            N,
+            field.modulus_tail() as u8,
+            &mut out,
+            |left, right| m4rm_multiply_serial(routes, left, right),
+            || phases += 1,
+        );
+        assert_eq!(phases, 4);
+        out
+    });
+}
+
 /// One-row blocks build every table for each row, which no strip can cover.
 #[cfg(feature = "parallel")]
 #[test]
