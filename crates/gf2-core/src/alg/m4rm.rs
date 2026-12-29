@@ -278,10 +278,13 @@ pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 ///
 /// The product takes those strips if the lookup work that leaves the caller
 /// exceeds the hand-over of [`Caller::split_pays`],
-/// `W * (n - 1) / n > h * workers * L1d`. `W` is one read of an output row's
-/// cache lines per row and table. The strips count as equal, although their
-/// heights can differ by one row. The hand-over grows with the pool, so a small
-/// product can be parallel on a small pool and serial on a larger one.
+/// `W * (n - 1) / n > h * workers * L1d`. Each grouped lookup charges
+/// at least the cache lines of its source row. The structural default also
+/// charges for index and source-access operations relative to a line's worth
+/// of words. A direct XOR or an installed SIMD threshold uses the line charge.
+/// The strips count as equal, although their heights can differ by one row.
+/// The hand-over grows with the pool, so a small product can be parallel on a
+/// small pool and serial on a larger one.
 ///
 /// [`M4rmSelectors::with_parallel_min_worker_bytes`] replaces the strip minimum
 /// and the hand-over condition.
@@ -297,7 +300,8 @@ fn select_row_strips(
     if workers < 2 || route.table_width == 0 {
         return 1;
     }
-    let row_bytes = (cols.div_ceil(64) * size_of::<u64>()) as u128;
+    let row_words = cols.div_ceil(64);
+    let row_bytes = (row_words * size_of::<u64>()) as u128;
     let passes = match inner {
         1 => 1,
         _ => 2 * inner.div_ceil(route.group_width()) as u128,
@@ -321,16 +325,59 @@ fn select_row_strips(
                 .all(|&strip_rows| traffic(strip_rows) >= minimum(strip_rows))
         })
         .unwrap_or(1);
-    if m4rm.parallel_min_worker_bytes().is_some() {
+    if strips == 1 || m4rm.parallel_min_worker_bytes().is_some() {
         return strips;
     }
-    let line = caches.line as u128;
+    let line = caches.line.max(1) as u128;
     let lookups = rows as u128 * inner.div_ceil(route.table_width) as u128;
-    let work = lookups * row_bytes.div_ceil(line) * line;
-    if caller.split_pays(work, strips as u128, 1, workers, caches.l1d) {
+    let simd_min = crate::tuning::active().bit_backend().simd_min_words();
+    let (num, den) = lookup_charge(
+        row_words,
+        caches.line,
+        inner,
+        simd_min,
+        ops::resolve_vector_words,
+    );
+    let work = lookups.saturating_mul(line * num);
+    if caller.split_pays(work, strips as u128, 1, workers, caches.l1d as u128 * den) {
         strips
     } else {
         1
+    }
+}
+
+/// Cache lines charged per lookup as an exact ratio.
+#[cfg(feature = "parallel")]
+fn lookup_charge(
+    row_words: usize,
+    line_bytes: usize,
+    inner: usize,
+    simd_min_words: Option<usize>,
+    vector_words: impl Fn(usize) -> usize,
+) -> (u128, u128) {
+    let word_bytes = size_of::<u64>();
+    let line_bytes = line_bytes.max(1);
+    let whole_lines = (row_words * word_bytes).div_ceil(line_bytes) as u128;
+    // A u32 byte count bounds the operation count of a line below 2^30.
+    if inner == 1
+        || simd_min_words.is_some()
+        || line_bytes > u32::MAX as usize
+        || !line_bytes.is_multiple_of(word_bytes)
+    {
+        return (whole_lines, 1);
+    }
+    let line_words = line_bytes / word_bytes;
+    let operations = |words| {
+        let vector = vector_words(words);
+        // Shift, mask and scale the index, then read the vectors and tail words.
+        3 + (words / vector) as u128 + (words % vector) as u128
+    };
+    let row_ops = operations(row_words);
+    let line_ops = operations(line_words);
+    if row_ops > whole_lines * line_ops {
+        (row_ops, line_ops)
+    } else {
+        (whole_lines, 1)
     }
 }
 
@@ -664,7 +711,8 @@ pub(crate) mod tests {
     const CALLERS: [Caller; 2] = [Caller::PoolWorker, Caller::OutsidePool];
 
     /// Row strips that automatic selection gives a product on a host with the
-    /// injected (L1d bytes, L2 bytes, vector words).
+    /// injected (L1d bytes, L2 bytes, vector words). The width sets the
+    /// table schedule; the lookup charge uses the active backend resolver.
     #[cfg(feature = "parallel")]
     fn strips_on(
         (l1d, l2, vector_words): (usize, usize, usize),
@@ -704,6 +752,64 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn square_products_keep_the_existing_pool_reversals() {
+        let geometries = GEOMETRIES
+            .into_iter()
+            .chain([(64 << 10, 256 << 10, 1), (96 << 10, 256 << 10, 4)]);
+        let pools = [
+            1, 2, 4, 12, 24, 48, 49, 97, 98, 146, 147, 1171, 1172, 1757, 1758,
+        ];
+        let m4rm = conservative_m4rm();
+        let mut reversals = 0;
+        for (l1d, l2, lanes) in geometries {
+            for order in [1024_usize, 2048, 4096] {
+                let words = order / 64;
+                let shape = (order, order, order);
+                for line in [8, 24, 32, 64, 128, 256] {
+                    let vector = |width| if width < lanes { 1 } else { lanes };
+                    assert_eq!(
+                        lookup_charge(words, line, order, None, vector),
+                        ((words * size_of::<u64>()).div_ceil(line) as u128, 1)
+                    );
+                    let caches = crate::compute::HostCaches { l1d, l2, line };
+                    let route = schedule(m4rm, order, words, lanes, caches);
+                    let line_work = order as u128
+                        * order.div_ceil(route.table_width()) as u128
+                        * (words * size_of::<u64>()).div_ceil(line) as u128
+                        * line as u128;
+                    for (caller, handovers) in CALLERS.into_iter().zip([2, 3]) {
+                        let mut previous = 1;
+                        for workers in pools {
+                            let geometry_only = crate::compute::HostCaches { l1d: 0, ..caches };
+                            let fit = select_row_strips(
+                                m4rm,
+                                shape,
+                                route,
+                                workers,
+                                caller,
+                                geometry_only,
+                            );
+                            let leaves_caller = line_work * (fit as u128 - 1);
+                            let handover = handovers * workers as u128 * l1d as u128 * fit as u128;
+                            let expected = if leaves_caller > handover { fit } else { 1 };
+                            let strips =
+                                select_row_strips(m4rm, shape, route, workers, caller, caches);
+                            assert_eq!(
+                                strips, expected,
+                                "{order}, {workers}, {caches:?}, {caller:?}"
+                            );
+                            reversals += usize::from(previous > 1 && strips == 1);
+                            previous = strips;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(reversals > 0);
     }
 
     /// Small products split on small pools and turn serial as the pool grows,
@@ -753,6 +859,56 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn narrow_lookups_pay_the_exact_handover() {
+        if [3, 8].map(ops::resolve_vector_words) != [1, 4] {
+            return;
+        }
+        let m4rm = M4rmSelectors::new(Some(4), Some(4), Some(64)).unwrap();
+        let caches = crate::compute::HostCaches {
+            l1d: 24 << 10,
+            l2: 512 << 10,
+            line: 64,
+        };
+        let route = schedule(&m4rm, 64, 3, 1, caches);
+        // Each row looks up 16 tables at 6/5 of a line. Half the work
+        // equals the hand-over at 160 rows on a worker and 240 outside.
+        for (caller, limit) in CALLERS.into_iter().zip([160, 240]) {
+            let strips = |rows| select_row_strips(&m4rm, (rows, 64, 192), route, 2, caller, caches);
+            assert_eq!(strips(limit), 1, "{caller:?}");
+            assert_eq!(strips(limit + 1), 2, "{caller:?}");
+            let large_l1d = crate::compute::HostCaches {
+                l1d: usize::MAX,
+                ..caches
+            };
+            assert_eq!(
+                select_row_strips(&m4rm, (limit + 1, 64, 192), route, 2, caller, large_l1d),
+                1
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn lookup_charge_uses_the_structural_vector_threshold() {
+        let scalar = |_| 1;
+        let vector = |words| if words < 4 { 1 } else { 4 };
+        let tuned = |words| if words < 32 { 1 } else { 4 };
+        let charge = |words, line| lookup_charge(words, line, 64, None, vector);
+        assert_eq!(
+            [3, 5, 6, 7, 8, 9].map(|words| charge(words, 64)),
+            [(6, 5), (1, 1), (6, 5), (7, 5), (1, 1), (2, 1)]
+        );
+        assert_eq!(lookup_charge(7, 64, 64, None, scalar), (1, 1));
+        assert_eq!(lookup_charge(7, 64, 1, None, vector), (1, 1));
+        assert_eq!(lookup_charge(16, 256, 64, None, tuned), (19, 11));
+        assert_eq!(lookup_charge(16, 256, 64, Some(32), tuned), (1, 1));
+        assert_eq!(charge(7, 0), (56, 1));
+        assert_eq!(charge(7, 65), (1, 1));
+        assert_eq!(charge(7, usize::MAX), (1, 1));
+    }
+
     /// The gate counts the strips as equal: `n` strips are taken exactly if
     /// `W * (n - 1) > h * workers * L1d * n`.
     #[cfg(feature = "parallel")]
@@ -762,11 +918,14 @@ pub(crate) mod tests {
             2, 64, 65, 127, 128, 205, 256, 257, 384, 385, 512, 1000, 2049, 4097,
         ];
         let inner = [1, 2, 8, 64, 80, 333, 1024];
-        let cols = [1_usize, 64, 128, 445, 1025, 8192];
+        let cols = [1_usize, 64, 128, 317, 445, 1025, 8192];
         let m4rm = conservative_m4rm();
         let work = |(m, k, n): (usize, usize, usize), route: M4rmScheduleRoute| {
-            let lines = (n.div_ceil(64) * 8).div_ceil(64);
-            (m * k.div_ceil(route.table_width()) * lines * 64) as u128
+            let (num, den) = lookup_charge(n.div_ceil(64), 64, k, None, ops::resolve_vector_words);
+            (
+                m as u128 * k.div_ceil(route.table_width()) as u128 * num * 64,
+                den,
+            )
         };
         let shapes: Vec<_> = rows
             .iter()
@@ -786,8 +945,10 @@ pub(crate) mod tests {
                             |caches| select_row_strips(m4rm, shape, route, workers, caller, caches);
                         // A hand-over of no bytes leaves the strips that fit.
                         let strips = select(crate::compute::HostCaches { l1d: 0, ..caches });
-                        let left = work(shape, route) * (strips as u128 - 1);
-                        let limit = hand_overs * workers as u128 * l1d as u128 * strips as u128;
+                        let (work, den) = work(shape, route);
+                        let left = work * (strips as u128 - 1);
+                        let limit =
+                            hand_overs * workers as u128 * l1d as u128 * strips as u128 * den;
                         let expected = if left > limit { strips } else { 1 };
                         assert_eq!(select(caches), expected, "{shape:?}, {context}");
                         split += usize::from(expected > 1);
@@ -801,14 +962,27 @@ pub(crate) mod tests {
 
         // 205 rows make strips of 103 and 102. Equal shares are just above the
         // hand-over of a worker, the share of the taller strip is below it.
-        let (shape, geometry) = ((205, 80, 445), GEOMETRIES[0]);
+        // Five words charge one line with both the scalar and AVX2 routes.
+        let (shape, geometry) = ((205, 80, 317), GEOMETRIES[0]);
         let selected = CALLERS.map(|caller| strips_on(geometry, m4rm, shape, 2, caller));
         assert_eq!(selected, [2, 1]);
         let (l1d, l2, vector_words) = geometry;
         let caches = crate::compute::HostCaches { l1d, l2, line: 64 };
-        let work = work(shape, schedule(m4rm, 80, 7, vector_words, caches));
-        assert!(Caller::PoolWorker.split_pays(work, 2, 1, 2, l1d));
-        assert!(!Caller::PoolWorker.split_pays(work, 205, 103, 2, l1d));
+        let (work, den) = work(
+            shape,
+            schedule(m4rm, shape.1, shape.2.div_ceil(64), vector_words, caches),
+        );
+        assert_eq!(den, 1);
+        assert!(Caller::PoolWorker.split_pays(work, 2, 1, 2, l1d as u128));
+        assert!(!Caller::PoolWorker.split_pays(work, 205, 103, 2, l1d as u128));
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn handover_comparison_counts_work_beyond_u128() {
+        let caller = Caller::OutsidePool;
+        assert!(caller.split_pays(u128::MAX, 3, 1, 3, 32 << 10));
+        assert!(!caller.split_pays(u128::MAX, 1, 1, 3, 32 << 10));
     }
 
     /// Among the pools that split a product the strips never decrease, and a
