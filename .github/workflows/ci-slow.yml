@@ -47,11 +47,22 @@ jobs:
       # The slow profile leaves out tests that need host-local data
       # (.config/nextest.toml). Benchmark-grade tests stand down by themselves
       # unless GF2_BENCH=1, which this job does not set.
-      # The runner can die during the build, so its memory and disk state goes
-      # to this step's live log every minute.
+      # Limit concurrent release builds on the hosted runner. Sample during
+      # compilation since runner shutdown can prevent the final step.
+      env:
+        CARGO_BUILD_JOBS: "2"
       run: |
-        while date -u +%T && free -m && df -h; do sleep 60; done &
-        trap "kill $!" EXIT
+        cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup) || cgroup=
+        while true; do
+          date -u +%T
+          free -m
+          df -h /
+          grep -Hs '^' /proc/pressure/memory \
+            "/sys/fs/cgroup$cgroup"/memory.{current,peak,max,events} || true
+          sleep 60
+        done &
+        monitor=$!
+        trap 'kill "$monitor" 2>/dev/null || true' EXIT
         cargo nextest run --workspace $(./scripts/cargo-features.sh) \
           --release --profile slow --run-ignored ignored-only
 

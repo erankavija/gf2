@@ -1563,6 +1563,7 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
             // Without the hint rustc 1.100.1 inlines the dispatch differently in
             // a `test-support` build, and the nine-word field product of the
             // `gf2m_wide_mul` bench costs 15 % more cycles on an AMD Ryzen 9 5900X.
+            #[cfg(not(kani))]
             std::hint::cold_path();
         }
     }
