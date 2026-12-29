@@ -1,5 +1,6 @@
 """Behavioral contracts for configuration, build pins and resumable launchers."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -531,6 +532,12 @@ def test_quick_compare_orders_each_cell_by_its_own_digest(quick_compare):
         assert {tuple(name) for _, *name in runs} == {
             (side, kind) for side in ("gf2", "aff3ct") for kind in "ab"}
     assert len({tuple(runs) for runs in first.values()}) > len(first) // 2
+    for cell, runs in first.items():
+        text = " ".join(map(str, cell))
+        digests = [hashlib.sha256(f"{text} {side} {kind} none f32".encode()).hexdigest()
+                   for _, side, kind in runs]
+        assert digests == sorted(digests)
+    assert not any(workers > 1 and batch == 1 for _, workers, batch, _ in first)
     assert orders(quick_compare()[1]) == first
 
 

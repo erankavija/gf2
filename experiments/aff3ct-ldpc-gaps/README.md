@@ -134,10 +134,14 @@ and each cell of the table counts them by reason. For an indication, run
 the bundle and library paths set. A stated result passes `--window` on a quiet
 host, which the caller arranges.
 
-**Order.** A cell runs the configurations of both sides in one list, sorted by
-the SHA-256 of `CODE WORKERS BATCH PINNING SIDE KIND SIMD PRECISION`. The order
-therefore differs between cells and is the same in every repetition. `order` in
-a raw line gives the run's place.
+**Order.** A cell runs the configurations of both sides in one list, in
+ascending order of a SHA-256 digest in lowercase hexadecimal. The digest is over
+the ASCII text `CODE WORKERS BATCH PINNING SIDE KIND SIMD PRECISION`, the values
+of the raw line separated by single spaces, without a line end. An example is
+`nr-bg1-r12 12 8 pinned aff3ct flooding:ms:50 none f32`. Excluded and skipped
+configurations are no part of the list. The order therefore differs between
+cells and is the same in every repetition. `order` in a raw line gives the run's
+place, counted from 0.
 
 **Error counts.** Before the first timed run of a code, the script counts
 AFF3CT's frame errors on the bundle once per configuration with `--errors`, and
@@ -167,7 +171,9 @@ the highest lower bound in that cell. Both bounds come from the files in
 passed their error-rate qualification, one `CODE KIND SIMD PRECISION` per line.
 A skipped configuration has a raw line and a line in the table with its bound,
 the workers, the factor and the incumbent with its bound. Without a one-worker
-reading or an incumbent of at least 100 calls the configuration is timed.
+reading or an incumbent of at least 100 calls the configuration is timed. No cell
+of several workers has batch 1, so no skip rests on a one-worker reading at
+batch 1.
 `QUICK_COMPARE_CELLS` selects cells by `WORKERS BATCH PINNING`, for example `^1 `
 for the one-worker readings that such a decision needs.
 
