@@ -432,6 +432,16 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
     paired = status in {"measured", "fallback"}
     if paired and minimum is not None:
         details.append("fixed cross-window minimum" if fixed_ref_ns is not None else "same-window reference")
+    if paired and fixed_ref_ns is None:
+        # A reference may contribute both worker variants to the same timing scope.
+        references = unit["identity"].get("references", {})
+        variants = [name.split("/", 1)[0] for name in medians]
+        eligible = [name for name in variants if name in references]
+        if len(set(eligible)) == 1:
+            suffix = f" ({len(eligible)} worker variants)" if len(eligible) > 1 else ""
+            details.append("single eligible reference" + suffix)
+    if paired and unit["cell"]["operation"] == "sparse-matmul" and arm.startswith("linbox-sparse-"):
+        details.append("weaker output contract (canonicalization after timing)")
     ratio = gf2_ns / ref_ns if paired else None
     pool_arm = gf2_arm + "-pool-worker"
     pool_ns = medians.get(pool_arm)

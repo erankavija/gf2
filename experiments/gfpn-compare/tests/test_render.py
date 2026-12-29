@@ -105,6 +105,47 @@ def render(output: Path, paths: list[Path], *flags: str) -> dict[str, bytes]:
 
 
 class RenderTests(unittest.TestCase):
+    def test_single_eligible_reference_by_scope_and_worker_variant(self):
+        winner = "fast/workers-1/variant-0"
+        other = "other/workers-6/variant-1"
+        record = unit({**GEMM, "operation": "sparse-matvec"}, "core-set", 90, 100)["unit"]
+        record["identity"]["references"] = {"fast": {}, "other": {}, "pruned": {}}
+        record["denominator_arm"] = winner
+        record["medians_ns"] = {"gf2": 90, "gf2-tower": 91, "gf2-runtime": 92,
+                                "gf2-pool-worker": 93, winner: 100, other: 110}
+        record["samples"] = [{"arm": arm, "cold_scope": "compressed-rows"}
+                             for arm in record["medians_ns"] if arm != other]
+
+        def detail(timing, minimum=None):
+            return MODULE.cell_row("measured", "", record, record, "gf2",
+                                   timing, minimum, True)["detail"]
+
+        label = "single eligible reference"
+        self.assertNotIn(label, detail(MODULE.STEADY_STATE))
+        self.assertIn(label, detail(MODULE.FIRST_USE))
+        del record["medians_ns"][other]
+        self.assertIn(label, detail(MODULE.STEADY_STATE))
+        self.assertNotIn(label, detail(MODULE.STEADY_STATE, {
+            MODULE.STEADY_STATE: (other, 95, "native", False, None)}))
+        record["medians_ns"]["fast/workers-6/variant-1"] = 101
+        self.assertIn("single eligible reference (2 worker variants)", detail(MODULE.STEADY_STATE))
+
+    def test_weaker_output_contract_follows_the_selected_reference(self):
+        workload = {**GEMM, "operation": "sparse-matmul"}
+        arm = "linbox-sparse-gfq32-system/workers-1/variant-0"
+        reading = unit(workload, "one-core", 90, 100)["unit"]
+        minimum = {MODULE.INCLUDING_FIRST_CALL: (arm, 95, "native", False, None)}
+
+        def detail(replacement):
+            return MODULE.cell_row("measured", "", reading, reading, "gf2",
+                                   MODULE.INCLUDING_FIRST_CALL, replacement, False)["detail"]
+
+        label = "weaker output contract"
+        self.assertIn(label, detail(minimum))
+        self.assertNotIn(label, detail(None))
+        reading["cell"]["operation"] = "sparse-matmat"
+        self.assertNotIn(label, detail(minimum))
+
     def test_round_bounds_pair_times_and_exclude_incomplete_rounds(self):
         result = with_rounds(unit(GEMM, "one-core", 90, 100),
                              [(60, 100), (90, 80), (150, 120), (90000,)])
