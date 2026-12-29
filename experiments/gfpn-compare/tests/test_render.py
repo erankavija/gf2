@@ -105,6 +105,47 @@ def render(output: Path, paths: list[Path], *flags: str) -> dict[str, bytes]:
 
 
 class RenderTests(unittest.TestCase):
+    def test_single_eligible_reference_by_scope_and_worker_variant(self):
+        winner = "fast/workers-1/variant-0"
+        other = "other/workers-6/variant-1"
+        record = unit({**GEMM, "operation": "sparse-matvec"}, "core-set", 90, 100)["unit"]
+        record["identity"]["references"] = {"fast": {}, "other": {}, "pruned": {}}
+        record["denominator_arm"] = winner
+        record["medians_ns"] = {"gf2": 90, "gf2-tower": 91, "gf2-runtime": 92,
+                                "gf2-pool-worker": 93, winner: 100, other: 110}
+        record["samples"] = [{"arm": arm, "cold_scope": "compressed-rows"}
+                             for arm in record["medians_ns"] if arm != other]
+
+        def detail(timing, minimum=None):
+            return MODULE.cell_row("measured", "", record, record, "gf2",
+                                   timing, minimum, True)["detail"]
+
+        label = "single eligible reference"
+        self.assertNotIn(label, detail(MODULE.STEADY_STATE))
+        self.assertIn(label, detail(MODULE.FIRST_USE))
+        del record["medians_ns"][other]
+        self.assertIn(label, detail(MODULE.STEADY_STATE))
+        self.assertNotIn(label, detail(MODULE.STEADY_STATE, {
+            MODULE.STEADY_STATE: MODULE.Minimum(other, 95, "native", False, None)}))
+        record["medians_ns"]["fast/workers-6/variant-1"] = 101
+        self.assertIn("single eligible reference (2 worker variants)", detail(MODULE.STEADY_STATE))
+
+    def test_weaker_output_contract_follows_the_selected_reference(self):
+        workload = {**GEMM, "operation": "sparse-matmul"}
+        arm = "linbox-sparse-gfq32-system/workers-1/variant-0"
+        reading = unit(workload, "one-core", 90, 100)["unit"]
+        minimum = {MODULE.INCLUDING_FIRST_CALL: MODULE.Minimum(arm, 95, "native", False, None)}
+
+        def detail(replacement):
+            return MODULE.cell_row("measured", "", reading, reading, "gf2",
+                                   MODULE.INCLUDING_FIRST_CALL, replacement, False)["detail"]
+
+        label = "weaker output contract"
+        self.assertIn(label, detail(minimum))
+        self.assertNotIn(label, detail(None))
+        reading["cell"]["operation"] = "sparse-matmat"
+        self.assertNotIn(label, detail(minimum))
+
     def test_round_bounds_pair_times_and_exclude_incomplete_rounds(self):
         result = with_rounds(unit(GEMM, "one-core", 90, 100),
                              [(60, 100), (90, 80), (150, 120), (90000,)])
@@ -209,7 +250,7 @@ class RenderTests(unittest.TestCase):
             "medians_ns": {"gf2": 10, "reference-fast": 20},
             "denominator_arm": "reference-fast", "denominator_kind": "native", "ratio": 0.5,
         }
-        replacement = {"first-use-from-csr": ("reference-fast", 5, "native", False, None)}
+        replacement = {"first-use-from-csr": MODULE.Minimum("reference-fast", 5, "native", False, None)}
         first = MODULE.cell_row("measured", "", reading, reading["first_use"], "gf2",
                                 "first-use", replacement, False)
         self.assertEqual(first["timing"], "first-use-product-only")
@@ -217,7 +258,7 @@ class RenderTests(unittest.TestCase):
         self.assertIsNone(first["ratio"])
         self.assertIsNone(first["ref_ns"])
         legacy_minimum = replacement | {
-            "first-use-product-only": ("older-reference", 8, "native", False, None),
+            "first-use-product-only": MODULE.Minimum("older-reference", 8, "native", False, None),
         }
         first = MODULE.cell_row("measured", "", reading, reading["first_use"], "gf2",
                                 "first-use", legacy_minimum, False)
@@ -379,6 +420,7 @@ class RenderTests(unittest.TestCase):
                                                               [(60, 300), (95, 200), (150, 100)])]
                                  for name in ("baseline", "milestone", "closure")})
             best = with_rounds(unit(GEMM, "one-core", 100, 99.6, "fallback"), [(100, 80), (100, 99.6), (100, 120)])
+            best["unit"]["identity"]["references"] = {"reference-fast": {}, "pruned": {}}
             source, = write(root, {"reference": [run("reference"), best]})
             minima = root / "minima.tsv"
             minima.write_text(f"7^2/gemm/n64\tone-core\t0.000100\treference-fast\t{source}\n")
@@ -389,6 +431,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("| fallback | 95.000 | 99.600 | 0.9538 |", rows[i])
                 self.assertIn("| 0.6024 | 1.5060 |", rows[i])
                 self.assertIn("fixed cross-window minimum", rows[i])
+                self.assertIn("single eligible reference", rows[i])
+            self.assertNotIn("single eligible reference", rows[1])
             self.assertIn("| measured | 95.000 | 200.000 | 0.4750 |", rows[1])
             self.assertIn("| 0.2000 | 1.5000 |", rows[1])
             self.assertIn("fixed cross-window minimum", (output / "result-one-core.svg").read_text())

@@ -1061,7 +1061,10 @@ the pool-worker range when available. The `First-use arms` column names arms
 with only single-call samples in an
 `including-first-call` row. A cross-window reference is classified by the
 samples of its own window. The detail column identifies calling-thread
-ratios on different sides of the gate or parity.
+ratios on different sides of the gate or parity. It flags a single eligible
+reference configuration in the denominator's source window and timing scope
+and counts its worker variants when several qualify. It also flags a LinBox
+sparse matmul denominator's weaker output contract.
 
 For each square dense GEMM, full-rank PLE and dense characteristic polynomial
 series, `series-<operation>-<budget>.svg` shows complete matrix operations per
