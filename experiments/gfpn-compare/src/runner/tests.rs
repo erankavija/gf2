@@ -485,6 +485,44 @@ fn a_warmed_sample_times_at_least_one_call_and_returns_the_last_output() -> Resu
 }
 
 #[test]
+fn forward_sample_constructs_between_start_and_product_and_checks_the_first_output() -> Result<()> {
+    let events = std::cell::RefCell::new(Vec::new());
+    let calls = std::cell::Cell::new(0);
+    let (_, matrix, last) = sample_forward(
+        Duration::from_nanos(1),
+        || {
+            let events = &events;
+            events.borrow_mut().push("start");
+            move || {
+                events.borrow_mut().push("stop");
+                Duration::from_nanos(1)
+            }
+        },
+        || {
+            events.borrow_mut().push("build");
+            7
+        },
+        |matrix| {
+            events.borrow_mut().push("product");
+            calls.set(calls.get() + 1);
+            *matrix + calls.get()
+        },
+        |output| {
+            events.borrow_mut().push("check");
+            assert_eq!(output, 8);
+            Ok(())
+        },
+    )?;
+    assert_eq!(matrix, 7);
+    assert_eq!(last, Some(9));
+    assert_eq!(
+        events.into_inner(),
+        ["start", "build", "product", "stop", "check", "start", "product", "stop"]
+    );
+    Ok(())
+}
+
+#[test]
 fn forward_sparse_writes_first_output_with_either_sample_floor() -> Result<()> {
     let root = tempfile::tempdir()?;
     for operation in [Operation::SparseMatvec, Operation::SparseMatmat] {
@@ -500,6 +538,10 @@ fn forward_sparse_writes_first_output_with_either_sample_floor() -> Result<()> {
         let steady = run_cell(cell, &fixture, &repeated, Some(1), Duration::from_nanos(1))?;
         assert_eq!(first.calls, 1);
         assert_eq!(first.cold_ns, Some(first.total_ns));
+        assert_eq!(
+            serde_json::to_value(&first)?["cold_scope"],
+            "compressed-rows"
+        );
         assert!(steady.cold_ns.is_some());
         assert!(steady.calls > 0);
         assert_eq!(

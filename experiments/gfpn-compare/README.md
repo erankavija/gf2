@@ -120,16 +120,17 @@ with `ConstQuotient::extension()` and fails on a rejected modulus. It builds
 gf2-core with the `parallel` feature, so the core-set budget
 runs gf2's parallel paths on the set's workers, and
 [without `test-support`](#timed-executables). The timed
-region is the shipped public operation on pre-imported native operands, with
-default settings. Fixture import, result projection, output writing, worker-pool
+region covers the shipped public operation with default settings and the
+matrix construction required for forward sparse first use. Fixture loading
+and coordinate import, result projection, output writing, worker-pool
 setup and result destruction are excluded. Dense `rref` times
 `A.rref()`, which returns canonical R and rank. The gf2 arm writes both
 outputs. Reference checks compare the canonical R payload, which determines
 the rank.
 The arm calls `gemm`, `ple`, `rref`, `inv`, `solve`, `charpoly`, `minpoly`, or
 the sparse `matvec`, `matmat`, `matmul`, `rref` directly.
-For forward sparse matvec and matmat, first use includes any CSR packing
-inside the gf2 call. Each gf2 call includes RHS packing and result decoding.
+For forward sparse matvec and matmat, first use also includes sparse matrix
+construction and lazy matrix packing. Each gf2 call includes RHS packing and result decoding.
 The route report names the sparse product and the bytes of packed CSR values.
 
 Outputs consist only of the payload files below, using the fixture encoding;
@@ -460,8 +461,14 @@ The driver applies D-12 of @/issue/47c1538f per off-grid unit, which has one
 shape. The frozen grid's `pairs` apply the rule across shapes and keep a
 configuration for an operation and field when it qualifies at the smallest or
 largest shape. Each off-grid unit ranks configurations at its own shape.
+For forward sparse matvec and matmat, the frozen grid admits clients that
+declare the operation and meet its field and budget rules regardless of
+historical `pairs`. The off-grid driver verifies and times every eligible
+reference under the unit deadline. Forward sparse check times include process
+startup, fixture loading and validation, so they supply no ranking or
+per-reference time bound.
 
-Before a reference passes its check, each reference has a provisional wall-time
+For operations ranked by D-12, each reference has a provisional wall-time
 bound of the larger of 3 s and five times the faster of the completed const
 and tower checks, where a tower is configured. For the same variant at the
 same cell, five times its verified check duration in the previous completed
@@ -486,7 +493,7 @@ When no reference passes its check, the driver prints
 
 The driver records the elapsed wall time of each started reference check,
 including the arm invocation and coefficient validation. Every verified
-reference whose check lies within twice the fastest check is the selection
+reference ranked by D-12 whose check lies within twice the fastest check is in the selection
 window. When two or more references pass, each reference in the window,
 including a window of one, is checked twice more, so each has three checks, and is ranked by the median of them. The
 tie margin is the largest relative range (longest over shortest minus one) of
@@ -510,7 +517,8 @@ The repeated checks add two check times per windowed reference to a unit. On the
 references, which adds an estimated 1,439 s over the window (generality-2 log:
 1,440 s), at most 113 s for one unit.
 
-An off-grid `unit` record carries `pruning` once a reference passes:
+An off-grid `unit` record for an operation ranked by D-12 carries `pruning`
+once a reference passes:
 `tie_margin`, `margin_source` (`spread`, `floor` or `unmeasured`), `margin_floor`,
 `fastest_check` (the fastest median), `tie_limit`, `repeated` (each windowed
 reference's `arm`, `checks` with the ranking check first, and `median`) and
@@ -531,9 +539,9 @@ Each object has only these members:
 | `name` | Unique configuration name using letters, digits, `-`, `_` or `.`. The names of the gf2 arms are reserved. |
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
-| `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on in the frozen grid. Omission selects every pair and an empty array selects none. |
+| `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on in the frozen grid. Omission selects every pair. An empty array selects none except forward sparse products admitted by the capability rules. |
 | `budgets` | Optional nonempty array of `one-core` and `core-set`, the budgets the arm runs in on both grids. Omission selects both. |
-| `rules` | Optional capability rules. `draw` and `verify` apply them before launching a client, and a `window` does not need an arm they exclude. Timed runs otherwise use the client's own eligibility reply; they apply only `zero-subleading-coefficient`, which marks a defect the client does not report. |
+| `rules` | Optional capability rules. `draw` and `verify` apply them before launching a client, and `window` uses them to determine required clients. They also admit frozen forward sparse candidates outside `pairs`. Timed runs honor the client's eligibility reply and exclude the defect marked by `zero-subleading-coefficient`. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;
@@ -552,9 +560,10 @@ The executable receives the gf2 arm's unchanged interface:
 <command...> --cell <id> --fixture <dir> --out <dir> [--workers <N>] --min-sample-ms <ms>
 ```
 
-A reference times one public operation on native, pre-imported operands. It
-makes the timed call from the main thread of its process, outside any parallel
-region.
+A reference times its public operation on native, pre-imported operands.
+Forward sparse first use includes matrix construction as described under
+[sample timing](#sample-timing). Each reference makes the timed call from the
+main thread of its process, outside any parallel region.
 Required basis changes to and from an isomorphic presentation, and any
 materialisation needed by an adapted operation, belong inside that call.
 Context setup, import and restoration of mutated inputs stay outside it.
@@ -571,7 +580,8 @@ An unsupported cell instead prints one JSON line with `cell` and
 `ineligible` (a reason string), and exits zero. Other exit statuses or invalid
 stdout are failures. Diagnostics belong on stderr. A check uses
 `--min-sample-ms 0` for one call. Timed samples use `100`. A forward sparse
-matvec or matmat reply also requires positive `cold_ns`.
+matvec or matmat reply also requires positive `cold_ns`. A client that times
+construction from compressed rows reports `"cold_scope":"compressed-rows"`.
 
 Before timing, the driver creates a fixture, checks gf2's output, then processes
 the reference checks. Non-PLE outputs must match gf2's payload bytes and
@@ -605,21 +615,29 @@ canonical output before admitting an arm to the paired rounds.
 
 | Workload | gf2 and reference rule |
 |---|---|
-| Forward sparse matvec and matmat | `cold_ns` reports first use. With a positive floor, `calls`, `total_ns` and `ns_per_call` describe steady state and cover calls after the first until their measured duration reaches the floor. A zero floor reports the first call in both `cold_ns` and the one-call totals. |
+| Forward sparse matvec and matmat | `cold_ns` measures from the caller's compressed rows through the first product. With a positive floor, `calls`, `total_ns` and `ns_per_call` cover later products on the built matrix until their measured duration reaches the floor. A zero floor reports first use in both `cold_ns` and the one-call totals. |
 | Every other operation, including sparse matmul and sparse RREF | The first call counts toward the floor. A one-call sample is first use. A repeated sample is the mean including the first call. |
 
-Both arms construct their matrices before the timer. In the references, this
-includes LinBox import and finalization and FFLAS `sparse_init`. First use
-includes work performed inside the first call, including gf2's lazy CSR
-packing and any in-call conversion in the reference.
+For forward sparse products, each arm starts with the same compressed rows in
+memory. Row offsets and sorted column indices are 64-bit words. Stored values
+are native field elements in row order. The field, its tables and the dense
+right-hand side are ready when the timer starts.
+gf2 converts the index words to `usize` and constructs the matrix with
+`SpFieldMatrix::from_csr`. It packs the rows lazily during the product. LinBox
+constructs its sparse matrix, calls `setEntry` and finalizes. FFLAS expands the
+row numbers for `sparse_init` and initializes its CSR matrix. Each arm allocates
+its first output inside the timer and stops timing when the first product finishes.
+With a positive floor the reference clients reuse that output buffer for later
+calls, and gf2's public methods return a new owned output each time.
+The first output is written after the timer and supplies the correctness check.
 
-Each frozen unit runs five paired rounds, reduced to three if any pre-timing call
-reports more than ten seconds per call. Every eligible variant appears in every
-round. Round r rotates the list `[gf2, eligible references in configuration and
-variant order]` left by r. The driver takes each arm's median across all
-completed rounds. For forward sparse matvec and matmat, `timing=steady-state`
-uses `ns_per_call` and `timing=first-use` uses `cold_ns`. Each has its own
-fastest reference and ratio. For every other operation,
+Each window unit runs five paired rounds on either grid. Every eligible
+variant appears in every round. Round r rotates the list `[gf2, eligible
+references in configuration and variant order]` left by r. The driver takes
+each arm's median across all completed rounds. For forward sparse matvec and
+matmat, `timing=steady-state` uses `ns_per_call` and `timing=first-use-from-csr`
+uses `cold_ns` with `cold_scope=compressed-rows`. Each has its own fastest
+reference and ratio. A first-use ratio requires matching scopes. For every other operation,
 `timing=including-first-call` uses `ns_per_call` across all completed rounds.
 The report lists `first-use-arms` whose samples all have `calls == 1`.
 
@@ -628,7 +646,7 @@ with ties in arm order. The ratio divides the gf2 median by that denominator.
 The denominator kind is `native` or `fallback` according to the selected
 configuration, or `none` when no reference qualifies. Checking, fixture
 generation, process startup, file IO and result projection are outside the
-arms' measured public-call times.
+arms' measured sample times.
 
 ## Execution log and resume
 
@@ -659,7 +677,7 @@ Records are JSON objects with the `event` discriminant, without a schema version
 |---|---|
 | `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`, optional `units_sha256`, and `gf2_core_features`: the sorted feature lists of the distinct gf2-core units in the timed arm's build, the build script's unit included. A record without this member does not state the features. |
 | `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, optional `calling_thread`, off-grid gf2 `routes` and off-grid reference `check_elapsed`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, `mismatch` + `location`, or off-grid `not-reached`). A dominated outcome includes `dominance` with `fastest_check`, `bound`, and `output_verified`. Check durations have integer `secs` and `nanos` members. |
-| `sample` | `cell`, `budget`, `sample` with zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, `timing_kind`, first-use `cold_ns` for forward sparse matvec and matmat, optional applied `workers`, and optional `calling_thread`. |
+| `sample` | `cell`, `budget`, `sample` with zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, `timing_kind`, first-use `cold_ns` and its optional `cold_scope` for forward sparse matvec and matmat, optional applied `workers`, and optional `calling_thread`. |
 | `unit` | `unit` with `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` by arm, `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`, and off-grid `pruning`. For forward sparse matvec and matmat the top-level summary is steady state. The `first_use` member holds the same four summary fields for first use. |
 | `reuse` | `cell`, `budget`, `identity`: a completed unit is reused without executing arms. |
 
@@ -697,9 +715,14 @@ sparse matvec and matmat, `first-use` for other one-call samples, and
 `including-first-call` for other repeated samples. Earlier forward sparse
 units lack `first_use`. The renderer shows their medians with the label
 “gf2 first call excluded, reference first call included” and omits the ratio
-and verdict. Those units supply no minimum. For other earlier units, the
-renderer uses the stored summary and identifies single-call arms from
-`calls`.
+and verdict. Those units supply no minimum.
+Forward sparse samples with `cold_ns` and no `cold_scope` measure the first
+product on an already constructed sparse matrix, including any lazy packing
+inside the product. The driver and renderer label these
+`first-use-product-only`, including replies from preserved gf2 executables.
+Each arm's scope travels with its samples. The renderer uses it for the first-use
+medians, ratios and round whiskers. Earlier records for other operations
+retain their stored summaries and identify single-call arms from `calls`.
 
 A change to the driver, arm or fixture executable digest prevents grid reuse,
 and the minimum command requires equal reference build identities.
@@ -714,8 +737,9 @@ reads execution logs and prints tab-separated cell, budget, timing, smallest
 reference median in milliseconds, reference configuration
 (`<name>/workers-N/variant-K`), and source log. It uses complete units and
 prints one line per cell and budget for `including-first-call`, or one line
-each for `steady-state` and `first-use` for forward sparse matvec and matmat
-when reference medians exist. Equal medians keep the earlier log. The command
+each for `steady-state`, `first-use-from-csr` and `first-use-product-only`
+for forward sparse matvec and matmat when reference medians exist. Equal
+medians within a reading keep the earlier log. The command
 requires a `run` record in each log and matching `references` identities
 across the `run` and `unit` records.
 
@@ -939,10 +963,9 @@ instantiate for that coefficient type.
 LinBox times `SparseMatrix::apply` for matrix-vector products,
 TPL `applyLeft` for sparse-times-dense products, and
 `MatrixDomain::axpyin` into a zero SparseSeq for sparse-times-sparse products.
-FFLAS times CSR `fspmv` and `fspmm`. For serial and parallel clients,
-LinBox native import and TPL finalization and FFLAS COO-to-CSR `sparse_init`
-are matrix construction before the timer. The gf2 arm also constructs
-its sparse matrix before timing. LinBox sparse matmul has a weaker timed output contract because
+FFLAS times CSR `fspmv` and `fspmm`. Forward sparse first use also includes
+format construction in both the serial and parallel clients. Sparse matmul
+imports both operands before timing. LinBox sparse matmul has a weaker timed output contract because
 export sorts columns and drops zeros after the timer. The gf2 call returns
 canonical CSR within its timer. C++ clients set the OpenMP and OpenBLAS worker pools to the
 requested count, check their agreement and report the applied count; the
@@ -1018,17 +1041,24 @@ python3 -B experiments/gfpn-compare/render.py \
 Each frozen `result-<budget>.svg` shows gf2 median time divided by reference
 median time on a log scale. Parity is 1.0 and the gate is at or below 0.95.
 The first and last snapshot use the supplied cross-window minimum.
-A forward sparse reading without a corresponding minimum uses its own window.
+A forward sparse reading uses a minimum for its own timing scope when available,
+then falls back to a compatible reference in its own window.
 Intermediate snapshots and renders without `--reference-minimum` use the
 same-window reference. `--provisional` labels an interim reading.
+Ratio whiskers span the smallest and largest complete-round ratios. Each
+round divides gf2 time by the selected reference's time in that round. For a
+cross-window minimum, each gf2 round divides by the fixed reference
+median. Whiskers appear when round samples are available.
 
 Numbered cells follow grid order and resolve to workload IDs in `cells.md`.
 For forward sparse matvec and matmat, the main markers show steady state and
 square markers show first use. Open markers show pool-worker ratios.
 `cells.md` gives one row per cell and an adjacent first-use row for forward
 sparse matvec and matmat. Each row states its timing and calling thread, with
-pool-worker figures beside main-thread figures when present. The
-`First-use arms` column names arms with only single-call samples in an
+pool-worker figures beside main-thread figures when present. `Ratio min` and
+`Ratio max` give the bounds for the row's main ratio. The detail column gives
+the pool-worker range when available. The `First-use arms` column names arms
+with only single-call samples in an
 `including-first-call` row. A cross-window reference is classified by the
 samples of its own window. The detail column identifies calling-thread
 ratios on different sides of the gate or parity.
@@ -1036,7 +1066,9 @@ ratios on different sides of the gate or parity.
 For each square dense GEMM, full-rank PLE and dense characteristic polynomial
 series, `series-<operation>-<budget>.svg` shows complete matrix operations per
 second against order using the including-first-call medians. Each snapshot's
-dashed line gives its corresponding fastest reference throughput.
+dashed line gives its corresponding fastest reference throughput. Whiskers
+span the minimum and maximum rates over complete rounds in each arm's source
+window.
 
 For off-grid figures, supply the matching `--list-json --grid offgrid` output
 and a single closure log, with the corresponding minimum and window date. The

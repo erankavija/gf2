@@ -8,7 +8,7 @@ use gf2_core::field::modulus_select::SelectExtension;
 use gf2_core::field::panel_gemm::{
     panel_route, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
 };
-use gf2_core::field::sparse_matrix::SparseProductPacking;
+use gf2_core::field::sparse_matrix::{SpFieldMatrix, SparseProductPacking};
 use gf2_core::field::{
     BinaryPrimeExt, ConstField, FieldIdentity, Permutation, PresentationCoordinates,
 };
@@ -16,7 +16,7 @@ use gf2_core::gf2m::Gf2mField_;
 use gf2_core::gfp::Fp;
 use serde::{Deserialize, Serialize};
 
-use crate::fixture::load;
+use crate::fixture::{load, load_forward};
 use crate::grid::{
     dispatch, dispatch_runtime_quotient, dispatch_tower, FieldTask, Grid, RuntimeFieldTask,
 };
@@ -43,26 +43,35 @@ impl CallingThread {
     }
 }
 
-/// Accumulated public-call time, excluding import, projection and output IO.
+/// Accumulated sample time, excluding fixture IO and output projection.
 #[derive(Clone, Debug, Serialize)]
 pub struct Timing {
     /// Stable workload identifier.
     pub cell: String,
-    /// Number of completed public calls.
+    /// Number of calls included in the mean.
     pub calls: u64,
-    /// Sum of measured call durations in nanoseconds.
+    /// Sum of the durations included in the mean, in nanoseconds.
     pub total_ns: u128,
-    /// Arithmetic mean of the measured public calls, in nanoseconds.
+    /// Mean duration of the counted calls, in nanoseconds.
     pub ns_per_call: f64,
-    /// First forward sparse product, including matrix packing, in nanoseconds.
+    /// Time from compressed rows through the first sparse product, in nanoseconds.
+    /// For other operations, present only when a separate warm-up is requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cold_ns: Option<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cold_scope: Option<ColdScope>,
     /// Worker count applied by the Rayon pool executing the call.
     pub workers: usize,
     /// Thread that made the calls.
     pub calling_thread: CallingThread,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) routes: Option<Routes>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ColdScope {
+    CompressedRows,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -111,16 +120,12 @@ impl Routes {
         })
     }
 
-    fn for_cell<F: FieldIdentity>(cell: Cell, witness: &F, inputs: &[Data<F>]) -> Self {
+    fn for_field<F: FieldIdentity>(witness: &F, sparse: Option<&SpFieldMatrix<F>>) -> Self {
         let packed_power_table = (!witness
             .presentation_coordinates()
             .is_some_and(|codec| codec.admits_packed_powers()))
         .then_some(false);
-        let packing = matches!(
-            cell.operation,
-            Operation::SparseMatvec | Operation::SparseMatmat
-        )
-        .then(|| inputs[0].sparse().product_packing());
+        let packing = sparse.map(SpFieldMatrix::product_packing);
         Self {
             sparse_product: packing.map(|(route, _)| route),
             packing_bytes: packing.map(|(_, bytes)| bytes),
@@ -261,16 +266,7 @@ fn call<F: FieldIdentity>(
                 time,
             )
         }
-        SparseMatvec => {
-            let (a, b) = (inputs[0].sparse(), inputs[1].vector());
-            let (y, time) = measure(|| a.matvec(b));
-            (Output::Data("y", Data::Vector(y)), time)
-        }
-        SparseMatmat => {
-            let (a, b) = (inputs[0].sparse(), inputs[1].dense());
-            let (c, time) = measure(|| a.matmat(b));
-            (Output::Data("C", Data::Dense(c)), time)
-        }
+        SparseMatvec | SparseMatmat => unreachable!("forward sparse sampling builds its matrix"),
         SparseMatmul => {
             let (a, b) = (inputs[0].sparse(), inputs[1].sparse());
             let (c, time) = measure(|| a.matmul(b));
@@ -316,7 +312,7 @@ pub struct Sample {
     pub calls: u64,
     /// Sum of their durations.
     pub total: Duration,
-    /// Duration of the first call, when it is reported apart.
+    /// Duration of first use, when it is reported apart.
     pub cold: Option<Duration>,
 }
 
@@ -327,7 +323,7 @@ pub struct Sample {
 ///
 /// The first call counts toward the mean unless `split_first` is set, which
 /// reports it as `cold` and, with a positive `minimum`, keeps it out of the
-/// mean: then it is an untimed warm-up followed by at least one counted call.
+/// mean: then it is a separate warm-up followed by at least one counted call.
 /// This is the rule of `record_call` in `ext/protocol.h`.
 ///
 /// # Errors
@@ -363,6 +359,31 @@ pub fn sample<T>(
     Ok((sample, last))
 }
 
+fn sample_forward<M, T, Stop: FnOnce() -> Duration>(
+    minimum: Duration,
+    mut start: impl FnMut() -> Stop,
+    build: impl FnOnce() -> M,
+    product: impl Fn(&M) -> T,
+    first: impl FnOnce(T) -> Result<()>,
+) -> Result<(Sample, M, Option<T>)> {
+    let mut build = Some(build);
+    let mut matrix = None;
+    let (timing, last) = sample(
+        true,
+        minimum,
+        || {
+            let stop = start();
+            let matrix = matrix.get_or_insert_with(|| build.take().expect("first product")());
+            let output = product(matrix);
+            let elapsed = stop();
+            black_box(&output);
+            Ok((output, elapsed))
+        },
+        first,
+    )?;
+    Ok((timing, matrix.expect("at least one product"), last))
+}
+
 struct Run<'a> {
     cell: Cell,
     fixture: &'a Path,
@@ -391,27 +412,51 @@ impl FieldTask for Run<'_> {
 impl RuntimeFieldTask for Run<'_> {
     type Output = Timing;
     fn run_with<F: FieldIdentity>(self, witness: F) -> Result<Timing> {
-        let inputs = load(self.cell, self.fixture, self.order, &witness)?;
         let forward_sparse = self.cell.operation.is_forward_sparse();
-        let (sample, last) = sample(
-            self.warmup || forward_sparse,
-            self.minimum,
-            || call(self.cell.operation, &inputs, self.rref_mode),
-            |output| write_output(self.out, output, self.order),
-        )?;
+        let first = |output| write_output(self.out, output, self.order);
+        let (sample, last, sparse) = if forward_sparse {
+            let (mut source, rhs) = load_forward(self.cell, self.fixture, self.order, &witness)?;
+            // Prepare field tables without preparing the measured matrix's packing.
+            witness.prepare_resources();
+            let (sample, matrix, last) = sample_forward(
+                self.minimum,
+                || {
+                    let start = Instant::now();
+                    move || start.elapsed()
+                },
+                || source.take_matrix(),
+                |a| match &rhs {
+                    Data::Vector(b) => Output::Data("y", Data::Vector(a.matvec(b))),
+                    Data::Dense(b) => Output::Data("C", Data::Dense(a.matmat(b))),
+                    Data::Sparse(_) => unreachable!("validated dense right-hand side"),
+                },
+                first,
+            )?;
+            (sample, last, Some(matrix))
+        } else {
+            let inputs = load(self.cell, self.fixture, self.order, &witness)?;
+            let (sample, last) = sample(
+                self.warmup,
+                self.minimum,
+                || call(self.cell.operation, &inputs, self.rref_mode),
+                first,
+            )?;
+            (sample, last, None)
+        };
         if let Some(output) = last.filter(|_| self.warmup) {
             write_output(&self.out.join("last"), output, self.order)?;
         }
         // Characteristic-2 carriers take no prime-field route.
         let routes = (self.cell.field.spec().p != 2
             && (forward_sparse || Grid::for_field(self.cell.field) == Grid::OffGrid))
-            .then(|| Routes::for_cell(self.cell, &witness, &inputs));
+            .then(|| Routes::for_field(&witness, sparse.as_ref()));
         Ok(Timing {
             cell: self.cell.id(),
             workers: rayon::current_num_threads(),
             calling_thread: CallingThread::current(),
             calls: sample.calls,
             cold_ns: sample.cold.map(|cold| cold.as_nanos()),
+            cold_scope: forward_sparse.then_some(ColdScope::CompressedRows),
             total_ns: sample.total.as_nanos(),
             ns_per_call: sample.total.as_nanos() as f64 / sample.calls as f64,
             routes,
@@ -422,7 +467,9 @@ impl RuntimeFieldTask for Run<'_> {
 /// Loads one fixture, times the shipped public call, writes its first output,
 /// then repeats until accumulated call time reaches `minimum`. The first call
 /// always runs. For forward sparse products with a positive minimum, the
-/// repeated-call mean excludes the separately reported first call. Modulus certification and all IO are outside the timed region.
+/// repeated-call mean excludes first use. First use includes construction from
+/// compressed rows, matrix packing and the first product's output allocation.
+/// Modulus certification, field preparation and all IO are outside the timer.
 /// `workers = None` calls from the current thread and uses the global Rayon
 /// pool; a positive count builds a local pool and imports and calls on one of
 /// its workers. This function does not pin CPUs.
@@ -451,7 +498,7 @@ pub fn run_cell(
 }
 
 /// The steady-state form of [`run_cell`] on the current thread and its pool:
-/// one untimed warm-up call, reported as `cold_ns`, then timed calls until
+/// one separate warm-up, reported as `cold_ns`, then timed calls until
 /// their total reaches `floor`, at least one. The last output is written to
 /// `out/last`, outside the timed region.
 ///

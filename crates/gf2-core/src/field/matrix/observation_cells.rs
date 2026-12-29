@@ -152,6 +152,8 @@ observation_cells! {
         max crate::field::ple::MAX_EFFECTIVE_PANEL_DISPATCH_COLS;
         last(None) crate::field::ple::LAST_EFFECTIVE_PLE_BASE_ROUTE;
         #[cfg(test)]
+        last(None) crate::field::sparse_matrix::log_products::LOG_PACK_STRIPS;
+        #[cfg(test)]
         last(None) crate::field::sparse_matrix::log_products::MATVEC_COORDINATES;
         #[cfg(test)]
         last(None) crate::field::sparse_matrix::log_products::MATMAT_DECODER;

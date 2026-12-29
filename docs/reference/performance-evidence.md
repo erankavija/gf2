@@ -290,15 +290,21 @@ the main thread includes the hand-over to the pool and the wait for it.
 
 - **Issue:** @/issue/47c1538f records the measured values.
 - **Reference:** FLINT and NTL, plus LinBox and fflas-ffpack with Givaro,
-  built as in [Reference builds](#reference-builds). The driver checks
-  reference outputs against the gf2 arm before admitting configurations
-  to paired rounds. PLE checks rank and reconstruction with valid factors.
-  Sparse RREF uses the labelled FLINT fallback when eligible. The candidate
-  configurations are in [`arms.json`](../../experiments/gfpn-compare/arms.json).
-- **gf2 path:** `gfpn-gf2-arm` certifies each `ConstQuotient` presentation and
-  calls the shipped dense and sparse matrix APIs with default settings on
-  pre-imported operands. gf2-core is built with `parallel`, and neither it nor
-  gf2-kernels-simd with `test-support`, which the driver checks.
+  built as in [Reference builds](#reference-builds). Binary extensions also
+  use M4RIE sliced Karatsuba and bilinear GEMM, NTL `GF2E` for GEMM, RREF,
+  inversion and solving, and LinBox with `GF2E` for sparse products. The driver checks reference
+  outputs against gf2 before timing. PLE checks rank and reconstruction with
+  valid factors. Sparse RREF uses the labelled FLINT fallback when eligible.
+  [`arms.json`](../../experiments/gfpn-compare/arms.json) lists the candidates.
+- **gf2 path:** `gfpn-gf2-arm` calls the dense and sparse matrix APIs with
+  default settings on pre-imported operands. The frozen grid uses certified
+  `ConstQuotient` presentations. Off-grid fields use `Fp<P>` at degree one,
+  `ConstQuotient` for odd-characteristic extensions and `Gf2mWide` for binary
+  extensions, with a quadratic-over-cubic tower where configured. The run-time
+  arm shares `Fp<P>` and uses `QuotientElement` or `Gf2mField_` for supported
+  odd-characteristic or binary extensions, respectively. gf2-core is built with
+  `parallel`. The driver checks that both gf2-core and gf2-kernels-simd are built
+  without `test-support`.
 - **Harness:** [`experiments/gfpn-compare/`](../../experiments/gfpn-compare/README.md)
   defines the workload grid, worker budgets and reference selection. Set
   `GF2_EXT_ROOT` to the reference staging root.

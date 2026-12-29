@@ -1148,6 +1148,40 @@ class WitnessRun(unittest.TestCase):
             self.assertEqual(subprocess.check_output(
                 ["git", "-C", self.arms / "checkout", "status", "--porcelain"]), b"")
 
+    def test_only_a_library_without_from_csr_gets_the_constructor(self):
+        compat = build.d37_compat
+        coo, csr = "pub fn from_coo<I>() {}\n", "pub fn from_csr() {}\n"
+        path = self.root / compat.SPARSE
+        path.parent.mkdir(parents=True)
+        for baselines, text, dense, constructors in (
+                ((), coo, False, 1), ((), coo + csr, False, 1), ((), coo, True, 0),
+                (("revision",), "", False, 1)):
+            with self.subTest(baselines=baselines, text=text, dense=dense):
+                path.write_text(text)
+                with patch.object(compat, "BASELINES", baselines):
+                    edited = compat.adapt(self.root, "revision", dense)
+                adapted = path.read_text()
+                self.assertTrue(adapted.startswith(text))
+                self.assertEqual(adapted.count("pub fn from_csr("), constructors)
+                self.assertEqual(edited, (compat.SPARSE,) if adapted != text else ())
+
+    def test_only_a_library_without_prepare_resources_gets_an_empty_one(self):
+        compat = build.d37_compat
+        method = "fn prepare_resources(&self)"
+        identity, element = self.root / compat.IDENTITY, self.root / compat.ELEMENT
+        identity.parent.mkdir(parents=True)
+        for text, dense, methods in (("", False, 1), (method, False, 0), ("", True, 0)):
+            with self.subTest(text=text, dense=dense):
+                element.write_text(text)
+                identity.write_text(compat.IDENTITY_TRAIT + "}\n")
+                edited = compat.adapt(self.root, "revision", dense)
+                self.assertEqual(identity.read_text().count(method), methods)
+                self.assertEqual(edited, (compat.IDENTITY,) * methods)
+        element.write_text("")
+        identity.write_text("")
+        with self.assertRaisesRegex(ValueError, "no FieldIdentity trait"):
+            compat.adapt(self.root, "revision", False)
+
     def test_an_unfinished_build_is_not_completed_under_another_harness(self):
         repo, git, revisions = self.harness_repository()
 

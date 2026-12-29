@@ -3,6 +3,26 @@
 #include <initializer_list>
 
 int main() {
+    {
+        arm_args args{};
+        args.operation = ARM_SPARSE_MATVEC;
+        args.minimum_ns = 1;
+        arm_sample sample{};
+        int event = 0;
+        auto clock = [&] {
+            assert(event == 0 || event == 3 || event == 5 || event == 7);
+            return uint64_t(++event);
+        };
+        auto build = [&] { assert(++event == 2); };
+        auto product = [&] {
+            ++event;
+            assert(event == 3 || event == 7);
+        };
+        assert(sparse_product_call(args, sample, build, product, clock));
+        assert(++event == 5); // The caller handles the first output here.
+        assert(!sparse_product_call(args, sample, build, product, clock));
+        assert(event == 8);
+    }
     for (arm_operation op : {ARM_SPARSE_MATVEC, ARM_SPARSE_MATMAT, ARM_SPARSE_MATMUL}) {
         for (uint64_t minimum : {0, 10}) {
             arm_args args{};

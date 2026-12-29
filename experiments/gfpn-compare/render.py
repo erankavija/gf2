@@ -33,6 +33,9 @@ SUMMARY_FIELDS = {"medians_ns", "denominator_arm", "denominator_kind", "ratio"}
 UNIT_FIELDS = SUMMARY_FIELDS | {"cell", "budget", "identity", "checks", "samples", "failure", "complete"}
 DENOMINATOR_KINDS = {"native", "fallback", "none"}
 LEGACY_SPARSE = "gf2 first call excluded, reference first call included"
+SPARSE_PRODUCT_ONLY = "first-use-product-only"
+SPARSE_FROM_CSR = "first-use-from-csr"
+SPARSE_FIRST_USE = {SPARSE_PRODUCT_ONLY, SPARSE_FROM_CSR}
 DIGESTS = ("driver_sha256", "gf2_sha256", "fixture_sha256", "configuration_sha256")
 BANDS = {"pass": "#167352", "above gate": "#b07500", "above parity": "#a83834"}
 GATE = 0.95
@@ -70,6 +73,15 @@ def forward_sparse(workload):
     return workload["operation"] in {"sparse-matvec", "sparse-matmat"}
 
 
+def first_use_kind(unit, arm):
+    scopes = {sample.get("cold_scope") for sample in unit["samples"] if sample["arm"] == arm}
+    if not scopes or scopes == {None}:
+        return SPARSE_PRODUCT_ONLY
+    if scopes == {"compressed-rows"}:
+        return SPARSE_FROM_CSR
+    raise RenderError(f"{arm} has incompatible first-use timing scopes on {canonical(unit['cell'])}")
+
+
 def select(units: list[dict[str, Any]]) -> tuple[str, str, dict[str, Any] | None]:
     """Return (status, detail, unit) for the unit records of one snapshot, cell and budget."""
     if not units:
@@ -94,7 +106,7 @@ def host_model(run: dict[str, Any]) -> str:
     return f"{model.removesuffix(' Processor')}" + (f" ({cpu['physical_cores']} cores, {cpu['logical_threads']} threads)" if "physical_cores" in cpu else "")
 
 
-def load(path: Path, cells: dict[str, str], budgets: list[str]):
+def load(path: Path, cells: dict[str, str], budgets: list[str], reference_kinds=None):
     labels, hosts, campaigns, both_threads, groups = set(), set(), set(), set(), {}
     for record in read_log(path):
         event = record.get("event") if isinstance(record, dict) else None
@@ -104,6 +116,8 @@ def load(path: Path, cells: dict[str, str], budgets: list[str]):
             labels.add(record["snapshot"])
             hosts.add(host_model(record))
             config = record["configuration"]
+            if reference_kinds is not None:
+                reference_kinds.update((arm["name"], arm["denominator"]) for arm in config.get("arms", []))
             tower = config.get("held_out_tower")
             campaign = "held-out" if tower else "working" if "offgrid_sha256" in config else "frozen"
             if tower and record["budgets"] != ["one-core"]:
@@ -120,10 +134,14 @@ def load(path: Path, cells: dict[str, str], budgets: list[str]):
                         or not isinstance(first_use, dict) or set(first_use) != SUMMARY_FIELDS
                         or first_use["denominator_kind"] not in DENOMINATOR_KINDS))):
                 raise RenderError(f"{path}: unsupported unit record {canonical(unit)[:160]}")
+            if first_use is not None:
+                for arm in first_use["medians_ns"]:
+                    first_use_kind(unit, arm)
         key = (cells.get(canonical(unit["cell"])), unit["budget"])
         if key[0] is None or key[1] not in budgets:
             raise RenderError(f"{path}: record outside the grid: {canonical(unit['cell'])} {unit['budget']}")
         if event == "unit":
+            unit["samples"] = sorted(unit["samples"], key=canonical)
             groups.setdefault(key, []).append(unit)
     if len(labels) != 1 or not isinstance(next(iter(labels)), str):
         raise RenderError(f"{path} must contain one run snapshot label")
@@ -145,10 +163,20 @@ def ratio_band(ratio: float) -> str:
     return "above gate" if ratio <= 1 else "above parity"
 
 
+def whiskers(ax, points, color):
+    spans = [(x, *bounds) for x, bounds in points if bounds is not None]
+    if spans:
+        xs, lows, highs = zip(*spans)
+        ax.errorbar(xs, lows, yerr=([0] * len(xs), [hi - lo for lo, hi in zip(lows, highs)]),
+                    fmt="none", ecolor=color, elinewidth=0.65, capsize=2, zorder=1.5)
+
+
 def result_figure(cells, budgets, rows, windows, title, path):
     figure, axes = plt.subplots(len(budgets) * len(windows), 1, squeeze=False, sharex=True, sharey=True,
                                 figsize=(12, 2.8 * len(budgets) * len(windows) + 1), layout="constrained")
-    called_from_pool = has_first_use = False
+    called_from_pool = False
+    first_use_markers = {SPARSE_FROM_CSR: "s", SPARSE_PRODUCT_ONLY: "P"}
+    plotted_first_use = set()
     for ax, (budget, (index, window)) in zip(axes.flat, ((b, w) for b in budgets for w in enumerate(windows))):
         ax.set_title(f"{budget}    {window}", loc="left")
         ax.set_yscale("log")
@@ -156,8 +184,8 @@ def result_figure(cells, budgets, rows, windows, title, path):
         ax.axhline(1, color="#333333", lw=1, label="parity 1.0")
         ax.axhline(GATE, color="#176b54", ls="--", lw=1, label="gate 0.95")
         by_status = {}
-        for x, cell in enumerate(cells, 1):
-            row = rows[index, cell["id"], budget]
+        cell_rows = [rows[index, cell["id"], budget] for cell in cells]
+        for x, row in enumerate(cell_rows, 1):
             ratio = row["ratio"]
             key = (ratio_band(ratio), row["status"]) if ratio is not None else (None, row["status"])
             by_status.setdefault(key, []).append((x, ratio))
@@ -169,21 +197,24 @@ def result_figure(cells, budgets, rows, windows, title, path):
                 marker = {"missing": "x", "failed": "+", "no-reference": "^", "identity-conflict": "s", "historical": "v"}[status]
                 ax.scatter(xs, [0.03] * len(xs), transform=ax.get_xaxis_transform(), c="#30343d",
                            marker=marker, s=14, label=status)
-        second = [(x, rows[index, cell["id"], budget]["pool_ratio"]) for x, cell in enumerate(cells, 1)]
-        second = [(x, ratio) for x, ratio in second if ratio is not None]
+        whiskers(ax, ((x, row["ratio_bounds"]) for x, row in enumerate(cell_rows, 1)), "#555555")
+        second = [(x + 0.18, row["pool_ratio"]) for x, row in enumerate(cell_rows, 1) if row["pool_ratio"] is not None]
         if second:
+            whiskers(ax, ((x + 0.18, row["pool_ratio_bounds"]) for x, row in enumerate(cell_rows, 1)), "#555555")
             ax.scatter(*zip(*second), s=26, facecolors="none", marker="o", linewidths=0.8,
                        edgecolors=[BANDS[ratio_band(ratio)] for _, ratio in second])
             called_from_pool = True
-        first = [(x, rows[index, cell["id"], budget].get("first_use", {}))
-                 for x, cell in enumerate(cells, 1)]
-        for column, filled in (("ratio", True), ("pool_ratio", False)):
-            points = [(x, row[column]) for x, row in first if row.get(column) is not None]
-            if points:
-                colors = [BANDS[ratio_band(ratio)] for _, ratio in points]
-                ax.scatter(*zip(*points), s=24, marker="s", facecolors=colors if filled else "none",
-                           edgecolors=colors, linewidths=0.8)
-                has_first_use = True
+        first = [(x, row["first_use"]) for x, row in enumerate(cell_rows, 1) if "first_use" in row]
+        for timing, marker in first_use_markers.items():
+            reading = [(x, row) for x, row in first if row["timing"] == timing]
+            for column, offset, filled in (("ratio", -0.18, True), ("pool_ratio", 0.36, False)):
+                points = [(x + offset, row[column]) for x, row in reading if row[column] is not None]
+                if points:
+                    whiskers(ax, ((x + offset, row[column + "_bounds"]) for x, row in reading), "#555555")
+                    colors = [BANDS[ratio_band(ratio)] for _, ratio in points]
+                    ax.scatter(*zip(*points), s=24, marker=marker, facecolors=colors if filled else "none",
+                               edgecolors=colors, linewidths=0.8)
+                    plotted_first_use.add(timing)
         ax.set_xlim(0, len(cells) + 1)
         ax.grid(axis="x", alpha=0.2)
         ax.legend(loc="upper left", bbox_to_anchor=(1, 1))
@@ -193,11 +224,12 @@ def result_figure(cells, budgets, rows, windows, title, path):
     if called_from_pool:
         legend.append(Line2D([], [], linestyle="", marker="o", markerfacecolor="none", color="#30343d",
                              label="gf2 called from a pool worker"))
-    if has_first_use:
-        legend.append(Line2D([], [], linestyle="", marker="s", color="#30343d",
-                             label="Forward sparse first use (main markers show steady state)"))
+    for timing, marker in first_use_markers.items():
+        if timing in plotted_first_use:
+            legend.append(Line2D([], [], linestyle="", marker=marker, color="#30343d", label=timing))
     figure.legend(handles=legend, loc="outside lower center", ncols=4)
-    figure.suptitle(title)
+    figure.suptitle(f"{title}\nWhiskers span complete-round ratios using the same-round reference "
+                    "or fixed cross-window minimum.")
     save(figure, path)
 
 
@@ -215,12 +247,14 @@ def series_data(grid, operation, regime, budget, rows, count):
         w = cell["workload"]
         if w["operation"] != operation or w["regime"] != regime or w["rows"] != w["cols"]:
             continue
-        point = {"order": w["rows"], "gf2": [], "reference": []}
+        point = {"order": w["rows"], "gf2": [], "reference": [], "gf2_bounds": [], "reference_bounds": []}
         for index in range(count):
             row = rows[index, cell["id"], budget]
             for arm, timing in (("gf2", "gf2_ns"), ("reference", "ref_ns")):
                 ns = row[timing] if row["status"] in {"measured", "fallback", "no-reference"} else None
                 point[arm].append(1e9 / ns if ns else None)
+                span = row[timing + "_bounds"] if ns else None
+                point[arm + "_bounds"].append((1e9 / span[1], 1e9 / span[0]) if span else None)
         fields.setdefault(w["field"], []).append(point)
     for points in fields.values():
         points.sort(key=lambda point: point["order"])
@@ -235,23 +269,26 @@ def series_figure(fields, operation, budget, windows, path):
         ax.set_xticks(range(len(orders)), orders, rotation=45)
         ax.set_yscale("log")
         ax.set_title(field)
+        ax.set_xlabel("Matrix order")
         for i, window in enumerate(windows):
             line, = ax.plot([p["gf2"][i] for p in points], "-o", ms=3, label=window)
             ax.plot([p["reference"][i] for p in points], "--+", ms=4, color=line.get_color())
+            for arm in ("gf2", "reference"):
+                whiskers(ax, ((x, p[arm + "_bounds"][i]) for x, p in enumerate(points)), line.get_color())
     if fields:
         figure.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=1)
     else:
         axes[0, 0].text(0.5, 0.5, "No square series", ha="center")
     axes[0, 0].set_ylabel("Matrix operations per second")
-    figure.supxlabel("Matrix order")
-    figure.suptitle(f"{operation} · {budget}    gf2 (solid) and fastest reference (dashed)")
+    figure.suptitle(f"{operation} · {budget}    gf2 (solid) and fastest reference (dashed)\n"
+                    "Whiskers span complete-round rates in each arm's source window.")
     save(figure, path)
 
 
 def table(grid: list[dict[str, Any]], budgets: list[str], rows: dict, labels: list[str]) -> str:
     lines = [
-        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Calling thread | Pool-worker median (ns) | Pool-worker ratio | Both readings | Timing | First-use arms | Detail | Cell number |",
-        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|---:|---:|---|---|---|---|---:|",
+        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Calling thread | Pool-worker median (ns) | Pool-worker ratio | Both readings | Timing | First-use arms | Detail | Cell number | Ratio min | Ratio max |",
+        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|---:|---:|---|---|---|---|---:|---:|---:|",
     ]
     fixed = lambda value, places: "—" if value is None else f"{value:.{places}f}"
     numbers = {cell["id"]: str(i) for i, cell in enumerate(grid, 1)}
@@ -259,11 +296,16 @@ def table(grid: list[dict[str, Any]], budgets: list[str], rows: dict, labels: li
         for row in (primary, primary.get("first_use")):
             if row is None:
                 continue
+            low, high = row["ratio_bounds"] or (None, None)
+            details = [row["detail"]] if row["detail"] else []
+            if row["pool_ratio_bounds"] is not None:
+                pool_low, pool_high = row["pool_ratio_bounds"]
+                details.append(f"pool-worker ratio range {pool_low:.4f}–{pool_high:.4f}")
             values = (str(index + 1), labels[index], cell, budget, row["status"], fixed(row["gf2_ns"], 3), fixed(row["ref_ns"], 3),
                       fixed(row["ratio"], 4), row["ref_arm"] or "—", row["kind"] or "—",
                       fixed(row["runtime_over_const"], 4), row["thread"], fixed(row["pool_ns"], 3),
                       fixed(row["pool_ratio"], 4), row["both"], row["timing"], row["first_use_arms"] or "—",
-                      row["detail"] or "—", numbers[cell])
+                      ", ".join(details) or "—", numbers[cell], fixed(low, 4), fixed(high, 4))
             lines.append("| " + " | ".join(v.replace("|", "\\|") for v in values) + " |")
     return "\n".join(lines) + "\n"
 
@@ -274,24 +316,33 @@ def minimum_readings(path, cells, budgets):
     sources, readings = {}, {}
     for line in path.read_text().splitlines():
         cell, budget, third, rest = line.split("\t", 3)
-        if third in {INCLUDING_FIRST_CALL, FIRST_USE, STEADY_STATE}:
-            timing = third
+        if third in {INCLUDING_FIRST_CALL, FIRST_USE, STEADY_STATE} | SPARSE_FIRST_USE:
+            timing = SPARSE_PRODUCT_ONLY if third == FIRST_USE else third
             _, arm, source = rest.split("\t", 2)
         else:
             timing = INCLUDING_FIRST_CALL
             arm, source = rest.split("\t", 1)
         if source not in sources:
-            sources[source] = load(Path(source), cells, budgets)[-1]
-        units = sources[source].get((cell, budget), [])
+            kinds = {}
+            sources[source] = load(Path(source), cells, budgets, kinds)[-1], kinds
+        groups, kinds = sources[source]
+        units = groups.get((cell, budget), [])
         if timing == INCLUDING_FIRST_CALL and units and forward_sparse(units[0]["cell"]):
             continue
-        summaries = [(u["first_use"] if timing == FIRST_USE else u, u)
+        summaries = [(u["first_use"] if timing in SPARSE_FIRST_USE else u, u)
                      for u in units if u["complete"] and u["failure"] is None
-                     and (timing == INCLUDING_FIRST_CALL or "first_use" in u)]
+                     and (timing == INCLUDING_FIRST_CALL or "first_use" in u)
+                     and (timing not in SPARSE_FIRST_USE or first_use_kind(u, arm) == timing)
+                     and (timing != STEADY_STATE or not any(
+                         sample.get("timing_kind") == FIRST_USE for sample in u["samples"]))]
         winners = [pair for pair in summaries if arm in pair[0]["medians_ns"]]
-        winner, unit = min(winners, key=lambda pair: pair[0]["medians_ns"][arm])
+        if not winners:
+            raise RenderError(f"{source} has no {timing} minimum for {cell} {budget} {arm}")
+        winner, unit = min(winners, key=lambda pair: (pair[0]["medians_ns"][arm], canonical(pair[1])))
         readings.setdefault((cell, budget), {})[timing] = (
-            arm, winner["medians_ns"][arm], winner["denominator_kind"], arm in first_use_arms(unit))
+            arm, winner["medians_ns"][arm], kinds.get(arm.split("/")[0], winner["denominator_kind"]),
+            arm in first_use_arms(unit),
+            arm_bounds(round_times(unit, timing), arm))
     return readings
 
 
@@ -319,36 +370,75 @@ def first_use_arms(unit):
     return {arm for arm, single in arms.items() if single}
 
 
+def round_times(unit, timing):
+    """Return the available times from rounds containing all summarized arms."""
+    rounds = {}
+    for sample in unit["samples"]:
+        if "round" in sample:
+            rounds.setdefault(sample["round"], {})[sample["arm"]] = sample
+    arms = unit["medians_ns"].keys()
+    field = "cold_ns" if timing in SPARSE_FIRST_USE else "ns_per_call"
+    return [{arm: sample[field] for arm, sample in samples.items() if (sample.get(field) or 0) > 0}
+            for samples in rounds.values() if arms <= samples.keys()]
+
+
+def bounds(values):
+    return (min(values), max(values)) if values else None
+
+
+def arm_bounds(rounds, arm):
+    return bounds([times[arm] for times in rounds if arm in times])
+
+
+def ratio_bounds(rounds, gf2_arm, ref_arm, fixed_ref_ns):
+    ratios = []
+    for times in rounds:
+        denominator = fixed_ref_ns if fixed_ref_ns is not None else times.get(ref_arm)
+        if gf2_arm in times and denominator is not None:
+            ratios.append(times[gf2_arm] / denominator)
+    return bounds(ratios)
+
+
 def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threads):
     medians = summary["medians_ns"] if summary else {}
     arm = summary["denominator_arm"] if summary else None
     kind = summary["denominator_kind"] if summary else None
+    if timing == FIRST_USE:
+        timing = first_use_kind(unit, gf2_arm)
+        if arm is not None and first_use_kind(unit, arm) != timing:
+            arm, kind = None, "none"
+        medians = {arm: ns for arm, ns in medians.items() if first_use_kind(unit, arm) == timing}
     ref_ns = medians.get(arm)
     gf2_ns = medians.get(gf2_arm)
     runtime_ns = medians.get("gf2-runtime")
     single_call = first_use_arms(unit) if timing == INCLUDING_FIRST_CALL and unit else set()
+    fixed_ref_ns = reference_bounds = None
     if timing == LEGACY_SPARSE:
         status = "historical" if status == "measured" else status
     elif status == "measured":
         if gf2_ns is None:
             status, detail = "missing", f"{gf2_arm} median missing"
-        elif kind == "none":
-            status = "no-reference"
         else:
-            if minimum is not None and (timing in minimum or timing == INCLUDING_FIRST_CALL):
-                arm, ref_ns, kind, reference_single_call = minimum[timing]
+            if minimum is not None and (timing in minimum or
+                                        (kind != "none" and timing == INCLUDING_FIRST_CALL)):
+                arm, ref_ns, kind, reference_single_call, reference_bounds = minimum[timing]
+                fixed_ref_ns = ref_ns
                 # Only gf2 is read from this window.
                 single_call = {name for name in single_call if name.split("-")[0] == "gf2"}
                 if timing == INCLUDING_FIRST_CALL and reference_single_call:
                     single_call.add(arm)
-            status = "fallback" if kind == "fallback" else "measured"
+            status = {"fallback": "fallback", "none": "no-reference"}.get(kind, "measured")
     details = [detail] if detail else []
     paired = status in {"measured", "fallback"}
-    if paired and minimum is not None and timing not in minimum:
-        details.append("same-window reference")
+    if paired and minimum is not None:
+        details.append("fixed cross-window minimum" if fixed_ref_ns is not None else "same-window reference")
     ratio = gf2_ns / ref_ns if paired else None
-    pool_ns = medians.get(gf2_arm + "-pool-worker")
+    pool_arm = gf2_arm + "-pool-worker"
+    pool_ns = medians.get(pool_arm)
     pool_ratio = pool_ns / ref_ns if paired and pool_ns is not None else None
+    rounds = round_times(unit, timing) if paired or status == "no-reference" else []
+    if fixed_ref_ns is None:
+        reference_bounds = arm_bounds(rounds, arm)
     if pool_ratio is not None and ratio_band(pool_ratio) != ratio_band(ratio):
         details.append(f"calling threads disagree: {ratio_band(ratio)} from "
                        f"{calling_thread(unit, gf2_arm)}, {ratio_band(pool_ratio)} from pool-worker")
@@ -366,8 +456,12 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
         "timing": timing, "first_use_arms": ", ".join(sorted(single_call)),
         "status": status, "detail": ", ".join(details), "gf2_ns": gf2_ns, "ref_ns": ref_ns,
         "ref_arm": arm, "kind": kind, "ratio": ratio,
+        "gf2_ns_bounds": arm_bounds(rounds, gf2_arm),
+        "ref_ns_bounds": reference_bounds,
+        "ratio_bounds": ratio_bounds(rounds, gf2_arm, arm, fixed_ref_ns) if paired else None,
         "thread": calling_thread(unit, gf2_arm) if gf2_ns is not None else "—",
         "pool_ns": pool_ns, "pool_ratio": pool_ratio, "both": both,
+        "pool_ratio_bounds": ratio_bounds(rounds, pool_arm, arm, fixed_ref_ns) if pool_ratio is not None else None,
         "runtime_over_const": runtime_ns / gf2_ns if timing != LEGACY_SPARSE and gf2_arm == "gf2" and runtime_ns is not None and gf2_ns else None,
     }
 

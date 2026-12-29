@@ -501,6 +501,12 @@ fn general_sparse_decode_forced() -> bool {
 }
 
 pub(crate) mod log_products {
+    #[cfg(not(verify_lean))]
+    use super::row_split::Plan;
+    #[cfg(test)]
+    thread_local! {
+        pub(crate) static LOG_PACK_STRIPS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
     use super::*;
     #[cfg(not(verify_lean))]
     use crate::field::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
@@ -748,32 +754,51 @@ pub(crate) mod log_products {
 
         /// `permit` precedes the read of retained logarithms, and a declined
         /// admission leaves the slot unset.
-        pub(super) fn matrix_logs(
+        /// Racing callers each allocate 2 bytes per stored entry. Only the
+        /// winner retains its buffer. The others free theirs before returning.
+        fn matrix_logs(
             &self,
             codec: &impl PowerCoordinates<F>,
             permit: &TablePermit,
+            plan: Option<&Plan>,
         ) -> Option<&MatrixLogs> {
             #[cfg(test)]
             TableKind::MatrixLogs.record_lock(self.products.get().is_none());
             let slot = &self.products.get_or_init(Default::default).logs;
-            #[cfg(test)]
-            if matches!(slot.get(), Some(Some(_))) {
-                TableKind::MatrixLogs.record(|counts| counts.local += 1);
+            if let Some(retained) = slot.get() {
+                #[cfg(test)]
+                if retained.is_some() {
+                    TableKind::MatrixLogs.record(|counts| counts.local += 1);
+                }
+                return retained.as_ref();
             }
+            let Some(tables) = codec.permitted_tables(permit) else {
+                // A field without these tables stays without them.
+                #[cfg(test)]
+                TableKind::MatrixLogs.record_lock(slot.get().is_none());
+                return slot.get_or_init(|| None).as_ref();
+            };
+            let powers: &PackedPowers = &tables;
+            #[cfg(test)]
+            LOG_PACK_STRIPS.set(Some(1));
+            // Finish pool work before publication. A worker awaiting strips
+            // can steal another first product of this matrix.
+            let values = Plan::encode(
+                plan.map(|p| p.entries(&self.row_ptr)),
+                &self.values,
+                0u16,
+                || (),
+                |(), v| Some(codec.log(powers, v)? as u16),
+            );
             #[cfg(test)]
             TableKind::MatrixLogs.record_lock(slot.get().is_none());
             slot.get_or_init(|| {
-                let tables = codec.permitted_tables(permit)?;
+                let values = values?;
                 #[cfg(test)]
                 TableKind::MatrixLogs.record(|counts| counts.build += 1);
-                let values = self
-                    .values
-                    .iter()
-                    .map(|v| Some(codec.log(&tables, v)? as u16))
-                    .collect::<Option<_>>()?;
                 Some(MatrixLogs {
-                    tables: tables.retain(),
                     values,
+                    tables: tables.retain(),
                 })
             })
             .as_ref()
@@ -786,7 +811,7 @@ pub(crate) mod log_products {
                 .is_some_and(|choice| {
                     with_coordinates!(choice, |codec| codec
                         .permit(0, 0)
-                        .is_some_and(|permit| self.matrix_logs(&codec, &permit).is_some()))
+                        .is_some_and(|permit| self.matrix_logs(&codec, &permit, None).is_some()))
                 })
         }
 
@@ -823,7 +848,7 @@ pub(crate) mod log_products {
         #[inline(never)]
         fn table_strips(
             &self,
-            plan: super::row_split::Plan,
+            plan: Plan,
             matrix: &MatrixLogs,
             rhs: &[u32],
             write: impl Fn(&mut F, u64) + Sync,
@@ -845,9 +870,17 @@ pub(crate) mod log_products {
             strips: RowStrips,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldVec<F>> {
-            let matrix = self.matrix_logs(&codec, &codec.permit(0, choice.table_budget)?)?;
-            let tables: &PackedPowers = &matrix.tables;
+            let permit = codec.permit(0, choice.table_budget)?;
             let strips = if POOL { strips } else { RowStrips::Serial };
+            let plan = if transpose {
+                None
+            } else {
+                strips
+                    .plan_rows(&self.row_ptr, 1)
+                    .filter(|p| p.shares_logs(x.as_slice().len(), 1))
+            };
+            let matrix = self.matrix_logs(&codec, &permit, plan.as_ref())?;
+            let tables: &PackedPowers = &matrix.tables;
             let rhs = codec.logs(tables, x.as_slice(), shared, strips)?;
             if !transpose
                 && !general_sparse_decode_forced()
@@ -858,10 +891,7 @@ pub(crate) mod log_products {
                 let lanes = PackedLanes::new(self.values[0].extension_degree());
                 #[cfg(test)]
                 MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
-                if let Some(plan) = strips
-                    .plan_rows(&self.row_ptr, 1)
-                    .filter(|p| p.shares_logs(&rhs, 1))
-                {
+                if let Some(plan) = plan {
                     let codec = &codec;
                     let write = move |cell: &mut F, sum| codec.write_fixed(cell, sum, lanes);
                     return Some(self.table_strips(plan, matrix, &rhs, write));
@@ -877,10 +907,7 @@ pub(crate) mod log_products {
             if !transpose {
                 #[cfg(test)]
                 MATVEC_COORDINATES.set(Some(MatvecCoordinates::General));
-                if let Some(plan) = strips
-                    .plan_rows(&self.row_ptr, 1)
-                    .filter(|p| p.shares_logs(&rhs, 1))
-                {
+                if let Some(plan) = plan {
                     let write = |cell: &mut F, sum| codec.write(cell, tables, sum, tables.lanes);
                     return Some(self.table_strips(plan, matrix, &rhs, write));
                 }
@@ -944,11 +971,11 @@ pub(crate) mod log_products {
             codec: &impl PowerCoordinates<F>,
             permit: &TablePermit,
         ) -> Option<(&'a MatrixLogs, &'a MatrixLogs)> {
-            let left = self.matrix_logs(codec, permit)?;
+            let left = self.matrix_logs(codec, permit, None)?;
             // The caller resolved both operands to the one policy of `permit`.
             let right =
                 with_coordinates!(coordinates(other.values.first()?)?, |right_codec| other
-                    .matrix_logs(&right_codec, permit))?;
+                    .matrix_logs(&right_codec, permit, None))?;
             if !left.tables.encodes_like(&right.tables) {
                 return None;
             }
@@ -1071,11 +1098,15 @@ pub(crate) mod log_products {
             strips: RowStrips,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldMatrix<F>> {
-            let matrix = self.matrix_logs(&codec, &codec.permit(0, choice.table_budget)?)?;
-            let tables: &PackedPowers = &matrix.tables;
+            let permit = codec.permit(0, choice.table_budget)?;
             let strips = if POOL { strips } else { RowStrips::Serial };
-            let rhs = codec.logs(tables, b.as_data_slice(), shared, strips)?;
             let width = b.cols();
+            let plan = strips
+                .plan_rows(&self.row_ptr, width)
+                .filter(|p| p.shares_logs(b.as_data_slice().len(), width));
+            let matrix = self.matrix_logs(&codec, &permit, plan.as_ref())?;
+            let tables: &PackedPowers = &matrix.tables;
+            let rhs = codec.logs(tables, b.as_data_slice(), shared, strips)?;
             let block = width.min(tables.column_block(choice.table_budget));
             #[cfg(test)]
             MATMAT_BLOCK.set(Some(block));
@@ -1095,7 +1126,7 @@ pub(crate) mod log_products {
                     matrix,
                     &rhs,
                     (width, block),
-                    strips,
+                    plan,
                     decode,
                 ));
             }
@@ -1108,7 +1139,7 @@ pub(crate) mod log_products {
                 matrix,
                 &rhs,
                 (width, block),
-                strips,
+                plan,
                 (element, write),
             ))
         }
@@ -1120,13 +1151,10 @@ pub(crate) mod log_products {
             matrix: &MatrixLogs,
             rhs: &[u32],
             (width, block): (usize, usize),
-            strips: RowStrips,
+            plan: Option<Plan>,
             (element, write): (impl Fn(u64) -> F, impl Fn(&mut F, u64) + Sync),
         ) -> FieldMatrix<F> {
-            if let Some(plan) = strips
-                .plan_rows(&self.row_ptr, width)
-                .filter(|p| p.shares_logs(rhs, width))
-            {
+            if let Some(plan) = plan {
                 return self.table_matmat_strips(plan, matrix, rhs, (width, block), write);
             }
             let mut out = Vec::with_capacity(self.rows * width);
@@ -1139,7 +1167,7 @@ pub(crate) mod log_products {
         #[inline(never)]
         fn table_matmat_strips(
             &self,
-            plan: super::row_split::Plan,
+            plan: Plan,
             matrix: &MatrixLogs,
             rhs: &[u32],
             (width, block): (usize, usize),
@@ -1200,6 +1228,81 @@ pub(crate) mod log_products {
                 RowStrips::Serial
             )
             .is_none());
+    }
+
+    #[cfg(all(test, feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn row_strip_logs_match_serial_including_foreign_entries() {
+        use crate::field::FieldPoly;
+        use crate::gfp::Fp;
+        use crate::gfpn::QuotientField;
+
+        let field = |constant| {
+            let modulus = [constant, 2, 0, 0, 0, 1].map(Fp::<3>::new);
+            QuotientField::new(Fp::zero(), FieldPoly::new(modulus.to_vec())).unwrap()
+        };
+        let (home, foreign) = (field(1), field(2));
+        let witness = home.indeterminate();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            with_coordinates!(coordinates(&witness).unwrap(), |codec| {
+                let permit = codec.permit(0, 0).unwrap();
+                let check = |weights: &[usize], bad: Option<usize>| {
+                    let entries = weights
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(r, &n)| (0..n).map(move |c| (r, c)));
+                    let entries = entries.enumerate().map(|(i, (r, c))| {
+                        let f = if Some(i) == bad { &foreign } else { &home };
+                        let v = f.element(vec![Fp::new(i as u64), Fp::one()]).unwrap();
+                        (r, c, v)
+                    });
+                    let cols = weights.iter().copied().max().unwrap_or(0);
+                    let a = SpFieldMatrix::from_coo(weights.len(), cols, entries);
+                    let plan = RowStrips::Rayon.plan_rows(&a.row_ptr, 1);
+                    if bad.is_some() {
+                        assert!(plan.is_some());
+                    }
+                    for split in [None, plan.as_ref()] {
+                        let m = a.clone();
+                        crate::field::resources::take_table_observations();
+                        let logs = m.matrix_logs(&codec, &permit, split);
+                        let counts = crate::field::resources::take_table_observations();
+                        assert_eq!(
+                            counts[TableKind::MatrixLogs].build,
+                            usize::from(bad.is_none())
+                        );
+                        assert_eq!(logs.is_none(), bad.is_some());
+                        assert_eq!(m.cached_logs().map(Option::is_none), Some(bad.is_some()));
+                        if let Some(logs) = logs {
+                            assert_eq!(logs.values.capacity(), m.nnz());
+                            let expected: Vec<_> = m
+                                .values
+                                .iter()
+                                .map(|v| codec.log(&logs.tables, v).unwrap() as u16)
+                                .collect();
+                            assert_eq!(logs.values, expected);
+                        }
+                    }
+                };
+                for weights in [
+                    vec![],
+                    vec![0; 65],
+                    vec![65],
+                    vec![0, 0, 65, 0],
+                    vec![1, 0, 63, 2, 0, 64, 0, 65, 1],
+                ] {
+                    check(&weights, None);
+                }
+                // Four equal strips of sixteen entries.
+                for bad in [1, 33, 63] {
+                    check(&[4; 16], Some(bad));
+                }
+            });
+        });
     }
 
     #[cfg(test)]
@@ -1847,6 +1950,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// (field arithmetic), entries that are or sum to zero are dropped, and
     /// column indices are sorted ascending within each row.
     ///
+    /// Use [`Self::from_csr`] for canonical CSR arrays.
     /// Elements the algorithm does not read are not validated.
     ///
     /// # Panics
@@ -1912,6 +2016,89 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 }
             }
             row_ptr.push(values.len());
+        }
+
+        Self {
+            prepared: false,
+            one_handle: Default::default(),
+            products: Default::default(),
+            rows,
+            cols,
+            row_ptr,
+            col_idx,
+            values,
+        }
+    }
+
+    /// Builds a matrix using the supplied CSR arrays as storage, the inverse
+    /// of [`Self::as_raw_parts`]. Use [`Self::from_coo`] for unordered entries.
+    /// Construction does not check whether values belong to different runtime fields.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless `row_ptr` has length `rows + 1` (which must fit in `usize`),
+    /// starts at zero, is nondecreasing, and ends at `nnz`. The `col_idx` and
+    /// `values` arrays must both have length `nnz`. Within each row, columns must
+    /// be strictly ascending and less than `cols`, and values must be nonzero.
+    ///
+    /// # Complexity
+    ///
+    /// O(rows + nnz) comparisons.
+    pub fn from_csr(
+        rows: usize,
+        cols: usize,
+        row_ptr: Vec<usize>,
+        col_idx: Vec<usize>,
+        values: Vec<F>,
+    ) -> Self {
+        let offsets = rows
+            .checked_add(1)
+            .expect("SpFieldMatrix::from_csr: rows + 1 overflows usize");
+        assert!(
+            row_ptr.len() == offsets,
+            "SpFieldMatrix::from_csr: row_ptr length must equal rows + 1"
+        );
+        assert!(
+            row_ptr[0] == 0,
+            "SpFieldMatrix::from_csr: row_ptr must start at 0"
+        );
+        let nnz = values.len();
+        assert!(
+            col_idx.len() == nnz,
+            "SpFieldMatrix::from_csr: col_idx and values lengths differ"
+        );
+        assert!(
+            row_ptr[rows] == nnz,
+            "SpFieldMatrix::from_csr: row_ptr must end at nnz"
+        );
+
+        for (row, bounds) in row_ptr.windows(2).enumerate() {
+            let start = bounds[0];
+            let end = bounds[1];
+            assert!(
+                start <= end,
+                "SpFieldMatrix::from_csr: row_ptr decreases at row {row}"
+            );
+            assert!(
+                end <= nnz,
+                "SpFieldMatrix::from_csr: row_ptr exceeds nnz at row {row}"
+            );
+            let mut min_col = 0;
+            for (&col, value) in col_idx[start..end].iter().zip(&values[start..end]) {
+                assert!(
+                    col < cols,
+                    "SpFieldMatrix::from_csr: col {col} out of bounds (cols={cols})"
+                );
+                assert!(
+                    col >= min_col,
+                    "SpFieldMatrix::from_csr: columns must be strictly ascending in row {row}"
+                );
+                assert!(
+                    !value.is_zero(),
+                    "SpFieldMatrix::from_csr: stored zero at ({row}, {col})"
+                );
+                min_col = col + 1;
+            }
         }
 
         Self {

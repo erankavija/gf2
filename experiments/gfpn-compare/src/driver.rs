@@ -17,7 +17,7 @@ use experiments_common::{
 use serde::{Deserialize, Serialize};
 
 use crate::grid::{in_both_threads, Grid};
-use crate::runner::{CallingThread, Carrier, Routes, RrefMode};
+use crate::runner::{CallingThread, Carrier, ColdScope, Routes, RrefMode};
 use crate::{cells, find_cell, Budget, Cell, Field, Operation, Result};
 
 mod check;
@@ -200,13 +200,18 @@ impl ArmConfig {
         self.rules.iter().find_map(|rule| rule.defect(modulus))
     }
 
-    /// Whether `budgets`, and `pairs` on the frozen grid, select this arm for a unit.
+    /// Forward sparse clients compete at each shape regardless of historical `pairs`.
     fn selects(&self, cell: Cell, budget: Budget) -> bool {
         let spec = cell.field.spec();
         let pair = format!("{}/{}", cell.operation.name(), spec.name);
         self.budgets.as_ref().is_none_or(|b| b.contains(&budget))
             && (Grid::for_field(cell.field) == Grid::OffGrid
-                || self.pairs.as_ref().is_none_or(|p| p.contains(&pair)))
+                || self.pairs.as_ref().is_none_or(|p| p.contains(&pair))
+                || (cell.operation.is_forward_sparse()
+                    && self.rules.iter().any(|rule| {
+                        matches!(rule, ArmRule::Operations { allowed } if allowed.contains(&cell.operation))
+                    })
+                    && self.exclusion(spec.p, &spec.modulus, Some(cell.operation)).is_none()))
     }
 
     /// Whether a unit needs this arm's client: it is selected and no rule excludes the cell.
@@ -419,6 +424,8 @@ struct Sample {
     #[serde(skip_serializing_if = "Option::is_none")]
     cold_ns: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    cold_scope: Option<ColdScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     workers: Option<usize>,
     /// Absent from the records of drivers that did not state it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,6 +438,8 @@ enum TimingKind {
     IncludingFirstCall,
     SteadyState,
     FirstUse,
+    SparseProductOnly,
+    SparseFromCsr,
 }
 
 impl TimingKind {
@@ -439,6 +448,8 @@ impl TimingKind {
             Self::IncludingFirstCall => "including-first-call",
             Self::SteadyState => "steady-state",
             Self::FirstUse => "first-use",
+            Self::SparseProductOnly => "first-use-product-only",
+            Self::SparseFromCsr => "first-use-from-csr",
         }
     }
 }
@@ -529,6 +540,19 @@ struct PrunedArm {
 }
 
 impl Unit {
+    fn first_use_kind(&self, arm: &ArmName) -> Option<TimingKind> {
+        let mut scopes = self
+            .samples
+            .iter()
+            .filter(|sample| &sample.arm == arm)
+            .map(|sample| sample.cold_scope);
+        let scope = scopes.next().flatten();
+        scopes.all(|other| other == scope).then_some(match scope {
+            None => TimingKind::SparseProductOnly,
+            Some(ColdScope::CompressedRows) => TimingKind::SparseFromCsr,
+        })
+    }
+
     fn timing(&self) -> &'static str {
         if self.first_use.is_some() {
             TimingKind::SteadyState.label()
@@ -694,13 +718,6 @@ fn median_duration(samples: &[Duration]) -> Duration {
     let mut sorted = samples.to_vec();
     sorted.sort();
     sorted[sorted.len() / 2]
-}
-fn rounds(longest_ns: f64) -> usize {
-    if longest_ns > 10_000_000_000. {
-        3
-    } else {
-        5
-    }
 }
 fn completed_rounds(unit: &Unit) -> usize {
     let eligible = unit
@@ -1119,6 +1136,7 @@ enum Reply {
         total_ns: u64,
         ns_per_call: f64,
         cold_ns: Option<u64>,
+        cold_scope: Option<ColdScope>,
         workers: Option<usize>,
         calling_thread: Option<CallingThread>,
         routes: Option<Routes>,
@@ -1130,6 +1148,7 @@ struct Measurement {
     total_ns: u64,
     ns_per_call: f64,
     cold_ns: Option<u64>,
+    cold_scope: Option<ColdScope>,
     workers: Option<usize>,
     calling_thread: CallingThread,
     routes: Option<Routes>,
@@ -1201,6 +1220,7 @@ fn invoke_by_id(
             total_ns,
             ns_per_call,
             cold_ns,
+            cold_scope,
             workers,
             calling_thread,
             routes,
@@ -1228,6 +1248,7 @@ fn invoke_by_id(
                 total_ns,
                 ns_per_call,
                 cold_ns,
+                cold_scope,
                 workers,
                 calling_thread: expected,
                 routes,
@@ -1507,8 +1528,9 @@ impl Engine<'_> {
             pruning: None,
         };
         let grid = Grid::for_field(cell.field);
+        // Check wall time includes setup and validation, neither of which ranks forward products.
+        let rank_checks = grid == Grid::OffGrid && !cell.operation.is_forward_sparse();
         let mut completed_references = BTreeSet::new();
-        let mut longest: f64 = 0.;
         let mut mismatches: Vec<(ArmName, PathBuf)> = Vec::new();
         let gf2_out = workspace.join("arm-0");
         let mut pending = VecDeque::from_iter(0..self.variants.len());
@@ -1558,7 +1580,7 @@ impl Engine<'_> {
                 Check::ineligible(reason.clone())
             } else {
                 let start = now();
-                let (deadline, limit) = if off_grid_reference {
+                let (deadline, limit) = if off_grid_reference && rank_checks {
                     let limit = completed_references.first().map_or_else(
                         || {
                             // The identical variant can recur under both CPU budgets.
@@ -1599,7 +1621,6 @@ impl Engine<'_> {
                         if variant.reference.is_none() {
                             routes = time.routes;
                         }
-                        longest = longest.max(time.ns_per_call);
                         self.validate(
                             cell,
                             fixture,
@@ -1681,7 +1702,7 @@ impl Engine<'_> {
                 });
             }
             let mut repeated = BTreeMap::new();
-            if let Some(&(fastest, _)) = completed_references.first() {
+            if let Some(&(fastest, _)) = completed_references.first().filter(|_| rank_checks) {
                 let window = fastest.saturating_mul(D12.selection_factor);
                 let windowed: Vec<_> = completed_references
                     .iter()
@@ -1710,7 +1731,9 @@ impl Engine<'_> {
                     }
                 }
             }
-            unit.pruning = D12.select(&mut unit.checks, &completed_references, &repeated);
+            if rank_checks {
+                unit.pruning = D12.select(&mut unit.checks, &completed_references, &repeated);
+            }
             for check in unit
                 .checks
                 .iter()
@@ -1786,10 +1809,7 @@ impl Engine<'_> {
         if matches!(self.mode, Mode::StartCheck) {
             return Ok(unit);
         }
-        let round_count = match grid {
-            Grid::Frozen => rounds(longest),
-            Grid::OffGrid => 5,
-        };
+        let round_count = 5;
         if unit.failure.is_none() {
             'timing: for round in 0..round_count {
                 for (position, slot) in rotation(eligible.len(), round).into_iter().enumerate() {
@@ -1824,6 +1844,19 @@ impl Engine<'_> {
                             break 'timing;
                         }
                     };
+                    if cell.operation.is_forward_sparse()
+                        && unit
+                            .samples
+                            .iter()
+                            .find(|s| s.arm == variant.name)
+                            .is_some_and(|s| s.cold_scope != time.cold_scope)
+                    {
+                        unit.failure = Some(format!(
+                            "{} changed its first-use timing scope",
+                            variant.name.0
+                        ));
+                        break 'timing;
+                    }
                     let sample = Sample {
                         round,
                         position,
@@ -1841,6 +1874,7 @@ impl Engine<'_> {
                             },
                         ),
                         cold_ns: time.cold_ns,
+                        cold_scope: time.cold_scope,
                         workers: time.workers,
                         calling_thread: Some(time.calling_thread),
                     };
@@ -1855,7 +1889,7 @@ impl Engine<'_> {
         }
         let completed = completed_rounds(&unit);
         if unit.failure.is_none() && completed > 0 {
-            let summarize = |value: fn(&Sample) -> f64| {
+            let summarize = |value: fn(&Sample) -> f64, first_use: bool| {
                 let mut summary = TimingSummary::default();
                 for &index in &eligible {
                     let arm = &self.variants[index];
@@ -1869,26 +1903,41 @@ impl Engine<'_> {
                         .medians_ns
                         .insert(arm.name.clone(), median(&samples));
                 }
+                let scope = |index: usize| unit.first_use_kind(&self.variants[index].name);
                 if let Some(index) = eligible_references().min_by(|&a, &b| {
-                    summary.medians_ns[&self.variants[a].name]
-                        .total_cmp(&summary.medians_ns[&self.variants[b].name])
+                    // Prefer the current definition where references report both scopes.
+                    (if first_use {
+                        scope(b).cmp(&scope(a))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    })
+                    .then_with(|| {
+                        summary.medians_ns[&self.variants[a].name]
+                            .total_cmp(&summary.medians_ns[&self.variants[b].name])
+                    })
                 }) {
                     let denominator = &self.variants[index];
                     summary.denominator_arm = Some(denominator.name.clone());
                     summary.denominator_kind = denominator.denominator;
-                    summary.ratio = ratio_between(
-                        &summary.medians_ns,
-                        &self.variants[0].name,
-                        &denominator.name,
-                    );
+                    if !first_use || scope(0) == scope(index) {
+                        summary.ratio = ratio_between(
+                            &summary.medians_ns,
+                            &self.variants[0].name,
+                            &denominator.name,
+                        );
+                    }
                 }
                 summary
             };
-            let steady_or_inclusive = summarize(|s| s.ns_per_call);
+            let steady_or_inclusive = summarize(
+                |s| s.ns_per_call,
+                cell.operation.is_forward_sparse() && self.minimum_ms == 0,
+            );
             if unit.first_use.is_some() {
-                unit.first_use = Some(summarize(|s| {
-                    s.cold_ns.expect("checked forward sparse timing") as f64
-                }));
+                unit.first_use = Some(summarize(
+                    |s| s.cold_ns.expect("checked forward sparse timing") as f64,
+                    true,
+                ));
             }
             unit.medians_ns = steady_or_inclusive.medians_ns;
             unit.denominator_arm = steady_or_inclusive.denominator_arm;
@@ -2701,7 +2750,10 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         }
         if let Some(first) = &unit.first_use {
             let ratio_for = |arm: &ArmName| {
-                ratio_between(&first.medians_ns, arm, first.denominator_arm.as_ref()?)
+                let denominator = first.denominator_arm.as_ref()?;
+                (unit.first_use_kind(arm) == unit.first_use_kind(denominator))
+                    .then(|| ratio_between(&first.medians_ns, arm, denominator))
+                    .flatten()
             };
             let denominator = if grid == Grid::OffGrid {
                 first
@@ -2725,12 +2777,26 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                     String::new()
                 };
                 let ratio = ratio_for(arm).map_or_else(|| "none".into(), |r| format!("{r:.6}"));
+                let timing = if first.medians_ns.contains_key(arm) {
+                    unit.first_use_kind(arm)
+                        .unwrap_or(TimingKind::FirstUse)
+                        .label()
+                } else {
+                    TimingKind::FirstUse.label()
+                };
+                let denominator = if first.denominator_arm.as_ref().is_some_and(|reference| {
+                    unit.first_use_kind(reference) == unit.first_use_kind(arm)
+                }) {
+                    denominator.as_str()
+                } else {
+                    "none"
+                };
                 let both = carriers
                     .iter()
                     .find(|carrier| arm.0 == carrier.arm_name())
                     .map_or("", |&carrier| both_readings(&unit, carrier, ratio_for));
                 let thread = recorded_thread(&unit, arm);
-                writeln!(out, "{label} {} {}{arm_note} ratio={ratio} denominator={denominator} timing=first-use{thread}{both}{failure}{rounds}",
+                writeln!(out, "{label} {} {}{arm_note} ratio={ratio} denominator={denominator} timing={timing}{thread}{both}{failure}{rounds}",
                     cell.id(), serde_json::to_string(&budget)?)?;
             }
         }

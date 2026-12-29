@@ -291,15 +291,26 @@ static uint64_t now_ns(void) {
         die("clock failed");
     return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
 }
-static inline void reply_with_first_use(const arm_args *a, uint64_t calls, uint64_t ns,
-                                        int workers, uint64_t cold_ns) {
+static inline int forward_sparse(const arm_args *a) {
+    return operation_is(a, ARM_SPARSE_MATVEC) || operation_is(a, ARM_SPARSE_MATMAT);
+}
+static inline void reply_timing(const arm_args *a, uint64_t calls, uint64_t ns,
+                                int workers, uint64_t cold_ns, const char *cold_scope) {
     printf("{\"cell\":");
     json_string(a->cell);
     if (cold_ns)
         printf(",\"cold_ns\":%" PRIu64, cold_ns);
+    if (cold_scope) {
+        printf(",\"cold_scope\":");
+        json_string(cold_scope);
+    }
     printf(",\"calls\":%" PRIu64 ",\"total_ns\":%" PRIu64
            ",\"ns_per_call\":%.17g,\"workers\":%d}\n",
            calls, ns, (double)ns / (double)calls, workers);
+}
+static inline void reply_with_first_use(const arm_args *a, uint64_t calls, uint64_t ns,
+                                        int workers, uint64_t cold_ns) {
+    reply_timing(a, calls, ns, workers, cold_ns, NULL);
 }
 static inline void reply(const arm_args *a, uint64_t calls, uint64_t ns, int workers) {
     reply_with_first_use(a, calls, ns, workers, 0);
@@ -314,8 +325,7 @@ typedef struct {
 static inline int record_call(const arm_args *a, arm_sample *sample, uint64_t elapsed) {
     int first = sample->calls == 0 && sample->cold_ns == 0;
     elapsed = elapsed ? elapsed : 1;
-    if (first && (a->warmup || operation_is(a, ARM_SPARSE_MATVEC) ||
-                  operation_is(a, ARM_SPARSE_MATMAT))) {
+    if (first && (a->warmup || forward_sparse(a))) {
         sample->cold_ns = elapsed;
         if (a->minimum_ns)
             return first;
@@ -324,6 +334,21 @@ static inline int record_call(const arm_args *a, arm_sample *sample, uint64_t el
     sample->total_ns += elapsed;
     return first;
 }
+#ifdef __cplusplus
+static inline void reply_sparse_product(const arm_args &a, const arm_sample &sample, int workers) {
+    reply_timing(&a, sample.calls, sample.total_ns, workers, sample.cold_ns, "compressed-rows");
+}
+
+template<class Build, class Product, class Clock = decltype(&now_ns)>
+static bool sparse_product_call(const arm_args &a, arm_sample &sample, Build build,
+                                Product product, Clock clock = now_ns) {
+    uint64_t start = clock();
+    if (!sample.cold_ns)
+        build();
+    product();
+    return record_call(&a, &sample, clock() - start);
+}
+#endif
 static void output_dir(const arm_args *a) {
     if (mkdir(a->out, 0777) && errno != EEXIST)
         die("cannot create output directory");

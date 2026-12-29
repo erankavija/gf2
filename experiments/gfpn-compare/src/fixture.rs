@@ -10,7 +10,8 @@ use gf2_core::field::{ConstField, FieldIdentity};
 
 use crate::grid::{dispatch, FieldTask, InputKind};
 use crate::protocol::{
-    matrix_values, read_data, write_data, CoordinateOrder, Data, Manifest, Storage,
+    matrix_values, read_compressed_rows, read_data, write_data, CompressedRows, CoordinateOrder,
+    Data, Manifest, Storage,
 };
 use crate::{Cell, Regime, Result};
 
@@ -126,6 +127,39 @@ pub(crate) fn load<F: FieldIdentity>(
     order: CoordinateOrder,
     witness: &F,
 ) -> Result<Vec<Data<F>>> {
+    let manifest = read_manifest(cell, dir)?;
+    cell.inputs()
+        .iter()
+        .zip(&manifest.operands)
+        .map(|(spec, record)| {
+            read_data(dir, record, spec.kind == InputKind::Vector, order, witness)
+        })
+        .collect()
+}
+
+pub(crate) fn load_forward<F: FieldIdentity>(
+    cell: Cell,
+    dir: &Path,
+    order: CoordinateOrder,
+    witness: &F,
+) -> Result<(CompressedRows<F>, Data<F>)> {
+    let manifest = read_manifest(cell, dir)?;
+    let [a, b] = manifest.operands.as_slice() else {
+        return Err("expected two forward sparse operands".into());
+    };
+    Ok((
+        read_compressed_rows(dir, a, order, witness)?,
+        read_data(
+            dir,
+            b,
+            cell.operation == crate::Operation::SparseMatvec,
+            order,
+            witness,
+        )?,
+    ))
+}
+
+fn read_manifest(cell: Cell, dir: &Path) -> Result<Manifest> {
     cell.validate()?;
     let manifest = Manifest::read(&dir.join("fixture.json"))?;
     let specs = cell.inputs();
@@ -136,41 +170,36 @@ pub(crate) fn load<F: FieldIdentity>(
     {
         return Err("fixture cell, field, master seed or operand count mismatch".into());
     }
-    specs
-        .iter()
-        .zip(&manifest.operands)
-        .enumerate()
-        .map(|(i, (spec, record))| {
-            let expected_storage = if spec.kind == InputKind::Csr {
-                Storage::Csr
-            } else {
-                Storage::Dense
-            };
-            let expected_names = if expected_storage == Storage::Csr {
-                vec![
-                    format!("{}.offsets.bin", spec.name),
-                    format!("{}.cols.bin", spec.name),
-                    format!("{}.vals.bin", spec.name),
-                ]
-            } else {
-                vec![format!("{}.bin", spec.name)]
-            };
-            if record.name != spec.name
-                || record.rows != spec.rows
-                || record.cols != spec.cols
-                || record.storage != expected_storage
-                || record.seed != Some(operand_seed(cell, i))
-                || record
-                    .files
-                    .iter()
-                    .map(|f| &f.name)
-                    .ne(expected_names.iter())
-            {
-                return Err(format!("operand metadata mismatch: {}", spec.name).into());
-            }
-            read_data(dir, record, spec.kind == InputKind::Vector, order, witness)
-        })
-        .collect()
+    for (i, (spec, record)) in specs.iter().zip(&manifest.operands).enumerate() {
+        let expected_storage = if spec.kind == InputKind::Csr {
+            Storage::Csr
+        } else {
+            Storage::Dense
+        };
+        let expected_names = if expected_storage == Storage::Csr {
+            vec![
+                format!("{}.offsets.bin", spec.name),
+                format!("{}.cols.bin", spec.name),
+                format!("{}.vals.bin", spec.name),
+            ]
+        } else {
+            vec![format!("{}.bin", spec.name)]
+        };
+        if record.name != spec.name
+            || record.rows != spec.rows
+            || record.cols != spec.cols
+            || record.storage != expected_storage
+            || record.seed != Some(operand_seed(cell, i))
+            || record
+                .files
+                .iter()
+                .map(|f| &f.name)
+                .ne(expected_names.iter())
+        {
+            return Err(format!("operand metadata mismatch: {}", spec.name).into());
+        }
+    }
+    Ok(manifest)
 }
 
 #[cfg(test)]
