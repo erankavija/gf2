@@ -1,6 +1,7 @@
 //! Kernels that forced bit backends bind, with the ordinary results.
 
 use super::*;
+use crate::gf2m::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
 use crate::kernels::ops::{SCALAR_BINDINGS, SIMD_BINDINGS};
 
 const LENGTHS: [usize; 9] = [0, 1, 3, 4, 5, 8, 63, 64, 65];
@@ -43,7 +44,10 @@ pub(super) fn check<T: std::fmt::Debug + PartialEq>(
         } else {
             (scalar, simd)
         };
-        assert!(taken > 0 && other == 0, "{case} {backend:?}");
+        assert!(
+            taken > 0 && other == 0,
+            "{case} {backend:?} scalar={scalar} simd={simd}"
+        );
     }
     assert_eq!(&run(Routes::AUTOMATIC), expected, "{case}");
 }
@@ -183,6 +187,7 @@ fn check_field_product<F: FiniteField>(
     routes: Routes,
     shape: (usize, usize, usize),
     case: &str,
+    expected_route: Option<SmallDegreeGemmRoute>,
     element: impl Fn(u64) -> F + Sync,
 ) {
     let (m, k, n) = shape;
@@ -192,7 +197,12 @@ fn check_field_product<F: FiniteField>(
     };
     let (a, b) = (matrix(m, k, 7), matrix(k, n, 11));
     check(&ordinary(&a, &b), case, |forced| {
-        gemm(routes.with_bit_backend(forced.bit_backend), &a, &b)
+        take_small_degree_gemm_route();
+        let product = gemm(routes.with_bit_backend(forced.bit_backend), &a, &b);
+        if let Some(expected) = expected_route {
+            assert_eq!(take_small_degree_gemm_route(), Some(expected), "{case}");
+        }
+        product
     });
 }
 
@@ -202,18 +212,31 @@ fn check_field_products() {
     use crate::gf2m::{Gf2mByte, Gf2mWide, Poly11b};
     let sliced = Routes::AUTOMATIC
         .with_sliced_product(SlicedProduct::FromOrder(NonZeroUsize::new(64).unwrap()));
-    check_field_product(sliced, (65, 64, 130), "degree 16", |x| {
+    check_field_product(sliced, (65, 64, 130), "degree 16", None, |x| {
         Gf2mWide::<1, crate::gf2m::DvbT2Degree16>::from_u64(x * 257)
     });
-    check_field_product(sliced, (64, 64, 64), "degree 8", |x| {
+    check_field_product(sliced, (64, 64, 64), "degree 8", None, |x| {
         crate::gf2m::Gf256::<Poly11b>::new(x as u8)
     });
-    check_field_product(Routes::AUTOMATIC, (65, 9, 9), "degree 4", |x| {
-        Gf2mByte::<bit_products::Quartic>::new((x % 16) as u8)
-    });
-    check_field_product(Routes::AUTOMATIC, (1024, 1024, 1024), "square", |x| {
-        Gf2mByte::<bit_products::Quartic>::new((x % 16) as u8)
-    });
+    let quartic = |x: u64| Gf2mByte::<bit_products::Quartic>::new((x % 16) as u8);
+    check_field_product(
+        Routes::AUTOMATIC,
+        (65, 9, 9),
+        "degree 4",
+        Some(SmallDegreeGemmRoute::NewtonJohn),
+        quartic,
+    );
+    // Two resident squares select the row plan, which can decline this width
+    // without binding a bit kernel. Budget one square to exercise grouped tables.
+    let n = 1024;
+    let budget = SkinnyBytes::AtMost(NonZeroUsize::new(n * n).unwrap());
+    check_field_product(
+        Routes::AUTOMATIC.with_skinny_bytes(budget),
+        (n, n, n),
+        "square",
+        Some(SmallDegreeGemmRoute::Grouped { coefficients: 2 }),
+        quartic,
+    );
 }
 
 #[test]
