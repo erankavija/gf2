@@ -103,7 +103,9 @@ impl PipelineConfig {
     ///
     /// Converts its points with the code rate and coded bits per symbol.
     /// A missing RNG seed maps to seed zero. The configuration shares the
-    /// sweep's [`interrupt`](SimulationConfig::interrupt) token.
+    /// sweep's [`interrupt`](SimulationConfig::interrupt) token. It holds
+    /// neither the iteration cap nor the [`link`](SimulationConfig::link), which
+    /// [`kernel_config_hash`](crate::snr_checkpoint::kernel_config_hash) takes.
     pub fn from_simulation_config(
         c: &SimulationConfig,
         code_rate: f64,
@@ -146,6 +148,7 @@ mod tests {
             min_errors: 50,
             max_frames: 10000,
             max_decoder_iterations: 50,
+            link: None,
             heartbeat_every_frames: Some(100),
             checkpoint_dir: Some(PathBuf::from("/tmp/cp")),
             tracing_log_path: Some(PathBuf::from("/tmp/trace.json")),
@@ -178,6 +181,7 @@ mod tests {
             min_errors: 0,
             max_frames: 0,
             max_decoder_iterations: 0,
+            link: None,
             heartbeat_every_frames: None,
             checkpoint_dir: None,
             tracing_log_path: None,

@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Mutex};
 
 use gf2_coding::simulation::{
-    SimulationConfig, SimulationError, SimulationResult, SimulationRunner,
+    LinkIdentity, SimulationConfig, SimulationError, SimulationResult, SimulationRunner,
 };
 use gf2_coding::EbN0Db;
 use gf2_sim::parallel::FrameOutcome;
@@ -18,7 +18,13 @@ use gf2_sim::snr_checkpoint::{
 use gf2_sim::PipelineConfig;
 
 fn configs(root: &Path) -> (SimulationConfig, PipelineConfig) {
+    let part = |text: &str| text.parse().unwrap();
     let coding = SimulationConfig {
+        link: Some(LinkIdentity::new(
+            part("synthetic"),
+            part("none"),
+            part("synthetic"),
+        )),
         eb_n0_points_db: vec![EbN0Db(0.0), EbN0Db(1.0)],
         min_errors: 2,
         max_frames: 5,

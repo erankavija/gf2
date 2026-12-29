@@ -14,7 +14,8 @@ fn main() {
         use gf2_coding::grand::OrbGrand;
         use gf2_coding::linear::LinearBlockCode;
         use gf2_coding::simulation::{
-            BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationError, SimulationRunner,
+            BpskAwgnChannel, ChannelModel, LinkIdentity, SimulationConfig, SimulationError,
+            SimulationRunner,
         };
         use gf2_coding::{EbN0Db, Llr};
         use gf2_core::BitVec;
@@ -117,6 +118,11 @@ fn main() {
             min_errors: 10,
             max_frames: 1000,
             max_decoder_iterations: 50,
+            link: Some(LinkIdentity::new(
+                "hamming r=3".parse().expect("a valid identity part"),
+                "bpsk awgn".parse().expect("a valid identity part"),
+                "orbgrand".parse().expect("a valid identity part"),
+            )),
             rng_seed: Some(12345),
             output_path: Some(ckpt_dir.join("results.csv")),
             checkpoint_dir: Some(ckpt_dir.clone()),

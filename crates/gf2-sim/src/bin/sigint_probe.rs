@@ -89,6 +89,7 @@ fn main() -> ExitCode {
         min_errors: 1,
         max_frames: 1,
         max_decoder_iterations: 1,
+        link: None,
         rng_seed: Some(1),
         output_path: None,
         checkpoint_dir: None,

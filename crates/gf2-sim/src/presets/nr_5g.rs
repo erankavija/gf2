@@ -111,7 +111,7 @@ impl NrModulation {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             NrModulation::Qpsk => "QPSK",
             NrModulation::Qam16 => "16-QAM",

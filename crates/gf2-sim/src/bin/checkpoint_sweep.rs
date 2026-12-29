@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use gf2_coding::simulation::LinkIdentity;
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::checkpoint::{ConfigHash, UnknownWritePhase, WritePhase};
@@ -54,13 +55,16 @@ enum Channel {
 const RICIAN_K: f32 = 4.0;
 
 impl Channel {
-    /// Every channel parameter that shapes the sweep's results.
-    fn identity(self) -> String {
-        match self {
-            Channel::Awgn => "channel:awgn".to_string(),
-            Channel::Rayleigh => "channel:rayleigh".to_string(),
-            Channel::Rician => format!("channel:rician:k={RICIAN_K}"),
-        }
+    /// The uncoded link over this channel, with every channel parameter that
+    /// shapes the sweep's results.
+    fn link(self) -> LinkIdentity {
+        let part = |text: &str| text.parse().expect("a valid identity part");
+        let channel = match self {
+            Channel::Awgn => "awgn".to_string(),
+            Channel::Rayleigh => "rayleigh".to_string(),
+            Channel::Rician => format!("rician k={RICIAN_K}"),
+        };
+        LinkIdentity::new(part("uncoded"), part(&channel), part("none"))
     }
 }
 
@@ -246,7 +250,7 @@ fn run(
     config: &PipelineConfig,
     writer: &CheckpointWriter,
 ) -> Result<bool, SweepError> {
-    let hash = kernel_config_hash(config, &args.channel.identity());
+    let hash = kernel_config_hash(config, &args.channel.link());
     let resume = args.resume;
     let delay = args.point_delay_ms;
     let sweep = match args.channel {
@@ -357,7 +361,7 @@ fn crash_at(
 ) -> ! {
     use std::io::Write as _;
 
-    let hash = kernel_config_hash(config, &channel.identity());
+    let hash = kernel_config_hash(config, &channel.link());
     let ckpt = crash_checkpoint(config, hash, 2);
     writer
         .write_with_phase_hook(&ckpt, |reached| {

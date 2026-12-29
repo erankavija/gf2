@@ -118,6 +118,7 @@ fn test_fig3_ldpc_simulation_runner() {
         min_errors: 1,
         max_frames: 5,
         max_decoder_iterations: 50,
+        link: None,
         rng_seed: Some(99),
         output_path: None,
         checkpoint_dir: None,

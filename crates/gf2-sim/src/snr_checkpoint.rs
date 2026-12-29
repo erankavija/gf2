@@ -17,11 +17,7 @@ use crate::checkpoint::{
     CheckpointLoadError, CheckpointPayload, CheckpointReader as GenericCheckpointReader,
     CheckpointWriter as GenericCheckpointWriter, ConfigHash, HashAlgorithm, WritePhase,
 };
-use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
-use gf2_coding::ldpc::DecoderAlgorithm;
-use gf2_coding::modem::DemapMethod;
-use gf2_coding::simulation::PointId;
-use gf2_coding::CodeRate;
+use gf2_coding::simulation::{IdentityPart, LinkIdentity, PointId};
 
 use crate::config::PipelineConfig;
 use crate::error::{BuildError, FatalError, StageError};
@@ -30,6 +26,7 @@ use crate::parallel::{
     try_run_snr_point_range, FrameOutcome, WorkerCounters, WorkerCtx, STREAM_SCHEME,
 };
 use crate::pipeline::Pipeline;
+use crate::presets::nr_5g::{Nr5gDecoderConfig, Nr5gRunPlan};
 
 /// The schema version this module reads and writes. A loaded checkpoint with
 /// any other value is rejected with [`BuildError::CheckpointFormatMismatch`].
@@ -121,25 +118,23 @@ pub fn config_hash(config: &PipelineConfig) -> ConfigHash {
     finish_hash(&hasher)
 }
 
-/// Computes the checkpoint identity of a sweep whose frame closure is described
-/// by `kernel_identity`: the fields [`config_hash`] covers, followed by the
-/// identity bytes. Distinct identities give distinct hashes for the same
-/// configuration; the caller encodes every parameter of the closure that
-/// affects its results (a channel model and its parameters, for example).
+/// Computes the checkpoint identity of a sweep whose frame closure simulates
+/// `link`: the fields [`config_hash`] covers, followed by the text of the
+/// link. Distinct links give distinct hashes for the same configuration; the
+/// caller describes every parameter of the closure that affects its results.
 #[must_use]
-pub fn kernel_config_hash(config: &PipelineConfig, kernel_identity: &str) -> ConfigHash {
+pub fn kernel_config_hash(config: &PipelineConfig, link: &LinkIdentity) -> ConfigHash {
     let mut hasher = blake3::Hasher::new();
     hash_run_config(&mut hasher, config, None);
-    hasher.update(b"frame-kernel:");
-    hasher.update(&(kernel_identity.len() as u64).to_le_bytes());
-    hasher.update(kernel_identity.as_bytes());
+    hash_link(&mut hasher, link);
     finish_hash(&hasher)
 }
 
 /// Computes the checkpoint identity of a [`Pipeline`]: the fields
-/// [`config_hash`] covers, followed by every field of the pipeline's
-/// [`RunPlan`] and, for DVB-T2, the chain's [`DVB_T2_CELL_MAPPING`]. A pipeline without a run plan has
-/// the [`config_hash`] identity of its configuration.
+/// [`config_hash`] covers, followed by the text of the [`LinkIdentity`] that
+/// states every field of the pipeline's [`RunPlan`] and, for DVB-T2, the
+/// chain's [`DVB_T2_CELL_MAPPING`]. A pipeline without a run plan has the
+/// [`config_hash`] identity of its configuration.
 ///
 /// This describes the requested executor. [`crate::Scheduler::checkpoint_hash`]
 /// gives the identity used at execution, including CPU degradation and any
@@ -172,8 +167,8 @@ pub(crate) fn pipeline_hash_for_route(
 /// does not resume.
 pub const DVB_T2_CELL_MAPPING: &str = "dvb-t2-cell-demux";
 
-/// [`pipeline_config_hash`] with `mapping` hashed after the run plan, or no
-/// mapping when `None`.
+/// [`pipeline_config_hash`] with `mapping` as the cell mapping of the link, or
+/// no mapping when `None`.
 fn pipeline_hash_with_mapping(
     pipeline: &Pipeline,
     mapping: Option<&str>,
@@ -189,12 +184,7 @@ fn pipeline_hash_with_mapping(
         hasher.update(&(crate::executor::BATCH_FRAMES as u64).to_le_bytes());
     }
     if let Some(plan) = plan {
-        hash_run_plan(&mut hasher, &plan);
-        if let Some(mapping) = mapping {
-            hasher.update(b"cell-mapping:");
-            hasher.update(&(mapping.len() as u64).to_le_bytes());
-            hasher.update(mapping.as_bytes());
-        }
+        hash_link(&mut hasher, &run_plan_link(&plan, mapping));
     }
     finish_hash(&hasher)
 }
@@ -261,69 +251,60 @@ fn hash_run_config(
     }
 }
 
-/// The destructuring and every `match` are exhaustive: a field added to
-/// [`RunPlan`] or a variant added to one of its enums does not compile until
-/// it is hashed here. Each tag is the encoded identity of its variant and
-/// stays fixed. The decoder configuration supplies its canonical encoding.
-fn hash_run_plan(hasher: &mut blake3::Hasher, plan: &RunPlan) {
-    let demap = match plan {
+/// The link that `plan` simulates, with `mapping` as its cell mapping. The
+/// destructuring is exhaustive: a field added to [`RunPlan`] does not compile
+/// until it is described here. The algorithm is the one that the decoder runs.
+fn run_plan_link(plan: &RunPlan, mapping: Option<&str>) -> LinkIdentity {
+    let part = |text: String| -> IdentityPart {
+        text.parse()
+            .expect("a run plan prints as valid identity parts")
+    };
+    let mapping = mapping.map_or_else(String::new, |mapping| format!(" mapping={mapping}"));
+    match plan {
         RunPlan::Dvbt2 {
             rate,
             modulation,
             decoder,
             demap,
-        } => {
-            hasher.update(b"run-plan:dvbt2");
-            hasher.update(&[match rate {
-                CodeRate::Rate1_2 => 0,
-                CodeRate::Rate3_5 => 1,
-                CodeRate::Rate2_3 => 2,
-                CodeRate::Rate3_4 => 3,
-                CodeRate::Rate4_5 => 4,
-                CodeRate::Rate5_6 => 5,
-            }]);
-            hasher.update(&[match modulation {
-                DvbT2Modulation::Qpsk => 0,
-                DvbT2Modulation::Qam16 => 1,
-                DvbT2Modulation::Qam64 => 2,
-                DvbT2Modulation::Qam256 => 3,
-            }]);
-            hasher.update(&decoder.identity_encoding());
-            demap
-        }
-        RunPlan::Nr5g(crate::presets::nr_5g::Nr5gRunPlan {
+        } => LinkIdentity::new(
+            part(format!("dvb_t2 frame=normal rate={rate}")),
+            part(format!("{modulation} awgn demap={}{mapping}", demap.name())),
+            (*decoder).into(),
+        ),
+        RunPlan::Nr5g(Nr5gRunPlan {
             base_graph,
             lifting_size,
             rate,
-            decoder,
+            decoder:
+                Nr5gDecoderConfig {
+                    algorithm,
+                    max_iterations,
+                },
             modulation,
             demap,
         }) => {
-            hasher.update(b"run-plan:nr5g");
-            hasher.update(&base_graph.number().to_le_bytes());
-            hasher.update(&(*lifting_size as u64).to_le_bytes());
             let (num, den) = rate.num_den();
-            hasher.update(&[num as u8, den as u8, modulation.bits_per_symbol() as u8]);
-            hash_decoder_algorithm(hasher, decoder.algorithm);
-            hasher.update(&(decoder.max_iterations as u64).to_le_bytes());
-            demap
+            LinkIdentity::new(
+                part(format!(
+                    "nr_5g bg={} z={lifting_size} rate={num}/{den}",
+                    base_graph.number()
+                )),
+                part(format!(
+                    "{} awgn demap={}{mapping}",
+                    modulation.label(),
+                    demap.name()
+                )),
+                (*algorithm).into(),
+            )
+            .with_max_iterations(*max_iterations)
         }
-    };
-    hasher.update(&[match demap {
-        DemapMethod::ExactLogMap => 0,
-        DemapMethod::MaxLog => 1,
-    }]);
+    }
 }
 
-fn hash_decoder_algorithm(hasher: &mut blake3::Hasher, algorithm: DecoderAlgorithm) {
-    let (algorithm, parameter) = match algorithm {
-        DecoderAlgorithm::MinSum => (0u8, 0u32),
-        DecoderAlgorithm::NormalizedMinSum(alpha) => (1, alpha.to_bits()),
-        DecoderAlgorithm::OffsetMinSum(beta) => (2, beta.to_bits()),
-        DecoderAlgorithm::SumProduct => (3, 0),
-    };
-    hasher.update(&[algorithm]);
-    hasher.update(&parameter.to_le_bytes());
+/// Appends `link` in the form that gf2-coding hashes for its checkpoints.
+fn hash_link(hasher: &mut blake3::Hasher, link: &LinkIdentity) {
+    hasher.update(b"link:");
+    hasher.update(link.to_string().as_bytes());
 }
 
 /// The checkpoint file path for SNR point `index` (`<dir>/snr_<NNNN>.json`).
@@ -961,9 +942,14 @@ mod tests {
     #[test]
     fn test_kernel_config_hash_separates_identities() {
         let cfg = test_config(4);
-        let a = kernel_config_hash(&cfg, "awgn");
-        assert_eq!(a, kernel_config_hash(&cfg, "awgn"));
-        assert_ne!(a, kernel_config_hash(&cfg, "rayleigh"));
+        let hash = |channel: &str| {
+            let part = |text: &str| text.parse().unwrap();
+            let link = LinkIdentity::new(part("uncoded"), part(channel), part("none"));
+            kernel_config_hash(&cfg, &link)
+        };
+        let a = hash("awgn");
+        assert_eq!(a, hash("awgn"));
+        assert_ne!(a, hash("rayleigh"));
         assert_ne!(a, config_hash(&cfg));
     }
 
@@ -1153,7 +1139,10 @@ mod tests {
     #[test]
     fn test_resume_refuses_checkpoint_of_another_cell_mapping() {
         use crate::presets::{dvb_t2::Modcod, Channel};
-        use gf2_coding::ldpc::DecoderConfig;
+        use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
+        use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
+        use gf2_coding::modem::DemapMethod;
+        use gf2_coding::CodeRate;
 
         let dir = tempdir();
         let mut pipeline = Pipeline::dvb_t2()
