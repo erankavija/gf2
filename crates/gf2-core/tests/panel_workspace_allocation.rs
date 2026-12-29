@@ -1706,8 +1706,16 @@ mod concurrent_workspace {
             let cells = (0..(m * n) as u64).map(|i| entry(salt + i * i));
             FieldMatrix::from_row_major(m, n, cells.collect())
         };
+        // A dropped pool can leave worker TLS destructors allocating
+        // Crossbeam queue nodes during the next carrier's process-wide count.
+        // Join the native threads so their teardown is complete.
+        let mut workers = Vec::with_capacity(WORKERS);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(WORKERS)
+            .spawn_handler(|worker| {
+                workers.push(std::thread::Builder::new().spawn(move || worker.run())?);
+                Ok(())
+            })
             .build()
             .unwrap();
         let mut workspace = PanelWorkspace::new();
@@ -1790,6 +1798,10 @@ mod concurrent_workspace {
                 );
             });
             assert_eq!(actual, expected);
+        }
+        drop(pool);
+        for worker in workers {
+            worker.join().unwrap();
         }
     }
 
