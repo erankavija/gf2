@@ -95,7 +95,7 @@ threads-required = 4
 [[profile.default.overrides]]
 filter = '''
     package(gf2-core) and kind(lib)
-    and test(/^field::sparse_matrix::row_split::tests::(admitted_vector_product_runs_on_two_threads_at_once|every_strip_takes_scalar_dispatch_from_the_resolved_handle|prime_rows_charge_full_and_partial_vectors)$/)
+    and test(/^field::sparse_matrix::row_split::tests::(a_heavy_last_row_leaves_the_others_to_another_strip|admitted_vector_product_runs_on_two_threads_at_once|every_strip_takes_scalar_dispatch_from_the_resolved_handle|prime_rows_charge_full_and_partial_vectors)$/)
 '''
 threads-required = 2
 
