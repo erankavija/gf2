@@ -227,7 +227,7 @@ pub(crate) fn runtime_element<const P: u64>(
     }
 }
 
-#[cfg(all(feature = "parallel", feature = "tuning-profile"))]
+#[cfg(feature = "parallel")]
 pub(crate) fn degree_five_product(
     m: usize,
     k: usize,
