@@ -611,7 +611,7 @@ pub fn run(
             cpu: session.cpu,
             frames: manifest.frames,
             converged_frames: reference.outcomes.iter().filter(|o| o.converged).count(),
-            frame_errors: erroneous_frames(&workload, &reference.decisions),
+            frame_errors: erroneous_frames(&workload, &reference.decisions).len(),
             fixed_retire,
             fifo,
             contrasts,

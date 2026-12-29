@@ -412,7 +412,7 @@ fn measure(
         config.iteration_cap,
         config.normalization,
     )?;
-    let frame_errors = erroneous_frames(workload, arms.in_order_decisions());
+    let frame_errors = erroneous_frames(workload, arms.in_order_decisions()).len();
     let in_order = WaveCounts::of(&arms.iterations);
     let sorted_iterations: Vec<usize> = arms.order.iter().map(|&f| arms.iterations[f]).collect();
     let sorted = WaveCounts::of(&sorted_iterations);

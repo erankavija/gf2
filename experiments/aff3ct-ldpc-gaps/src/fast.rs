@@ -118,27 +118,13 @@ impl FastCell {
         })
     }
 
-    /// Loads the bundle. The case's decoder settings are not read from it.
+    /// Loads the bundle of the cell.
     ///
     /// # Errors
     ///
-    /// As [`Workload::load`], and when the bundle holds fewer than `batch`
-    /// frames.
+    /// As [`load`].
     pub fn load(&self) -> Result<Workload, String> {
-        let workload = Workload::load(&DecoderCase {
-            bundle: self.bundle.clone(),
-            code: self.code.clone(),
-            iteration_cap: ITERATION_CAP,
-            normalization_factor: NORMALIZATION,
-            syndrome_stopping: true,
-            batch_size: self.batch as u32,
-            quality_frames: 0,
-            decisions_out: None,
-        })?;
-        if self.batch > workload.manifest.frames {
-            return Err(format!("the bundle holds fewer than {} frames", self.batch));
-        }
-        Ok(workload)
+        load(&self.bundle, &self.code, self.batch)
     }
 
     /// Runs `init` and then [`WARM_CALLS`] and `calls` calls of `call` on
@@ -265,15 +251,40 @@ impl FastCell {
     }
 }
 
-/// Frames of `decisions` (`k` bytes per frame, from frame 0) with an
-/// information-bit error.
+/// Loads a bundle of `code` with at least `batch` frames. The case's decoder
+/// settings are not read from it.
+///
+/// # Errors
+///
+/// As [`Workload::load`], and when the bundle holds fewer than `batch` frames.
+pub fn load(bundle: &str, code: &str, batch: usize) -> Result<Workload, String> {
+    let workload = Workload::load(&DecoderCase {
+        bundle: bundle.to_owned(),
+        code: code.to_owned(),
+        iteration_cap: ITERATION_CAP,
+        normalization_factor: NORMALIZATION,
+        syndrome_stopping: true,
+        batch_size: batch as u32,
+        quality_frames: 0,
+        decisions_out: None,
+    })?;
+    if batch > workload.manifest.frames {
+        return Err(format!("the bundle holds fewer than {batch} frames"));
+    }
+    Ok(workload)
+}
+
+/// Indices of the frames of `decisions` (`k` bytes per frame, from frame 0)
+/// with an information-bit error.
 #[must_use]
-pub fn erroneous_frames(workload: &Workload, decisions: &[u8]) -> usize {
+pub fn erroneous_frames(workload: &Workload, decisions: &[u8]) -> Vec<usize> {
     workload
         .frame_errors(0, decisions)
         .iter()
-        .filter(|&&errors| errors > 0)
-        .count()
+        .enumerate()
+        .filter(|(_, &errors)| errors > 0)
+        .map(|(frame, _)| frame)
+        .collect()
 }
 
 /// Runs `run` on the process arguments and `out`, and maps an error to a

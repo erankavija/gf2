@@ -27,7 +27,7 @@ def render(rows, code):
     lines = []
     for (workers, batch, pinning), entries in cells.items():
         lines += ["", f"{code}  workers {workers}  batch {batch}  {pinning}",
-                  f"  {'side':7} {'configuration':34} {'prec':4} {'cap':>4} {'FER':>9} "
+                  f"  {'side':7} {'configuration':34} {'prec':8} {'cap':>4} {'FER':>9} "
                   f"{'frames/s':>10} {'info Mb/s':>10}  route"]
         best, flooding, default = {}, {}, None
         for row in entries:
@@ -41,7 +41,7 @@ def render(rows, code):
             if run["settings"].get("is_default_configuration"):
                 default = fps
             errors = f"{run['frame_errors']}/{run['quality_frames']}"
-            lines.append(f"  {side:7} {run['kind'] + ' ' + run['simd']:34} {run['precision']:4} "
+            lines.append(f"  {side:7} {run['kind'] + ' ' + run['simd']:34} {run['precision']:8} "
                          f"{run['iteration_cap']:>4} {errors:>9} {fps:10.1f} "
                          f"{run['info_mbps']:10.2f}  {executed_route(run)}".rstrip())
         if "gf2" in best and "aff3ct" in best:

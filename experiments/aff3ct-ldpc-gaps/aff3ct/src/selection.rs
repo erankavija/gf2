@@ -110,8 +110,68 @@ pub fn bits(precision: Precision) -> i32 {
     }
 }
 
-fn fixed_point(precision: Precision) -> bool {
-    matches!(precision, Precision::I8 | Precision::I16)
+/// LLR type of a decoder. A fixed-point one carries the scale of its
+/// quantizer: an LLR becomes `round(llr * scale)`, saturated at the limit of
+/// [`Self::quantizer`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    I8(f32),
+    I16(f32),
+    F32,
+    F64,
+}
+
+impl Format {
+    #[must_use]
+    pub fn precision(self) -> Precision {
+        match self {
+            Self::I8(_) => Precision::I8,
+            Self::I16(_) => Precision::I16,
+            Self::F32 => Precision::F32,
+            Self::F64 => Precision::F64,
+        }
+    }
+
+    /// The fixed-point quantizer `(scale, limit)`: `i8` takes six bits and
+    /// `i16` fourteen; floating point takes LLRs unchanged.
+    #[must_use]
+    pub fn quantizer(self) -> Option<(f32, f32)> {
+        match self {
+            Self::I8(scale) => Some((scale, 31.0)),
+            Self::I16(scale) => Some((scale, 8191.0)),
+            Self::F32 | Self::F64 => None,
+        }
+    }
+
+    /// Parses the [`fmt::Display`] form, such as `f32` or `i8q0.5`.
+    fn parse(text: &str) -> Result<Self, String> {
+        let bad = || format!("no AFF3CT precision {text}");
+        match text.split_once('q') {
+            None => match text {
+                "f32" => Ok(Self::F32),
+                "f64" => Ok(Self::F64),
+                _ => Err(bad()),
+            },
+            Some((width, scale)) => {
+                let scale = scale.parse().map_err(|_| bad())?;
+                match width {
+                    "i8" => Ok(Self::I8(scale)),
+                    "i16" => Ok(Self::I16(scale)),
+                    _ => Err(bad()),
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for Format {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&token(&self.precision()))?;
+        match self.quantizer() {
+            Some((scale, _)) => write!(f, "q{scale}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The names AFF3CT's decoder factory takes.
@@ -128,14 +188,15 @@ pub struct Selection {
     pub kind: Kind,
     /// Whether one wave decodes a frame per SIMD lane.
     pub inter: bool,
-    pub precision: Precision,
+    pub format: Format,
     pub rule: Rule,
     pub iteration_cap: u32,
 }
 
 impl Selection {
     /// Parses `KIND SIMD PRECISION` of a fast-bench cell: `KIND` is
-    /// `<schedule>:<rule>:<cap>` and `SIMD` is `none` or `INTER`.
+    /// `<schedule>:<rule>:<cap>`, `SIMD` is `none` or `INTER`, and
+    /// `PRECISION` is a [`Format`].
     ///
     /// # Errors
     ///
@@ -152,7 +213,7 @@ impl Selection {
                 "INTER" => true,
                 other => return Err(format!("SIMD is none or INTER, not {other}")),
             },
-            precision: from_token(precision, "AFF3CT precision")?,
+            format: Format::parse(precision)?,
             rule: Rule::parse(rule)?,
             iteration_cap: cap
                 .parse()
@@ -182,7 +243,7 @@ impl Selection {
         Ok(Self {
             kind: Kind::Flooding,
             inter: false,
-            precision: Precision::F32,
+            format: Format::F32,
             rule: Rule::Normalized(case.normalization_factor),
             iteration_cap: case.iteration_cap,
         })
@@ -194,28 +255,17 @@ impl Selection {
         [
             format!("{}:{}:{}", token(&self.kind), self.rule, self.iteration_cap),
             if self.inter { "INTER" } else { "none" }.to_owned(),
-            token(&self.precision),
+            self.format.to_string(),
         ]
-    }
-
-    /// The fixed-point quantizer `(scale, limit)`: an LLR becomes
-    /// `round(llr * scale)` saturated at `limit`. `i8` takes six bits with two
-    /// fractional and `i16` fourteen with six; floating point takes LLRs
-    /// unchanged.
-    #[must_use]
-    pub fn quantizer(&self) -> Option<(f32, f32)> {
-        match self.precision {
-            Precision::I8 => Some((4.0, 31.0)),
-            Precision::I16 => Some((64.0, 8191.0)),
-            Precision::F32 | Precision::F64 => None,
-        }
     }
 
     /// The offset of [`Rule::Offset`] in the decoder's own LLR units, else 0.
     #[must_use]
     pub fn offset(&self) -> f32 {
         match self.rule {
-            Rule::Offset(offset) => offset * self.quantizer().map_or(1.0, |(scale, _)| scale),
+            Rule::Offset(offset) => {
+                offset * self.format.quantizer().map_or(1.0, |(scale, _)| scale)
+            }
             _ => 0.0,
         }
     }
@@ -236,10 +286,14 @@ impl Selection {
     ///
     /// Returns the reason the harness leaves the combination out.
     pub fn validate(&self) -> Result<(), String> {
-        let fixed = fixed_point(self.precision);
+        let (precision, quantizer) = (self.format.precision(), self.format.quantizer());
+        let fixed = quantizer.is_some();
         let refuse = |reason: &str| Err(reason.to_owned());
         if self.iteration_cap == 0 {
             return refuse("the iteration cap is positive");
+        }
+        if quantizer.is_some_and(|(scale, _)| !(scale > 0.0 && scale.is_finite())) {
+            return refuse("the quantizer scale is finite and positive");
         }
         if self.kind == Kind::LegacyLayered {
             if !self.inter {
@@ -252,13 +306,13 @@ impl Selection {
                 return refuse("the legacy layered decoder implements MS, NMS and OMS only");
             }
         }
-        if self.inter && self.precision == Precision::F64 {
+        if self.inter && precision == Precision::F64 {
             // `sat_val` and `saturation` in the constructors.
             return refuse(
                 "undefined behavior: the INTER constructors shift a 32-bit integer past its width in f64",
             );
         }
-        if self.inter && self.precision == Precision::I8 {
+        if self.inter && precision == Precision::I8 {
             if self.kind == Kind::LegacyLayered {
                 return refuse("the legacy layered decoder rejects i8");
             }
@@ -317,7 +371,7 @@ impl Selection {
     /// Fragments of the C++ type of the decoder this selection names. The
     /// legacy decoder's type names no rule.
     pub(crate) fn specialization(&self) -> Vec<String> {
-        let (decision, llr) = match self.precision {
+        let (decision, llr) = match self.format.precision() {
             Precision::I8 => ("signed char", "signed char"),
             Precision::I16 => ("short", "short"),
             Precision::F32 => ("int", "float"),
@@ -341,7 +395,7 @@ impl Selection {
         let mut rule = format!("::Update_rule_{implem}{simd}<{llr}");
         if let (Rule::Normalized(factor), true) = (self.rule, self.inter) {
             // The INTER rule carries a fixed-point factor in its type.
-            let eighths = if fixed_point(self.precision) {
+            let eighths = if self.format.quantizer().is_some() {
                 (factor * 8.0) as u32
             } else {
                 0
@@ -365,7 +419,7 @@ impl Selection {
     #[must_use]
     pub fn settings(&self, syndrome: bool, wave: u32) -> ArmSettings {
         ArmSettings {
-            precision: self.precision,
+            precision: self.format.precision(),
             schedule: match self.kind {
                 Kind::Flooding => Schedule::Flooding,
                 _ => Schedule::Layered,
@@ -390,13 +444,41 @@ impl Selection {
 
 /// Offset of the offset min-sum candidates, in natural-log LLR units.
 const OFFSET: f32 = 0.5;
+/// Quantizer scale of the i8 candidates of every code: two fractional bits.
+const I8_SCALE: f32 = 4.0;
+/// Quantizer scale of the i16 candidates: six fractional bits.
+const I16_SCALE: f32 = 64.0;
+
+/// The i8 scale, besides [`I8_SCALE`], of a configuration that makes fewer
+/// erroneous frames with it on the recorded bundle of `corpus`. Among 4, 2, 1,
+/// 0.5 and 0.25 the scale with the fewest erroneous frames of
+/// `aff3ct-fast-bench --errors` at the larger cap is taken, the larger scale
+/// among equals. A configuration whose scales all fail on every frame keeps
+/// the common scale alone. Min-sum with a plain minimum has one scale in both
+/// forms.
+fn selected_i8_scale(corpus: &str, kind: Kind, inter: bool, rule: Rule) -> Option<f32> {
+    if corpus != "dvb-t2-r12" || kind == Kind::LegacyLayered {
+        return None;
+    }
+    match rule {
+        Rule::MinSum | Rule::MinStar(MinStar::Min) => match (kind, inter) {
+            (Kind::Flooding, false) | (Kind::VerticalLayered, true) => Some(1.0),
+            _ => Some(2.0),
+        },
+        Rule::Offset(_) => Some(2.0),
+        _ => None,
+    }
+}
+
 /// Iteration caps of the candidates.
 const CAPS: [u32; 2] = [25, 50];
 
 /// Every AFF3CT belief-propagation configuration considered for `corpus`: each
 /// schedule, with and without inter-frame SIMD, in each precision, under each
 /// rule and cap. The normalization factors are [`NORMALIZATION`] and that of
-/// the corpus code's layered gf2 configuration. [`Selection::validate`] tells
+/// the corpus code's layered gf2 configuration. A configuration takes one
+/// quantizer scale, and i8 a second one where the recorded bundle selects it.
+/// [`Selection::validate`] tells
 /// the runnable ones from the excluded ones.
 ///
 /// # Errors
@@ -425,20 +507,29 @@ pub fn inventory(corpus: &str) -> Result<Vec<Selection>, String> {
         Kind::LegacyLayered,
     ] {
         for inter in [false, true] {
-            for precision in [
-                Precision::I8,
-                Precision::I16,
-                Precision::F32,
-                Precision::F64,
+            for format in [
+                Format::I8(I8_SCALE),
+                Format::I16(I16_SCALE),
+                Format::F32,
+                Format::F64,
             ] {
                 for &rule in &rules {
-                    selections.extend(CAPS.map(|iteration_cap| Selection {
-                        kind,
-                        inter,
-                        precision,
-                        rule,
-                        iteration_cap,
-                    }));
+                    let selected = match format {
+                        Format::I8(_) => selected_i8_scale(corpus, kind, inter, rule),
+                        _ => None,
+                    };
+                    for format in [Some(format), selected.map(Format::I8)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        selections.extend(CAPS.map(|iteration_cap| Selection {
+                            kind,
+                            inter,
+                            format,
+                            rule,
+                            iteration_cap,
+                        }));
+                    }
                 }
             }
         }
@@ -462,7 +553,7 @@ pub fn candidates(
         .into_iter()
         .map(|selection| {
             let wave = if selection.inter {
-                lanes(selection.precision)
+                lanes(selection.format.precision())
             } else {
                 1
             };

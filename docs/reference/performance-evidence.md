@@ -108,10 +108,10 @@ the main thread includes the hand-over to the pool and the wait for it.
   decoders, built as in [Reference builds](#reference-builds). The fastest
   configuration is the best, at each worker, batch and pinning cell, over the
   harness's inventory of schedules, scalar and inter-frame SIMD modes,
-  precisions, update rules and iteration caps. The harness names every
-  configuration it leaves out with the reason. Scalar flooding f32 normalized
-  min-sum is the matched algorithm and the other configurations bound it from
-  above.
+  precisions, quantizer scales, update rules and iteration caps. The harness
+  names every configuration it leaves out with the reason. Scalar flooding f32
+  normalized min-sum is the matched algorithm and the other configurations bound
+  it from above.
 - **gf2 path:** on the DVB-T2 rate-$1/2$ normal frame (`@/citation/Etsi2015`) and
   the NR base graph 1 mother code at lifting $Z = 384$
   (`@/citation/ThreeGpp2017`), over recorded f32 LLR bundles with syndrome

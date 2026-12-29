@@ -316,8 +316,8 @@ def test_closing_table_checks_receipt_binding_and_quality_inputs(tmp_path):
 def test_quick_compare_table_states_routes_ratios_and_every_exclusion():
     cell = {"code": "c", "workers": 1, "batch": 8, "pinning": "pinned"}
 
-    def run(side, kind, fps, settings):
-        return {"side": side, "run": {**cell, "kind": kind, "simd": "none", "precision": "f32",
+    def run(side, kind, fps, settings, precision="f32"):
+        return {"side": side, "run": {**cell, "kind": kind, "simd": "none", "precision": precision,
                                       "iteration_cap": 50, "frame_errors": 1, "quality_frames": 8,
                                       "frames_per_second": fps, "info_mbps": 1.0,
                                       "settings": settings}}
@@ -330,7 +330,7 @@ def test_quick_compare_table_states_routes_ratios_and_every_exclusion():
                                      "workers": workers(("Qc(Avx2)", True))}),
         run("gf2", "raw-layered", 80.0, {"is_default_configuration": False,
                                          "workers": workers(("Layered(Avx2)", False))}),
-        run("aff3ct", "flooding:ms:50", 20.0, {}),
+        run("aff3ct", "flooding:ms:50", 20.0, {}, "i8q0.5"),
         run("aff3ct", "legacy-layered:ms:50", 40.0, {}),
         *[{"side": "aff3ct", **cell, "configuration": name, "excluded": "too wide"}
           for name in ("a", "b")],
@@ -342,6 +342,7 @@ def test_quick_compare_table_states_routes_ratios_and_every_exclusion():
                  "  excluded aff3ct 2: too wide", "  failed aff3ct d: no memory"):
         assert line in table.splitlines()
     assert "  Qc(Avx2)*" in table and "  Layered(Avx2)\n" in table
+    assert "flooding:ms:50 none i8q0.5 " in " ".join(table.split())
     assert "elsewhere" not in table
 
 

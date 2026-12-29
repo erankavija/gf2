@@ -2,7 +2,7 @@
 
 mod selection;
 
-pub use selection::{candidates, inventory, Kind, MinStar, Rule, Selection};
+pub use selection::{candidates, inventory, Format, Kind, MinStar, Rule, Selection};
 
 use aff3ct_ldpc_gaps::arm::Precision;
 use serde::Serialize;
@@ -208,7 +208,7 @@ impl Handle {
             Selection {
                 kind: Kind::Flooding,
                 inter: false,
-                precision: Precision::F32,
+                format: Format::F32,
                 rule: Rule::Normalized(_),
                 ..
             }
@@ -233,7 +233,7 @@ impl Handle {
         let names = selection.factory_names();
         let (kind, implem) = (text(names.kind)?, text(names.implem)?);
         let (min, simd) = (text(names.min)?, text(names.simd)?);
-        let (quant_scale, quant_limit) = selection.quantizer().unwrap_or((1.0, 0.0));
+        let (quant_scale, quant_limit) = selection.format.quantizer().unwrap_or((1.0, 0.0));
         let mut error = [0 as c_char; ERROR_BYTES];
         // SAFETY: every pointer is a live NUL-terminated buffer for the call,
         // `error` is a live buffer of the length passed, and the shim reports
@@ -248,7 +248,7 @@ impl Handle {
                 implem.as_ptr(),
                 min.as_ptr(),
                 simd.as_ptr(),
-                selection::bits(selection.precision),
+                selection::bits(selection.format.precision()),
                 selection.factor(),
                 selection.offset(),
                 c_int::from(syndrome_stopping),
@@ -483,7 +483,7 @@ impl Aff3ctWorker {
 #[cfg(test)]
 mod tests {
     use super::{
-        candidates, inventory, lanes, Aff3ctWorker, Handle, Kind, MinStar, ObservedDecoder,
+        candidates, inventory, lanes, Aff3ctWorker, Format, Handle, Kind, MinStar, ObservedDecoder,
         Precision, Rule, Selection,
     };
     use aff3ct_ldpc_gaps::bundle::write_alist;
@@ -510,7 +510,7 @@ mod tests {
         Selection {
             kind: Kind::Flooding,
             inter: false,
-            precision: Precision::F32,
+            format: Format::F32,
             rule: Rule::Normalized(0.75),
             iteration_cap,
         }
@@ -805,7 +805,7 @@ mod tests {
         for selection in runnable() {
             let prototype = fixture.build(&selection);
             let lanes = if selection.inter {
-                lanes(selection.precision)
+                lanes(selection.format.precision())
             } else {
                 1
             };
@@ -827,7 +827,9 @@ mod tests {
         const BATCH: usize = 32;
         let fixture = Fixture::new();
         let mut inter_i8 = Vec::new();
-        for candidate in candidates("nr-bg1-r12", BATCH, lanes).expect("candidates") {
+        let cells = ["nr-bg1-r12", "dvb-t2-r12"]
+            .map(|corpus| candidates(corpus, BATCH, lanes).expect("candidates"));
+        for candidate in cells.into_iter().flatten() {
             if candidate.excluded.is_some() {
                 continue;
             }
@@ -841,7 +843,8 @@ mod tests {
                 Fixture::information(BATCH),
                 "{selection:?}"
             );
-            if (simd.as_str(), precision.as_str()) == ("INTER", "i8") {
+            let whole_wave = simd == "INTER" && precision.starts_with("i8");
+            if whole_wave && !inter_i8.contains(kind) {
                 inter_i8.push(kind.clone());
             }
         }
@@ -948,7 +951,12 @@ mod tests {
         };
 
         let mut compared = 0;
-        for min_sum in runnable() {
+        // The scale of the quantizer changes the input alone, so the scales
+        // that every code's inventory holds stand for the others.
+        for min_sum in inventory("nr-bg1-r12").expect("inventory") {
+            if min_sum.validate().is_err() {
+                continue;
+            }
             // The inventory's caps are 25 and 50; take each configuration once.
             if (min_sum.kind, min_sum.rule, min_sum.iteration_cap) != (kind, Rule::MinSum, CAPS) {
                 continue;
@@ -1025,18 +1033,18 @@ mod tests {
             }
         }
         assert!(refused > 0);
-        for (kind, precision, rule) in [
-            (Kind::Flooding, Precision::F64, Rule::MinSum),
-            (Kind::HorizontalLayered, Precision::F64, Rule::SumProduct),
-            (Kind::VerticalLayered, Precision::F64, Rule::Offset(0.5)),
-            (Kind::LegacyLayered, Precision::F64, Rule::MinSum),
-            (Kind::Flooding, Precision::I8, Rule::Normalized(0.75)),
-            (Kind::LegacyLayered, Precision::I8, Rule::MinSum),
+        for (kind, format, rule) in [
+            (Kind::Flooding, Format::F64, Rule::MinSum),
+            (Kind::HorizontalLayered, Format::F64, Rule::SumProduct),
+            (Kind::VerticalLayered, Format::F64, Rule::Offset(0.5)),
+            (Kind::LegacyLayered, Format::F64, Rule::MinSum),
+            (Kind::Flooding, Format::I8(4.0), Rule::Normalized(0.75)),
+            (Kind::LegacyLayered, Format::I8(4.0), Rule::MinSum),
         ] {
             let selection = Selection {
                 kind,
                 inter: true,
-                precision,
+                format,
                 rule,
                 iteration_cap: CAP,
             };
@@ -1058,11 +1066,11 @@ mod tests {
                     selection.rule,
                     Rule::MinStar(MinStar::Linear | MinStar::Exact)
                 );
-            let undefined = selection.inter && selection.precision == Precision::F64;
+            let undefined = selection.inter && selection.format.precision() == Precision::F64;
             let Err(reason) = selection.validate() else {
                 continue;
             };
-            let case = (selection.kind, selection.precision, reason);
+            let case = (selection.kind, selection.format.precision(), reason);
             if degenerate || undefined || seen.contains(&case) {
                 continue;
             }
@@ -1084,30 +1092,56 @@ mod tests {
 
     #[test]
     fn a_parameter_the_decoder_cannot_represent_is_refused() {
-        let with = |precision, rule| Selection {
-            precision,
+        let with = |format, rule| Selection {
+            format,
             rule,
             ..matched(CAP)
         };
-        for (precision, rule, accepted) in [
-            (Precision::I8, Rule::Normalized(0.875), true),
-            (Precision::I8, Rule::Normalized(0.8), false),
-            (Precision::F32, Rule::Normalized(0.8), true),
-            (Precision::F32, Rule::Normalized(0.0), false),
-            (Precision::F32, Rule::Normalized(1.5), false),
-            (Precision::F32, Rule::Normalized(f32::NAN), false),
-            (Precision::I8, Rule::Offset(0.25), true),
-            (Precision::I8, Rule::Offset(0.3), false),
-            (Precision::F64, Rule::Offset(0.3), true),
-            (Precision::F64, Rule::Offset(-0.5), false),
+        for (format, rule, accepted) in [
+            (Format::I8(4.0), Rule::Normalized(0.875), true),
+            (Format::I8(4.0), Rule::Normalized(0.8), false),
+            (Format::F32, Rule::Normalized(0.8), true),
+            (Format::F32, Rule::Normalized(0.0), false),
+            (Format::F32, Rule::Normalized(1.5), false),
+            (Format::F32, Rule::Normalized(f32::NAN), false),
+            (Format::I8(4.0), Rule::Offset(0.25), true),
+            (Format::I8(4.0), Rule::Offset(0.3), false),
+            (Format::I8(2.0), Rule::Offset(0.5), true),
+            (Format::I8(1.0), Rule::Offset(0.5), false),
+            (Format::I8(0.5), Rule::MinSum, true),
+            (Format::I8(0.0), Rule::MinSum, false),
+            (Format::I16(f32::INFINITY), Rule::MinSum, false),
+            (Format::F64, Rule::Offset(0.3), true),
+            (Format::F64, Rule::Offset(-0.5), false),
         ] {
-            let selection = with(precision, rule);
+            let selection = with(format, rule);
             assert_eq!(selection.validate().is_ok(), accepted, "{selection:?}");
         }
         assert!(matched(0).validate().is_err());
-        assert_eq!(with(Precision::I8, Rule::Offset(0.5)).offset(), 2.0);
-        assert_eq!(with(Precision::I16, Rule::Offset(0.5)).offset(), 32.0);
-        assert_eq!(with(Precision::F32, Rule::Offset(0.5)).offset(), 0.5);
+        assert_eq!(with(Format::I8(4.0), Rule::Offset(0.5)).offset(), 2.0);
+        assert_eq!(with(Format::I16(64.0), Rule::Offset(0.5)).offset(), 32.0);
+        assert_eq!(with(Format::F32, Rule::Offset(0.5)).offset(), 0.5);
+    }
+
+    /// The scale reaches the decoder: codeword LLRs below half a quantum at the
+    /// coarse scale round to zero.
+    #[test]
+    fn the_quantizer_scale_decides_which_llrs_survive() {
+        let fixture = Fixture::new();
+        for (scale, survives) in [(4.0, true), (0.25, false)] {
+            let selection = Selection {
+                format: Format::I8(scale),
+                rule: Rule::MinSum,
+                ..matched(CAP)
+            };
+            let llrs = Fixture::weak_reversals(1, 1.0);
+            let decided = decode(&mut fixture.build(&selection), &llrs);
+            assert_eq!(
+                decided == Fixture::information(1),
+                survives,
+                "{selection:?}"
+            );
+        }
     }
 
     #[test]
@@ -1154,7 +1188,8 @@ mod tests {
                         Selection::parse(kind, simd, precision).as_ref(),
                         Ok(selection)
                     );
-                    let fits = !selection.inter || batch.is_multiple_of(lanes(selection.precision));
+                    let fits = !selection.inter
+                        || batch.is_multiple_of(lanes(selection.format.precision()));
                     assert_eq!(
                         candidate.excluded.is_none(),
                         selection.validate().is_ok() && fits,
@@ -1170,6 +1205,46 @@ mod tests {
         assert!(inventory("other").is_err());
     }
 
+    /// A selected scale adds one candidate beside the common one and leaves
+    /// every other setting alone. Plain-minimum AMS takes the scales of MS.
+    #[test]
+    fn a_selected_scale_adds_one_runnable_candidate_beside_the_common_scale() {
+        let common = [Format::I8(4.0), Format::I16(64.0), Format::F32, Format::F64];
+        for (corpus, added) in [("dvb-t2-r12", true), ("nr-bg1-r12", false)] {
+            let selections = inventory(corpus).expect("inventory");
+            let selected: Vec<_> = selections
+                .iter()
+                .filter(|selection| !common.contains(&selection.format))
+                .collect();
+            assert_eq!(!selected.is_empty(), added, "{corpus}");
+            for selection in selected {
+                assert_eq!(selection.validate(), Ok(()), "{selection:?}");
+                let beside = |rule| {
+                    selections
+                        .iter()
+                        .filter(|other| {
+                            let same = Selection {
+                                format: other.format,
+                                rule,
+                                ..*selection
+                            };
+                            **other == same && other.format.precision() == Precision::I8
+                        })
+                        .map(|other| other.format)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    beside(selection.rule),
+                    [Format::I8(4.0), selection.format],
+                    "{selection:?}"
+                );
+                if selection.rule == Rule::MinSum {
+                    assert_eq!(beside(Rule::MinStar(MinStar::Min)), beside(Rule::MinSum));
+                }
+            }
+        }
+    }
+
     #[test]
     fn words_outside_the_inventory_are_refused() {
         for (kind, simd, precision) in [
@@ -1181,6 +1256,9 @@ mod tests {
             ("flooding:ms:many", "none", "f32"),
             ("flooding:ms:50", "INTRA", "f32"),
             ("flooding:ms:50", "none", "f16"),
+            ("flooding:ms:50", "none", "i8"),
+            ("flooding:ms:50", "none", "f32q4"),
+            ("flooding:ms:50", "none", "i8qx"),
         ] {
             assert!(
                 Selection::parse(kind, simd, precision).is_err(),

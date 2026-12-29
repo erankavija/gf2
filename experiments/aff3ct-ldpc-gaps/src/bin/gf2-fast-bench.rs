@@ -339,7 +339,7 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         quality.decode(workload.frames(first, cell.batch), workers);
         decisions.extend_from_slice(quality.decisions());
     }
-    let frame_errors = fast::erroneous_frames(&workload, &decisions);
+    let frame_errors = fast::erroneous_frames(&workload, &decisions).len();
     let (algorithm, iteration_cap) = (quality.algorithm(), quality.iteration_cap());
     drop(quality);
 

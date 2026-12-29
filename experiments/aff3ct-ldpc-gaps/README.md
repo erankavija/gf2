@@ -63,6 +63,13 @@ out, and refuses it before any AFF3CT constructor runs.
 line, with a reason after the tab for each excluded one. The adapter's tests
 decode through every runnable configuration of the same inventory.
 
+A fixed-point precision names its quantizer scale, the number of quanta per
+LLR: `i8q4` rounds `4 * LLR` and saturates at 31, `i16q64` at 8191. The
+inventory holds one scale per precision, and in i8 a second one where that
+configuration makes fewer frame errors with it on the recorded bundle.
+`aff3ct-fast-bench --errors BUNDLE CODE KIND SIMD PRECISION` decodes the bundle
+once at any scale, untimed, and names the erroneous frames.
+
 `gf2-fast-bench` takes the same arguments for a gf2 arm, with input precision
 `f32`, and has the same `--candidates` listing:
 
