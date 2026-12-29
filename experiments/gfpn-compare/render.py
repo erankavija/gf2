@@ -189,6 +189,17 @@ def result_figure(cells, budgets, rows, windows, title, path):
             ratio = row["ratio"]
             key = (ratio_band(ratio), row["status"]) if ratio is not None else (None, row["status"])
             by_status.setdefault(key, []).append((x, ratio))
+            absent = [(row, 0.18)] if row["both"] != "—" and row["pool_ratio"] is None else []
+            # A forward sparse cell without a first-use summary takes the status of its unit.
+            first_use = row.get("first_use", row if row["timing"] == STEADY_STATE else None)
+            if first_use:
+                if first_use is row or first_use["ratio"] is None:
+                    absent.append((first_use, -0.18))
+                if first_use["both"] != "—" and (first_use is row or first_use["pool_ratio"] is None):
+                    absent.append((first_use, 0.36))
+            for reading, offset in absent:
+                status = "missing" if reading["status"] in {"measured", "fallback"} else reading["status"]
+                by_status.setdefault((None, status), []).append((x + offset, None))
         for (band, status), points in by_status.items():
             xs, ratios = zip(*points)
             if band:
@@ -251,7 +262,9 @@ def series_data(grid, operation, regime, budget, rows, count):
         for index in range(count):
             row = rows[index, cell["id"], budget]
             for arm, timing in (("gf2", "gf2_ns"), ("reference", "ref_ns")):
-                ns = row[timing] if row["status"] in {"measured", "fallback", "no-reference"} else None
+                # A missing gf2 median leaves the reference reading valid.
+                shown = {"measured", "fallback", "no-reference"} | ({"missing"} if arm == "reference" else set())
+                ns = row[timing] if row["status"] in shown else None
                 point[arm].append(1e9 / ns if ns else None)
                 span = row[timing + "_bounds"] if ns else None
                 point[arm + "_bounds"].append((1e9 / span[1], 1e9 / span[0]) if span else None)
@@ -435,18 +448,18 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
     if timing == LEGACY_SPARSE:
         status = "historical" if status == "measured" else status
     elif status == "measured":
+        if minimum is not None and (timing in minimum or
+                                    (kind != "none" and timing == INCLUDING_FIRST_CALL)):
+            winner = minimum[timing]
+            arm, ref_ns, kind, reference_bounds = winner.arm, winner.ns, winner.kind, winner.bounds
+            fixed_ref_ns = ref_ns
+            # Only gf2 is read from this window.
+            single_call = {name for name in single_call if name.split("-")[0] == "gf2"}
+            if timing == INCLUDING_FIRST_CALL and winner.single_call:
+                single_call.add(arm)
         if gf2_ns is None:
             status, detail = "missing", f"{gf2_arm} median missing"
         else:
-            if minimum is not None and (timing in minimum or
-                                        (kind != "none" and timing == INCLUDING_FIRST_CALL)):
-                winner = minimum[timing]
-                arm, ref_ns, kind, reference_bounds = winner.arm, winner.ns, winner.kind, winner.bounds
-                fixed_ref_ns = ref_ns
-                # Only gf2 is read from this window.
-                single_call = {name for name in single_call if name.split("-")[0] == "gf2"}
-                if timing == INCLUDING_FIRST_CALL and winner.single_call:
-                    single_call.add(arm)
             status = {"fallback": "fallback", "none": "no-reference"}.get(kind, "measured")
     details = [detail] if detail else []
     paired = status in {"measured", "fallback"}
@@ -464,7 +477,7 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
     pool_arm = gf2_arm + "-pool-worker"
     pool_ns = medians.get(pool_arm)
     pool_ratio = pool_ns / ref_ns if paired and pool_ns is not None else None
-    rounds = round_times(unit, timing) if paired or status == "no-reference" else []
+    rounds = round_times(unit, timing) if unit and status in {"measured", "fallback", "no-reference", "missing"} else []
     if fixed_ref_ns is None:
         reference_bounds = arm_bounds(rounds, arm)
     if pool_ratio is not None and ratio_band(pool_ratio) != ratio_band(ratio):

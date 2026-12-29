@@ -1053,6 +1053,8 @@ median. Whiskers appear when round samples are available.
 Numbered cells follow grid order and resolve to workload IDs in `cells.md`.
 For forward sparse matvec and matmat, the main markers show steady state and
 square markers show first use. Open markers show pool-worker ratios.
+Status markers show missing pool-worker and first-use readings at their
+thread and timing positions, with the reading status named in the legend.
 `cells.md` gives one row per cell and an adjacent first-use row for forward
 sparse matvec and matmat. Each row states its timing and calling thread, with
 pool-worker figures beside main-thread figures when present. `Ratio min` and
@@ -1071,7 +1073,8 @@ series, `series-<operation>-<budget>.svg` shows complete matrix operations per
 second against order using the including-first-call medians. Each snapshot's
 dashed line gives its corresponding fastest reference throughput. Whiskers
 span the minimum and maximum rates over complete rounds in each arm's source
-window.
+window. An eligible reference point and its whiskers remain when the gf2
+median is missing.
 
 For off-grid figures, supply the matching `--list-json --grid offgrid` output
 and a single closure log, with the corresponding minimum and window date. The
