@@ -16,14 +16,12 @@ enum Schedule {
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
-fn enough_parallel_work(n: usize, depth: usize, workers: usize) -> bool {
+fn enough_parallel_work(routes: Routes, n: usize, depth: usize, workers: usize) -> bool {
     const LEAVES: usize = 3usize.pow(u8::BITS.ilog2());
     // To amortize the serial split and join, budget one inner block per
     // worker. Double it when the table stride can cause split vector loads.
     let words = n / 64;
-    let spans = 1 + usize::from(
-        !words.is_multiple_of(ops::bind_vector_words(crate::reference::Ordinary, words)),
-    );
+    let spans = 1 + usize::from(!words.is_multiple_of(ops::bind_vector_words(routes, words)));
     workers <= LEAVES && n / workers / spans >= depth
 }
 
@@ -46,8 +44,9 @@ fn schedule(routes: Routes, shape: &GemmShape, blocking: Gf256GemmBlocking) -> O
         }
         let workers = rayon::current_num_threads();
         if workers > 1 {
-            return (minimum.is_some() || enough_parallel_work(n, blocking.depth(), workers))
-                .then_some(Schedule::Parallel);
+            return (minimum.is_some()
+                || enough_parallel_work(routes, n, blocking.depth(), workers))
+            .then_some(Schedule::Parallel);
         }
     }
     Some(Schedule::Serial)
@@ -339,6 +338,35 @@ mod tests {
             crate::compute::field::run_in_dedicated_parallel_pool(
                 NonZeroUsize::new(workers),
                 || {
+                    // A partial stride doubles the budget only for a
+                    // backend that actually loads more than one word.
+                    if workers == 2 {
+                        use crate::reference::BitBackend;
+                        let words = ops::bind_vector_words(Routes::AUTOMATIC, usize::MAX) + 1;
+                        let n = 64 * words;
+                        let partial = GemmShape { m: n, k: n, n };
+                        let blocking = Gf256GemmBlocking::new(
+                            NonZeroUsize::new(n / workers).unwrap(),
+                            NonZeroUsize::new(64).unwrap(),
+                            NonZeroUsize::MIN,
+                        );
+                        for backend in [
+                            BitBackend::Automatic,
+                            BitBackend::Scalar,
+                            BitBackend::SimdFrom(words),
+                            BitBackend::SimdFrom(words + 1),
+                        ] {
+                            let routes = Routes::AUTOMATIC.with_bit_backend(backend);
+                            let width = ops::bind_vector_words(routes, words);
+                            let expected =
+                                words.is_multiple_of(width).then_some(Schedule::Parallel);
+                            assert_eq!(
+                                schedule(routes, &partial, blocking),
+                                expected,
+                                "{backend:?}"
+                            );
+                        }
+                    }
                     assert_eq!(square(1, shape.n), None);
                     assert_eq!(square(shape.k, 64), None);
                     assert_eq!(square(1, 64), Some(Schedule::Parallel));
@@ -395,14 +423,34 @@ mod tests {
     fn parallel_budget_accounts_for_table_alignment_and_available_leaves() {
         let vector = ops::bind_vector_words(crate::reference::Ordinary, usize::MAX);
         let aligned = 64 * vector;
-        assert!(enough_parallel_work(aligned, aligned / 2, 2));
-        assert!(!enough_parallel_work(aligned, aligned / 2 + 1, 2));
+        assert!(enough_parallel_work(
+            Routes::AUTOMATIC,
+            aligned,
+            aligned / 2,
+            2
+        ));
+        assert!(!enough_parallel_work(
+            Routes::AUTOMATIC,
+            aligned,
+            aligned / 2 + 1,
+            2
+        ));
         if vector > 1 {
             let partial = aligned + 64;
-            assert!(enough_parallel_work(partial, partial / 4, 2));
-            assert!(!enough_parallel_work(partial, partial / 4 + 1, 2));
+            assert!(enough_parallel_work(
+                Routes::AUTOMATIC,
+                partial,
+                partial / 4,
+                2
+            ));
+            assert!(!enough_parallel_work(
+                Routes::AUTOMATIC,
+                partial,
+                partial / 4 + 1,
+                2
+            ));
         }
-        assert!(enough_parallel_work(aligned, 1, 27));
-        assert!(!enough_parallel_work(aligned, 1, 28));
+        assert!(enough_parallel_work(Routes::AUTOMATIC, aligned, 1, 27));
+        assert!(!enough_parallel_work(Routes::AUTOMATIC, aligned, 1, 28));
     }
 }
