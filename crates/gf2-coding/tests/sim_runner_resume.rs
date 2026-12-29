@@ -6,9 +6,9 @@ use gf2_coding::simulation::{count_bit_errors, BpskAwgnChannel, ChannelModel, Si
 use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, SeedableRng};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
@@ -364,6 +364,73 @@ fn a_csv_of_another_seed_is_refused() {
         assert!(stderr.contains("Result CSV seed mismatch"), "{stderr}");
         assert_eq!(fs::read_to_string(&csv).unwrap(), stored);
     }
+}
+
+/// Every file below `dir` with its bytes.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// Stores a sweep at `scale = 0.75` without its last point, then resumes it at
+/// `scale = 0.5`. The sweep is refused with both factors named, and every file
+/// stays as it was.
+fn assert_another_factor_is_refused(checkpoint: bool) {
+    for parallel in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let at_scale = |scale: &str| {
+            let curve = format!("{LDPC}scale = {scale}\n");
+            campaign(path, &curve, checkpoint, SWEEP, 1, 2);
+        };
+        at_scale("0.75");
+        let full = complete(path, parallel);
+        let csv = path.join("results/sample.csv");
+        if checkpoint {
+            fs::remove_file(&csv).unwrap();
+            fs::remove_file(path.join("checkpoints/sample/snr_0004.json")).unwrap();
+        } else {
+            let kept: String = full.lines().take(5).map(|l| format!("{l}\n")).collect();
+            fs::write(&csv, kept).unwrap();
+        }
+
+        at_scale("0.5");
+        let stored = snapshot(path);
+        let output = command(path, parallel).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "parallel={parallel}: the sweep at 0.5 resumed points decoded at 0.75\n{stderr}"
+        );
+        for factor in ["alpha=0.75", "alpha=0.5"] {
+            assert!(stderr.contains(factor), "{factor}: {stderr}");
+        }
+        assert!(
+            snapshot(path) == stored,
+            "parallel={parallel}: files changed"
+        );
+    }
+}
+
+#[test]
+fn a_checkpoint_of_another_factor_is_refused() {
+    assert_another_factor_is_refused(true);
+}
+
+#[test]
+fn a_csv_of_another_factor_is_refused() {
+    assert_another_factor_is_refused(false);
 }
 
 /// The counts equal those of the frames drawn and decoded here one by one,
