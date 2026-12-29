@@ -94,8 +94,9 @@ def select(host, mode, env):
     # Pinned runs consume a prefix of the CPU order. Merge coincident cells on
     # single-core or non-SMT hosts while retaining each distinct batch size.
     cells = [
-        "1 1 pinned", "1 8 pinned", "1 16 pinned",
-        f"{physical} 8 pinned", f"{physical} 16 pinned", f"{logical} 16 pinned",
+        "1 1 pinned", "1 8 pinned", "1 16 pinned", "1 32 pinned",
+        f"{physical} 8 pinned", f"{physical} 16 pinned", f"{physical} 32 pinned",
+        f"{logical} 16 pinned",
         f"{physical} 16 unpinned", f"{logical} 16 unpinned",
     ]
     return "\n".join([csv(host.order), *dict.fromkeys(cells)])

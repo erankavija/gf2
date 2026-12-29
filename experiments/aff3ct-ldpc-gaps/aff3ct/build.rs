@@ -29,10 +29,15 @@ fn build_aff3ct() {
     );
     aff3ct::shim(&aff3ct)
         .file("cpp/throughput_shim.cpp")
+        // The archive's flag. Shim and archive both instantiate scalar flooding
+        // f32 NMS, of which the linker keeps one copy.
+        .flag("-funroll-loops")
         .flag("-g1")
         .flag("-MD")
         .flag("-frecord-gcc-switches")
         .include("cpp")
+        // The factory headers include the command-line parser.
+        .include(aff3ct.join("lib/cli/src"))
         .compile("aff3ct_throughput_shim");
     rerun_if_compiler_input_changed();
 

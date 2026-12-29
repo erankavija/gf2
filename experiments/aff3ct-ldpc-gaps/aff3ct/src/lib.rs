@@ -1,8 +1,10 @@
-//! AFF3CT NMS decoder handles and post-timing replay.
+//! AFF3CT LDPC decoder handles and post-timing replay.
 
-use aff3ct_ldpc_gaps::arm::{
-    ArmSettings, Normalization, NormalizationKind, Precision, Schedule, Stopping, StoppingKind,
-};
+mod selection;
+
+pub use selection::{candidates, inventory, Format, Kind, MinStar, Rule, Selection};
+
+use aff3ct_ldpc_gaps::arm::Precision;
 use serde::Serialize;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_float, c_int, c_uchar, c_void};
@@ -17,20 +19,23 @@ extern "C" {
         n_ite: c_int,
         kind: *const c_char,
         implem: *const c_char,
+        min: *const c_char,
         simd: *const c_char,
-        precision: *const c_char,
+        bits: c_int,
         norm_factor: c_float,
         offset: c_float,
         enable_syndrome: c_int,
-        syndrome_depth: c_int,
         quant_scale: c_float,
         quant_limit: c_float,
+        counting: c_int,
         err: *mut c_char,
         errlen: c_int,
     ) -> *mut c_void;
+    fn a3_lanes(bits: c_int) -> c_int;
     fn a3_clone(handle: *mut c_void) -> *mut c_void;
     fn a3_frames_per_wave(handle: *mut c_void) -> c_int;
     fn a3_name(handle: *mut c_void) -> *const c_char;
+    fn a3_specialization(handle: *mut c_void) -> *const c_char;
     fn a3_decode(
         handle: *mut c_void,
         llrs: *const c_float,
@@ -87,113 +92,12 @@ impl ObservedDecoder {
     }
 }
 
-/// The AFF3CT decoder an arm's environment selects.
-#[derive(Clone, Debug)]
-pub struct Selection {
-    pub kind: String,
-    pub implem: String,
-    pub simd: String,
-    pub precision: String,
-    pub offset: f32,
-    /// Fixed-point LLRs are `round(llr * quant_scale)` saturated at
-    /// `quant_limit`; f32 decoders ignore both.
-    pub quant_scale: f32,
-    pub quant_limit: f32,
-    pub syndrome_depth: i32,
-}
-
-fn environment(name: &str, fallback: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| fallback.to_owned())
-}
-
-impl Selection {
-    /// Reads and validates the matched comparator's environment.
-    ///
-    /// # Errors
-    /// Returns an error for settings outside flooding f32 NMS at syndrome depth one.
-    pub fn from_environment() -> Result<Self, String> {
-        let selection = Self {
-            kind: environment("GF2_AFF3CT_TYPE", "flooding"),
-            implem: environment("GF2_AFF3CT_IMPLEM", "NMS"),
-            simd: environment("GF2_AFF3CT_SIMD", ""),
-            precision: environment("GF2_AFF3CT_PRECISION", "f32"),
-            offset: 0.0,
-            quant_scale: 1.0,
-            quant_limit: 0.0,
-            syndrome_depth: 1,
-        };
-        if selection.kind != "flooding"
-            || selection.implem != "NMS"
-            || !selection.simd.is_empty()
-            || selection.precision != "f32"
-            || environment("GF2_AFF3CT_SYNDROME_DEPTH", "1") != "1"
-        {
-            return Err(
-                "only flooding f32 NMS without SIMD at syndrome depth one is supported".to_owned(),
-            );
-        }
-        Ok(selection)
-    }
-
-    /// An NMS decoder of `kind` (`flooding`, `layered` or `layered-onms`),
-    /// `simd` (empty or `INTER`) and `precision` (`f32`, `i16` or `i8`).
-    ///
-    /// `i8` LLRs take six bits with two fractional, `i16` fourteen with six.
-    /// AFF3CT 4.7.0 refuses its NMS decoders in `i8`.
-    #[must_use]
-    pub fn fast(kind: &str, simd: &str, precision: &str) -> Self {
-        let (quant_scale, quant_limit) = match precision {
-            "i8" => (4.0, 31.0),
-            "i16" => (64.0, 8191.0),
-            _ => (1.0, 0.0),
-        };
-        let overridden = |name: &str, default: f32| {
-            std::env::var(name)
-                .ok()
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(default)
-        };
-        let quant_scale = overridden("GF2_AFF3CT_QUANT_SCALE", quant_scale);
-        let quant_limit = overridden("GF2_AFF3CT_QUANT_LIMIT", quant_limit);
-        Self {
-            kind: kind.to_owned(),
-            implem: "NMS".to_owned(),
-            simd: simd.to_owned(),
-            precision: precision.to_owned(),
-            offset: 0.0,
-            quant_scale,
-            quant_limit,
-            syndrome_depth: 1,
-        }
-    }
-
-    /// Settings of the matched comparator.
-    pub fn settings(
-        &self,
-        factor: f32,
-        iteration_cap: u32,
-        syndrome: bool,
-        wave: u32,
-    ) -> ArmSettings {
-        ArmSettings {
-            precision: Precision::F32,
-            schedule: Schedule::Flooding,
-            normalization: Normalization {
-                kind: NormalizationKind::NormalizedMinSum,
-                factor: Some(f64::from(factor)),
-            },
-            iteration_cap,
-            stopping: Stopping {
-                kind: if syndrome {
-                    StoppingKind::Syndrome
-                } else {
-                    StoppingKind::Fixed
-                },
-                crc: None,
-            },
-            batch_size: wave,
-        }
-    }
+/// Frames one inter-frame SIMD wave holds in `precision` on this build.
+#[must_use]
+pub fn lanes(precision: Precision) -> usize {
+    // SAFETY: the shim function takes and returns plain integers.
+    let lanes = unsafe { a3_lanes(selection::bits(precision)) };
+    usize::try_from(lanes).expect("a lane count")
 }
 
 /// An owned AFF3CT decoder handle.
@@ -244,28 +148,92 @@ fn shim_dimensions(
 const ERROR_BYTES: usize = 512;
 
 impl Handle {
-    /// Builds a decoder from the recorded AList through the flooding shim.
+    /// Builds the selected decoder over the recorded AList with the factory of
+    /// the linked archive.
     ///
     /// # Errors
     ///
-    /// Returns an error when `0 < k <= n` fails or a dimension or the cap
-    /// exceeds the shim's integer, and AFF3CT's message when it rejects the
-    /// configuration.
-    #[allow(clippy::too_many_arguments)]
+    /// Before any AFF3CT call, returns the reason of [`Selection::validate`],
+    /// an error when `0 < k <= n` fails or a dimension or the cap exceeds the
+    /// shim's integer, and an error when a layered schedule is asked to run
+    /// past a passing syndrome. Afterwards, returns AFF3CT's message when it
+    /// rejects the configuration, and an error when the archive built another
+    /// specialization than the selected one.
     pub fn build(
         alist: &Path,
         k: usize,
         n: usize,
-        iteration_cap: u32,
-        normalization_factor: f32,
         syndrome_stopping: bool,
         selection: &Selection,
     ) -> Result<Self, String> {
-        let (shim_k, shim_n, shim_cap) = shim_dimensions(k, n, iteration_cap)?;
+        selection.validate()?;
+        if !syndrome_stopping && selection.kind != Kind::Flooding {
+            return Err("AFF3CT's layered schedules stop on a passing syndrome".to_owned());
+        }
+        let handle = Self::create(alist, k, n, syndrome_stopping, selection, false)?;
+        handle.check_specialization(selection)?;
+        Ok(handle)
+    }
+
+    /// AFF3CT's factory substitutes the legacy decoder for the inter-frame
+    /// horizontal-layered ones in an archive built without aligned `new`.
+    fn check_specialization(&self, selection: &Selection) -> Result<(), String> {
+        let built = self.specialization();
+        let matches = selection
+            .specialization()
+            .iter()
+            .all(|fragment| built.contains(fragment.as_str()));
+        matches
+            .then_some(())
+            .ok_or_else(|| format!("the archive built {built} for {selection:?}"))
+    }
+
+    /// Builds the replay prototype of the matched comparator, which counts
+    /// iterations and whose clones are AFF3CT's plain decoder.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::build`], and for a selection other than scalar flooding f32
+    /// NMS.
+    pub fn counting(
+        alist: &Path,
+        k: usize,
+        n: usize,
+        syndrome_stopping: bool,
+        selection: &Selection,
+    ) -> Result<Self, String> {
+        selection.validate()?;
+        if !matches!(
+            selection,
+            Selection {
+                kind: Kind::Flooding,
+                inter: false,
+                format: Format::F32,
+                rule: Rule::Normalized(_),
+                ..
+            }
+        ) {
+            return Err("only scalar flooding f32 NMS counts iterations".to_owned());
+        }
+        Self::create(alist, k, n, syndrome_stopping, selection, true)
+    }
+
+    /// Calls the shim constructor on an already validated selection.
+    fn create(
+        alist: &Path,
+        k: usize,
+        n: usize,
+        syndrome_stopping: bool,
+        selection: &Selection,
+        counting: bool,
+    ) -> Result<Self, String> {
+        let (shim_k, shim_n, shim_cap) = shim_dimensions(k, n, selection.iteration_cap)?;
         let text = |value: &str| CString::new(value).map_err(|e| e.to_string());
         let alist = text(&alist.to_string_lossy())?;
-        let (kind, implem) = (text(&selection.kind)?, text(&selection.implem)?);
-        let (simd, precision) = (text(&selection.simd)?, text(&selection.precision)?);
+        let names = selection.factory_names();
+        let (kind, implem) = (text(names.kind)?, text(names.implem)?);
+        let (min, simd) = (text(names.min)?, text(names.simd)?);
+        let (quant_scale, quant_limit) = selection.format.quantizer().unwrap_or((1.0, 0.0));
         let mut error = [0 as c_char; ERROR_BYTES];
         // SAFETY: every pointer is a live NUL-terminated buffer for the call,
         // `error` is a live buffer of the length passed, and the shim reports
@@ -278,14 +246,15 @@ impl Handle {
                 shim_cap,
                 kind.as_ptr(),
                 implem.as_ptr(),
+                min.as_ptr(),
                 simd.as_ptr(),
-                precision.as_ptr(),
-                normalization_factor,
-                selection.offset,
+                selection::bits(selection.format.precision()),
+                selection.factor(),
+                selection.offset(),
                 c_int::from(syndrome_stopping),
-                selection.syndrome_depth,
-                selection.quant_scale,
-                selection.quant_limit,
+                quant_scale,
+                quant_limit,
+                c_int::from(counting),
                 error.as_mut_ptr(),
                 ERROR_BYTES as c_int,
             )
@@ -306,10 +275,10 @@ impl Handle {
             // SAFETY: `error` starts zeroed and the shim terminates what it
             // writes inside the buffer, so a NUL lies within it.
             let message = unsafe { CStr::from_ptr(error.as_ptr()) };
-            return Err(format!(
-                "aff3ct rejected {what}: {}",
-                message.to_string_lossy()
-            ));
+            // The lines after the first are a stack trace.
+            let message = message.to_string_lossy();
+            let reason = message.lines().next().unwrap_or_default();
+            return Err(format!("aff3ct rejected {what}: {reason}"));
         }
         Ok(Self { raw, n, k })
     }
@@ -350,6 +319,16 @@ impl Handle {
         // SAFETY: `raw` is live and owns the returned NUL-terminated string,
         // which is copied before the borrow of `self` ends.
         unsafe { CStr::from_ptr(a3_name(self.raw)) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The C++ type of the decoder, which names its schedule, rule and LLR
+    /// type.
+    #[must_use]
+    pub fn specialization(&self) -> String {
+        // SAFETY: as in `name`.
+        unsafe { CStr::from_ptr(a3_specialization(self.raw)) }
             .to_string_lossy()
             .into_owned()
     }
@@ -503,13 +482,19 @@ impl Aff3ctWorker {
 
 #[cfg(test)]
 mod tests {
-    use super::{Aff3ctWorker, Handle, ObservedDecoder, Selection};
+    use super::{
+        candidates, inventory, lanes, Aff3ctWorker, Format, Handle, Kind, MinStar, ObservedDecoder,
+        Precision, Rule, Selection,
+    };
+    use aff3ct_ldpc_gaps::bundle::write_alist;
+    use aff3ct_ldpc_gaps::frames::chunk_frames;
+    use gf2_coding::ldpc::{nr_5g::NrBaseGraph, LdpcCode, LdpcEncoder};
     use std::os::raw::c_int;
+    use std::path::Path;
 
     const N: usize = 7;
     const K: usize = 4;
     const CAP: u32 = 20;
-    const SYNDROME_DEPTH: i32 = 1;
 
     fn alist() -> (gf2_core::test_scratch::Scratch, std::path::PathBuf) {
         let directory = gf2_core::test_scratch::scratch("aff3ct-ldpc-gaps");
@@ -521,51 +506,20 @@ mod tests {
         (directory, path)
     }
 
-    fn selection(kind: &str, simd: &str) -> Selection {
+    fn matched(iteration_cap: u32) -> Selection {
         Selection {
-            kind: kind.to_owned(),
-            implem: "NMS".to_owned(),
-            simd: simd.to_owned(),
-            precision: "f32".to_owned(),
-            offset: 0.0,
-            quant_scale: 8.0,
-            quant_limit: 31.0,
-            syndrome_depth: SYNDROME_DEPTH,
+            kind: Kind::Flooding,
+            inter: false,
+            format: Format::F32,
+            rule: Rule::Normalized(0.75),
+            iteration_cap,
         }
     }
 
-    /// The flooding normalized min-sum decoder of the matched comparator.
+    /// The counting prototype of the matched comparator.
     fn selected() -> Handle {
-        {
-            let (_directory, path) = alist();
-            Handle::build(&path, K, N, CAP, 0.75, true, &selection("flooding", ""))
-        }
-        .expect("decoder")
-    }
-
-    #[test]
-    fn every_fast_decoder_corrects_a_wave_and_so_does_its_clone() {
         let (_directory, path) = alist();
-        for (kind, simd, precision) in [
-            ("flooding", "INTER", "f32"),
-            ("flooding", "INTER", "i16"),
-            ("layered", "", "f32"),
-            ("layered", "INTER", "f32"),
-            ("layered", "INTER", "i16"),
-            ("layered-onms", "INTER", "f32"),
-            ("layered-onms", "INTER", "i16"),
-        ] {
-            let selection = Selection::fast(kind, simd, precision);
-            let prototype = Handle::build(&path, K, N, CAP, 0.75, true, &selection)
-                .unwrap_or_else(|error| panic!("{kind} {simd} {precision}: {error}"));
-            let wave = prototype.wave();
-            let mut worker = Aff3ctWorker::new(&prototype, wave, K).expect("clone");
-            worker.decode_batch(&llrs(wave));
-            assert!(
-                worker.decisions.iter().all(|&bit| bit == 0),
-                "{kind} {simd} {precision}"
-            );
-        }
+        Handle::counting(&path, K, N, true, &matched(CAP)).expect("decoder")
     }
 
     /// The all-zero codeword with one unreliable wrong position per frame.
@@ -579,7 +533,8 @@ mod tests {
 
     #[test]
     fn a_clone_decodes_as_the_counting_prototype() {
-        for mut prototype in [selected()] {
+        {
+            let mut prototype = selected();
             let wave = prototype.wave();
             let frames = 3 * wave;
             let llrs = llrs(frames);
@@ -600,7 +555,7 @@ mod tests {
         let mut prototype = selected();
         let frames = 8;
         let mut llrs = llrs(frames);
-        for (frame, values) in llrs.chunks_exact_mut(N).enumerate() {
+        for (frame, values) in llrs.as_chunks_mut::<N>().0.iter_mut().enumerate() {
             if frame % 2 == 1 {
                 for value in values {
                     *value = -*value;
@@ -704,7 +659,7 @@ mod tests {
         let wide = c_int::MAX as usize + 1;
         let build = |k, n| {
             let (_directory, path) = alist();
-            Handle::build(&path, k, n, CAP, 0.75, true, &selection("flooding", ""))
+            Handle::build(&path, k, n, true, &matched(CAP))
         };
         assert!(build(K, wide).is_err());
         assert!(build(wide, N).is_err());
@@ -713,13 +668,11 @@ mod tests {
 
     #[test]
     fn a_handle_reports_the_decoder_of_its_wave() {
-        for prototype in [selected()] {
-            let observed = prototype.observed().expect("observed");
-            assert_eq!(observed.wave_frames, prototype.wave());
-            assert!(prototype.name().starts_with(&observed.class));
-            assert!(!observed.backend.is_empty());
-        }
         let prototype = selected();
+        let observed = prototype.observed().expect("observed");
+        assert_eq!(observed.wave_frames, prototype.wave());
+        assert!(prototype.name().starts_with(&observed.class));
+        assert!(!observed.backend.is_empty());
         assert_eq!(
             prototype.replicate().expect("clone").observed(),
             prototype.observed()
@@ -746,11 +699,593 @@ mod tests {
             std::path::Path::new("absent.alist"),
             K,
             N,
-            CAP,
-            0.75,
             true,
-            &selection("flooding", ""),
+            &matched(CAP),
         );
         assert!(refused.err().expect("refused").contains("absent.alist"));
+    }
+
+    /// Two tree positions with their parity, and a cycle of three checks: H
+    /// rows `{0, 1, 5}`, `{2, 3, 6}`, `{3, 4, 7}` and `{4, 2, 8}`. Positions
+    /// `0..5` carry information.
+    struct Fixture {
+        _directory: gf2_core::test_scratch::Scratch,
+        path: std::path::PathBuf,
+    }
+
+    impl Fixture {
+        const N: usize = 9;
+        const K: usize = 5;
+        /// Magnitude of a reliable LLR.
+        const STRONG: f32 = 4.0;
+
+        fn new() -> Self {
+            let directory = gf2_core::test_scratch::scratch("aff3ct-ldpc-gaps");
+            let path = directory.join("h.alist");
+            let text = "9 4\n2 3\n1 1 2 2 2 1 1 1 1\n3 3 3 3\n\
+                        1 0\n1 0\n2 4\n2 3\n3 4\n1 0\n2 0\n3 0\n4 0\n\
+                        1 2 6\n3 4 7\n4 5 8\n3 5 9\n";
+            std::fs::write(&path, text).expect("alist");
+            Self {
+                _directory: directory,
+                path,
+            }
+        }
+
+        fn build(&self, selection: &Selection) -> Handle {
+            Handle::build(&self.path, Self::K, Self::N, true, selection)
+                .unwrap_or_else(|error| panic!("{selection:?}: {error}"))
+        }
+
+        /// A nonzero codeword, one of 31 by frame index.
+        fn codeword(frame: usize) -> [u8; Self::N] {
+            let message = 1 + frame % 31;
+            let bit = |i: usize| (message >> i & 1) as u8;
+            let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(bit);
+            [a, b, c, d, e, a ^ b, c ^ d, d ^ e, e ^ c]
+        }
+
+        /// Codeword LLRs of `magnitude` with one weak wrong sign per frame.
+        fn weak_reversals(frames: usize, magnitude: f32) -> Vec<f32> {
+            (0..frames)
+                .flat_map(|frame| {
+                    let word = Self::codeword(frame);
+                    (0..Self::N).map(move |i| {
+                        let sign = if word[i] == 1 { -1.0 } else { 1.0 };
+                        sign * if i == frame % Self::N {
+                            -0.5
+                        } else {
+                            magnitude
+                        }
+                    })
+                })
+                .collect()
+        }
+
+        fn information(frames: usize) -> Vec<u8> {
+            (0..frames)
+                .flat_map(|frame| Self::codeword(frame)[..Self::K].to_vec())
+                .collect()
+        }
+
+        /// Replaces the tree component of `frame` by LLRs whose check no rule
+        /// ever satisfies: the information bits stay zero and the stronger
+        /// parity bit stays one.
+        fn stall(llrs: &mut [f32], decisions: &mut [u8], frame: usize) {
+            let llrs = &mut llrs[frame * Self::N..][..Self::N];
+            (llrs[0], llrs[1], llrs[5]) = (0.5, 0.5, -1.0);
+            decisions[frame * Self::K..][..2].fill(0);
+        }
+    }
+
+    /// The runnable part of the inventories of both comparison codes.
+    fn runnable() -> Vec<Selection> {
+        let mut selections: Vec<Selection> = Vec::new();
+        for corpus in ["dvb-t2-r12", "nr-bg1-r12"] {
+            for selection in inventory(corpus).expect("inventory") {
+                if selection.validate().is_ok() && !selections.contains(&selection) {
+                    selections.push(selection);
+                }
+            }
+        }
+        assert!(!selections.is_empty());
+        selections
+    }
+
+    fn decode(handle: &mut Handle, llrs: &[f32]) -> Vec<u8> {
+        let frames = llrs.len() / Fixture::N;
+        let mut decisions = vec![2; frames * Fixture::K];
+        handle.decode(llrs, &mut decisions, frames);
+        decisions
+    }
+
+    #[test]
+    fn every_runnable_candidate_projects_the_corrected_information_bits() {
+        let fixture = Fixture::new();
+        for selection in runnable() {
+            let prototype = fixture.build(&selection);
+            let lanes = if selection.inter {
+                lanes(selection.format.precision())
+            } else {
+                1
+            };
+            assert_eq!(prototype.wave(), lanes, "{selection:?}");
+            let frames = 2 * lanes;
+            let mut worker = Aff3ctWorker::new(&prototype, frames, Fixture::K).expect("clone");
+            worker.decode_batch(&Fixture::weak_reversals(frames, Fixture::STRONG));
+            assert_eq!(
+                worker.decisions,
+                Fixture::information(frames),
+                "{selection:?}"
+            );
+        }
+    }
+
+    /// The grid's largest batch, which whole INTER i8 waves fill.
+    #[test]
+    fn every_candidate_of_a_batch_32_cell_decodes_the_whole_batch() {
+        const BATCH: usize = 32;
+        let fixture = Fixture::new();
+        let mut inter_i8 = Vec::new();
+        let cells = ["nr-bg1-r12", "dvb-t2-r12"]
+            .map(|corpus| candidates(corpus, BATCH, lanes).expect("candidates"));
+        for candidate in cells.into_iter().flatten() {
+            if candidate.excluded.is_some() {
+                continue;
+            }
+            let [kind, simd, precision] = &candidate.words;
+            let selection = Selection::parse(kind, simd, precision).expect("words");
+            let prototype = fixture.build(&selection);
+            let mut worker = Aff3ctWorker::new(&prototype, BATCH, Fixture::K).expect("clone");
+            worker.decode_batch(&Fixture::weak_reversals(BATCH, Fixture::STRONG));
+            assert_eq!(
+                worker.decisions,
+                Fixture::information(BATCH),
+                "{selection:?}"
+            );
+            let whole_wave = simd == "INTER" && precision.starts_with("i8");
+            if whole_wave && !inter_i8.contains(kind) {
+                inter_i8.push(kind.clone());
+            }
+        }
+        let mut expected = Vec::new();
+        if BATCH.is_multiple_of(lanes(Precision::I8)) {
+            for schedule in ["flooding", "horizontal-layered", "vertical-layered"] {
+                for rule in ["ms", "oms-0.5", "ams-min"] {
+                    expected.extend([25, 50].map(|cap| format!("{schedule}:{rule}:{cap}")));
+                }
+            }
+        }
+        assert_eq!(inter_i8, expected);
+    }
+
+    #[test]
+    fn every_runnable_candidate_saturates_large_llrs() {
+        let fixture = Fixture::new();
+        for selection in runnable() {
+            let mut handle = fixture.build(&selection);
+            let frames = handle.wave();
+            assert_eq!(
+                decode(&mut handle, &Fixture::weak_reversals(frames, 1e6)),
+                Fixture::information(frames),
+                "{selection:?}"
+            );
+        }
+    }
+
+    /// A stalled lane keeps its wave iterating to the cap. Its companions, the
+    /// next wave and every clone decode as if it were absent.
+    #[test]
+    fn a_stalled_lane_leaves_companions_later_waves_and_clones_unchanged() {
+        let fixture = Fixture::new();
+        for selection in runnable() {
+            let mut handle = fixture.build(&selection);
+            let frames = handle.wave();
+            let easy = Fixture::weak_reversals(frames, Fixture::STRONG);
+            let corrected = Fixture::information(frames);
+            let (mut mixed, mut expected) = (easy.clone(), corrected.clone());
+            Fixture::stall(&mut mixed, &mut expected, frames - 1);
+
+            assert_eq!(decode(&mut handle, &mixed), expected, "{selection:?}");
+            let mut used = handle.replicate().expect("clone");
+            for decoder in [&mut handle, &mut used] {
+                assert_eq!(decode(decoder, &easy), corrected, "{selection:?}");
+                assert_eq!(decode(decoder, &mixed), expected, "{selection:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_archive_check_tells_every_specialization_apart() {
+        let fixture = Fixture::new();
+        let mut selections = runnable();
+        selections.sort_by_key(Selection::specialization);
+        selections.dedup_by_key(|selection| selection.specialization());
+        for (i, built) in selections.iter().enumerate() {
+            let handle = fixture.build(built);
+            for (j, wanted) in selections.iter().enumerate() {
+                assert_eq!(
+                    handle.check_specialization(wanted).is_ok(),
+                    i == j,
+                    "{built:?} for {wanted:?}"
+                );
+            }
+        }
+    }
+
+    /// AMS with the plain minimum decodes as MS: on noisy frames, some
+    /// converging and some not, every hard decision after every iteration is
+    /// equal. A wave stops after the first iteration whose decisions satisfy
+    /// all checks in all its lanes, so equal decisions at each cap also mean
+    /// equal iteration counts and equal wave stopping.
+    fn plain_minimum_ams_iterates_and_stops_as_min_sum(kind: Kind) {
+        const CAPS: u32 = 50;
+        let code = LdpcCode::nr_5g(NrBaseGraph::Bg1, 4);
+        let n = code.n();
+        let directory = gf2_core::test_scratch::scratch("aff3ct-ldpc-gaps");
+        let path = directory.join("h.alist");
+        write_alist(code.tanner_matrix(), &path).expect("alist");
+        let encoder = LdpcEncoder::new(code.clone()).expect("encoder");
+        let noisy = |variance, scale: f32| -> Vec<Vec<f32>> {
+            chunk_frames(&encoder, variance, 1, 0)
+                .take(32)
+                .map(|(_, llrs)| llrs.iter().map(|llr| llr.value() * scale).collect())
+                .collect()
+        };
+        // Min-sum is invariant to the LLR scale. The small one keeps the i8
+        // decoders in range at the code's high variable degrees; at full scale
+        // they saturate or wrap.
+        const IN_RANGE: f32 = 1.0 / 16.0;
+        let (mild, severe) = (noisy(0.4, IN_RANGE), noisy(4.0, IN_RANGE));
+        let mut mixed = mild.clone();
+        for (frame, severe) in mixed.iter_mut().zip(severe).step_by(2) {
+            *frame = severe;
+        }
+        let llrs = [mild, mixed, noisy(0.4, 1.0)].concat().concat();
+        let frames = llrs.len() / n;
+        let satisfied = |word: &[u8]| {
+            (0..code.m()).all(|row| {
+                let ones = code.tanner_matrix().row_iter(row).filter(|&v| word[v] == 1);
+                ones.count() % 2 == 0
+            })
+        };
+
+        let mut compared = 0;
+        // The scale of the quantizer changes the input alone, so the scales
+        // that every code's inventory holds stand for the others.
+        for min_sum in inventory("nr-bg1-r12").expect("inventory") {
+            if min_sum.validate().is_err() {
+                continue;
+            }
+            // The inventory's caps are 25 and 50; take each configuration once.
+            if (min_sum.kind, min_sum.rule, min_sum.iteration_cap) != (kind, Rule::MinSum, CAPS) {
+                continue;
+            }
+            // With every position in the information window, the decisions are
+            // the whole hard-decided word.
+            let decisions = |rule, iteration_cap| {
+                let selection = Selection {
+                    rule,
+                    iteration_cap,
+                    ..min_sum
+                };
+                let mut handle = Handle::build(&path, n, n, true, &selection)
+                    .unwrap_or_else(|error| panic!("{selection:?}: {error}"));
+                let mut words = vec![2; frames * n];
+                handle.decode(&llrs, &mut words, frames);
+                (handle.wave(), words)
+            };
+            let mut stops: Vec<Option<u32>> = Vec::new();
+            let mut mixed_wave = false;
+            for cap in 1..=CAPS {
+                let (wave, words) = decisions(Rule::MinSum, cap);
+                let ams = decisions(Rule::MinStar(MinStar::Min), cap);
+                assert!(ams == (wave, words.clone()), "{min_sum:?} at cap {cap}");
+                stops.resize(frames / wave, None);
+                for (stop, words) in stops.iter_mut().zip(words.chunks(wave * n)) {
+                    let valid = words.chunks(n).filter(|word| satisfied(word)).count();
+                    if valid == wave {
+                        stop.get_or_insert(cap);
+                    }
+                    mixed_wave |= valid > 0 && valid < wave;
+                }
+            }
+            // The frames exercise early stops, failures at the cap and, with
+            // several lanes, converged companions of a failing one.
+            assert!(stops.iter().flatten().any(|&stop| stop > 1), "{min_sum:?}");
+            assert!(stops.contains(&None), "{min_sum:?}");
+            assert_eq!(mixed_wave, min_sum.inter, "{min_sum:?}");
+            compared += 1;
+        }
+        // Scalar in four precisions and INTER in three.
+        assert_eq!(compared, 7);
+    }
+
+    #[test]
+    fn plain_minimum_ams_is_min_sum_under_flooding() {
+        plain_minimum_ams_iterates_and_stops_as_min_sum(Kind::Flooding);
+    }
+
+    #[test]
+    fn plain_minimum_ams_is_min_sum_under_horizontal_layers() {
+        plain_minimum_ams_iterates_and_stops_as_min_sum(Kind::HorizontalLayered);
+    }
+
+    #[test]
+    fn plain_minimum_ams_is_min_sum_under_vertical_layers() {
+        plain_minimum_ams_iterates_and_stops_as_min_sum(Kind::VerticalLayered);
+    }
+
+    #[test]
+    fn a_refused_candidate_reaches_no_constructor() {
+        let absent = Path::new("absent.alist");
+        let mut refused = 0;
+        for selection in inventory("dvb-t2-r12").expect("inventory") {
+            let error = Handle::build(absent, K, N, true, &selection)
+                .err()
+                .expect("an absent AList builds nothing");
+            match selection.validate() {
+                Ok(()) => assert!(error.contains("absent.alist"), "{selection:?}: {error}"),
+                Err(reason) => {
+                    assert_eq!(error, reason, "{selection:?}");
+                    refused += 1;
+                }
+            }
+        }
+        assert!(refused > 0);
+        for (kind, format, rule) in [
+            (Kind::Flooding, Format::F64, Rule::MinSum),
+            (Kind::HorizontalLayered, Format::F64, Rule::SumProduct),
+            (Kind::VerticalLayered, Format::F64, Rule::Offset(0.5)),
+            (Kind::LegacyLayered, Format::F64, Rule::MinSum),
+            (Kind::Flooding, Format::I8(4.0), Rule::Normalized(0.75)),
+            (Kind::LegacyLayered, Format::I8(4.0), Rule::MinSum),
+        ] {
+            let selection = Selection {
+                kind,
+                inter: true,
+                format,
+                rule,
+                iteration_cap: CAP,
+            };
+            assert!(selection.validate().is_err(), "{selection:?}");
+        }
+    }
+
+    /// The exclusions are AFF3CT's own refusals, apart from the undefined
+    /// constructors, which run nowhere, and the degenerate min-star rules.
+    /// Each AFF3CT exception resolves a stack trace, so one rule stands for
+    /// each schedule, precision and reason.
+    #[test]
+    fn the_library_refuses_what_the_inventory_excludes_as_unimplemented() {
+        let fixture = Fixture::new();
+        let mut seen = Vec::new();
+        for selection in inventory("dvb-t2-r12").expect("inventory") {
+            let degenerate = selection.kind != Kind::LegacyLayered
+                && matches!(
+                    selection.rule,
+                    Rule::MinStar(MinStar::Linear | MinStar::Exact)
+                );
+            let undefined = selection.inter && selection.format.precision() == Precision::F64;
+            let Err(reason) = selection.validate() else {
+                continue;
+            };
+            let case = (selection.kind, selection.format.precision(), reason);
+            if degenerate || undefined || seen.contains(&case) {
+                continue;
+            }
+            seen.push(case);
+            assert!(
+                Handle::create(
+                    &fixture.path,
+                    Fixture::K,
+                    Fixture::N,
+                    true,
+                    &selection,
+                    false
+                )
+                .is_err(),
+                "{selection:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parameter_the_decoder_cannot_represent_is_refused() {
+        let with = |format, rule| Selection {
+            format,
+            rule,
+            ..matched(CAP)
+        };
+        for (format, rule, accepted) in [
+            (Format::I8(4.0), Rule::Normalized(0.875), true),
+            (Format::I8(4.0), Rule::Normalized(0.8), false),
+            (Format::F32, Rule::Normalized(0.8), true),
+            (Format::F32, Rule::Normalized(0.0), false),
+            (Format::F32, Rule::Normalized(1.5), false),
+            (Format::F32, Rule::Normalized(f32::NAN), false),
+            (Format::I8(4.0), Rule::Offset(0.25), true),
+            (Format::I8(4.0), Rule::Offset(0.3), false),
+            (Format::I8(2.0), Rule::Offset(0.5), true),
+            (Format::I8(1.0), Rule::Offset(0.5), false),
+            (Format::I8(0.5), Rule::MinSum, true),
+            (Format::I8(0.0), Rule::MinSum, false),
+            (Format::I16(f32::INFINITY), Rule::MinSum, false),
+            (Format::F64, Rule::Offset(0.3), true),
+            (Format::F64, Rule::Offset(-0.5), false),
+        ] {
+            let selection = with(format, rule);
+            assert_eq!(selection.validate().is_ok(), accepted, "{selection:?}");
+        }
+        // The largest offset each message type holds, one quantum more, a
+        // product past f32 and one that vanishes.
+        for (scale, format, largest) in [
+            (4.0, Format::I8 as fn(f32) -> Format, 127.0),
+            (64.0, Format::I16, 32767.0),
+        ] {
+            for (scale, offset, reason) in [
+                (scale, largest / scale, None),
+                (scale, (largest + 1.0) / scale, Some("exceeds")),
+                (1e30, 1e30, Some("exceeds")),
+                (1e-30, 1e-30, Some("vanishes")),
+            ] {
+                let selection = with(format(scale), Rule::Offset(offset));
+                match (selection.validate(), reason) {
+                    (Ok(()), None) => assert_eq!(selection.offset(), largest),
+                    (Err(error), Some(word)) => assert!(error.contains(word), "{error}"),
+                    (result, _) => panic!("{selection:?}: {result:?}"),
+                }
+            }
+        }
+        let parsed = Selection::parse("flooding:oms-64:50", "none", "i8q4").expect("words");
+        assert!(parsed.validate().is_err());
+        assert!(matched(0).validate().is_err());
+        assert_eq!(with(Format::I8(4.0), Rule::Offset(0.5)).offset(), 2.0);
+        assert_eq!(with(Format::I16(64.0), Rule::Offset(0.5)).offset(), 32.0);
+        assert_eq!(with(Format::F32, Rule::Offset(0.5)).offset(), 0.5);
+    }
+
+    /// The scale reaches the decoder: codeword LLRs below half a quantum at the
+    /// coarse scale round to zero.
+    #[test]
+    fn the_quantizer_scale_decides_which_llrs_survive() {
+        let fixture = Fixture::new();
+        for (scale, survives) in [(4.0, true), (0.25, false)] {
+            let selection = Selection {
+                format: Format::I8(scale),
+                rule: Rule::MinSum,
+                ..matched(CAP)
+            };
+            let llrs = Fixture::weak_reversals(1, 1.0);
+            let decided = decode(&mut fixture.build(&selection), &llrs);
+            assert_eq!(
+                decided == Fixture::information(1),
+                survives,
+                "{selection:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_layered_schedule_refuses_to_ignore_the_syndrome() {
+        let fixture = Fixture::new();
+        for (kind, accepted) in [(Kind::Flooding, true), (Kind::HorizontalLayered, false)] {
+            let selection = Selection {
+                kind,
+                ..matched(CAP)
+            };
+            let built = Handle::build(&fixture.path, Fixture::K, Fixture::N, false, &selection);
+            assert_eq!(built.is_ok(), accepted, "{selection:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_matched_comparator_counts_iterations() {
+        let (_directory, path) = alist();
+        let layered = Selection {
+            kind: Kind::HorizontalLayered,
+            ..matched(CAP)
+        };
+        assert!(Handle::counting(&path, K, N, true, &layered).is_err());
+        let plain = Handle::build(&path, K, N, true, &matched(CAP)).expect("decoder");
+        let clone = selected().replicate().expect("clone");
+        assert_eq!(clone.specialization(), plain.specialization());
+    }
+
+    #[test]
+    fn a_cell_lists_every_candidate_once_and_gives_each_exclusion_a_reason() {
+        let lanes = |precision| match precision {
+            Precision::I8 => 32,
+            Precision::I16 => 16,
+            Precision::F32 | Precision::F64 => 8,
+        };
+        for corpus in ["dvb-t2-r12", "nr-bg1-r12"] {
+            let selections = inventory(corpus).expect("inventory");
+            for batch in [1, 8, 16, 32] {
+                let cell = candidates(corpus, batch, lanes).expect("candidates");
+                assert_eq!(cell.len(), selections.len());
+                for (candidate, selection) in cell.iter().zip(&selections) {
+                    let [kind, simd, precision] = &candidate.words;
+                    assert_eq!(
+                        Selection::parse(kind, simd, precision).as_ref(),
+                        Ok(selection)
+                    );
+                    let fits = !selection.inter
+                        || batch.is_multiple_of(lanes(selection.format.precision()));
+                    assert_eq!(
+                        candidate.excluded.is_none(),
+                        selection.validate().is_ok() && fits,
+                        "{candidate:?} batch {batch}"
+                    );
+                }
+                let mut words: Vec<_> = cell.iter().map(|candidate| &candidate.words).collect();
+                words.sort();
+                words.dedup();
+                assert_eq!(words.len(), cell.len());
+            }
+        }
+        assert!(inventory("other").is_err());
+    }
+
+    /// A selected scale adds one candidate beside the common one and leaves
+    /// every other setting alone. Plain-minimum AMS takes the scales of MS.
+    #[test]
+    fn a_selected_scale_adds_one_runnable_candidate_beside_the_common_scale() {
+        let common = [Format::I8(4.0), Format::I16(64.0), Format::F32, Format::F64];
+        for (corpus, added) in [("dvb-t2-r12", true), ("nr-bg1-r12", false)] {
+            let selections = inventory(corpus).expect("inventory");
+            let selected: Vec<_> = selections
+                .iter()
+                .filter(|selection| !common.contains(&selection.format))
+                .collect();
+            assert_eq!(!selected.is_empty(), added, "{corpus}");
+            for selection in selected {
+                assert_eq!(selection.validate(), Ok(()), "{selection:?}");
+                let beside = |rule| {
+                    selections
+                        .iter()
+                        .filter(|other| {
+                            let same = Selection {
+                                format: other.format,
+                                rule,
+                                ..*selection
+                            };
+                            **other == same && other.format.precision() == Precision::I8
+                        })
+                        .map(|other| other.format)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    beside(selection.rule),
+                    [Format::I8(4.0), selection.format],
+                    "{selection:?}"
+                );
+                if selection.rule == Rule::MinSum {
+                    assert_eq!(beside(Rule::MinStar(MinStar::Min)), beside(Rule::MinSum));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn words_outside_the_inventory_are_refused() {
+        for (kind, simd, precision) in [
+            ("flooding", "none", "f32"),
+            ("sideways:ms:50", "none", "f32"),
+            ("flooding:nms:50", "none", "f32"),
+            ("flooding:nms-x:50", "none", "f32"),
+            ("flooding:gala:50", "none", "f32"),
+            ("flooding:ms:many", "none", "f32"),
+            ("flooding:ms:50", "INTRA", "f32"),
+            ("flooding:ms:50", "none", "f16"),
+            ("flooding:ms:50", "none", "i8"),
+            ("flooding:ms:50", "none", "f32q4"),
+            ("flooding:ms:50", "none", "i8qx"),
+        ] {
+            assert!(
+                Selection::parse(kind, simd, precision).is_err(),
+                "{kind} {simd} {precision}"
+            );
+        }
     }
 }

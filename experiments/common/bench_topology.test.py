@@ -34,8 +34,8 @@ class TopologyTest(unittest.TestCase):
         self.assertEqual(select(host, "core", {}), "0")
         self.assertEqual(select(host, "nr", {}), "0,1,2,3 1,2")
         self.assertEqual(select(host, "ldpc", {}).splitlines(), [
-            "0,1,2,3", "1 1 pinned", "1 8 pinned", "1 16 pinned",
-            "2 8 pinned", "2 16 pinned", "4 16 pinned",
+            "0,1,2,3", "1 1 pinned", "1 8 pinned", "1 16 pinned", "1 32 pinned",
+            "2 8 pinned", "2 16 pinned", "2 32 pinned", "4 16 pinned",
             "2 16 unpinned", "4 16 unpinned",
         ])
         self.assertEqual(select(host, "nr", {"ENCODE_COMPARE_WORKERS": "4,1,12"}),
@@ -52,8 +52,8 @@ class TopologyTest(unittest.TestCase):
         self.assertEqual(select(host, "core", {}), "8")
         self.assertEqual(select(host, "indication", {}), "6-9")
         self.assertTrue(select(host, "nr", {}).endswith(" 1,12"))
-        self.assertEqual(select(host, "ldpc", {}).splitlines()[4:], [
-            "12 8 pinned", "12 16 pinned", "24 16 pinned",
+        self.assertEqual(select(host, "ldpc", {}).splitlines()[5:], [
+            "12 8 pinned", "12 16 pinned", "12 32 pinned", "24 16 pinned",
             "12 16 unpinned", "24 16 unpinned",
         ])
 
@@ -77,7 +77,8 @@ class TopologyTest(unittest.TestCase):
         host = self.fixture("0-3", cores, ["0-3"] * 4, {3})
         self.assertEqual(select(host, "nr", {}), "3 1")
         self.assertEqual(select(host, "ldpc", {}).splitlines(), [
-            "3", "1 1 pinned", "1 8 pinned", "1 16 pinned", "1 16 unpinned",
+            "3", "1 1 pinned", "1 8 pinned", "1 16 pinned", "1 32 pinned",
+            "1 16 unpinned",
         ])
 
 

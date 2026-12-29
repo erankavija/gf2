@@ -4,14 +4,15 @@ use crate::arm::{
     self, ArmResult, ConversionCosts, DecoderCase, Normalization, NormalizationKind, Precision,
     Schedule, Stopping, StoppingKind, ARM_RESULT_SCHEMA,
 };
+use crate::comparison_code::ComparisonCode;
 use crate::driver::{report_iterations, run_cell, CellRun, IterationSource};
 use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::ldpc::DecoderAlgorithm;
 use gf2_coding::ldpc::QcRouteBounds;
 pub use gf2_coding::ldpc::{BatchRoute, LaneBackend};
 use gf2_coding::ldpc::{
-    DecoderConfig, LayeredConfig, LayeredDecoder, LdpcBatchDecoder, LdpcCode, QcDecoder,
-    QuasiCyclicLdpc,
+    DecoderConfig, LayeredConfig, LayeredDecoder, LayeredRule, LdpcBatchDecoder, LdpcCode,
+    QcDecoder, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeIntoResult};
@@ -26,7 +27,7 @@ pub fn config(factor: f32, stopping: bool) -> DecoderConfig {
     DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(factor), stopping)
 }
 use crate::workload::{check_request, median_u64, Workload};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -60,6 +61,38 @@ pub fn route_selectors(route: BatchRoute) -> DecodeSelectors {
             .with_qc_route(QcRouteBounds::CLOSED),
         BatchRoute::Qc(_) => DecodeSelectors::CONSERVATIVE,
     }
+}
+
+/// The route of one wave of a batch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WaveRoute {
+    pub frames: usize,
+    #[serde(serialize_with = "debug_name")]
+    pub route: BatchRoute,
+}
+
+fn debug_name<S: Serializer>(route: &BatchRoute, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(&format_args!("{route:?}"))
+}
+
+/// The route production selects for each distinct wave of a batch of `batch`
+/// frames at `workers` configured workers: the full waves, then a shorter
+/// final wave.
+#[must_use]
+pub fn wave_routes(
+    decoder: &LdpcBatchDecoder,
+    batch: usize,
+    workers: NonZeroUsize,
+) -> Vec<WaveRoute> {
+    let rest = if batch > LANES { batch % LANES } else { 0 };
+    [batch.min(LANES), rest]
+        .into_iter()
+        .filter(|&frames| frames > 0)
+        .map(|frames| WaveRoute {
+            frames,
+            route: decoder.batch_route_with_workers(frames, workers),
+        })
+        .collect()
 }
 
 /// A stage of one worker batch, in execution order.
@@ -148,6 +181,34 @@ impl BatchWorker {
     #[must_use]
     pub fn outcomes(&self) -> &[DecodeIntoResult] {
         &self.outcomes
+    }
+
+    /// The routes each distinct wave of the worker's batch decodes on,
+    /// observed by decoding the leading frames of the last batch as one wave
+    /// of each size. Overwrites the outcomes and codewords of the last batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a wave decodes on another route than
+    /// [`wave_routes`] gives it.
+    pub fn executed_routes(&mut self, workers: NonZeroUsize) -> Result<Vec<WaveRoute>, String> {
+        let selected = wave_routes(&self.decoder, self.decoded.len(), workers);
+        for WaveRoute { frames, route } in &selected {
+            let views: Vec<&[Llr]> = self.packed.chunks_exact(self.n).take(*frames).collect();
+            self.decoder.decode_batch_with_workers(
+                &views,
+                &mut self.decoded[..*frames],
+                &mut self.outcomes[..*frames],
+                workers,
+            );
+            let executed = self.decoder.last_wave_route();
+            if executed != Some(*route) {
+                return Err(format!(
+                    "a wave of {frames} frames decoded on {executed:?} after selecting {route:?}"
+                ));
+            }
+        }
+        Ok(selected)
     }
 
     /// Bytes of the decoder's lane workspace.
@@ -295,6 +356,12 @@ impl<D: FrameDecoder> FrameWorker<D> {
         &self.decoder
     }
 
+    /// Iteration cap of every frame.
+    #[must_use]
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+
     /// Decodes every frame of `llrs`, `n` values per frame, and extracts the
     /// information-window hard decisions.
     ///
@@ -357,6 +424,32 @@ impl FrameDecoder for LayeredDecoder {
 /// Iteration cap of the layered route.
 pub const LAYERED_ITERATION_CAP: usize = 25;
 
+/// The layered configuration of the comparison code a case names.
+///
+/// # Errors
+///
+/// Returns an error for another code name.
+pub fn corpus_layered_config(corpus: &str) -> Result<LayeredConfig, String> {
+    match corpus {
+        "dvb-t2-r12" => Ok(LayeredConfig::dvb_t2()),
+        "nr-bg1-r12" => Ok(LayeredConfig::nr_5g()),
+        other => Err(format!("no layered configuration for {other}")),
+    }
+}
+
+/// The normalization factor of [`corpus_layered_config`].
+///
+/// # Errors
+///
+/// As [`corpus_layered_config`], and for a configuration that is not
+/// normalized min-sum.
+pub fn corpus_layered_factor(corpus: &str) -> Result<f32, String> {
+    match corpus_layered_config(corpus)?.rule() {
+        LayeredRule::Normalized { eighths } => Ok(f32::from(eighths) / 8.0),
+        other => Err(format!("{corpus} decodes under {other:?}")),
+    }
+}
+
 /// A [`FrameWorker`] on [`LayeredDecoder`] with the corpus code's layered
 /// configuration and [`LAYERED_ITERATION_CAP`], on the portable kernel when
 /// `portable` is set.
@@ -371,11 +464,7 @@ pub fn layered_worker(
     batch: usize,
     portable: bool,
 ) -> Result<FrameWorker<LayeredDecoder>, String> {
-    let config = match corpus {
-        "dvb-t2-r12" => LayeredConfig::dvb_t2(),
-        "nr-bg1-r12" => LayeredConfig::nr_5g(),
-        other => return Err(format!("no layered configuration for {other}")),
-    };
+    let config = corpus_layered_config(corpus)?;
     let decoder = LayeredDecoder::with_config(code, config).map_err(|error| error.to_string())?;
     let decoder = if portable {
         decoder.with_portable_kernel()
@@ -407,23 +496,60 @@ pub fn corpus_structure(corpus: &str) -> Result<QuasiCyclicLdpc, String> {
     }
 }
 
+/// The bundle's code from the indexed edges of its AList alone, without block
+/// description or constructor provenance.
+///
+/// # Errors
+///
+/// Returns an error when the AList is unreadable, or when the dimensions
+/// differ from the manifest.
+pub fn raw_corpus_code(workload: &Workload) -> Result<LdpcCode, String> {
+    let code = crate::bundle::read_alist_code(&workload.alist()).map_err(|e| e.to_string())?;
+    if code.n() != workload.manifest.n || code.k() != workload.manifest.k {
+        return Err("the bundle dimensions differ from the built code".to_owned());
+    }
+    Ok(code)
+}
+
 /// The bundle's AList code with its corpus structure attached after an
 /// exact parity-check comparison.
 ///
 /// # Errors
 ///
-/// Returns an error when the AList is unreadable, the dimensions differ from
-/// the manifest, the code has no block description, or its parity-check
-/// matrix differs from the description's lifted matrix.
+/// As [`raw_corpus_code`] and [`attach_corpus_structure`].
 pub fn structured_corpus_code(workload: &Workload) -> Result<LdpcCode, String> {
-    let mut code = crate::bundle::read_alist_code(&workload.alist()).map_err(|e| e.to_string())?;
-    if code.n() != workload.manifest.n || code.k() != workload.manifest.k {
-        return Err("the bundle dimensions differ from the built code".to_owned());
-    }
-    let corpus = &workload.manifest.code;
+    attach_corpus_structure(raw_corpus_code(workload)?, &workload.manifest.code)
+}
+
+/// `code` with the block description of `corpus` attached.
+///
+/// # Errors
+///
+/// Returns an error when `corpus` has no block description, or when the
+/// parity-check matrix differs from the description's lifted matrix.
+pub fn attach_corpus_structure(mut code: LdpcCode, corpus: &str) -> Result<LdpcCode, String> {
     if !code.attach_quasi_cyclic(&corpus_structure(corpus)?) {
         return Err(format!(
             "the parity-check matrix of {corpus} differs from its block description"
+        ));
+    }
+    Ok(code)
+}
+
+/// The code of `corpus` from its standard's constructor, after an exact
+/// comparison of the indexed edges with `raw`.
+///
+/// # Errors
+///
+/// Returns an error for another code name, or when an edge differs.
+pub fn standard_corpus_code(raw: &LdpcCode, corpus: &str) -> Result<LdpcCode, String> {
+    let code = ComparisonCode::parse(corpus)?.build();
+    let (standard, recorded) = (code.tanner_matrix(), raw.tanner_matrix());
+    let equal = (code.m(), code.n()) == (raw.m(), raw.n())
+        && (0..code.m()).all(|row| standard.row_iter(row).eq(recorded.row_iter(row)));
+    if !equal {
+        return Err(format!(
+            "the parity-check matrix of {corpus} differs from its standard constructor"
         ));
     }
     Ok(code)

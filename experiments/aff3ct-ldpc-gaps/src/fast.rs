@@ -8,9 +8,10 @@ use crate::workload::{median_u64, Workload};
 use std::io::Write;
 use std::time::Instant;
 
-/// Iteration cap of every fast-bench decoder.
+/// Iteration cap of the gf2 flooding routes with explicit settings.
 pub const ITERATION_CAP: u32 = 50;
-/// Normalized min-sum factor of every fast-bench decoder.
+/// Normalized min-sum factor of the gf2 flooding routes with explicit settings,
+/// and a factor of the AFF3CT candidates.
 pub const NORMALIZATION: f32 = 0.75;
 /// Untimed calls of each worker before its timed calls.
 pub const WARM_CALLS: usize = 2;
@@ -45,6 +46,29 @@ impl Pinning {
             Self::Unpinned => "unpinned",
         }
     }
+}
+
+/// One configuration a comparison cell runs or leaves out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// `KIND SIMD PRECISION` of [`FastCell`].
+    pub words: [String; 3],
+    /// Why the cell leaves the configuration out.
+    pub excluded: Option<String>,
+}
+
+/// Writes one line per candidate: its words, a tab, and the reason of an
+/// excluded one.
+///
+/// # Errors
+///
+/// Returns an error when writing to `out` fails.
+pub fn write_candidates(candidates: &[Candidate], out: &mut dyn Write) -> Result<(), String> {
+    for candidate in candidates {
+        let reason = candidate.excluded.as_deref().unwrap_or_default();
+        writeln!(out, "{}\t{reason}", candidate.words.join(" ")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// `BUNDLE CODE KIND SIMD PRECISION WORKERS BATCH CALLS PINNING`.
@@ -94,43 +118,29 @@ impl FastCell {
         })
     }
 
-    /// Loads the bundle with the fast-bench decoder settings.
+    /// Loads the bundle of the cell.
     ///
     /// # Errors
     ///
-    /// As [`Workload::load`], and when the bundle holds fewer than `batch`
-    /// frames.
+    /// As [`load`].
     pub fn load(&self) -> Result<Workload, String> {
-        let workload = Workload::load(&DecoderCase {
-            bundle: self.bundle.clone(),
-            code: self.code.clone(),
-            iteration_cap: ITERATION_CAP,
-            normalization_factor: NORMALIZATION,
-            syndrome_stopping: true,
-            batch_size: self.batch as u32,
-            quality_frames: 0,
-            decisions_out: None,
-        })?;
-        if self.batch > workload.manifest.frames {
-            return Err(format!("the bundle holds fewer than {} frames", self.batch));
-        }
-        Ok(workload)
+        load(&self.bundle, &self.code, self.batch)
     }
 
     /// Runs `init` and then [`WARM_CALLS`] and `calls` calls of `call` on
     /// each of `workers` threads placed as `pinning` says, and returns the
-    /// median over workers of each worker's median call time. Timed calls
-    /// start together.
+    /// median over workers of each worker's median call time, with the
+    /// workers in index order. Timed calls start together.
     ///
     /// # Errors
     ///
     /// Returns an error when the host has fewer CPUs than pinned workers,
     /// when pinning or `init` fails, or when a worker panics.
-    pub fn median_call_ns<W>(
+    pub fn median_call_ns<W: Send>(
         &self,
         init: impl Fn(usize) -> Result<W, String> + Sync,
         call: impl Fn(&mut W) + Sync,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Vec<W>), String> {
         let cpus = match self.pinning {
             Pinning::Pinned => {
                 let cpus = physical_first_cpus()?;
@@ -147,11 +157,11 @@ impl FastCell {
         };
         let start = std::sync::Barrier::new(self.workers);
         let timed = std::sync::Barrier::new(self.workers);
-        let medians = std::thread::scope(|scope| {
+        let (medians, workers) = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..self.workers)
                 .map(|index| {
                     let (init, call, start, timed, cpus) = (&init, &call, &start, &timed, &cpus);
-                    scope.spawn(move || -> Result<u64, String> {
+                    scope.spawn(move || -> Result<(u64, W), String> {
                         // Every worker reaches both barriers, so one failure
                         // cannot leave the others waiting. The second one
                         // starts the timed calls of all workers together, so
@@ -182,21 +192,22 @@ impl FastCell {
                                 begin.elapsed().as_nanos() as u64
                             })
                             .collect();
-                        Ok(median_u64(nanoseconds))
+                        Ok((median_u64(nanoseconds), worker))
                     })
                 })
                 .collect();
             handles
                 .into_iter()
                 .map(|handle| handle.join().map_err(|_| "a worker panicked".to_owned())?)
-                .collect::<Result<Vec<u64>, String>>()
+                .collect::<Result<(Vec<u64>, Vec<W>), String>>()
         })?;
-        Ok(median_u64(medians))
+        Ok((median_u64(medians), workers))
     }
 
     /// Writes the cell's JSON line to `out`. `frame_errors` counts the frames
     /// of the untimed quality pass over `quality_frames` frames that decode
-    /// with an information-bit error.
+    /// with an information-bit error, and `settings` holds what the decoder
+    /// reports of itself.
     ///
     /// # Errors
     ///
@@ -210,6 +221,7 @@ impl FastCell {
         median_call_ns: u64,
         quality_frames: usize,
         frame_errors: usize,
+        settings: &serde_json::Value,
         out: &mut dyn Write,
     ) -> Result<(), String> {
         let frames_per_second = (self.workers * self.batch) as f64 / (median_call_ns as f64 * 1e-9);
@@ -232,31 +244,59 @@ impl FastCell {
                 "info_mbps": frames_per_second * k as f64 / 1e6,
                 "quality_frames": quality_frames,
                 "frame_errors": frame_errors,
+                "settings": settings,
             })
         )
         .map_err(|error| error.to_string())
     }
 }
 
-/// Frames of `decisions` (`k` bytes per frame, from frame 0) with an
-/// information-bit error.
+/// Loads a bundle of `code` with at least `batch` frames. The case's decoder
+/// settings are not read from it.
+///
+/// # Errors
+///
+/// As [`Workload::load`], and when the bundle holds fewer than `batch` frames.
+pub fn load(bundle: &str, code: &str, batch: usize) -> Result<Workload, String> {
+    let workload = Workload::load(&DecoderCase {
+        bundle: bundle.to_owned(),
+        code: code.to_owned(),
+        iteration_cap: ITERATION_CAP,
+        normalization_factor: NORMALIZATION,
+        syndrome_stopping: true,
+        batch_size: batch as u32,
+        quality_frames: 0,
+        decisions_out: None,
+    })?;
+    if batch > workload.manifest.frames {
+        return Err(format!("the bundle holds fewer than {batch} frames"));
+    }
+    Ok(workload)
+}
+
+/// Indices of the frames of `decisions` (`k` bytes per frame, from frame 0)
+/// with an information-bit error.
 #[must_use]
-pub fn erroneous_frames(workload: &Workload, decisions: &[u8]) -> usize {
+pub fn erroneous_frames(workload: &Workload, decisions: &[u8]) -> Vec<usize> {
     workload
         .frame_errors(0, decisions)
         .iter()
-        .filter(|&&errors| errors > 0)
-        .count()
+        .enumerate()
+        .filter(|(_, &errors)| errors > 0)
+        .map(|(frame, _)| frame)
+        .collect()
 }
 
 /// Runs `run` on the process arguments and `out`, and maps an error to a
 /// failing exit status and a line on `err` with the program name.
 /// `--digests <path>...` writes the SHA-256 of the executable and of each path
-/// to `out` instead.
+/// to `out` instead, and `--candidates CODE BATCH` the lines of
+/// [`write_candidates`] for `candidates(CODE, BATCH)`.
 pub fn main_with(
     program: &str,
     mut out: &mut dyn Write,
     err: &mut dyn Write,
+    candidates: impl FnOnce(&str, usize) -> Result<Vec<Candidate>, String>,
     run: impl FnOnce(&[String], &mut dyn Write) -> Result<(), String>,
 ) -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -265,6 +305,9 @@ pub fn main_with(
             experiments_common::write_executable_digests(&mut out, paths)
                 .map_err(|error| error.to_string())
         }
+        Some((flag, [code, batch])) if flag == "--candidates" => positive(batch, "BATCH")
+            .and_then(|batch| candidates(code, batch))
+            .and_then(|candidates| write_candidates(&candidates, out)),
         _ => run(&args, out),
     };
     match result {

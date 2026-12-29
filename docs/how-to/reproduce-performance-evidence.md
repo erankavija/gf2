@@ -62,7 +62,7 @@ cpptrace configuration cannot select another symbol backend.
 ```sh
 cmake -S "$GF2_AFF3CT_ROOT" -B "$GF2_AFF3CT_ROOT/build" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CXX_FLAGS="-O3 -march=native -funroll-loops" \
+    -DCMAKE_CXX_FLAGS="-O3 -march=native -funroll-loops -faligned-new" \
     -DAFF3CT_COMPILE_STATIC_LIB=ON -DAFF3CT_COMPILE_SHARED_LIB=OFF \
     -DAFF3CT_MPI=OFF -DAFF3CT_LINK_GSL=OFF -DAFF3CT_LINK_MKL=OFF \
     -DAFF3CT_INCLUDE_SPU_LIB=ON -DSPU_STACKTRACE=ON \
@@ -70,6 +70,10 @@ cmake -S "$GF2_AFF3CT_ROOT" -B "$GF2_AFF3CT_ROOT/build" \
     -DCPPTRACE_GET_SYMBOLS_WITH_LIBDWARF=OFF
 cmake --build "$GF2_AFF3CT_ROOT/build" --target aff3ct-static-lib cpptrace-lib
 ```
+
+AFF3CT compiles its inter-frame flooding, vertical-layered and AMS decoders only
+with `-faligned-new`. The LDPC decoder harness reports each of these
+configurations as failed when the archive lacks it.
 
 The [shared build code](../../experiments/common/aff3ct.rs) compiles the
 C++17 adapters with `-O3 -march=native -DNDEBUG` and the archive's feature

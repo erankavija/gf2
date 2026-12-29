@@ -33,4 +33,5 @@ codegen-units = 16
 debug-assertions = true
 
 [dev-dependencies]
+gf2-coding = { path = "../../../crates/gf2-coding" }
 gf2-core = { path = "../../../crates/gf2-core", features = ["test-support"] }
