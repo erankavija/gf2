@@ -3073,9 +3073,8 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// merge. Pivots clear unused rows first, then clear earlier pivot rows in
     /// reverse order to avoid propagating intermediate entries. Each selected
     /// pivot remains its row's leading entry, so sorting by that column yields
-    /// canonical RREF. Pivot scaling and merges use direct products through the
-    /// configured
-    /// [extension degree](crate::tuning::SparseSelectors::rref_direct_max_degree).
+    /// canonical RREF. Pivot scaling and merges use direct products over quadratic
+    /// extensions and the field's batch hook elsewhere.
     ///
     /// # Panics
     ///
@@ -3346,12 +3345,17 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             }
         }
 
-        let tuning = crate::tuning::active();
-        let sparse = tuning.sparse();
-        let batch = self.values.first().is_some_and(|value| {
-            let degree = value.extension_degree();
-            degree == 1 || degree > sparse.rref_direct_max_degree()
-        });
+        use crate::reference::PivotProducts;
+        // A degree-d map stages 2d coefficients for d² products per entry.
+        // Prime fields already have a native batch hook.
+        let batch = match choice.pivot_products {
+            PivotProducts::Automatic => self
+                .values
+                .first()
+                .is_some_and(|v| v.extension_degree() != 2),
+            PivotProducts::Direct => false,
+            PivotProducts::Batch => true,
+        };
         let mut eliminate =
             |pivot: &[(usize, F)], targets: &mut [Vec<(usize, F)>], fields: &mut WorkspacePart| {
                 let pc = pivot[0].0;

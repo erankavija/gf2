@@ -11,11 +11,11 @@ use gf2_core::tuning;
 const MERSENNE_31: u64 = 2_147_483_647;
 
 support::fresh_tuning_test!(
-    keller_gehrig_matches_cubic_under_an_installed_solve_profile,
+    keller_gehrig_matches_cubic_under_an_installed_prime_profile,
     {
-        let profile = support::prepared_core_json(r#"{"ple": {"panel_base_max_cols": 4}}"#)
+        let profile = support::prepared_core_json(r#"{"prime_route": {"resident_min_order": 4}}"#)
             .expect("test profile is valid");
-        // Only a nontrivial KG attempt consumes the solve's tuning profile.
+        // Trivial and invalid inputs leave process tuning unresolved.
         for n in [0, 1] {
             let a = FieldMatrix::<Fp<MERSENNE_31>>::zeros(n, n);
             assert_eq!(a.charpoly_keller_gehrig(0).unwrap().degree(), Some(n));

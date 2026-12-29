@@ -355,10 +355,17 @@ fn conformance<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F) {
 }
 
 fn conformance_shapes<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F, boundaries: &[usize]) {
-    conformance_rectangular(m, element, boundaries, boundaries);
+    conformance_rectangular(
+        gf2_core::reference::Routes::AUTOMATIC,
+        m,
+        element,
+        boundaries,
+        boundaries,
+    );
 }
 
 fn conformance_rectangular<F: PanelCarrier>(
+    routes: gf2_core::reference::Routes,
     m: usize,
     element: impl Fn(u64) -> F,
     inner: &[usize],
@@ -428,7 +435,8 @@ fn conformance_rectangular<F: PanelCarrier>(
                             reset_panel_observation();
                             reset_last_gemm_axpy_dispatch_route();
                             match diagonals {
-                                None => gemm_axpy_into_view_with_panel_threshold(
+                                None => gf2_core::reference::panel_gemm_axpy_into_view(
+                                    routes,
                                     alpha.clone(),
                                     &a,
                                     &b,
@@ -436,21 +444,24 @@ fn conformance_rectangular<F: PanelCarrier>(
                                     got.submat_mut(2..m + 2, 3..n + 3),
                                     threshold,
                                 ),
-                                Some((da, db)) => gemm_axpy_into_view_diag_with_panel_threshold(
-                                    da,
-                                    alpha.clone(),
-                                    &a,
-                                    db,
-                                    &b,
-                                    beta.clone(),
-                                    got.submat_mut(2..m + 2, 3..n + 3),
-                                    threshold,
-                                ),
+                                Some((da, db)) => {
+                                    gf2_core::reference::panel_gemm_axpy_into_view_diag(
+                                        routes,
+                                        da,
+                                        alpha.clone(),
+                                        &a,
+                                        db,
+                                        &b,
+                                        beta.clone(),
+                                        got.submat_mut(2..m + 2, 3..n + 3),
+                                        threshold,
+                                    )
+                                }
                             }
                             if diagonals.is_none() && k == n && alpha == &one && beta == &one {
                                 let mut lent = before.clone();
                                 let used = F::try_panel_gemm_with_workspace(
-                                    gf2_core::reference::Routes::AUTOMATIC,
+                                    routes,
                                     (alpha, beta),
                                     &a,
                                     &b,
@@ -470,7 +481,12 @@ fn conformance_rectangular<F: PanelCarrier>(
                                 );
                                 assert_eq!(
                                     last_panel_observation(),
-                                    Some(expected_panels(&zero, threshold, m, k, n))
+                                    Some(panel_products::expected_route(
+                                        routes,
+                                        &zero,
+                                        threshold,
+                                        (m, k, n)
+                                    ))
                                 );
                             } else {
                                 assert_eq!(last_panel_observation(), None);
@@ -481,7 +497,8 @@ fn conformance_rectangular<F: PanelCarrier>(
                 if diagonals.is_none() {
                     for threshold in panel_thresholds(&zero) {
                         let mut got = before.clone();
-                        gemm_into_view_with_panel_threshold(
+                        gf2_core::reference::panel_gemm_into_view(
+                            routes,
                             &a,
                             &b,
                             got.submat_mut(2..m + 2, 3..n + 3),
@@ -623,7 +640,7 @@ macro_rules! carrier_boundaries {
             $(
                 #[test]
                 fn $case() {
-                    conformance_rectangular($m, $element, $inner, &BOUNDARIES);
+                    conformance_rectangular(gf2_core::reference::Routes::AUTOMATIC,$m, $element, $inner, &BOUNDARIES);
                 }
             )+
         }
@@ -1128,46 +1145,50 @@ fn fused_algorithms_match_for_quartic_and_insufficient_prime_points() {
     );
 }
 
-#[path = "support/core_tuning.rs"]
-mod support;
-
-fn wide_fused_products(route: gf2_core::tuning::MontgomeryGemmRoute) {
-    panel_products::install_wide(route);
-    conformance_shapes(
+fn wide_fused_products(route: gf2_core::reference::MontgomeryKernel) {
+    let routes = panel_products::wide(route);
+    conformance_rectangular(
+        routes,
         3,
         |s| ConstQuotient::<2, P62Modulus>::new([Fp::new(s), Fp::new(s + 1)]),
         &[0, 1, 5],
+        &[0, 1, 5],
     );
-    conformance_shapes(
+    conformance_rectangular(
+        routes,
         3,
         |s| ConstQuotient::<4, Quartic62>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
+        &[0, 1, 5],
         &[0, 1, 5],
     );
 }
 
-support::fresh_tuning_test!(
-    shape_specific_gemm_does_not_opt_into_blocked_trsm,
-    {
-        use gf2_core::field::triangular::{
-            last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
-        };
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
-        let rhs = FieldMatrix::<Fp<P62>>::identity(96);
-        let factors = rhs.clone().ple();
-        reset_last_effective_trsm_panel_rows();
-        let solution = factors.solve_batch(&rhs).expect("identity is invertible");
-        assert_eq!(last_effective_trsm_panel_rows(), None);
-        assert_eq!(solution, rhs);
-    },
-    fused_digit_montgomery,
-    {
-        wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::Digits);
-    },
-    fused_integer_montgomery,
-    {
-        wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::Integer);
-    }
-);
+#[test]
+fn shape_specific_gemm_does_not_opt_into_blocked_trsm() {
+    use gf2_core::field::triangular::{
+        last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
+    };
+    let routes = panel_products::wide(gf2_core::reference::MontgomeryKernel::Digits);
+    let rhs = FieldMatrix::<Fp<P62>>::identity(96);
+    let factors = routes.on(&rhs).ple();
+    reset_last_effective_trsm_panel_rows();
+    let solution = routes
+        .on(&factors)
+        .solve_batch(&rhs)
+        .expect("identity is invertible");
+    assert_eq!(last_effective_trsm_panel_rows(), None);
+    assert_eq!(solution, rhs);
+}
+
+#[test]
+fn fused_digit_montgomery() {
+    wide_fused_products(gf2_core::reference::MontgomeryKernel::Digits);
+}
+
+#[test]
+fn fused_integer_montgomery() {
+    wide_fused_products(gf2_core::reference::MontgomeryKernel::Integer);
+}
 
 fn check_view_hook<F: ConstField>(expected: GemmAxpyRoute) {
     let a = FieldMatrix::<F>::identity(16);

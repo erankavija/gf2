@@ -118,7 +118,7 @@ fn route_at<F: FiniteField>(
 /// classical `O(n³)` at the base case. The scratch held along one
 /// recursion path is `O(n²)`.
 pub fn gemm_winograd<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-    gemm_winograd_entry(a, b, WinogradAdmission::Structural).0
+    gemm_winograd_entry(Routes::AUTOMATIC, a, b, WinogradAdmission::Structural).0
 }
 
 /// [`gemm_winograd`] that also returns the route its top level executed:
@@ -134,7 +134,16 @@ pub fn gemm_winograd_observed<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> (FieldMatrix<F>, WinogradRoute) {
-    gemm_winograd_entry(a, b, WinogradAdmission::Structural)
+    observe_dispatch(Routes::AUTOMATIC, a, b)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn observe_dispatch<F: FiniteField>(
+    routes: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+) -> (FieldMatrix<F>, WinogradRoute) {
+    gemm_winograd_entry(routes, a, b, WinogradAdmission::Structural)
 }
 
 /// [`gemm_winograd`] with an explicit peel dimension in place of the
@@ -153,16 +162,26 @@ pub fn gemm_winograd_with_threshold<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: usize,
 ) -> FieldMatrix<F> {
-    gemm_winograd_entry(a, b, WinogradAdmission::MinDim(threshold)).0
+    gemm_winograd_with_threshold_dispatch(Routes::AUTOMATIC, a, b, threshold)
+}
+
+pub(crate) fn gemm_winograd_with_threshold_dispatch<F: FiniteField>(
+    choice: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    threshold: usize,
+) -> FieldMatrix<F> {
+    gemm_winograd_entry(choice, a, b, WinogradAdmission::MinDim(threshold)).0
 }
 
 /// Resolves both factors before the first level asks an entry for its route.
 fn gemm_winograd_entry<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     admission: WinogradAdmission,
 ) -> (FieldMatrix<F>, WinogradRoute) {
-    let run = |a: &_, b: &_| gemm_winograd_inner(Routes::AUTOMATIC, a, b, admission, None);
+    let run = |a: &_, b: &_| gemm_winograd_inner(choice, a, b, admission, None);
     match mixed_slices([a.as_data_slice(), b.as_data_slice()]) {
         Some(w) => run(&a.rebind_like(w), &b.rebind_like(w)),
         None => run(a, b),
@@ -451,7 +470,10 @@ mod tests {
                 let admission = threshold.map_or(WinogradAdmission::Structural, |min| {
                     WinogradAdmission::MinDim(min)
                 });
-                assert_eq!(gemm_winograd_entry(lhs, rhs, admission).1, route);
+                assert_eq!(
+                    gemm_winograd_entry(Routes::AUTOMATIC, lhs, rhs, admission).1,
+                    route
+                );
                 let product = match threshold {
                     Some(min) => gemm_winograd_with_threshold(lhs, rhs, min),
                     None => gemm_winograd(lhs, rhs),

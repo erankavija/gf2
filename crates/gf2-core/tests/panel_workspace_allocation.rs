@@ -73,7 +73,10 @@ fn warm_byte_lane_product_reuses_packed_storage() {
 
 #[test]
 fn classical_gemm_pack_belongs_to_each_loan() {
-    fn check<F: ConstField>(lent: bool) {
+    classical_loans(Routes::AUTOMATIC);
+}
+fn classical_loans(routes: Routes) {
+    fn check<F: ConstField>(routes: Routes, lent: bool) {
         release_thread_scratch();
         let n = 64;
         let a = vec![F::one(); n * n];
@@ -86,16 +89,7 @@ fn classical_gemm_pack_belongs_to_each_loan() {
             ($loan:expr) => {{
                 out.fill(F::zero());
                 let (ran, requests) = count(|| {
-                    F::try_simd_gemm_classical(
-                        gf2_core::reference::Routes::AUTOMATIC,
-                        &a,
-                        &b_t,
-                        n,
-                        n,
-                        n,
-                        &mut out,
-                        $loan,
-                    )
+                    F::try_simd_gemm_classical(routes, &a, &b_t, n, n, n, &mut out, $loan)
                 });
                 assert_eq!(ran, lent, "classical route over {field}");
                 assert!(
@@ -136,12 +130,12 @@ fn classical_gemm_pack_belongs_to_each_loan() {
     }
 
     on_serial_worker(|| {
-        check::<Fp<7>>(true);
-        check::<Fp<251>>(true);
-        check::<Fp<65521>>(true);
-        check::<Fp<2_147_483_647>>(m31_lent_route(64));
-        check::<Gf256<Poly11d>>(true);
-        check::<gf2_core::gf2m::Gf2mWide<1, Poly11d>>(true);
+        check::<Fp<7>>(routes, true);
+        check::<Fp<251>>(routes, true);
+        check::<Fp<65521>>(routes, true);
+        check::<Fp<2_147_483_647>>(routes, m31_lent_route(64));
+        check::<Gf256<Poly11d>>(routes, true);
+        check::<gf2_core::gf2m::Gf2mWide<1, Poly11d>>(routes, true);
     });
 }
 
@@ -1042,6 +1036,9 @@ fn aggregate_cap() {
 // the workspace an elimination lends them: a warm call requests nothing.
 #[test]
 fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
+    byte_leaves(Routes::AUTOMATIC);
+}
+fn byte_leaves(routes: Routes) {
     type F = Gf256<Poly11d>;
     let n = 128;
     let entry = |i: usize, j: usize| F::new(((i * 31 + j * 17 + i * j * 7) % 251) as u8);
@@ -1067,7 +1064,7 @@ fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
     let mut out = a.clone();
     let mut schur = |out: &mut FieldMatrix<F>| {
         F::try_simd_schur_update(
-            gf2_core::reference::Routes::AUTOMATIC,
+            routes,
             &a.submat(.., ..),
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
@@ -1333,17 +1330,12 @@ fn external_thread_retains_at_global_width_one() {
 support::fresh_tuning_test!(
     padded_byte_products_reuse_the_lent_right_operand,
     {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_gf256_gemm_padding_lines(std::num::NonZeroUsize::new(1));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        classical_gemm_pack_belongs_to_each_loan();
+        let routes = Routes::AUTOMATIC.with_gf256_padding(
+            gf2_core::reference::Gf256Padding::Lines(std::num::NonZeroUsize::MIN),
+        );
+        classical_loans(routes);
         on_serial_worker(|| {
-            warm_byte_schur_and_triangular_leaves_reuse_lent_scratch();
+            byte_leaves(routes);
             type F = Gf256<Poly11d>;
             let (m, k, n) = (7, 65, 64);
             let a = vec![F::one(); m * k];
@@ -1354,7 +1346,7 @@ support::fresh_tuning_test!(
                 out.fill(F::zero());
                 let (ran, requests) = count(|| {
                     F::try_simd_gemm_row_major(
-                        gf2_core::reference::Routes::AUTOMATIC,
+                        routes,
                         &a,
                         &b,
                         m,
@@ -1438,12 +1430,12 @@ support::fresh_tuning_test!(
     held_workspace_keeps_the_storage_of_concurrent_products,
     {
         #[cfg(feature = "parallel")]
-        concurrent_workspace::keeps_its_storage(0);
+        concurrent_workspace::keeps_its_storage(std::num::NonZeroUsize::MIN);
     },
     held_workspace_keeps_concurrent_storage_with_streamed_evaluation,
     {
         #[cfg(feature = "parallel")]
-        concurrent_workspace::keeps_its_storage(usize::MAX);
+        concurrent_workspace::keeps_its_storage(std::num::NonZeroUsize::MAX);
     },
     repeated_ordinary_products_allocate_only_their_results,
     {
@@ -1690,6 +1682,8 @@ mod concurrent_workspace {
     use super::*;
     use gf2_core::field::matrix::observe_gemm;
     use gf2_core::field::panel_gemm::{last_panel_observation, PanelRoute};
+    use gf2_core::reference::{panel_gemm_with_workspace, Extent, PanelSchedule};
+    use std::num::NonZeroUsize;
 
     const WORKERS: usize = 4;
 
@@ -1698,6 +1692,7 @@ mod concurrent_workspace {
 
     /// `split_order` is an order at which the base products split their rows.
     fn check<const D: usize, C: ConstQuotientConfig<D>>(
+        routes: Routes,
         coordinate: fn(u64) -> C::BaseField,
         algorithm: PanelAlgorithm,
         split_order: Option<usize>,
@@ -1711,8 +1706,16 @@ mod concurrent_workspace {
             let cells = (0..(m * n) as u64).map(|i| entry(salt + i * i));
             FieldMatrix::from_row_major(m, n, cells.collect())
         };
+        // A dropped pool can leave worker TLS destructors allocating
+        // Crossbeam queue nodes during the next carrier's process-wide count.
+        // Join the native threads so their teardown is complete.
+        let mut workers = Vec::with_capacity(WORKERS);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(WORKERS)
+            .spawn_handler(|worker| {
+                workers.push(std::thread::Builder::new().spawn(move || worker.run())?);
+                Ok(())
+            })
             .build()
             .unwrap();
         let mut workspace = PanelWorkspace::new();
@@ -1738,7 +1741,15 @@ mod concurrent_workspace {
                         let mut out = out.submat_mut(.., ..);
                         let (one, zero) = (F::<D, C>::one(), F::<D, C>::zero());
                         let ((), observed) = observe_gemm(|| {
-                            panel_gemm(&one, &a, &b, &zero, &mut out, &mut workspace)
+                            panel_gemm_with_workspace(
+                                routes,
+                                &one,
+                                &a,
+                                &b,
+                                &zero,
+                                &mut out,
+                                &mut workspace,
+                            )
                         });
                         (last_panel_observation(), observed)
                     })
@@ -1772,26 +1783,39 @@ mod concurrent_workspace {
                     ));
                 }
             }
+
+            let mut public = PanelWorkspace::new();
+            public.set_algorithm(Some(algorithm));
+            let mut actual = FieldMatrix::zeros(m, n);
+            pool.install(|| {
+                panel_gemm(
+                    &F::<D, C>::one(),
+                    &a,
+                    &b,
+                    &F::<D, C>::zero(),
+                    &mut actual.submat_mut(.., ..),
+                    &mut public,
+                );
+            });
+            assert_eq!(actual, expected);
+        }
+        drop(pool);
+        for worker in workers {
+            worker.join().unwrap();
         }
     }
 
     /// Products after the first of a shape allocate no plane, transpose or
     /// packing buffer on any worker. `evaluation_bytes` is the operand size
     /// from which the pool evaluates the operands.
-    pub(super) fn keeps_its_storage(evaluation_bytes: usize) {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        // A grain of zero makes the recursive products concurrent at any
-        // cache size. A bound of zero keeps the reference products' scratch
-        // off the workers.
-        selectors.gemm = selectors
-            .gemm
-            .with_panel_parallel_min_vector_chunks(Some(0))
-            .with_panel_evaluation_min_operand_bytes(Some(evaluation_bytes))
-            .with_panel_workspace_retention_bytes(Some(0));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
+    pub(super) fn keeps_its_storage(evaluation_bytes: NonZeroUsize) {
+        // Keep the reference products' scratch off the workers.
+        install_bound(0);
+        let routes = Routes::AUTOMATIC.with_panel_schedule(
+            PanelSchedule::AUTOMATIC
+                .with_recursive_grain(Extent::Exactly(NonZeroUsize::MIN))
+                .with_min_transform_bytes(Extent::Exactly(evaluation_bytes)),
+        );
         type P62 = Fp<{ (1 << 62) - 57 }>;
         struct Dense<B>(std::marker::PhantomData<B>);
         impl ConstQuotientConfig<3> for Dense<P62> {
@@ -1815,11 +1839,11 @@ mod concurrent_workspace {
         let mut failures = Vec::new();
         let karatsuba = PanelAlgorithm::Karatsuba;
         let evaluation = PanelAlgorithm::EvaluationInterpolation;
-        check::<2, carriers::Gf49A>(small, karatsuba, Some(split), &mut failures);
-        check::<2, Dense<P62>>(wide, karatsuba, None, &mut failures);
-        check::<3, carriers::Gf343>(small, karatsuba, None, &mut failures);
-        check::<5, carriers::Gf243>(ternary, karatsuba, None, &mut failures);
-        check::<3, Dense<P62>>(wide, evaluation, None, &mut failures);
+        check::<2, carriers::Gf49A>(routes, small, karatsuba, Some(split), &mut failures);
+        check::<2, Dense<P62>>(routes, wide, karatsuba, None, &mut failures);
+        check::<3, carriers::Gf343>(routes, small, karatsuba, None, &mut failures);
+        check::<5, carriers::Gf243>(routes, ternary, karatsuba, None, &mut failures);
+        check::<3, Dense<P62>>(routes, wide, evaluation, None, &mut failures);
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

@@ -40,6 +40,8 @@ pub use gf256::{Gf256, Gf2mByte};
 #[cfg(feature = "test-support")]
 pub use gf256_karatsuba::product as gf256_karatsuba_for_test;
 #[cfg(any(test, feature = "test-support"))]
+pub(crate) use gf256_karatsuba::product_dispatch as gf256_karatsuba_dispatch;
+#[cfg(any(test, feature = "test-support"))]
 pub use newton_john::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
 #[cfg(test)]
 pub(crate) use presets::POLY_11B;

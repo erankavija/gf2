@@ -1,4 +1,4 @@
-//! Block-CSR conversion is local to the matrix even with installed RREF tuning.
+//! Block-CSR conversion is local to the matrix even with an installed profile.
 
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -12,7 +12,7 @@ use gf2_core::tuning;
 fn profiles_reject_a_global_block_size() {
     let error = support::prepared_core_json(r#"{"sparse":{"block_csr_default_rows":32}}"#)
         .expect_err("block size belongs to the conversion");
-    assert!(error.contains("block_csr_default_rows"), "{error}");
+    assert!(error.contains("unknown field `sparse`"), "{error}");
 }
 
 #[test]
@@ -21,17 +21,16 @@ fn zero_rows_per_block_is_invalid_even_for_empty_input() {
     SpBitMatrix::zeros(0, 0).to_block_csr(0);
 }
 
-support::fresh_tuning_test!(partial_rref_profile_leaves_block_partition_local, {
+support::fresh_tuning_test!(installed_profile_leaves_block_partition_local, {
     // A conversion by itself must leave process tuning open for installation.
     let identity = SpBitMatrix::identity(65);
     let before = identity.to_default_block_csr();
     let profile =
-        support::prepared_core_json(r#"{"sparse":{"rref_direct_max_degree":3}}"#).unwrap();
+        support::prepared_core_json(r#"{"bit_matrix":{"transpose_macro_tile_blocks":3}}"#).unwrap();
     assert_eq!(tuning::install(profile), Ok(()));
     assert_eq!(identity.to_default_block_csr(), before);
     let active = tuning::active();
-    let sparse = active.sparse();
-    assert_eq!(sparse.rref_direct_max_degree(), 3);
+    assert_eq!(active.bit_matrix().transpose_macro_tile_blocks(), Some(3));
 
     let word = u64::BITS as usize;
     for rows in [0, 1, word - 1, word, word + 1, 3 * word + 1] {

@@ -1227,6 +1227,14 @@ impl SpBitMatrix {
     ///
     /// O(nnz(A) · ⌈cols(B) / 64⌉) word-XOR operations.
     pub fn matmat(&self, b: &BitMatrix) -> BitMatrix {
+        self.matmat_dispatch(crate::reference::Ordinary, b)
+    }
+
+    pub(crate) fn matmat_dispatch(
+        &self,
+        choice: impl crate::reference::Choices,
+        b: &BitMatrix,
+    ) -> BitMatrix {
         assert_eq!(
             self.cols,
             b.rows(),
@@ -1240,7 +1248,7 @@ impl SpBitMatrix {
             return out;
         }
 
-        let xor = crate::kernels::ops::resolve_xor_inplace(out.stride_words());
+        let xor = crate::kernels::ops::bind_xor_inplace(choice, out.stride_words());
 
         for i in 0..self.rows {
             let start = self.indptr[i];

@@ -5,14 +5,15 @@ use crate::compute::HostCaches;
 use crate::field::panel_gemm::WorkspacePart;
 use crate::field::resources::ResourceMarker;
 use crate::gf2m::{Gf2mByte, Gf2mWideConfig};
+use crate::reference::Routes;
 use crate::tuning::SkinnyOutputGemm;
 
 mod crt;
 mod tower;
 
 pub(super) fn try_product<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
-    a: &[Gf2mByte<Cfg, R>],
-    b: &[Gf2mByte<Cfg, R>],
+    routes: Routes,
+    [a, b]: [&[Gf2mByte<Cfg, R>]; 2],
     out: &mut [Gf2mByte<Cfg, R>],
     n: usize,
     options: SkinnyOutputGemm,
@@ -23,7 +24,8 @@ pub(super) fn try_product<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
     let b = Gf2mByte::as_byte_slice(b);
     let out = Gf2mByte::as_byte_slice_mut_unchecked(out);
     if let Some(subdegree) = (2..Cfg::M).find(|d| Cfg::M.is_multiple_of(*d)) {
-        let Some(plan) = tower::TowerProduct::<Cfg>::new(subdegree, n, options, caches) else {
+        let Some(plan) = tower::TowerProduct::<Cfg>::new(routes, subdegree, n, options, caches)
+        else {
             return false;
         };
         LeafBuffers::with::<Cfg, R>(scratch, a.len(), |buffers| {
@@ -32,7 +34,7 @@ pub(super) fn try_product<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
         #[cfg(any(test, feature = "test-support"))]
         super::observation::LAST.set(Some(super::SmallDegreeGemmRoute::Tower));
     } else {
-        let Some(plan) = crt::CrtProduct::<Cfg>::new(n, options, caches) else {
+        let Some(plan) = crt::CrtProduct::<Cfg>::new(routes, n, options, caches) else {
             return false;
         };
         LeafBuffers::with::<Cfg, R>(scratch, a.len(), |buffers| {
@@ -69,9 +71,14 @@ impl<const D: usize> Leaf<D> {
         }
     };
 
-    fn plan(n: usize, options: SkinnyOutputGemm, caches: HostCaches) -> Option<GroupedPlan> {
+    fn plan(
+        routes: Routes,
+        n: usize,
+        options: SkinnyOutputGemm,
+        caches: HostCaches,
+    ) -> Option<GroupedPlan> {
         let packing = Packing::new(D, Self::MODULUS[0]);
-        GroupedPlan::with_coefficients(n, &packing, u8::BITS as usize / D, options, caches)
+        GroupedPlan::with_coefficients(routes, n, &packing, u8::BITS as usize / D, options, caches)
     }
 
     #[inline(never)]

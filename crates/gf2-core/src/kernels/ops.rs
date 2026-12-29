@@ -1,36 +1,61 @@
 //! Slice operations with scalar and SIMD backends. The word operations route
 //! at the structural thresholds of
 //! [`select_backend_for_size`](crate::kernels::select_backend_for_size); the
-//! `resolve_*` functions route at the installed `bit_backend.simd_min_words`
-//! when a profile sets it.
+//! `resolve_*` functions bind SIMD from one detected vector width.
 //! Byte XOR shares the dispatch of [`Gf2mField::gf256_axpy`](crate::gf2m::Gf2mField::gf256_axpy).
 
 use crate::kernels::backend::{structural_fns, BIT_OP_VECTOR_WORDS, NOT_MIN_WORDS};
+#[cfg(feature = "simd")]
+use crate::reference::BitBackend;
+use crate::reference::{Choices, Ordinary};
 
-/// The kernel-bundle entry `simd` picks from the SIMD threshold of the
-/// `resolve_*` functions when the bundle is detected, otherwise `scalar`. The
-/// threshold is the installed `bit_backend.simd_min_words`, or the detected
-/// bundle's vector width without one.
-#[inline]
-fn resolve<F>(word_len: usize, simd: fn(&gf2_kernels_simd::LogicalFns) -> F, scalar: F) -> F {
-    resolve_simd(word_len, simd).unwrap_or(scalar)
+#[cfg(test)]
+std::thread_local! {
+    /// Portable kernels bound by the `resolve_*` and `bind_*` functions.
+    pub(crate) static SCALAR_BINDINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// SIMD kernels bound by the same functions.
+    pub(crate) static SIMD_BINDINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The SIMD entry `resolve` picks, or `None` below the threshold or without a
-/// detected bundle.
+/// The kernel-bundle entry `simd` picks when [`resolve_simd`] binds the
+/// bundle, otherwise `scalar`.
+#[inline]
+fn resolve<F>(
+    choice: impl Choices,
+    word_len: usize,
+    simd: fn(&gf2_kernels_simd::LogicalFns) -> F,
+    scalar: F,
+) -> F {
+    resolve_simd(choice, word_len, simd).unwrap_or(scalar)
+}
+
+/// The SIMD entry `simd` picks, or `None` below the threshold or without a
+/// detected bundle. The ordinary threshold is one vector width.
 #[inline]
 #[cfg_attr(not(feature = "simd"), allow(unused_variables))]
-fn resolve_simd<F>(word_len: usize, simd: fn(&gf2_kernels_simd::LogicalFns) -> F) -> Option<F> {
+fn resolve_simd<F>(
+    choice: impl Choices,
+    word_len: usize,
+    simd: fn(&gf2_kernels_simd::LogicalFns) -> F,
+) -> Option<F> {
     #[cfg(feature = "simd")]
-    if let Some(backend) = crate::kernels::simd::simd_for(word_len) {
-        return Some(simd(&backend.fns));
+    if let Some(fns) = match choice.routes().bit_backend {
+        BitBackend::Automatic => crate::kernels::simd::simd_for(word_len).map(|bound| &bound.fns),
+        BitBackend::SimdFrom(words) if word_len >= words => crate::simd::maybe_simd(),
+        BitBackend::Scalar | BitBackend::SimdFrom(_) => None,
+    } {
+        #[cfg(test)]
+        SIMD_BINDINGS.set(SIMD_BINDINGS.get() + 1);
+        return Some(simd(fns));
     }
+    #[cfg(test)]
+    SCALAR_BINDINGS.set(SCALAR_BINDINGS.get() + 1);
     None
 }
 
 /// Vector width used by the row kernels at this stride, in words.
-pub(crate) fn resolve_vector_words(word_len: usize) -> usize {
-    resolve(word_len, |fns| fns.vector_words, 1)
+pub(crate) fn bind_vector_words(choice: impl Choices, word_len: usize) -> usize {
+    resolve(choice, word_len, |fns| fns.vector_words, 1)
 }
 
 /// In-place XOR resolved by [`resolve_xor_inplace`] for one word width, so a
@@ -50,11 +75,16 @@ fn scalar_xor_inplace(dst: &mut [u64], src: &[u64]) {
 
 /// Returns the XOR for `word_len`-word rows: the detected SIMD
 /// `LogicalFns::xor_fn` from the SIMD threshold, otherwise the scalar
-/// backend's. The threshold is the installed `bit_backend.simd_min_words`, or
-/// the detected bundle's vector width without one.
+/// backend's. The threshold is one detected vector width.
 #[inline]
 pub fn resolve_xor_inplace(word_len: usize) -> XorInplaceFn {
-    resolve(word_len, |fns| fns.xor_fn, scalar_xor_inplace)
+    bind_xor_inplace(Ordinary, word_len)
+}
+
+/// [`resolve_xor_inplace`] under the choices of one call.
+#[inline]
+pub(crate) fn bind_xor_inplace(choice: impl Choices, word_len: usize) -> XorInplaceFn {
+    resolve(choice, word_len, |fns| fns.xor_fn, scalar_xor_inplace)
 }
 
 /// Multi-source XOR resolved by [`resolve_xor_sources`]:
@@ -67,7 +97,14 @@ pub type XorSourcesFn = fn(&mut [u64], &[&[u64]]);
 /// otherwise the scalar loop.
 #[inline]
 pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
+    bind_xor_sources(Ordinary, word_len)
+}
+
+/// [`resolve_xor_sources`] under the choices of one call.
+#[inline]
+pub(crate) fn bind_xor_sources(choice: impl Choices, word_len: usize) -> XorSourcesFn {
     resolve(
+        choice,
         word_len,
         |fns| fns.xor_sources_fn,
         gf2_kernels_simd::xor_sources_scalar,
@@ -75,8 +112,12 @@ pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
 }
 
 /// Resolves a grouped product update at the same stride as the table build.
-pub(crate) fn resolve_xor_product_rows(word_len: usize) -> gf2_kernels_simd::XorProductRowsFn {
+pub(crate) fn bind_xor_product_rows(
+    choice: impl Choices,
+    word_len: usize,
+) -> gf2_kernels_simd::XorProductRowsFn {
     resolve(
+        choice,
         word_len,
         |fns| fns.xor_product_rows_fn,
         gf2_kernels_simd::xor_product_rows_scalar,
@@ -87,8 +128,11 @@ pub(crate) fn resolve_xor_product_rows(word_len: usize) -> gf2_kernels_simd::Xor
 /// threshold of [`resolve_xor_inplace`], or `None` below it. A loop over
 /// extensions resolves once and passes the result to [`extend_table_rows`].
 #[inline]
-pub(crate) fn extend_table_kernel(word_len: usize) -> Option<gf2_kernels_simd::ExtendTableRowsFn> {
-    resolve_simd(word_len, |fns| fns.extend_table_rows_fn)
+pub(crate) fn extend_table_kernel(
+    choice: impl Choices,
+    word_len: usize,
+) -> Option<gf2_kernels_simd::ExtendTableRowsFn> {
+    resolve_simd(choice, word_len, |fns| fns.extend_table_rows_fn)
 }
 
 /// Extends a table with the `kernel` from [`extend_table_kernel`]. Without one
@@ -112,7 +156,17 @@ pub(crate) fn extend_table_rows(
 /// suffix have independent starts, and table entries may have a padded stride.
 #[inline]
 pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRowsFn {
+    bind_xor_table_rows(Ordinary, word_len)
+}
+
+/// [`resolve_xor_table_rows`] under the choices of one call.
+#[inline]
+pub(crate) fn bind_xor_table_rows(
+    choice: impl Choices,
+    word_len: usize,
+) -> gf2_kernels_simd::XorTableRowsFn {
     resolve(
+        choice,
         word_len,
         |fns| fns.xor_table_rows_fn,
         gf2_kernels_simd::xor_table_rows_scalar,
@@ -123,7 +177,17 @@ pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRows
 /// `word_len`-word rows at the threshold of [`resolve_xor_inplace`].
 #[inline]
 pub fn resolve_xor_table_rows_indexed(word_len: usize) -> gf2_kernels_simd::XorTableRowsIndexedFn {
+    bind_xor_table_rows_indexed(Ordinary, word_len)
+}
+
+/// [`resolve_xor_table_rows_indexed`] under the choices of one call.
+#[inline]
+pub(crate) fn bind_xor_table_rows_indexed(
+    choice: impl Choices,
+    word_len: usize,
+) -> gf2_kernels_simd::XorTableRowsIndexedFn {
     resolve(
+        choice,
         word_len,
         |fns| fns.xor_table_rows_indexed_fn,
         gf2_kernels_simd::xor_table_rows_indexed_scalar,
@@ -136,7 +200,17 @@ pub fn resolve_xor_table_rows_indexed(word_len: usize) -> gf2_kernels_simd::XorT
 pub fn resolve_xor_table_rows_accumulate(
     word_len: usize,
 ) -> gf2_kernels_simd::XorTableRowsAccumulateFn {
+    bind_xor_table_rows_accumulate(Ordinary, word_len)
+}
+
+/// [`resolve_xor_table_rows_accumulate`] under the choices of one call.
+#[inline]
+pub(crate) fn bind_xor_table_rows_accumulate(
+    choice: impl Choices,
+    word_len: usize,
+) -> gf2_kernels_simd::XorTableRowsAccumulateFn {
     resolve(
+        choice,
         word_len,
         |fns| fns.xor_table_rows_accumulate_fn,
         gf2_kernels_simd::xor_table_rows_accumulate_scalar,
@@ -268,13 +342,17 @@ impl PopcountRoute {
 /// [`PopcountRoute::Scalar`] below its SIMD threshold and on a host without
 /// the kernel bundle.
 #[must_use]
-#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
 pub fn popcount_route(word_len: usize) -> PopcountRoute {
-    #[cfg(feature = "simd")]
-    if crate::kernels::simd::simd_for(word_len).is_some() {
-        return PopcountRoute::SimdNibbleLut;
-    }
-    PopcountRoute::Scalar
+    popcount_route_dispatch(Ordinary, word_len)
+}
+
+pub(crate) fn popcount_route_dispatch(choice: impl Choices, words: usize) -> PopcountRoute {
+    resolve(
+        choice,
+        words,
+        |_| PopcountRoute::SimdNibbleLut,
+        PopcountRoute::Scalar,
+    )
 }
 
 /// Reports the route [`resolve_and_popcount`] takes for `word_len` words,
@@ -310,7 +388,13 @@ fn scalar_and_popcount(lhs: &[u64], rhs: &[u64]) -> u64 {
 /// scalar backend's count.
 #[inline]
 pub fn resolve_popcount(word_len: usize) -> PopcountFn {
-    resolve(word_len, |fns| fns.popcnt_fn, scalar_popcount)
+    bind_popcount(Ordinary, word_len)
+}
+
+/// [`resolve_popcount`] under the choices of one call.
+#[inline]
+pub(crate) fn bind_popcount(choice: impl Choices, word_len: usize) -> PopcountFn {
+    resolve(choice, word_len, |fns| fns.popcnt_fn, scalar_popcount)
 }
 
 /// Returns the count of `lhs & rhs` for `word_len` words, computed without
@@ -319,7 +403,18 @@ pub fn resolve_popcount(word_len: usize) -> PopcountFn {
 /// otherwise a scalar fused count. The count covers the shorter of the two slices.
 #[inline]
 pub fn resolve_and_popcount(word_len: usize) -> AndPopcountFn {
-    resolve(word_len, |fns| fns.and_popcnt_fn, scalar_and_popcount)
+    bind_and_popcount(Ordinary, word_len)
+}
+
+/// [`resolve_and_popcount`] under the choices of one call.
+#[inline]
+pub(crate) fn bind_and_popcount(choice: impl Choices, word_len: usize) -> AndPopcountFn {
+    resolve(
+        choice,
+        word_len,
+        |fns| fns.and_popcnt_fn,
+        scalar_and_popcount,
+    )
 }
 
 /// Counts the number of set bits across all words.
@@ -502,9 +597,8 @@ mod tests {
         type BitVecBinary = fn(&mut BitVec, &BitVec);
         type WordOp = fn(u64, u64) -> u64;
 
-        /// The structural thresholds of every op but NOT and of NOT, which
-        /// the `resolve_*` functions share without an installed profile; the
-        /// AVX2 width where routing is scalar at every length.
+        /// Structural thresholds for the binary operations and NOT. Exercise
+        /// AVX2 boundaries even when the host only provides scalar kernels.
         fn thresholds() -> (usize, usize) {
             #[cfg(feature = "simd")]
             if crate::simd::maybe_simd().is_some() {
@@ -726,7 +820,11 @@ mod tests {
     #[test]
     fn extend_table_kernel_selects_the_detected_kernel() {
         let simd = popcount_route(8) != PopcountRoute::Scalar;
-        match (simd, gf2_kernels_simd::detect(), extend_table_kernel(8)) {
+        match (
+            simd,
+            gf2_kernels_simd::detect(),
+            extend_table_kernel(Ordinary, 8),
+        ) {
             (true, Some(fns), Some(kernel)) => {
                 assert!(std::ptr::fn_addr_eq(kernel, fns.extend_table_rows_fn))
             }

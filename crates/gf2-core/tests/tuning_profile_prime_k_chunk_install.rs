@@ -275,13 +275,15 @@ const KRYLOV_ORDER: usize = 65;
 /// executed depth with `expected`, or with `None` without an f64 kernel.
 fn check_block_krylov(width: usize, f64_cap: usize, expected: Option<usize>) {
     install(&format!(
-        r#"{{"prime_route": {{"f64_k_chunk_cap": {f64_cap}}}, "charpoly": {{"block_krylov_width": {width}}}}}"#
+        r#"{{"prime_route": {{"f64_k_chunk_cap": {f64_cap}}}}}"#
     ));
     let a = fp_matrix_from_seed::<65521>(KRYLOV_ORDER, KRYLOV_ORDER, 11);
     let charpoly = a.charpoly_cubic();
+    use gf2_core::reference::{Extent, Routes};
+    let routes = Routes::AUTOMATIC.with_krylov_width(Extent::Exactly(width.try_into().unwrap()));
     #[cfg(feature = "simd")]
     {
-        let (block, observed) = gf2_core::field::matrix::observe_gemm(|| a.charpoly());
+        let (block, observed) = gf2_core::field::matrix::observe_gemm(|| routes.on(&a).charpoly());
         assert_eq!(block, charpoly);
         let packed = gf2_kernels_simd::fp_medium_f64::detect().is_some();
         assert_eq!(observed.prime_depth(), expected.filter(|_| packed));
@@ -289,7 +291,7 @@ fn check_block_krylov(width: usize, f64_cap: usize, expected: Option<usize>) {
     #[cfg(not(feature = "simd"))]
     {
         let _ = expected;
-        assert_eq!(a.charpoly(), charpoly);
+        assert_eq!(routes.on(&a).charpoly(), charpoly);
     }
 }
 

@@ -1255,7 +1255,7 @@ fn prepare(
         let config: CampaignConfig = read_json(&channels.stage.join("campaign.json"))?;
         verify_config(&config)?;
         acknowledge_pending_recovery(&mut log, &mut checkpoints, &config.campaign_id)?;
-        reconcile_campaign_checkpoints(&mut log, &checkpoints, &resolved_manifests(&config)?)?;
+        reconcile_campaign_checkpoints(&mut log, &checkpoints, &config.manifests)?;
         store.announce_prepared(&mut log, &mut io::stdout().lock())?;
         println!(
             "GF2_CAMPAIGN_SESSION={}",
@@ -1426,32 +1426,13 @@ fn prepare(
     let (store, mut checkpoints) =
         preparation.finish(descriptor, artifact(&config_path)?, &mut log)?;
     acknowledge_pending_recovery(&mut log, &mut checkpoints, &config.campaign_id)?;
-    reconcile_campaign_checkpoints(&mut log, &checkpoints, &resolved_manifests(&config)?)?;
+    reconcile_campaign_checkpoints(&mut log, &checkpoints, &config.manifests)?;
     store.announce_prepared(&mut log, &mut io::stdout().lock())?;
     println!(
         "GF2_CAMPAIGN_SESSION={}",
         store.descriptor().session_id.as_str()
     );
     Ok(())
-}
-fn resolved_manifests(config: &CampaignConfig) -> io::Result<Vec<OwnerManifest>> {
-    let mut manifests = config.manifests.clone();
-    let stage = &config.channels.stage;
-    if stage.join("derived-manifest.json").exists() {
-        let request: DeriveManifestRequest = read_json(&stage.join("derived-request.json"))?;
-        let derived: DerivedManifest = read_json(&stage.join("derived-manifest.json"))?;
-        if artifact(&request.accepted_inputs.path)? != request.accepted_inputs {
-            return Err(invalid("derived input changed"));
-        }
-        manifests[0] = manifests[0].apply_derivation(&request, &derived)?;
-        if stage.join("core-resolved-manifest.json").exists()
-            && read_json::<OwnerManifest>(&stage.join("core-resolved-manifest.json"))?
-                != manifests[0]
-        {
-            return Err(invalid("resolved manifest differs from derivation"));
-        }
-    }
-    Ok(manifests)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UnitBoundary {
@@ -1600,46 +1581,6 @@ fn bounded_unit_with_hook(
         result: child,
         checkpoint_sha256: Sha256Digest::new(accepted.sha256)?,
     })
-}
-fn derive(
-    config: &CampaignConfig,
-    core: &OwnerManifest,
-    bundle: &AcceptedResultsBundle,
-    log: &mut ExecutionLog,
-) -> io::Result<OwnerManifest> {
-    let stage = &config.channels.stage;
-    let input = save(&stage.join("core-derivation-input.json"), bundle)?;
-    let reserved_units = core
-        .ordered_units
-        .iter()
-        .filter(|u| u.identity.phase.as_str() == "m4rm-joint")
-        .cloned()
-        .collect::<Vec<_>>();
-    if reserved_units.len() != 144 {
-        return Err(invalid("wrong predeclared conditional slots"));
-    }
-    let request = DeriveManifestRequest {
-        campaign_id: config.campaign_id.clone(),
-        original_manifest_sha256: core.manifest_sha256.clone(),
-        reserved_units,
-        accepted_inputs: input,
-    };
-    save(&stage.join("derived-request.json"), &request)?;
-    let OwnerResponse::DeriveManifest { manifest } = operation(
-        &process(config, "core-producer")?,
-        &OwnerOperation::DeriveManifest {
-            request: request.clone(),
-        },
-        Some(log),
-    )?
-    else {
-        return Err(invalid("derivation returned wrong response"));
-    };
-    manifest.validate(&request)?;
-    save(&stage.join("derived-manifest.json"), &manifest)?;
-    let resolved = core.apply_derivation(&request, &manifest)?;
-    save(&stage.join("core-resolved-manifest.json"), &resolved)?;
-    Ok(resolved)
 }
 fn make_receipt(
     config: &CampaignConfig,
@@ -1801,12 +1742,6 @@ fn cited_sources(
             format!("{}-manifest.json", owner.name.as_str()),
         ));
     }
-    if declaration.measures(Owner::Core) {
-        sources.push((
-            "gf2-core resolved owner manifest".to_owned(),
-            "core-resolved-manifest.json".to_owned(),
-        ));
-    }
     for owner in &declaration.measured_owners {
         sources.push((
             format!("{} owner response", owner.owner.as_str()),
@@ -1915,7 +1850,7 @@ fn render_receipt(
     decisions: &[u8],
 ) -> io::Result<String> {
     let decisions_lead = if facts.declaration.measures(Owner::Core) {
-        "GEMM row/column decisions are joint; dot chunk decisions cite this campaign. Owner projections preserve ties, schedule plateaus, cross-stratum conflicts, conditional M4RM decisions and fallbacks"
+        "Owner projections preserve ties, schedule plateaus, cross-stratum conflicts and fallbacks"
     } else {
         "Owner projections preserve every field's extent decision"
     };
@@ -2307,33 +2242,19 @@ fn recover_unit(
         checkpoint_sha256: Sha256Digest::new(accepted.sha256)?,
     })
 }
-fn restore_derived_projection(
-    stage: &Path,
-    original: &OwnerManifest,
-    request: &DeriveManifestRequest,
-    observed: &DerivedManifest,
-) -> io::Result<OwnerManifest> {
-    let saved: DerivedManifest = read_json(&stage.join("derived-manifest.json"))?;
-    if *observed != saved {
-        return Err(invalid("owner derivation changed on resume"));
-    }
-    let resolved = original.apply_derivation(request, observed)?;
-    save(&stage.join("core-resolved-manifest.json"), &resolved)?;
-    Ok(resolved)
-}
 fn work(
     config: &CampaignConfig,
     log: &mut ExecutionLog,
     start: Instant,
 ) -> io::Result<SessionOutcome> {
-    let mut manifests = resolved_manifests(config)?;
+    let manifests = &config.manifests;
     let mut checkpoints = CheckpointStore::resume(
         &config.channels.checkpoints,
         config.campaign_id.as_str(),
         config.identity.clone(),
     )?;
     acknowledge_pending_recovery(log, &mut checkpoints, &config.campaign_id)?;
-    let mut bundles = reconcile_campaign_checkpoints(log, &checkpoints, &manifests)?;
+    let mut bundles = reconcile_campaign_checkpoints(log, &checkpoints, manifests)?;
     let recovery_records = ExecutionLog::validate_prefix(
         &log.validated_synced_prefix()?,
         config.campaign_id.as_str(),
@@ -2350,46 +2271,9 @@ fn work(
         })
         .collect();
 
-    // Re-run derivation against the immutable inputs on resume before consuming
-    // any derived opaque case; it must reproduce exactly the saved output.
-    if config.channels.stage.join("derived-manifest.json").exists() {
-        let request: DeriveManifestRequest =
-            read_json(&config.channels.stage.join("derived-request.json"))?;
-        if !may_launch_child(ns(start)) {
-            return Ok(SessionOutcome::BudgetExhausted);
-        }
-        let OwnerResponse::DeriveManifest { manifest } = operation(
-            &process(config, "core-producer")?,
-            &OwnerOperation::DeriveManifest {
-                request: request.clone(),
-            },
-            Some(log),
-        )?
-        else {
-            return Err(invalid("invalid derived response"));
-        };
-        manifests[0] = restore_derived_projection(
-            &config.channels.stage,
-            &config.manifests[0],
-            &request,
-            &manifest,
-        )?;
-        bundles[0].manifest_sha256 = manifests[0].manifest_sha256.clone();
-    }
     for owner in 0..manifests.len() {
         let mut phase = None::<Token>;
-        for index in 0..manifests[owner].ordered_units.len() {
-            let unit = &manifests[owner].ordered_units[index];
-            if unit.identity.phase.as_str() == "m4rm-joint"
-                && !config.channels.stage.join("derived-manifest.json").exists()
-            {
-                if !may_launch_child(ns(start)) {
-                    return Ok(SessionOutcome::BudgetExhausted);
-                }
-                manifests[owner] = derive(config, &config.manifests[owner], &bundles[owner], log)?;
-                bundles[owner].manifest_sha256 = manifests[owner].manifest_sha256.clone();
-            }
-            let unit = &manifests[owner].ordered_units[index];
+        for unit in &manifests[owner].ordered_units {
             if checkpoints.completed_unit(unit.key.as_str()).is_some() {
                 continue;
             }
@@ -2421,7 +2305,7 @@ fn work(
             log.append(JournalEvent::PhaseComplete, None, json!({"phase":old}))?;
         }
     }
-    emit(config, &manifests, &bundles, log, start)
+    emit(config, manifests, &bundles, log, start)
 }
 fn run_session(stage: &Path, session_id: &str) -> io::Result<SessionOutcome> {
     let start = Instant::now();
@@ -2702,16 +2586,16 @@ fn finalize(stage: &Path, session_id: &str, exit_code: i32) -> io::Result<Sessio
     } else {
         SessionOutcome::Failed
     };
-    let manifests = resolved_manifests(&config)?;
+    let manifests = &config.manifests;
     let mut checkpoints = CheckpointStore::resume(
         &config.channels.checkpoints,
         config.campaign_id.as_str(),
         config.identity.clone(),
     )?;
     acknowledge_pending_recovery(&mut log, &mut checkpoints, &config.campaign_id)?;
-    let bundles = reconcile_campaign_checkpoints(&mut log, &checkpoints, &manifests)?;
+    let bundles = reconcile_campaign_checkpoints(&mut log, &checkpoints, manifests)?;
     if outcome == SessionOutcome::Complete {
-        for (bundle, manifest) in bundles.iter().zip(&manifests) {
+        for (bundle, manifest) in bundles.iter().zip(manifests) {
             bundle.validate(manifest, true)?;
         }
     }
@@ -2866,6 +2750,61 @@ mod tests {
             "gf2-a83583e0-19700101t000000z-1",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn fresh_core_receipt_cites_only_published_manifests() {
+        let stage = scratch("gf2-core-receipt");
+        let mut declaration = extent_declaration();
+        declaration
+            .measured_owners
+            .retain(|entry| entry.name == Owner::Core);
+        declaration.imported_owners.clear();
+        assert!(declaration.measures(Owner::Core));
+        fs::create_dir(stage.join("checkpoints")).unwrap();
+        for path in [
+            "campaign.json",
+            "core-manifest.json",
+            "core-owner-response.json",
+            "composition.json",
+            "checkpoints/manifest.json",
+            "receipt-projection.json",
+        ] {
+            fs::write(stage.join(path), b"{}").unwrap();
+        }
+        let facts = ReceiptFacts {
+            campaign_id: "fresh-core".into(),
+            declaration_path: "declaration.json".into(),
+            declaration_sha256: Sha256Digest::of(b"{}"),
+            source_revision: String::new(),
+            affinity: String::new(),
+            owners: vec![],
+            cited: cited_sources(&declaration, &[], &stage).unwrap(),
+            counts: DeclaredCounts::for_cells(declaration.total_cells()).unwrap(),
+            declaration,
+            attempts: 0,
+            orchestration: 0,
+            sessions: 1,
+        };
+        publish_receipt_documents(&stage, &facts, std::iter::empty(), &[]).unwrap();
+        let receipt = fs::read_to_string(stage.join("receipt.md")).unwrap();
+        for path in ["core-manifest.json", "core-owner-response.json"] {
+            assert!(receipt.contains(&format!(
+                "| `{path}` | `{}` |",
+                Sha256Digest::of(b"{}").as_str()
+            )));
+        }
+        let mut current = facts;
+        let mut render = || {
+            current.cited = cited_sources(&current.declaration, &[], &stage).unwrap();
+            let index = fs::read(stage.join(RAW_RESULT_INDEX)).unwrap();
+            let decisions = fs::read(stage.join(OWNER_DECISIONS)).unwrap();
+            render_receipt(&current, &stage, &[], &index, &decisions)
+        };
+        fs::write(stage.join("core-resolved-manifest.json"), b"stale").unwrap();
+        assert_eq!(render().unwrap(), receipt);
+        fs::rename(stage.join("core-manifest.json"), stage.join("unpublished")).unwrap();
+        assert_eq!(render().unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
@@ -3391,7 +3330,7 @@ mod tests {
         (stage, config, unit, expected, log, checkpoints)
     }
     #[test]
-    fn interrupted_derived_projection_publication_is_replayed_and_bound() {
+    fn derived_manifest_preserves_slots_and_binds_accepted_inputs() {
         let (_stage, config, unit, _result, _log, _checkpoints) = probe_fixture(b"");
         let stage = &config.channels.stage;
         let mut units = Vec::new();
@@ -3446,19 +3385,11 @@ mod tests {
             units,
             derivation: CanonicalJson::new("{}").unwrap(),
         };
-        save(&stage.join("derived-manifest.json"), &observed).unwrap();
-        let resolved = restore_derived_projection(stage, &original, &request, &observed).unwrap();
-        assert_eq!(
-            read_json::<OwnerManifest>(&stage.join("core-resolved-manifest.json")).unwrap(),
-            resolved
-        );
-        assert_eq!(
-            restore_derived_projection(stage, &original, &request, &observed).unwrap(),
-            resolved
-        );
+        let resolved = original.apply_derivation(&request, &observed).unwrap();
+        assert_eq!(resolved.ordered_units, observed.units);
         let mut changed = observed;
-        changed.derivation = CanonicalJson::new("{\"changed\":true}").unwrap();
-        assert!(restore_derived_projection(stage, &original, &request, &changed).is_err());
+        changed.accepted_inputs_sha256 = Sha256Digest::of(b"changed");
+        assert!(original.apply_derivation(&request, &changed).is_err());
     }
     #[test]
     fn rejected_raw_streams_cannot_recover_after_completion_crash() {

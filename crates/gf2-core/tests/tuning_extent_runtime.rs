@@ -5,14 +5,14 @@
 mod support;
 
 use gf2_core::alg::m4rm::{
-    m4rm_effective_schedule_observation, m4rm_schedule_route, m4rm_schedule_route_for_selectors,
-    multiply, reset_m4rm_effective_schedule_observation, M4rmEffectiveScheduleObservation,
+    m4rm_effective_schedule_observation, reset_m4rm_effective_schedule_observation,
+    M4rmEffectiveScheduleObservation,
 };
 use gf2_core::matrix::{
     reset_transpose_effective_observation, transpose_effective_observation, BitMatrix,
     TransposeEffectiveObservation,
 };
-use gf2_core::tuning::{self, M4rmSelectors, SectionResolution};
+use gf2_core::tuning::{self, SectionResolution};
 
 const MACRO_TILE_BLOCKS: usize = 2;
 
@@ -35,11 +35,6 @@ support::fresh_tuning_test!(completed_extent_observations_report_consumed_values
         r#"{{
             "bit_matrix": {{
               "transpose_macro_tile_blocks": {MACRO_TILE_BLOCKS}
-            }},
-            "m4rm": {{
-              "table_width": 6,
-              "table_count": 5,
-              "row_block": 11
             }}
           }}"#
     ))
@@ -74,10 +69,19 @@ support::fresh_tuning_test!(completed_extent_observations_report_consumed_values
     );
     assert_eq!(transposed.transpose(), matrix);
 
-    let installed = M4rmSelectors::new(Some(6), Some(5), Some(11)).unwrap();
+    use gf2_core::reference::{
+        m4rm_multiply_serial, m4rm_schedule, Extent, M4rmShape, Routes, SkinnyOutput,
+    };
+    let exact = |n: usize| Extent::Exactly(n.try_into().unwrap());
+    let shape = M4rmShape::AUTOMATIC
+        .with_table_width(exact(6))
+        .with_table_count(exact(5))
+        .with_row_block(exact(11));
+    let routes = Routes::AUTOMATIC
+        .with_m4rm(shape)
+        .with_skinny_output(SkinnyOutput::Baseline);
     for (index, n) in [512, 1024, 2048, 4096].into_iter().enumerate() {
-        let route = m4rm_schedule_route(64, n);
-        assert_eq!(route, m4rm_schedule_route_for_selectors(&installed, 64, n));
+        let route = m4rm_schedule(routes, 64, n);
         reset_m4rm_effective_schedule_observation();
         assert_eq!(
             m4rm_effective_schedule_observation(),
@@ -85,7 +89,10 @@ support::fresh_tuning_test!(completed_extent_observations_report_consumed_values
         );
         let lhs = BitMatrix::random_seeded(1, 64, 0xa835_0011 + index as u64);
         let rhs = BitMatrix::random_seeded(64, n, 0xa835_0021 + index as u64);
-        assert_eq!(multiply(&lhs, &rhs), naive_multiply(&lhs, &rhs));
+        assert_eq!(
+            m4rm_multiply_serial(routes, &lhs, &rhs),
+            naive_multiply(&lhs, &rhs)
+        );
         assert_eq!(
             m4rm_effective_schedule_observation(),
             M4rmEffectiveScheduleObservation::Completed(route)

@@ -435,7 +435,7 @@ fn try_columns<F: FiniteField>(
         panel: 0,
     };
     if matches!(choice.triangular_leaf, TriangularLeaf::MaxDim(dim) if m > dim.get())
-        || update_route_is_forced(first, m, blocks)
+        || update_route_is_forced(choice, first, m, blocks)
     {
         return false;
     }
@@ -564,12 +564,17 @@ fn try_multiply_columns<F: FiniteField, const UPPER: bool>(
     )
 }
 
-/// Whether an installed route takes the updates of a triangle of order `m`
+/// Whether a forced route takes the updates of a triangle of order `m`
 /// from the byte product. The byte-packed fields read no other route selector
 /// in an update, and only the recursion runs the forced kernel.
-fn update_route_is_forced<F: FiniteField>(sample: &F, m: usize, blocks: TriangularBlocks) -> bool {
+fn update_route_is_forced<F: FiniteField>(
+    choice: Routes,
+    sample: &F,
+    m: usize,
+    blocks: TriangularBlocks,
+) -> bool {
     !blocks.is_direct(m)
-        && tuning::active().gemm().skinny_output().route == tuning::SkinnyOutputRoute::ForceSkinny
+        && tuning::skinny_output(choice).route == tuning::SkinnyOutputRoute::ForceSkinny
         && F::simd_ple_panel_lane(Some(sample)) == Some(super::PlePanelLane::Byte)
 }
 
@@ -591,7 +596,7 @@ fn try_packed<F: FiniteField, const UPPER: bool>(
     if op == TriangularOp::MultiplyUnitLower && n != m
         || F::simd_ple_panel_lane(Some(&a.row_slice(0)[0])) != Some(super::PlePanelLane::Byte)
         || !admits_triangle(choice.fused_admission, m, n)
-        || update_route_is_forced(&a.row_slice(0)[0], m, blocks)
+        || update_route_is_forced(choice, &a.row_slice(0)[0], m, blocks)
     {
         return None;
     }
@@ -1855,7 +1860,7 @@ impl<F: FiniteField, const UPPER: bool> MatrixLike<F> for Triangle<'_, F, UPPER>
 
     fn transpose(&self) -> Self::Owned {
         let mut out = FieldMatrix::empty_scratch();
-        out.transpose_from(self);
+        out.transpose_from(Routes::AUTOMATIC, self);
         out
     }
 }

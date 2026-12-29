@@ -26,8 +26,6 @@ pub fn prepared_core(section: CoreTuning) -> PreparedEnvelope {
 #[allow(dead_code)]
 #[cfg(all(feature = "parallel", feature = "tuning-profile"))]
 pub fn install_serial_panel_batches() {
-    let profile = prepared_core_json(
-        r#"{"gemm":{"panel_parallel_batch_cap":1,"panel_parallel_min_vector_chunks":0,"panel_evaluation_min_operand_bytes":0}}"#,
-    ).unwrap();
+    let profile = prepared_core_json(r#"{"gemm":{"panel_parallel_batch_cap":1}}"#).unwrap();
     gf2_core::tuning::install(profile).unwrap();
 }

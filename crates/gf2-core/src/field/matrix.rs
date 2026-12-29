@@ -373,14 +373,14 @@ impl<F: FiniteField> FieldMatrix<F> {
             .extend_from_slice(source.as_data_slice());
     }
 
-    pub(super) fn transpose_from<M: MatrixLike<F> + ?Sized>(&mut self, source: &M) {
+    pub(super) fn transpose_from<M: MatrixLike<F> + ?Sized>(&mut self, choice: Routes, source: &M) {
         let (rows, cols) = source.shape();
         #[cfg(test)]
         if self.data.vec_mut().backing_mut().capacity() < rows * cols {
             FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
         let dst = self.overwrite_cells(cols, rows, || resolved_get(source, 0, 0, None));
-        let tile_bytes = crate::tuning::active().gemm().transpose_tile_width_bytes();
+        let tile_bytes = transpose_tile_bytes(choice);
         transpose_blocked(rows, cols, tile_bytes, dst, |col, top, out| {
             for (cell, row) in out.iter_mut().zip(top..) {
                 *cell = resolved_get(source, row, col, None);
@@ -846,6 +846,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Panics if operands it reads belong to different runtime fields, leaving
     /// the destination's contents unspecified.
     pub fn axpy_row(&mut self, dst: usize, src: usize, factor: F) {
+        self.axpy_row_dispatch(Routes::AUTOMATIC, dst, src, factor);
+    }
+
+    pub(crate) fn axpy_row_dispatch(&mut self, choice: Routes, dst: usize, src: usize, factor: F) {
         assert!(
             dst < self.rows,
             "dst row index {} out of bounds (rows={})",
@@ -878,17 +882,17 @@ impl<F: FiniteField> FieldMatrix<F> {
         } else {
             (hi_slice, &*lo_slice)
         };
-        FieldVec::axpy_slices(Routes::AUTOMATIC, dst_slice, &factor, src_slice);
+        FieldVec::axpy_slices(choice, dst_slice, &factor, src_slice);
     }
 }
 
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns an owned transpose.
     pub fn transpose(&self) -> Self {
-        self.transpose_reusing(None)
+        self.transpose_reusing(Routes::AUTOMATIC, None)
     }
 
-    fn transpose_reusing(&self, previous: Option<Self>) -> Self {
+    pub(crate) fn transpose_reusing(&self, choice: Routes, previous: Option<Self>) -> Self {
         #[cfg(test)]
         if previous.is_none() {
             FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
@@ -897,7 +901,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         let (rows, cols) = self.shape();
         let source = self.as_data_slice();
         let dst = out.overwrite_cells(cols, rows, || source[0].clone());
-        let tile_bytes = crate::tuning::active().gemm().transpose_tile_width_bytes();
+        let tile_bytes = transpose_tile_bytes(choice);
         transpose_blocked(rows, cols, tile_bytes, dst, |col, top, out| {
             let mut at = top * cols + col;
             for cell in out {
@@ -1059,6 +1063,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// O(rows · cols) multiply-adds, plus one transposed copy of `self`.
     pub fn matvec_transpose(&self, x: &FieldVec<F>) -> FieldVec<F> {
+        self.matvec_transpose_dispatch(Routes::AUTOMATIC, x)
+    }
+
+    pub(crate) fn matvec_transpose_dispatch(&self, choice: Routes, x: &FieldVec<F>) -> FieldVec<F> {
         assert_eq!(
             x.len(),
             self.rows,
@@ -1072,12 +1080,12 @@ impl<F: FiniteField> FieldMatrix<F> {
         if let Some(w) = mixed_slices([self.as_data_slice(), x.as_slice()]) {
             return self
                 .rebind_like(w)
-                .matvec_transpose_resolved(&x.rebind_like(w));
+                .matvec_transpose_resolved(choice, &x.rebind_like(w));
         }
-        self.matvec_transpose_resolved(x)
+        self.matvec_transpose_resolved(choice, x)
     }
 
-    fn matvec_transpose_resolved(&self, x: &FieldVec<F>) -> FieldVec<F> {
+    fn matvec_transpose_resolved(&self, choice: Routes, x: &FieldVec<F>) -> FieldVec<F> {
         // The zero witness follows the rule of `matvec`.
         let zero: F = if self.rows > 0 {
             x.as_slice()[0].zero_like()
@@ -1094,7 +1102,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         let mut y: FieldVec<F> = FieldVec::zeros_from(self.cols, &zero);
         // Dot products over the transposed copy keep both operands contiguous
         // for the delayed-reduction kernel.
-        let self_t = self.transpose();
+        let self_t = self.transpose_reusing(choice, None);
         for j in 0..self.cols {
             let row = &self_t.as_data_slice()[j * self_t.cols..(j + 1) * self_t.cols];
             y.set(
@@ -2007,6 +2015,16 @@ pub struct GemmObservation {
     pub(crate) signed_fold: Option<bool>,
     #[cfg(test)]
     pub(crate) byte_register_block: Option<bool>,
+    #[cfg(test)]
+    pub(crate) right_stride: Option<usize>,
+    #[cfg(test)]
+    pub(crate) byte_panel_cols: Option<usize>,
+    #[cfg(test)]
+    pub(crate) transpose_tile: Option<usize>,
+    #[cfg(test)]
+    pub(crate) krylov_width: Option<usize>,
+    #[cfg(all(test, feature = "simd"))]
+    pub(crate) resident_factor: bool,
     tiles: [Option<(usize, usize)>; GemmTileSite::ALL.len()],
     #[cfg(feature = "simd")]
     pub(crate) prime_route: Option<crate::gfp::simd_ops::PrimeGemmRoute>,
@@ -2094,6 +2112,14 @@ impl GemmObservation {
         {
             self.signed_fold = later.signed_fold.or(self.signed_fold);
             self.byte_register_block = later.byte_register_block.or(self.byte_register_block);
+            self.right_stride = later.right_stride.or(self.right_stride);
+            self.byte_panel_cols = later.byte_panel_cols.or(self.byte_panel_cols);
+            self.transpose_tile = later.transpose_tile.or(self.transpose_tile);
+            self.krylov_width = later.krylov_width.or(self.krylov_width);
+            #[cfg(feature = "simd")]
+            {
+                self.resident_factor |= later.resident_factor;
+            }
         }
         for (slot, tile) in self.tiles.iter_mut().zip(later.tiles) {
             if tile.is_some() {
@@ -2254,7 +2280,7 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// defining polynomial. By default the shortest of the three dimensions
 /// must span a 64-element transpose tile and `d` backend vectors of words,
 /// and a square of that side in `u64` elements must fill at least L1d.
-/// [`GemmSelectors::with_sliced_karatsuba_min_order`](crate::tuning::GemmSelectors::with_sliced_karatsuba_min_order)
+/// [`crate::reference::SlicedProduct`]
 /// replaces this minimum. Smaller products use the direct field kernels.
 /// With `parallel`, independent subproducts use the current Rayon pool.
 ///
@@ -2336,7 +2362,16 @@ pub fn gemm_with_panel_threshold<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: PanelThreshold,
 ) -> FieldMatrix<F> {
-    gemm_tiled_with::<F, RecordObservations>(&Routes::AUTOMATIC, a, b, threshold, None)
+    gemm_with_panel_threshold_dispatch(&Routes::AUTOMATIC, a, b, threshold)
+}
+
+pub(crate) fn gemm_with_panel_threshold_dispatch<F: FiniteField>(
+    choice: &Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    threshold: PanelThreshold,
+) -> FieldMatrix<F> {
+    gemm_tiled_with::<F, RecordObservations>(choice, a, b, threshold, None)
 }
 
 fn gemm_tiled_with<F: FiniteField, O: ObservationPolicy>(
@@ -2619,13 +2654,14 @@ fn gemm_nonempty_with<F: FiniteField, O: ObservationPolicy>(
 /// Tries the whole-product hooks on validated, nonempty shapes. On decline,
 /// returns the transpose of `b` for the per-cell dot products.
 pub(super) fn try_whole_gemm<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) -> Result<(), FieldMatrix<F>> {
     let mut transpose = None;
     if F::with_gemm_scratch(|fields| {
-        try_whole_gemm_with(&Routes::AUTOMATIC, a, b, out, &mut transpose, fields)
+        try_whole_gemm_with(&choice, a, b, out, &mut transpose, fields)
     }) {
         Ok(())
     } else {
@@ -2693,9 +2729,19 @@ fn try_whole_gemm_with<F: FiniteField>(
         return true;
     }
 
-    let b_t = b.transpose_reusing(transpose.take());
+    let b_t = b.transpose_reusing(*choice, transpose.take());
     let b_t = transpose.insert(b_t);
     F::try_simd_gemm_classical(*choice, left, b_t.as_data_slice(), m, k, n, dest, fields)
+}
+
+fn transpose_tile_bytes(choice: Routes) -> usize {
+    let bytes = choice
+        .transpose_tile
+        .value()
+        .unwrap_or_else(|| crate::tuning::host_caches().line.max(1));
+    #[cfg(test)]
+    record_gemm_observation(|o| o.transpose_tile = Some(bytes));
+    bytes
 }
 
 /// Writes the transpose of a `rows × cols` source into `dst`. Tile width is
@@ -2878,6 +2924,20 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
+    gemm_into_view_with_panel_threshold_dispatch(Routes::AUTOMATIC, a, b, out, threshold);
+}
+
+pub(crate) fn gemm_into_view_with_panel_threshold_dispatch<F, A, B>(
+    choice: Routes,
+    a: &A,
+    b: &B,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
     if F::zero_hint().is_none()
         && a.rows() != 0
         && b.cols() != 0
@@ -2889,7 +2949,7 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
         inputs.observe_matrix(b);
         if let Some(w) = inputs.mixed() {
             return gemm_into_view_threshold_tiled::<F, _, _, RecordObservations>(
-                Routes::AUTOMATIC,
+                choice,
                 &rebound_view(a, UnitDiag::Stored, &w),
                 &rebound_view(b, UnitDiag::Stored, &w),
                 out,
@@ -2899,12 +2959,7 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
         }
     }
     gemm_into_view_threshold_tiled::<F, _, _, RecordObservations>(
-        Routes::AUTOMATIC,
-        a,
-        b,
-        out,
-        threshold,
-        None,
+        choice, a, b, out, threshold, None,
     );
 }
 
@@ -3408,10 +3463,19 @@ pub fn gemm_axpy_into_view_with_panel_threshold<F>(
 ) where
     F: FiniteField,
 {
-    gemm_update_entry::<F, RecordObservations>(alpha, a, b, beta, out, threshold);
+    gemm_update_entry::<F, RecordObservations>(
+        Routes::AUTOMATIC,
+        alpha,
+        a,
+        b,
+        beta,
+        out,
+        threshold,
+    );
 }
 
-fn gemm_update_entry<F: FiniteField, O: ObservationPolicy>(
+pub(crate) fn gemm_update_entry<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     mut alpha: F,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
@@ -3430,15 +3494,7 @@ fn gemm_update_entry<F: FiniteField, O: ObservationPolicy>(
         .as_ref()
         .map(|(a, b)| (a.submat(.., ..), b.submat(.., ..)));
     let (a, b) = views.as_ref().map_or((a, b), |(a, b)| (a, b));
-    gemm_axpy_into_view_threshold_tiled::<F, O>(
-        Routes::AUTOMATIC,
-        alpha,
-        (a, b),
-        beta,
-        out,
-        threshold,
-        None,
-    );
+    gemm_axpy_into_view_threshold_tiled::<F, O>(choice, alpha, (a, b), beta, out, threshold, None);
 }
 
 fn gemm_axpy_into_view_threshold_tiled<F, O: ObservationPolicy>(
@@ -3587,7 +3643,7 @@ fn view_product<
             false
         };
         let ran = direct || {
-            right.transpose_from(b);
+            right.transpose_from(choice, b);
             transposed
                 && with_lent_fields::<F, _>(fields, |fields| {
                     #[cfg(test)]
@@ -3631,7 +3687,7 @@ fn view_product<
             return;
         }
     } else {
-        right.transpose_from(b);
+        right.transpose_from(choice, b);
     }
     let b_t = &*right;
 
@@ -3742,7 +3798,7 @@ pub fn run_gemm_axpy_dispatch_for_test<F: FiniteField>(
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) {
-    run_gemm_axpy_with_policy::<F, RecordObservations>(a, b, out);
+    run_gemm_axpy_with_policy::<F, RecordObservations>(Routes::AUTOMATIC, a, b, out);
 }
 
 /// Computes the same product as [`run_gemm_axpy_dispatch_for_test`] with
@@ -3757,11 +3813,12 @@ pub fn run_gemm_axpy_quiet_for_test<F: FiniteField>(
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) {
-    run_gemm_axpy_with_policy::<F, QuietObservations>(a, b, out);
+    run_gemm_axpy_with_policy::<F, QuietObservations>(Routes::AUTOMATIC, a, b, out);
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
+pub(crate) fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
@@ -3773,6 +3830,7 @@ fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
     let b_view = b.submat(.., ..);
     let out_view = out.submat_mut(.., ..);
     gemm_update_entry::<F, O>(
+        choice,
         one,
         &a_view,
         &b_view,
@@ -3905,6 +3963,35 @@ pub(super) fn gemm_axpy_into_view_diag<F, A, B>(
 #[allow(clippy::too_many_arguments)]
 pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
     diag_a: UnitDiag,
+    alpha: F,
+    a: &A,
+    diag_b: UnitDiag,
+    b: &B,
+    beta: F,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
+    gemm_diag_dispatch(
+        Routes::AUTOMATIC,
+        diag_a,
+        alpha,
+        a,
+        diag_b,
+        b,
+        beta,
+        out,
+        threshold,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemm_diag_dispatch<F, A, B>(
+    routes: Routes,
+    diag_a: UnitDiag,
     mut alpha: F,
     a: &A,
     diag_b: UnitDiag,
@@ -3920,29 +4007,11 @@ pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
     if let Some((a, b)) = resolve_update((diag_a, a), (diag_b, b), &mut alpha, &mut beta, &mut out)
     {
         return gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, RecordObservations>(
-            Routes::AUTOMATIC,
-            diag_a,
-            alpha,
-            &a,
-            diag_b,
-            &b,
-            beta,
-            out,
-            threshold,
-            None,
+            routes, diag_a, alpha, &a, diag_b, &b, beta, out, threshold, None,
         );
     }
     gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, RecordObservations>(
-        Routes::AUTOMATIC,
-        diag_a,
-        alpha,
-        a,
-        diag_b,
-        b,
-        beta,
-        out,
-        threshold,
-        None,
+        routes, diag_a, alpha, a, diag_b, b, beta, out, threshold, None,
     );
 }
 
@@ -4359,19 +4428,24 @@ pub(crate) mod tests {
 
     #[test]
     fn tiled_transposes_match_the_definition() {
-        use crate::tuning::{host_caches, CoreSelectors};
+        use crate::reference::Extent;
+        use std::num::NonZeroUsize;
 
         assert_eq!(
-            CoreSelectors::CONSERVATIVE
-                .gemm
-                .transpose_tile_width_bytes(),
-            host_caches().line.max(1)
+            transpose_tile_bytes(Routes::AUTOMATIC),
+            crate::tuning::host_caches().line.max(1)
         );
-        check_tiled_transposes();
+        check_tiled_transposes(Routes::AUTOMATIC);
+        for bytes in [1, 3, 16, 64, 4096, usize::MAX] {
+            let route = Routes::AUTOMATIC
+                .with_transpose_tile(Extent::Exactly(NonZeroUsize::new(bytes).unwrap()));
+            assert_eq!(transpose_tile_bytes(route), bytes);
+            check_tiled_transposes(route);
+        }
     }
 
     /// The shapes exercise partial tiles and destinations reused across shapes.
-    fn check_tiled_transposes() {
+    fn check_tiled_transposes(route: Routes) {
         use crate::gf2m::{Gf256, Poly11d};
 
         struct Wide;
@@ -4379,7 +4453,7 @@ pub(crate) mod tests {
             type BaseField = Fp<11>;
             const MODULUS: [Fp<11>; 6] = [Fp::new(2); 6];
         }
-        fn check<E: FiniteField>(element: impl Fn(u64) -> E) {
+        fn check<E: FiniteField>(route: Routes, element: impl Fn(u64) -> E) {
             const SIDES: [usize; 8] = [0, 1, 4, 7, 8, 9, 17, 33];
             let mut owned = FieldMatrix::<E>::empty_scratch();
             let mut viewed = FieldMatrix::<E>::empty_scratch();
@@ -4391,8 +4465,8 @@ pub(crate) mod tests {
                             a.set(r, c, element((r * 31 + c * 7 + 1) as u64));
                         }
                     }
-                    owned = a.transpose_reusing(Some(owned));
-                    viewed.transpose_from(&a.submat(.., ..));
+                    owned = a.transpose_reusing(route, Some(owned));
+                    viewed.transpose_from(route, &a.submat(.., ..));
                     for t in [&a.transpose(), &owned, &viewed] {
                         assert_eq!(t.shape(), (cols, rows));
                         for r in 0..rows {
@@ -4404,11 +4478,11 @@ pub(crate) mod tests {
                 }
             }
         }
-        check(|v| Gf256::<Poly11d>::new(v as u8));
-        check(f);
+        check(route, |v| Gf256::<Poly11d>::new(v as u8));
+        check(route, f);
         let field = gf16();
-        check(|v| field.element(v % 16));
-        check(|v| {
+        check(route, |v| field.element(v % 16));
+        check(route, |v| {
             crate::gfpn::ConstQuotient::<6, Wide>::new([
                 Fp::new(v),
                 Fp::new(v + 1),
@@ -4419,58 +4493,6 @@ pub(crate) mod tests {
             ])
         });
     }
-
-    mod support {
-        use crate as gf2_core;
-        include!("../../tests/support/core_tuning.rs");
-    }
-
-    fn check_transpose_tile_override(bytes: usize) {
-        use crate::tuning::{self, CoreSelectors, CoreTuning};
-
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors.gemm.with_transpose_tile_bytes(Some(bytes));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        assert_eq!(
-            tuning::active().gemm().transpose_tile_width_bytes(),
-            bytes.max(1)
-        );
-        check_tiled_transposes();
-    }
-
-    support::fresh_tuning_test!(
-        transpose_tile_zero,
-        {
-            check_transpose_tile_override(0);
-        },
-        transpose_tile_one_byte,
-        {
-            check_transpose_tile_override(1);
-        },
-        transpose_tile_three_bytes,
-        {
-            check_transpose_tile_override(3);
-        },
-        transpose_tile_sixteen_bytes,
-        {
-            check_transpose_tile_override(16);
-        },
-        transpose_tile_sixty_four_bytes,
-        {
-            check_transpose_tile_override(64);
-        },
-        transpose_tile_four_kib,
-        {
-            check_transpose_tile_override(4096);
-        },
-        transpose_tile_max_bytes,
-        {
-            check_transpose_tile_override(usize::MAX);
-        }
-    );
 
     #[test]
     fn test_zeros_and_identity_construct_correctly() {
@@ -6020,12 +6042,10 @@ pub(crate) mod tests {
                 }
             }
         }
-        let tuning = crate::tuning::active();
-        let ple = tuning.ple();
-        sweep::<7>(ple.panel_byte_lane_max_cols());
-        sweep::<31>(ple.panel_byte_lane_max_cols());
-        sweep::<241>(ple.panel_byte_lane_max_cols());
-        sweep::<251>(ple.panel_byte_lane_max_cols());
+        sweep::<7>(gf2_kernels_simd::fp_small_panel::KC);
+        sweep::<31>(gf2_kernels_simd::fp_small_panel::KC);
+        sweep::<241>(gf2_kernels_simd::fp_small_panel::KC);
+        sweep::<251>(gf2_kernels_simd::fp_small_panel::KC);
         let (mr, nr) = (
             gf2_kernels_simd::fp_small_f32::M_R,
             gf2_kernels_simd::fp_small_f32::N_R,
@@ -6041,7 +6061,7 @@ pub(crate) mod tests {
         ] {
             check_schur_views::<251>(m, 65, n);
         }
-        sweep::<65521>(ple.panel_u16_lane_max_cols());
+        sweep::<65521>(gf2_kernels_simd::fp_medium_ple::KC_U16);
     }
 
     #[test]

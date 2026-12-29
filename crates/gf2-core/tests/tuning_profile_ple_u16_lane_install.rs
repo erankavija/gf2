@@ -1,47 +1,23 @@
-//! u16-lane PLE panel-width route observation under an installed tuning
-//! profile that narrows `ple.panel_u16_lane_max_cols`.
-//! The two lane widths are independent fields, so this binary installs the u16
-//! lane's and observes that the byte lane keeps its conservative width. The
-//! byte-lane half lives in `tuning_profile_ple_byte_lane_install.rs`, because
-//! `tuning::install` resolves once per process.
-
-#[path = "support/core_tuning.rs"]
-mod support;
+//! A narrowed u16 lane leaves the byte width unchanged.
 
 use gf2_core::field::matrix::gemm;
-use gf2_core::field::ple::{ple_panel_route, PlePanelRoute};
+use gf2_core::field::ple::PlePanelRoute;
 use gf2_core::field::test_random_matrix::random_fp;
 use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
-use gf2_core::tuning::{self, CoreTuning};
+use gf2_core::reference::{self, Extent, PleShape, Routes};
 
-support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_window, {
-    let text = r#"
-    {
-        "ple": {
-          "panel_u16_lane_max_cols": 32,
-          "scalar_base_max_cols": 33
-        }
-      }"#;
-    let profile = support::prepared_core_json(text).expect("test profile is valid");
-    assert_eq!(tuning::install(profile), Ok(()));
-    let active_tuning = tuning::active();
-    let ple = active_tuning.ple();
-    assert_eq!(ple.panel_u16_lane_max_cols(), 32);
-    // The absent keys resolve to their conservative defaults.
-    assert_eq!(
-        ple.panel_byte_lane_max_cols(),
-        CoreTuning::CONSERVATIVE.ple().panel_byte_lane_max_cols()
+#[test]
+fn narrowed_u16_lane_bounds_the_panel_window() {
+    let u16_width: usize = 32;
+    let panel_base =
+        gf2_kernels_simd::fp_small_panel::KC.min(gf2_kernels_simd::fp_medium_ple::KC_U16);
+    let routes = Routes::AUTOMATIC.with_ple(
+        PleShape::AUTOMATIC
+            .with_u16_lane(Extent::Exactly(u16_width.try_into().unwrap()))
+            .with_scalar_base(Extent::Exactly((u16_width + 1).try_into().unwrap())),
     );
-    assert_eq!(
-        ple.panel_base_max_cols(),
-        CoreTuning::CONSERVATIVE.ple().panel_base_max_cols()
-    );
-
-    // The installed width sits below the panel base width, so the lane's own
-    // ceiling is the arm that binds at the boundary.
-    let u16_width = ple.panel_u16_lane_max_cols();
-    let panel_base = ple.panel_base_max_cols();
+    let ple_panel_route = |lane, win| reference::ple_panel_route(routes, lane, win);
     assert!(u16_width < panel_base);
     assert_eq!(
         ple_panel_route(Some(PlePanelLane::U16), u16_width),
@@ -59,8 +35,6 @@ support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_w
         "above the panel base width the walk uses lane-sized sub-panels"
     );
 
-    let byte = ple.panel_byte_lane_max_cols();
-    assert!(byte > u16_width);
     assert_eq!(
         ple_panel_route(Some(PlePanelLane::Byte), u16_width + 1),
         PlePanelRoute::PanelBase,
@@ -89,14 +63,14 @@ support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_w
     assert_eq!(
         ple_panel_route(lane, u16_width + 1),
         PlePanelRoute::RecursiveSplit,
-        "above the installed width the halving split takes the window on every host"
+        "above the forced width the halving split takes the window on every host"
     );
 
     let a = random_fp::<65521>(96, panel_base + 1, 0xC701);
-    let factors = a.clone().ple();
+    let factors = routes.on(&a).ple();
     let rank = factors.rank();
     let (p, l, e) = factors.into_factors();
     assert_eq!(l.cols(), rank);
     assert_eq!(e.rows(), rank);
     assert_eq!(p.apply(&gemm(&l, &e)), a, "P · L · E != A");
-});
+}

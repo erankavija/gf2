@@ -12,8 +12,10 @@ use gf2_core::field::{
     test_random_matrix::direct_rref_oracle_fp,
 };
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{DenseInverse, Routes, TriangularLeaf, TriangularPanel};
-use gf2_core::tuning::{self, CoreSelectors, CoreTuning, PleSelectors, PrimeRouteSelectors};
+use gf2_core::reference::{
+    BytePanelLane, DenseInverse, Extent, PleShape, Routes, TriangularLeaf, TriangularPanel,
+};
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning, PrimeRouteSelectors};
 
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -119,19 +121,11 @@ fn check_route(selectors: CoreSelectors, routes: Routes) {
 /// base narrower than a strip is reached only through the word driver.
 const SELECTOR_ORDER: usize = 192;
 
-/// Installs PLE overrides, forces a narrow leaf and panel, and checks that
+/// Forces PLE widths and narrow triangular leaves and panels. Checks that
 /// RREF, solve and inversion observe the routes word PLE takes under them,
 /// with correct results.
 fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max_cols: usize) {
-    let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
-    let ple = &selectors.ple;
-    selectors.ple = PleSelectors::new(
-        Some(panel_base_max_cols),
-        scalar_base_max_cols,
-        ple.panel_byte_lane_max_cols(),
-        ple.panel_u16_lane_max_cols(),
-    )
-    .unwrap();
+    let selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))
@@ -145,7 +139,11 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
         reset_last_effective_ple_base_route();
         reset_last_effective_triangular_route();
     };
-    let routes = narrow_routes();
+    let routes = narrow_routes().with_ple(
+        PleShape::AUTOMATIC
+            .with_panel_base(Extent::Exactly(panel_base_max_cols.try_into().unwrap()))
+            .with_scalar_base(Extent::Exactly(scalar_base_max_cols.try_into().unwrap())),
+    );
     let on = routes.on(&a);
     reset();
     let _ = on.ple();
@@ -196,33 +194,28 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
     cases::<1000003>(routes);
 }
 
-/// Installs a zero byte panel width, which leaves byte primes without their
+/// Disables the byte panel, which leaves byte primes without their
 /// panel lane. Below `min_order` they keep word elimination, whose Schur
 /// updates are GEMMs; at or above it they take the resident route, which runs
 /// none. Either way the results equal the word route's.
 fn check_without_byte_lane(min_order: usize) {
-    let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
-    let ple = &selectors.ple;
-    selectors.ple = PleSelectors::new(
-        None,
-        ple.scalar_base_max_cols(),
-        0,
-        ple.panel_u16_lane_max_cols(),
-    )
-    .unwrap();
+    let selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))
     .unwrap();
-    assert_eq!(tuning::active().ple().panel_byte_lane_max_cols(), 0);
+    let disabled =
+        Routes::AUTOMATIC.with_ple(PleShape::AUTOMATIC.with_byte_lane(BytePanelLane::Disabled));
 
-    fn routes<const P: u64>(resident: bool) {
+    fn routes<const P: u64>(disabled: Routes, resident: bool) {
         let n = SELECTOR_ORDER;
         let a = fp_matrix_from_seed::<P>(n, n, 7);
         let b = fp_vec_from_seed(n, 31);
         let identity = FieldMatrix::identity(n);
-        let ((rref, x, inverse, echelon), observed) =
-            observe_gemm(|| (a.rref(), a.solve(&b), a.inv(), a.echelon_form()));
+        let ((rref, x, inverse, echelon), observed) = observe_gemm(|| {
+            let on = disabled.on(&a);
+            (on.rref(), on.solve(&b), on.inv(), on.echelon_form())
+        });
         let products = !observed.tiles().is_empty();
         #[cfg(feature = "simd")]
         let products = products || observed.prime_route().is_some();
@@ -239,12 +232,12 @@ fn check_without_byte_lane(min_order: usize) {
     };
     #[cfg(not(feature = "simd"))]
     let resident = false;
-    routes::<7>(resident);
-    routes::<31>(resident);
-    routes::<251>(resident);
-    cases::<7>(Routes::AUTOMATIC);
-    cases::<31>(Routes::AUTOMATIC);
-    cases::<251>(Routes::AUTOMATIC);
+    routes::<7>(disabled, resident);
+    routes::<31>(disabled, resident);
+    routes::<251>(disabled, resident);
+    cases::<7>(disabled);
+    cases::<31>(disabled);
+    cases::<251>(disabled);
 }
 
 support::fresh_tuning_test!(

@@ -142,16 +142,15 @@ Parallel execution also requires at least one product per worker and one
 block depth of inner indices per worker to amortize serial splitting and
 joining. A binary row ending in a partial vector requires two block depths
 because a table load can cross a vector boundary.
-`GemmSelectors::with_sliced_karatsuba_min_order` replaces these defaults
-with an inclusive minimum order. Parallel base-product batches keep the
-byte kernel.
+Parallel base-product batches keep the byte kernel.
 
 Products over one-word binary fields of degree 9 through 64 use the same
 plane construction on rectangular shapes: one binary plane per coefficient,
 Karatsuba over the planes and one fold by the defining polynomial. The
 default admits a product whose shortest dimension spans a 64-element
 transpose tile, one backend vector of words per coefficient and the side of
-a word square filling L1d. The same selector replaces that minimum.
+a word square filling L1d. For comparisons, `Routes::with_sliced_product`
+selects a bit-sliced route per call.
 
 An elimination update on the shapes the whole-product route selects packs
 both operands into scratch, forms the blocked byte product and adds it back.

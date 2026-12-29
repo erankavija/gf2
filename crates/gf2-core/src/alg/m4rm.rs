@@ -6,6 +6,10 @@ use crate::compute::Caller;
 use crate::compute::RowStrips;
 use crate::kernels::ops;
 use crate::matrix::BitMatrix;
+#[cfg(feature = "parallel")]
+use crate::reference::BitBackend;
+use crate::reference::{Choices, Ordinary};
+#[cfg(feature = "parallel")]
 use crate::tuning::M4rmSelectors;
 
 use gf2_kernels_simd::ProductRows;
@@ -47,31 +51,25 @@ impl M4rmScheduleRoute {
 /// tables, with a minimum of one two-entry table. Each table targets at most
 /// L1d and one entry per four inner columns to amortize the build on squares.
 /// Blocks cover an L2 of output or an L1d of two-word index windows, whichever
-/// gives more rows. [`M4rmSelectors`] overrides each extent independently.
+/// gives more rows. [`crate::reference::M4rmShape`] overrides each extent independently.
 #[must_use]
 pub fn m4rm_schedule_route(k: usize, n: usize) -> M4rmScheduleRoute {
-    m4rm_schedule_route_for_selectors(crate::tuning::active().m4rm(), k, n)
+    schedule_dispatch(Ordinary, k, n)
 }
 
-/// Resolves the product geometry with explicit tuning selectors.
-#[must_use]
-pub fn m4rm_schedule_route_for_selectors(
-    m4rm: &M4rmSelectors,
-    k: usize,
-    n: usize,
-) -> M4rmScheduleRoute {
+pub(crate) fn schedule_dispatch(choice: impl Choices, k: usize, n: usize) -> M4rmScheduleRoute {
     let stride = n.div_ceil(64);
     schedule(
-        m4rm,
+        choice,
         k,
         stride,
-        ops::resolve_vector_words(stride),
+        ops::bind_vector_words(choice, stride),
         crate::tuning::host_caches(),
     )
 }
 
 fn schedule(
-    m4rm: &M4rmSelectors,
+    choice: impl Choices,
     k: usize,
     stride: usize,
     vector_words: usize,
@@ -83,14 +81,16 @@ fn schedule(
     let bytes = stride.next_multiple_of(vector_words) * size_of::<u64>();
     let l1_rows = caches.l1d / bytes;
     let l2_rows = caches.l2 / bytes;
-    let count = m4rm.table_count().unwrap_or_else(|| {
+    let forced = choice.routes().m4rm;
+    let count = forced.table_count.value().unwrap_or_else(|| {
         l1_rows
             .saturating_sub(1)
             .min(l2_rows / 4)
             .clamp(1, ProductRows::MAX_TABLES)
     });
-    let width = m4rm
-        .table_width()
+    let width = forced
+        .table_width
+        .value()
         .unwrap_or_else(|| {
             // Two reads and a write per built entry, then one source read per lookup.
             let entries = l1_rows.min(l2_rows / (2 * count)).min(k / 4);
@@ -101,7 +101,10 @@ fn schedule(
     M4rmScheduleRoute {
         table_width: width,
         table_count: count.min(k.div_ceil(width)),
-        row_block: m4rm.row_block().unwrap_or(l2_rows.max(window_rows).max(1)),
+        row_block: forced
+            .row_block
+            .value()
+            .unwrap_or(l2_rows.max(window_rows).max(1)),
     }
 }
 
@@ -193,6 +196,16 @@ fn build_gray_table(b: &BitMatrix, row_start: usize, k_block: usize, n: usize) -
 /// Panics before storing if the table size overflows or the buffer is short.
 #[doc(hidden)]
 pub fn build_gray_table_flat(b: &BitMatrix, start: usize, width: usize, buffer: &mut [u64]) {
+    build_gray_table_dispatch(Ordinary, b, start, width, buffer);
+}
+
+pub(crate) fn build_gray_table_dispatch(
+    choice: impl Choices,
+    b: &BitMatrix,
+    start: usize,
+    width: usize,
+    buffer: &mut [u64],
+) {
     let stride = b.stride_words();
     if stride == 0 {
         return;
@@ -209,7 +222,13 @@ pub fn build_gray_table_flat(b: &BitMatrix, start: usize, width: usize, buffer: 
         size,
         0,
     );
-    build_table(b, start, width, buffer, ops::extend_table_kernel(stride));
+    build_table(
+        b,
+        start,
+        width,
+        buffer,
+        ops::extend_table_kernel(choice, stride),
+    );
 }
 
 fn build_table(
@@ -243,7 +262,12 @@ fn build_table(
 ///
 /// Panics if the number of columns in A doesn't match the number of rows in B.
 pub fn multiply(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-    multiply_with_row_strips(a, b, RowStrips::Serial)
+    multiply_serial(Ordinary, a, b)
+}
+
+/// [`multiply`] under the choices of one call.
+pub(crate) fn multiply_serial(choice: impl Choices, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+    multiply_with_row_strips(choice, a, b, RowStrips::Serial)
 }
 
 /// Forces the baseline M4RM product and partitions its output rows over the
@@ -255,15 +279,15 @@ pub fn multiply(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 #[doc(hidden)]
 #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
 pub fn multiply_parallel_for_test(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-    multiply_with_row_strips(a, b, RowStrips::Rayon)
+    multiply_with_row_strips(Ordinary, a, b, RowStrips::Rayon)
 }
 
 /// Admitted skinny products run serially. Other products select the M4RM
 /// schedule and then select row strips for the current Rayon pool. The
 /// `BitMatrix` multiplication operator routes here.
 #[cfg(feature = "parallel")]
-pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-    multiply_with_row_strips(a, b, RowStrips::Automatic)
+pub(crate) fn multiply_automatic(choice: impl Choices, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+    multiply_with_row_strips(choice, a, b, RowStrips::Automatic)
 }
 
 /// Row strips for an M4RM product on a pool of `workers`. One strip means the
@@ -281,7 +305,7 @@ pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 /// `W * (n - 1) / n > h * workers * L1d`. Each grouped lookup charges
 /// at least the cache lines of its source row. The structural default also
 /// charges for index and source-access operations relative to a line's worth
-/// of words. A direct XOR or an installed SIMD threshold uses the line charge.
+/// of words. A direct XOR or a forced SIMD threshold uses the line charge.
 /// The strips count as equal, although their heights can differ by one row.
 /// The hand-over grows with the pool, so a small product can be parallel on a
 /// small pool and serial on a larger one.
@@ -291,6 +315,7 @@ pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 #[cfg(feature = "parallel")]
 fn select_row_strips(
     m4rm: &M4rmSelectors,
+    choice: impl Choices,
     (rows, inner, cols): (usize, usize, usize),
     route: M4rmScheduleRoute,
     workers: usize,
@@ -330,13 +355,12 @@ fn select_row_strips(
     }
     let line = caches.line.max(1) as u128;
     let lookups = rows as u128 * inner.div_ceil(route.table_width) as u128;
-    let simd_min = crate::tuning::active().bit_backend().simd_min_words();
     let (num, den) = lookup_charge(
         row_words,
         caches.line,
         inner,
-        simd_min,
-        ops::resolve_vector_words,
+        choice.routes().bit_backend,
+        |words| ops::bind_vector_words(choice, words),
     );
     let work = lookups.saturating_mul(line * num);
     if caller.split_pays(work, strips as u128, 1, workers, caches.l1d as u128 * den) {
@@ -352,7 +376,7 @@ fn lookup_charge(
     row_words: usize,
     line_bytes: usize,
     inner: usize,
-    simd_min_words: Option<usize>,
+    backend: BitBackend,
     vector_words: impl Fn(usize) -> usize,
 ) -> (u128, u128) {
     let word_bytes = size_of::<u64>();
@@ -360,7 +384,7 @@ fn lookup_charge(
     let whole_lines = (row_words * word_bytes).div_ceil(line_bytes) as u128;
     // A u32 byte count bounds the operation count of a line below 2^30.
     if inner == 1
-        || simd_min_words.is_some()
+        || matches!(backend, BitBackend::SimdFrom(_))
         || line_bytes > u32::MAX as usize
         || !line_bytes.is_multiple_of(word_bytes)
     {
@@ -396,7 +420,12 @@ fn parity_params(inner: usize, group: usize, l1d: usize) -> crate::tuning::Skinn
     }
 }
 
-fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips) -> BitMatrix {
+pub(crate) fn multiply_with_row_strips(
+    choice: impl Choices,
+    a: &BitMatrix,
+    b: &BitMatrix,
+    row_strips: RowStrips,
+) -> BitMatrix {
     let m = a.rows();
     let k = a.cols();
     let n = b.cols();
@@ -422,7 +451,10 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
     let kernel = None;
     let group = if kernel.is_some() { 4 } else { 1 };
     let params = parity_params(k, group, crate::tuning::host_caches().l1d);
-    let options = tuning.gemm().skinny_output();
+    let options = choice
+        .routes()
+        .skinny_output
+        .over(tuning.gemm().skinny_output_max_bytes());
     #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
     let options = if matches!(row_strips, RowStrips::Rayon) {
         crate::tuning::SkinnyOutputGemm {
@@ -447,8 +479,9 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
         return result;
     }
 
+    #[cfg(feature = "parallel")]
     let m4rm = tuning.m4rm();
-    let route = m4rm_schedule_route_for_selectors(m4rm, k, n);
+    let route = schedule_dispatch(choice, k, n);
     let strips = match row_strips {
         RowStrips::Serial => 1,
         #[cfg(not(feature = "parallel"))]
@@ -456,6 +489,7 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
         #[cfg(feature = "parallel")]
         RowStrips::Automatic => select_row_strips(
             m4rm,
+            choice,
             (m, k, n),
             route,
             rayon::current_num_threads(),
@@ -465,52 +499,32 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
         #[cfg(feature = "parallel")]
         RowStrips::Rayon => rayon::current_num_threads(),
     };
-    let result = multiply_groups(a, b, route, strips);
+    let result = multiply_groups(choice, a, b, route, strips);
     #[cfg(any(test, feature = "test-support"))]
     M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::Completed(route));
     result
 }
 
-/// Exercises the serial table product with explicit selectors, bypassing parity.
-///
-/// # Panics
-///
-/// Panics when the inner dimensions differ.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn multiply_with_selectors_for_test(
-    a: &BitMatrix,
-    b: &BitMatrix,
-    selectors: &M4rmSelectors,
-) -> BitMatrix {
-    assert_eq!(a.cols(), b.rows());
-    multiply_groups(
-        a,
-        b,
-        m4rm_schedule_route_for_selectors(selectors, a.cols(), b.cols()),
-        1,
-    )
-}
-
 fn multiply_groups(
+    choice: impl Choices,
     a: &BitMatrix,
     b: &BitMatrix,
     route: M4rmScheduleRoute,
     strips: usize,
 ) -> BitMatrix {
     if a.cols() == 1 {
-        return a.mul_row_xor_dispatch(b, strips);
+        return a.mul_row_xor_dispatch(choice, b, strips);
     }
     let mut c = BitMatrix::zeros(a.rows(), b.cols());
     if a.rows() == 0 || route.table_width == 0 {
         return c;
     }
     let stride = b.stride_words();
-    let extend = ops::extend_table_kernel(stride);
-    let xor = ops::resolve_xor_product_rows(stride);
+    let extend = ops::extend_table_kernel(choice, stride);
+    let xor = ops::bind_xor_product_rows(choice, stride);
     let width = route.table_width;
     let table_words = stride << width;
-    let alignment = ops::resolve_vector_words(stride);
+    let alignment = ops::bind_vector_words(choice, stride);
     c.for_each_row_strip(strips, |first, output| {
         #[cfg(all(test, feature = "parallel"))]
         if strips > 1 {
@@ -577,8 +591,20 @@ pub(crate) mod tests {
         );
     }
 
-    /// The M4RM selector family of the active profile. No lib test installs a
-    /// profile, so every case below runs on the conservative table.
+    #[cfg(feature = "parallel")]
+    use crate::reference::{Extent, M4rmShape, Routes};
+
+    #[cfg(feature = "parallel")]
+    fn route_for(block: usize, fixed: bool) -> Routes {
+        let exact = |n| Extent::Exactly(NonZeroUsize::new(n).unwrap());
+        let mut shape = M4rmShape::AUTOMATIC.with_row_block(exact(block));
+        if fixed {
+            shape = shape.with_table_width(exact(4)).with_table_count(exact(4));
+        }
+        Routes::AUTOMATIC.with_m4rm(shape)
+    }
+
+    #[cfg(feature = "parallel")]
     fn conservative_m4rm() -> &'static M4rmSelectors {
         crate::tuning::CoreTuning::CONSERVATIVE.m4rm()
     }
@@ -624,7 +650,7 @@ pub(crate) mod tests {
             l2: 8192,
             line: 64,
         };
-        let resolve = |stride, lanes| schedule(conservative_m4rm(), 1024, stride, lanes, caches);
+        let resolve = |stride, lanes| schedule(Ordinary, 1024, stride, lanes, caches);
         assert_eq!(resolve(5, 4), resolve(8, 1));
         assert!(resolve(5, 1).row_block() > resolve(5, 4).row_block());
         assert_eq!(resolve(8, 4).table_count(), ProductRows::MAX_TABLES);
@@ -639,13 +665,14 @@ pub(crate) mod tests {
     #[test]
     fn strip_minimum_counts_group_passes_builds_and_caches() {
         use std::num::NonZeroUsize;
-        let m4rm = M4rmSelectors::new(Some(4), Some(4), Some(64)).unwrap();
-        let route = m4rm_schedule_route_for_selectors(&m4rm, 64, 65);
+        let m4rm = M4rmSelectors::default();
+        let route = schedule_dispatch(route_for(64, true), 64, 65);
         let caches = |l1d, l2| crate::compute::HostCaches { l1d, l2, line: 64 };
         let strips = |rows, workers, l1d, tuning: &M4rmSelectors| {
             let caches = caches(l1d, usize::MAX);
             select_row_strips(
                 tuning,
+                Ordinary,
                 (rows, 64, 65),
                 route,
                 workers,
@@ -660,29 +687,43 @@ pub(crate) mod tests {
         assert_eq!(strips(96, 12, 1, &m4rm), 3);
         // Blocks of 40 rows make a 50-row strip build twice, which takes 64
         // rows to cover, and leave a 33-row strip at one build.
-        let short = M4rmSelectors::new(Some(4), Some(4), Some(40)).unwrap();
-        let blocks = m4rm_schedule_route_for_selectors(&short, 64, 65);
+        let blocks = schedule_dispatch(route_for(40, true), 64, 65);
         let worker = Caller::PoolWorker;
         let short_strips = |workers| {
-            select_row_strips(&short, (100, 64, 65), blocks, workers, worker, caches(1, 1))
+            select_row_strips(
+                &m4rm,
+                Ordinary,
+                (100, 64, 65),
+                blocks,
+                workers,
+                worker,
+                caches(1, 1),
+            )
         };
         assert_eq!([1, 2, 3, 12].map(short_strips), [1, 1, 3, 3]);
         // A row block covers its tables with 256 rows. Nine strips of 4033 rows
         // include one of 449 rows, which builds twice and needs 512. Eight strips
         // of 504 rows need as many.
-        let uneven = M4rmSelectors::new(None, None, Some(448)).unwrap();
         for caller in CALLERS {
-            let selected = strips_on(GEOMETRIES[0], &uneven, (4033, 333, 1025), 9, caller);
+            let selected = strips_on(
+                GEOMETRIES[0],
+                &m4rm,
+                route_for(448, false),
+                (4033, 333, 1025),
+                9,
+                caller,
+            );
             assert_eq!(selected, 7, "{caller:?}");
         }
         // The hand-over decides between the strips that fit and the serial route.
         assert_eq!(strips(128, 12, 1, &m4rm), 4);
         assert_eq!(strips(128, 12, usize::MAX, &m4rm), 1);
         // Direct row XOR writes 1024 rows of 512 bytes per 512 KiB.
-        let direct = m4rm_schedule_route_for_selectors(&m4rm, 1, 4096);
+        let direct = schedule_dispatch(route_for(64, true), 1, 4096);
         let direct_strips = |rows| {
             select_row_strips(
                 &m4rm,
+                Ordinary,
                 (rows, 1, 4096),
                 direct,
                 12,
@@ -719,14 +760,15 @@ pub(crate) mod tests {
     fn strips_on(
         (l1d, l2, vector_words): (usize, usize, usize),
         m4rm: &M4rmSelectors,
+        choice: Routes,
         shape: (usize, usize, usize),
         workers: usize,
         caller: Caller,
     ) -> usize {
         let caches = crate::compute::HostCaches { l1d, l2, line: 64 };
         let (_, k, n) = shape;
-        let route = schedule(m4rm, k, n.div_ceil(64), vector_words, caches);
-        select_row_strips(m4rm, shape, route, workers, caller, caches)
+        let route = schedule(choice, k, n.div_ceil(64), vector_words, caches);
+        select_row_strips(m4rm, choice, shape, route, workers, caller, caches)
     }
 
     #[cfg(feature = "parallel")]
@@ -745,7 +787,14 @@ pub(crate) mod tests {
                 for caller in CALLERS {
                     let selected = pools.map(|workers| {
                         let shape = (order, order, order);
-                        strips_on(*geometry, conservative_m4rm(), shape, workers, caller)
+                        strips_on(
+                            *geometry,
+                            conservative_m4rm(),
+                            Routes::AUTOMATIC,
+                            shape,
+                            workers,
+                            caller,
+                        )
                     });
                     assert_eq!(
                         selected, expected,
@@ -774,11 +823,11 @@ pub(crate) mod tests {
                 for line in [8, 24, 32, 64, 128, 256] {
                     let vector = |width| if width < lanes { 1 } else { lanes };
                     assert_eq!(
-                        lookup_charge(words, line, order, None, vector),
+                        lookup_charge(words, line, order, BitBackend::Automatic, vector),
                         ((words * size_of::<u64>()).div_ceil(line) as u128, 1)
                     );
                     let caches = crate::compute::HostCaches { l1d, l2, line };
-                    let route = schedule(m4rm, order, words, lanes, caches);
+                    let route = schedule(Ordinary, order, words, lanes, caches);
                     let line_work = order as u128
                         * order.div_ceil(route.table_width()) as u128
                         * (words * size_of::<u64>()).div_ceil(line) as u128
@@ -789,6 +838,7 @@ pub(crate) mod tests {
                             let geometry_only = crate::compute::HostCaches { l1d: 0, ..caches };
                             let fit = select_row_strips(
                                 m4rm,
+                                Ordinary,
                                 shape,
                                 route,
                                 workers,
@@ -798,8 +848,9 @@ pub(crate) mod tests {
                             let leaves_caller = line_work * (fit as u128 - 1);
                             let handover = handovers * workers as u128 * l1d as u128 * fit as u128;
                             let expected = if leaves_caller > handover { fit } else { 1 };
-                            let strips =
-                                select_row_strips(m4rm, shape, route, workers, caller, caches);
+                            let strips = select_row_strips(
+                                m4rm, Ordinary, shape, route, workers, caller, caches,
+                            );
                             assert_eq!(
                                 strips, expected,
                                 "{order}, {workers}, {caches:?}, {caller:?}"
@@ -831,7 +882,14 @@ pub(crate) mod tests {
         ] {
             for (caller, expected) in CALLERS.into_iter().zip([on_worker, outside]) {
                 let selected = pools.map(|workers| {
-                    strips_on(GEOMETRIES[0], conservative_m4rm(), shape, workers, caller)
+                    strips_on(
+                        GEOMETRIES[0],
+                        conservative_m4rm(),
+                        Routes::AUTOMATIC,
+                        shape,
+                        workers,
+                        caller,
+                    )
                 });
                 assert_eq!(selected, expected, "{shape:?}, {caller:?}");
             }
@@ -846,10 +904,17 @@ pub(crate) mod tests {
     #[test]
     fn products_split_only_above_the_hand_over_of_their_caller() {
         use std::num::NonZeroUsize;
-        let m4rm = M4rmSelectors::new(Some(4), Some(4), Some(64)).unwrap();
+        let m4rm = M4rmSelectors::default();
         for (caller, limit) in CALLERS.into_iter().zip([256, 384]) {
             let strips = |m4rm: &M4rmSelectors, rows| {
-                strips_on(GEOMETRIES[0], m4rm, (rows, 64, 128), 2, caller)
+                strips_on(
+                    GEOMETRIES[0],
+                    m4rm,
+                    route_for(64, true),
+                    (rows, 64, 128),
+                    2,
+                    caller,
+                )
             };
             assert_eq!(strips(&m4rm, limit), 1, "{caller:?}");
             assert_eq!(strips(&m4rm, limit + 1), 2, "{caller:?}");
@@ -864,28 +929,62 @@ pub(crate) mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn narrow_lookups_pay_the_exact_handover() {
-        if [3, 8].map(ops::resolve_vector_words) != [1, 4] {
+        if [3, 8].map(|words| ops::bind_vector_words(Ordinary, words)) != [1, 4] {
             return;
         }
-        let m4rm = M4rmSelectors::new(Some(4), Some(4), Some(64)).unwrap();
+        let choice = route_for(64, true);
         let caches = crate::compute::HostCaches {
             l1d: 24 << 10,
             l2: 512 << 10,
             line: 64,
         };
-        let route = schedule(&m4rm, 64, 3, 1, caches);
+        let route = schedule(choice, 64, 3, 1, caches);
         // Each row looks up 16 tables at 6/5 of a line. Half the work
         // equals the hand-over at 160 rows on a worker and 240 outside.
         for (caller, limit) in CALLERS.into_iter().zip([160, 240]) {
-            let strips = |rows| select_row_strips(&m4rm, (rows, 64, 192), route, 2, caller, caches);
+            let strips = |rows| {
+                select_row_strips(
+                    conservative_m4rm(),
+                    choice,
+                    (rows, 64, 192),
+                    route,
+                    2,
+                    caller,
+                    caches,
+                )
+            };
             assert_eq!(strips(limit), 1, "{caller:?}");
             assert_eq!(strips(limit + 1), 2, "{caller:?}");
+            // The same widths under a forced threshold charge only one line.
+            let forced = choice.with_bit_backend(BitBackend::SimdFrom(4));
+            let forced_strips = |rows| {
+                select_row_strips(
+                    conservative_m4rm(),
+                    forced,
+                    (rows, 64, 192),
+                    route,
+                    2,
+                    caller,
+                    caches,
+                )
+            };
+            let line_limit = limit * 6 / 5;
+            assert_eq!(forced_strips(line_limit), 1, "{caller:?}");
+            assert_eq!(forced_strips(line_limit + 1), 2, "{caller:?}");
             let large_l1d = crate::compute::HostCaches {
                 l1d: usize::MAX,
                 ..caches
             };
             assert_eq!(
-                select_row_strips(&m4rm, (limit + 1, 64, 192), route, 2, caller, large_l1d),
+                select_row_strips(
+                    conservative_m4rm(),
+                    choice,
+                    (limit + 1, 64, 192),
+                    route,
+                    2,
+                    caller,
+                    large_l1d
+                ),
                 1
             );
         }
@@ -897,15 +996,27 @@ pub(crate) mod tests {
         let scalar = |_| 1;
         let vector = |words| if words < 4 { 1 } else { 4 };
         let tuned = |words| if words < 32 { 1 } else { 4 };
-        let charge = |words, line| lookup_charge(words, line, 64, None, vector);
+        let charge = |words, line| lookup_charge(words, line, 64, BitBackend::Automatic, vector);
         assert_eq!(
             [3, 5, 6, 7, 8, 9].map(|words| charge(words, 64)),
             [(6, 5), (1, 1), (6, 5), (7, 5), (1, 1), (2, 1)]
         );
-        assert_eq!(lookup_charge(7, 64, 64, None, scalar), (1, 1));
-        assert_eq!(lookup_charge(7, 64, 1, None, vector), (1, 1));
-        assert_eq!(lookup_charge(16, 256, 64, None, tuned), (19, 11));
-        assert_eq!(lookup_charge(16, 256, 64, Some(32), tuned), (1, 1));
+        assert_eq!(
+            lookup_charge(7, 64, 64, BitBackend::Automatic, scalar),
+            (1, 1)
+        );
+        assert_eq!(
+            lookup_charge(7, 64, 1, BitBackend::Automatic, vector),
+            (1, 1)
+        );
+        assert_eq!(
+            lookup_charge(16, 256, 64, BitBackend::Automatic, tuned),
+            (19, 11)
+        );
+        assert_eq!(
+            lookup_charge(16, 256, 64, BitBackend::SimdFrom(32), tuned),
+            (1, 1)
+        );
         assert_eq!(charge(7, 0), (56, 1));
         assert_eq!(charge(7, 65), (1, 1));
         assert_eq!(charge(7, usize::MAX), (1, 1));
@@ -921,9 +1032,10 @@ pub(crate) mod tests {
         ];
         let inner = [1, 2, 8, 64, 80, 333, 1024];
         let cols = [1_usize, 64, 128, 317, 445, 1025, 8192];
-        let m4rm = conservative_m4rm();
         let work = |(m, k, n): (usize, usize, usize), route: M4rmScheduleRoute| {
-            let (num, den) = lookup_charge(n.div_ceil(64), 64, k, None, ops::resolve_vector_words);
+            let (num, den) = lookup_charge(n.div_ceil(64), 64, k, BitBackend::Automatic, |words| {
+                ops::bind_vector_words(Ordinary, words)
+            });
             (
                 m as u128 * k.div_ceil(route.table_width()) as u128 * num * 64,
                 den,
@@ -942,9 +1054,18 @@ pub(crate) mod tests {
                     let context = format!("{workers} workers, {caller:?}, {l1d}");
                     for &shape in &shapes {
                         let (_, k, n) = shape;
-                        let route = schedule(m4rm, k, n.div_ceil(64), vector_words, caches);
-                        let select =
-                            |caches| select_row_strips(m4rm, shape, route, workers, caller, caches);
+                        let route = schedule(Ordinary, k, n.div_ceil(64), vector_words, caches);
+                        let select = |caches| {
+                            select_row_strips(
+                                conservative_m4rm(),
+                                Ordinary,
+                                shape,
+                                route,
+                                workers,
+                                caller,
+                                caches,
+                            )
+                        };
                         // A hand-over of no bytes leaves the strips that fit.
                         let strips = select(crate::compute::HostCaches { l1d: 0, ..caches });
                         let (work, den) = work(shape, route);
@@ -966,13 +1087,28 @@ pub(crate) mod tests {
         // hand-over of a worker, the share of the taller strip is below it.
         // Five words charge one line with both the scalar and AVX2 routes.
         let (shape, geometry) = ((205, 80, 317), GEOMETRIES[0]);
-        let selected = CALLERS.map(|caller| strips_on(geometry, m4rm, shape, 2, caller));
+        let selected = CALLERS.map(|caller| {
+            strips_on(
+                geometry,
+                conservative_m4rm(),
+                Routes::AUTOMATIC,
+                shape,
+                2,
+                caller,
+            )
+        });
         assert_eq!(selected, [2, 1]);
         let (l1d, l2, vector_words) = geometry;
         let caches = crate::compute::HostCaches { l1d, l2, line: 64 };
         let (work, den) = work(
             shape,
-            schedule(m4rm, shape.1, shape.2.div_ceil(64), vector_words, caches),
+            schedule(
+                Ordinary,
+                shape.1,
+                shape.2.div_ceil(64),
+                vector_words,
+                caches,
+            ),
         );
         assert_eq!(den, 1);
         assert!(Caller::PoolWorker.split_pays(work, 2, 1, 2, l1d as u128));
@@ -999,16 +1135,17 @@ pub(crate) mod tests {
         ];
         let inner = [1, 2, 8, 63, 64, 65, 333, 1024, 2048, 5000];
         let cols = [1, 64, 65, 128, 256, 1025, 2048, 8192, 40_000];
-        let selectors = [
-            conservative_m4rm().clone(),
+        let cases = [
+            (Routes::AUTOMATIC, M4rmSelectors::default()),
             // Blocks shorter than a strip repeat the table builds within it.
-            M4rmSelectors::new(None, None, Some(300)).unwrap(),
-            conservative_m4rm()
-                .clone()
-                .with_parallel_min_worker_bytes(NonZeroUsize::new(4096)),
+            (route_for(300, false), M4rmSelectors::default()),
+            (
+                Routes::AUTOMATIC,
+                M4rmSelectors::default().with_parallel_min_worker_bytes(NonZeroUsize::new(4096)),
+            ),
         ];
         for geometry in GEOMETRIES {
-            for (which, m4rm) in selectors.iter().enumerate() {
+            for (which, (routes, m4rm)) in cases.iter().enumerate() {
                 let explicit = m4rm.parallel_min_worker_bytes().is_some();
                 let mut turned_serial = 0;
                 for shape in rows
@@ -1019,8 +1156,9 @@ pub(crate) mod tests {
                     let context = format!("{shape:?}, {geometry:?}, selectors {which}");
                     let mut widest = 1;
                     for workers in 1..=64 {
-                        let [on_worker, outside] =
-                            CALLERS.map(|caller| strips_on(geometry, m4rm, shape, workers, caller));
+                        let [on_worker, outside] = CALLERS.map(|caller| {
+                            strips_on(geometry, m4rm, *routes, shape, workers, caller)
+                        });
                         assert!((1..=workers.min(shape.0)).contains(&on_worker), "{context}");
                         assert!(outside == on_worker || outside == 1, "{context}");
                         if on_worker > 1 {
@@ -1068,7 +1206,7 @@ pub(crate) mod tests {
                         first + rows
                     });
                     assert_eq!(end, m);
-                    assert_eq!(multiply_groups(&a, &b, route, strips), serial);
+                    assert_eq!(multiply_groups(Ordinary, &a, &b, route, strips), serial);
                 }
             }
         });
@@ -1223,7 +1361,15 @@ pub(crate) mod tests {
     fn host_strips(shape: (usize, usize, usize), workers: usize, caller: Caller) -> usize {
         let route = m4rm_schedule_route(shape.1, shape.2);
         let caches = crate::tuning::host_caches();
-        select_row_strips(conservative_m4rm(), shape, route, workers, caller, caches)
+        select_row_strips(
+            conservative_m4rm(),
+            Ordinary,
+            shape,
+            route,
+            workers,
+            caller,
+            caches,
+        )
     }
 
     /// `CpuBackend::matmul` makes the strips that
@@ -1325,7 +1471,17 @@ pub(crate) mod tests {
         let m4rm = conservative_m4rm();
         let route = m4rm_schedule_route(k, n);
         let caches = crate::tuning::host_caches();
-        assert!(select_row_strips(m4rm, (m, k, n), route, 4, Caller::PoolWorker, caches) > 1);
+        assert!(
+            select_row_strips(
+                m4rm,
+                Ordinary,
+                (m, k, n),
+                route,
+                4,
+                Caller::PoolWorker,
+                caches
+            ) > 1
+        );
         let a = BitMatrix::random_seeded(m, k, 653);
         let b = BitMatrix::identity(n);
         crate::compute::field::run_in_dedicated_parallel_pool(NonZeroUsize::new(4), || {
@@ -1368,7 +1524,7 @@ pub(crate) mod tests {
         for words in [1, 3, 4, 5, 8, 9] {
             let b = BitMatrix::random_seeded(65, words * 64 - 1, 42);
             assert_eq!(
-                multiply_with_selectors_for_test(&a, &b, conservative_m4rm()),
+                multiply_groups(Ordinary, &a, &b, m4rm_schedule_route(a.cols(), b.cols()), 1),
                 b
             );
             #[cfg(feature = "parallel")]

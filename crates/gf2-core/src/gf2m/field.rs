@@ -770,13 +770,25 @@ impl Gf2mField_ {
         c: &mut [u8],
         blocking: crate::gf2m::Gf256GemmBlocking,
     ) {
+        self.gf256_gemm_dispatch(crate::reference::Ordinary, (m, k, n), a, b, c, blocking);
+    }
+
+    pub(crate) fn gf256_gemm_dispatch(
+        &self,
+        choice: impl crate::reference::Choices,
+        (m, k, n): (usize, usize, usize),
+        a: &[u8],
+        b: &[u8],
+        c: &mut [u8],
+        blocking: crate::gf2m::Gf256GemmBlocking,
+    ) {
         let tables = self.gf256_split_tables();
         assert_eq!(a.len(), m * k, "gf256_gemm: a holds m * k bytes");
         assert_eq!(b.len(), k * n, "gf256_gemm: b holds k * n bytes");
         assert_eq!(c.len(), m * n, "gf256_gemm: c holds m * n bytes");
         let shape = crate::gf2m::byte_table::GemmShape { m, k, n };
         if let Some(tables) = tables {
-            crate::gf2m::byte_table::gemm_bytes(tables, &shape, blocking, a, b, c, false);
+            crate::gf2m::byte_table::gemm_bytes(choice, tables, &shape, blocking, a, b, c, false);
         } else {
             self.gf256_raw_product::<false>(&shape, a, b, c);
         }
@@ -790,7 +802,7 @@ impl Gf2mField_ {
     /// The table path restores `b` to row order in square tiles, `O(k · n)` byte moves,
     /// then runs [`Self::gf256_gemm`]'s product, in the blocks and tiles of
     /// [`Gf256GemmBlocking::structural`](crate::gf2m::Gf256GemmBlocking::structural).
-    /// Allocates the `k · n` bytes of the restored operand.
+    /// Scratch holds the restored operand, row padding and alignment slack.
     ///
     /// # Panics
     ///
@@ -832,6 +844,25 @@ impl Gf2mField_ {
         c: &mut [u8],
         blocking: crate::gf2m::Gf256GemmBlocking,
     ) {
+        self.gf256_gemm_transposed_dispatch(
+            crate::reference::Ordinary,
+            (m, k, n),
+            a,
+            b_t,
+            c,
+            blocking,
+        );
+    }
+
+    pub(crate) fn gf256_gemm_transposed_dispatch(
+        &self,
+        choice: impl crate::reference::Choices,
+        (m, k, n): (usize, usize, usize),
+        a: &[u8],
+        b_t: &[u8],
+        c: &mut [u8],
+        blocking: crate::gf2m::Gf256GemmBlocking,
+    ) {
         let tables = self.gf256_split_tables();
         assert_eq!(a.len(), m * k, "gf256_gemm: a holds m * k bytes");
         assert_eq!(b_t.len(), n * k, "gf256_gemm: b_t holds n * k bytes");
@@ -839,7 +870,7 @@ impl Gf2mField_ {
         let shape = crate::gf2m::byte_table::GemmShape { m, k, n };
         if let Some(tables) = tables {
             crate::gf2m::byte_table::gemm_transposed_bytes(
-                tables, &shape, blocking, a, b_t, c, false, None,
+                choice, tables, &shape, blocking, a, b_t, c, false, None,
             );
         } else {
             self.gf256_raw_product::<true>(&shape, a, b_t, c);
@@ -1664,7 +1695,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// polynomial), so separately constructed equal fields stay packed.
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
-        choice: crate::reference::Routes,
+        routes: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -1683,7 +1714,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         if !super::elimination::view_in_field(sample, &out.as_view()) {
             return false;
         }
-        super::newton_john::try_schur(choice.fused_admission, sample, a, b, out, scratch)
+        super::newton_john::try_schur(routes, sample, a, b, out, scratch)
     }
 
     /// Declines, before writing, unless `b` and the triangle of `a` the solve
@@ -1712,15 +1743,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                 leaf: a.rows(),
                 panel: 0,
             };
-            triangular_carrier::<_, UPPER>(
-                choice.fused_admission,
-                w,
-                (Solve, diagonal),
-                a,
-                b,
-                s,
-                whole,
-            )
+            triangular_carrier::<_, UPPER>(choice, w, (Solve, diagonal), a, b, s, whole)
         })
     }
 
@@ -1740,7 +1763,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         with_scratch(scratch, &a.row_slice(0)[0], |w, s| {
-            triangular_carrier::<_, UPPER>(choice.fused_admission, w, (op, Stored), a, b, s, blocks)
+            triangular_carrier::<_, UPPER>(choice, w, (op, Stored), a, b, s, blocks)
         })
     }
 
@@ -1855,7 +1878,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 
     fn gemm_capability_for(
         &self,
-        _: crate::reference::Routes,
+        routes: crate::reference::Routes,
         m: usize,
         k: usize,
         n: usize,
@@ -1865,6 +1888,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                 && V::IS_U64
                 && !self.params.scalar_dispatch()
                 && super::sliced::admitted(
+                    routes,
                     self.params.m,
                     &super::byte_table::GemmShape { m, k, n },
                 ),
@@ -1887,7 +1911,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 
     #[cfg(not(verify_lean))]
     fn try_simd_gemm_row_major(
-        _: crate::reference::Routes,
+        routes: crate::reference::Routes,
         a: &[Self],
         b: &[Self],
         m: usize,
@@ -1902,7 +1926,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         let shape = super::byte_table::GemmShape { m, k, n };
         if !V::IS_U64
             || context.params.scalar_dispatch()
-            || !super::sliced::admitted(context.params.m, &shape)
+            || !super::sliced::admitted(routes, context.params.m, &shape)
         {
             return false;
         }
@@ -1913,7 +1937,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         if !context.shares_policy_with(parts) && !context.interchangeable_with_all(parts) {
             return false;
         }
-        super::sliced::multiply(context, shape, a, b, out);
+        super::sliced::multiply(routes, context, shape, a, b, out);
         true
     }
 
@@ -1929,7 +1953,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     ///
     /// The operand supplies the extension degree to the capability query.
     fn try_simd_gemm_classical(
-        _: crate::reference::Routes,
+        choice: crate::reference::Routes,
         a: &[Self],
         b_t: &[Self],
         m: usize,
@@ -1952,6 +1976,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         };
 
         crate::gf2m::byte_table::gemm_region(
+            choice,
             a,
             b_t,
             &crate::gf2m::byte_table::GemmShape { m, k, n },
@@ -2987,23 +3012,7 @@ mod tests {
         assert_eq!((a.1.get(), b.1.get()), (2, 2));
     }
 
-    mod support {
-        use crate as gf2_core;
-        include!("../../tests/support/core_tuning.rs");
-    }
-
-    /// Tunes this process to run the sliced product at every order.
-    fn admit_every_sliced_product() {
-        use crate::tuning::{self, CoreSelectors, CoreTuning};
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_sliced_karatsuba_min_order(std::num::NonZeroUsize::new(1));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-    }
+    use crate::core_tuning as support;
 
     support::fresh_tuning_test!(
         expression_sliced_product_overwrites_stale_handles,
@@ -3011,7 +3020,7 @@ mod tests {
             use crate::field::expr::Evaluate;
             use crate::field::matrix::FieldMatrix;
             use ResourcePolicy::{Ordinary, Prepare, Prohibit};
-            admit_every_sliced_product();
+            let n = crate::gf2m::sliced::structural_minimum(16);
 
             for (policy, other) in [
                 (Prohibit, Prepare),
@@ -3022,10 +3031,13 @@ mod tests {
                 let p = Gf2mField::gf65536().with_resources(other);
                 let first = Gf2mField::gf65536().with_resources(policy);
                 let stale = Gf2mField::gf65536().with_resources(policy);
-                let a = FieldMatrix::new(1, 1, p.element(2));
-                let b = FieldMatrix::new(1, 1, p.element(3));
-                let c = FieldMatrix::new(1, 1, first.one());
-                let mut out = FieldMatrix::new(1, 1, stale.one());
+                let a = FieldMatrix::new(n, n, p.element(2));
+                let mut b = FieldMatrix::new(n, n, p.element(0));
+                for i in 0..n {
+                    b.set(i, i, p.element(3));
+                }
+                let c = FieldMatrix::new(n, n, first.one());
+                let mut out = FieldMatrix::new(n, n, stale.one());
                 let check = |out: &mut FieldMatrix<Gf2mElement>, expected: &Gf2mField| {
                     let v = &out.as_data_slice()[0];
                     assert_eq!(v.value(), 7);
@@ -3041,13 +3053,15 @@ mod tests {
         equal_policy_products_keep_values_and_admission,
         {
             use crate::field::expr::Evaluate;
-            use crate::field::matrix::{gemm, FieldMatrix};
+            use crate::field::matrix::FieldMatrix;
             use crate::field::resources::take_table_observations;
             use crate::field::FiniteField;
             use ResourcePolicy::{Ordinary, Prepare, Prohibit};
             type M = FieldMatrix<Gf2mElement>;
 
-            admit_every_sliced_product();
+            let routes = crate::reference::Routes::AUTOMATIC.with_sliced_product(
+                crate::reference::SlicedProduct::FromOrder(std::num::NonZeroUsize::MIN),
+            );
             const N: usize = 3;
 
             for (degree, modulus) in [
@@ -3110,7 +3124,7 @@ mod tests {
                     let expected = M::from_row_major(N, N, (0..N * N).map(entry).collect());
                     assert_eq!(
                         Gf2mElement::try_simd_gemm_row_major(
-                            crate::reference::Routes::AUTOMATIC,
+                            routes,
                             a.as_data_slice(),
                             b.as_data_slice(),
                             N,
@@ -3123,7 +3137,7 @@ mod tests {
                     );
                     let product = || {
                         take_table_observations();
-                        let out = gemm(&a, &b);
+                        let out = routes.on(&a) * &b;
                         let counts = take_table_observations();
                         if degree == 16 || policy == Prohibit {
                             assert_eq!(counts, Default::default());

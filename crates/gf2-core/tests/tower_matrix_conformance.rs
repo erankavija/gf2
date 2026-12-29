@@ -492,21 +492,6 @@ fn serial_quadratic_panels_keep_the_dense_tower_basis() {
 }
 
 fn suite(route: TowerPresentation) {
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    let ple = &selectors.ple;
-    // Force recursive panels inside the 63-, 64- and 65-column cases.
-    selectors.ple = tuning::PleSelectors::new(
-        Some(8),
-        ple.scalar_base_max_cols(),
-        ple.panel_byte_lane_max_cols(),
-        ple.panel_u16_lane_max_cols(),
-    )
-    .unwrap();
-
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
     #[cfg(feature = "parallel")]
     for workers in [1, 3] {
         rayon::ThreadPoolBuilder::new()
@@ -520,7 +505,11 @@ fn suite(route: TowerPresentation) {
 }
 
 fn suite_in_pool(route: TowerPresentation) {
-    let routes = Routes::AUTOMATIC.with_tower(route);
+    use gf2_core::reference::{Extent, PleShape};
+    // Force recursive panels inside the 63-, 64- and 65-column cases.
+    let routes = Routes::AUTOMATIC
+        .with_tower(route)
+        .with_ple(PleShape::AUTOMATIC.with_panel_base(Extent::Exactly(8usize.try_into().unwrap())));
     sparse_tower_products(route);
     if route != TowerPresentation::Automatic {
         for n in [0, 1, 2, 63, 64, 65] {

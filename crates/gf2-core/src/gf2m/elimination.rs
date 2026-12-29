@@ -10,7 +10,7 @@ use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, 
 use crate::field::resources::Resolution;
 use crate::field::triangular::{TriangularBlocks, TriangularOp};
 use crate::field::FiniteField;
-use crate::reference::FusedAdmission;
+use crate::reference::{FusedAdmission, Routes};
 use gf2_kernels_simd::gf256_region::{Gf256RegionFns, SplitTable};
 
 /// Byte conversion is valid after the carrier admits its degree and width.
@@ -208,7 +208,7 @@ fn pack<F: ByteCarrier>(
 }
 
 pub(super) fn schur<F: ByteCarrier>(
-    admission: FusedAdmission,
+    choice: Routes,
     w: F::Witness<'_>,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
@@ -218,7 +218,7 @@ pub(super) fn schur<F: ByteCarrier>(
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if !F::ELIGIBLE
         || panel_lane::<F>().is_none()
-        || !admission.admits((m, k, n), || {
+        || !choice.fused_admission.admits((m, k, n), || {
             // Compare field multiply/add pairs with packed strip updates.
             // A scalar tail still visits every byte. Charge packing both
             // panels, selecting each table, clearing and scattering the result.
@@ -238,7 +238,7 @@ pub(super) fn schur<F: ByteCarrier>(
     let mut in_field = pack(w, a, &mut left, 0);
     let shape = GemmShape { m, k, n };
     let blocking = Gf256GemmBlocking::structural();
-    let layout = GemmPlan::new(&shape, blocking, false);
+    let layout = GemmPlan::new(choice, &shape, blocking, false);
     right.clear();
     right.reserve(k * layout.stride + (layout.alignment - 1));
     let offset = right.as_ptr().align_offset(layout.alignment);
@@ -565,7 +565,7 @@ fn accumulate<F: ByteCarrier, const UPPER: bool>(
 
 /// What the blocks of one packed operation share.
 struct PackedTriangle<'s> {
-    admission: FusedAdmission,
+    choice: Routes,
     solve: bool,
     tables: &'static Gf256SplitTables,
     diagonal: UnitDiag,
@@ -671,7 +671,7 @@ impl PackedTriangle<'_> {
     ) {
         let (m, k) = (a.rows(), a.cols());
         let region = crate::gf256_region(false);
-        if !self.admission.admits((m, k, n), || {
+        if !self.choice.fused_admission.admits((m, k, n), || {
             gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
         }) {
             // The vector kernel falls back on every short row. Select its
@@ -695,6 +695,7 @@ impl PackedTriangle<'_> {
         // The product zeroes its output itself.
         product.resize(m * n, 0);
         gemm_bytes_aligning(
+            self.choice,
             self.tables,
             &GemmShape { m, k, n },
             Gf256GemmBlocking::structural(),
@@ -726,7 +727,7 @@ pub(crate) fn admits_triangle(admission: FusedAdmission, m: usize, n: usize) -> 
 /// write or table read unless `b` and the triangle of `a` the operation reads
 /// lie in that field.
 pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
-    admission: FusedAdmission,
+    choice: Routes,
     w: F::Witness<'_>,
     (op, diagonal): (TriangularOp, UnitDiag),
     a: &MatView<'_, F>,
@@ -735,7 +736,8 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     blocks: TriangularBlocks,
 ) -> bool {
     let (m, n) = (a.rows(), b.cols());
-    if !F::ELIGIBLE || panel_lane::<F>().is_none() || !admits_triangle(admission, m, n) {
+    if !F::ELIGIBLE || panel_lane::<F>().is_none() || !admits_triangle(choice.fused_admission, m, n)
+    {
         return false;
     }
     // Row `i` of `a` contributes its diagonal entry when stored, and its
@@ -764,7 +766,7 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     }
     let [_, product, aligned] = &mut scratch.bytes;
     PackedTriangle {
-        admission,
+        choice,
         solve: op == TriangularOp::Solve,
         tables: F::tables(w),
         diagonal,

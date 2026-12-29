@@ -215,9 +215,12 @@ struct M31GemmPlan {
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
-fn m31_gemm_plan(shape: (usize, usize, usize)) -> Option<M31GemmPlan> {
+fn m31_gemm_plan(
+    choice: crate::reference::Routes,
+    shape: (usize, usize, usize),
+) -> Option<M31GemmPlan> {
     let caches = tuning::host_caches();
-    M31GemmPlan::new(shape, tuning::active().gemm().skinny_output(), caches)
+    M31GemmPlan::new(shape, tuning::skinny_output(choice), caches)
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -474,6 +477,7 @@ fn m31_pack_panel<const P: u64, M: ResourceMarker>(
 
 #[cfg(all(feature = "parallel", feature = "simd", not(verify_lean)))]
 pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
+    choice: crate::reference::Routes,
     gemm: &tuning::GemmSelectors,
     (m, k, n): (usize, usize, usize),
     workers: usize,
@@ -492,8 +496,12 @@ pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
         return false;
     }
     let caches = tuning::host_caches();
-    let (depth, cols) = M31GemmPlan::new((m, k, n), gemm.skinny_output(), caches)
-        .map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
+    let (depth, cols) = M31GemmPlan::new(
+        (m, k, n),
+        choice.skinny_output.over(gemm.skinny_output_max_bytes()),
+        caches,
+    )
+    .map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
     let grain = m31_row_grain(
         (m, depth, cols),
         crate::field::matrix::forced_gemm_task_rows(),
@@ -629,6 +637,7 @@ fn m31_rows<const P: u64, M: ResourceMarker>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(super) fn fp_m31_try_gemm<const P: u64, M: ResourceMarker>(
+    choice: crate::reference::Routes,
     a: &[Fp<P, M>],
     rhs: RightOperand<'_, Fp<P, M>>,
     shape: (usize, usize, usize),
@@ -650,7 +659,11 @@ pub(super) fn fp_m31_try_gemm<const P: u64, M: ResourceMarker>(
     let caches = tuning::host_caches();
     let active = tuning::active();
     let gemm = active.gemm();
-    let Some(plan) = M31GemmPlan::new(shape, gemm.skinny_output(), caches) else {
+    let Some(plan) = M31GemmPlan::new(
+        shape,
+        choice.skinny_output.over(gemm.skinny_output_max_bytes()),
+        caches,
+    ) else {
         return false;
     };
     let requested = crate::field::matrix::forced_gemm_task_rows();
@@ -1165,6 +1178,7 @@ fn pack_canonical_bytes<const P: u64, M: ResourceMarker>(bytes: &mut [u8], value
 impl<const P: u64, M: ResourceMarker> RightOperand<'_, Fp<P, M>> {
     fn pack(
         self,
+        choice: crate::reference::Routes,
         dest: &mut [u8],
         k: usize,
         n: usize,
@@ -1177,8 +1191,8 @@ impl<const P: u64, M: ResourceMarker> RightOperand<'_, Fp<P, M>> {
                 None => pack_canonical_bytes(dest, values),
             },
             Self::RowMajor(values) => {
-                let tile = match crate::tuning::active().gemm().transpose_tile_bytes() {
-                    Some(bytes) => bytes.max(1),
+                let tile = match choice.transpose_tile.value() {
+                    Some(bytes) => bytes,
                     None => {
                         let cells = crate::tuning::host_caches().l1d
                             / (size_of::<Fp<P, M>>() + size_of::<u8>());
@@ -1187,6 +1201,8 @@ impl<const P: u64, M: ResourceMarker> RightOperand<'_, Fp<P, M>> {
                         side / lanes * lanes
                     }
                 };
+                #[cfg(test)]
+                crate::field::matrix::record_gemm_observation(|o| o.transpose_tile = Some(tile));
                 match from_mont {
                     Some(table) => {
                         crate::matrix_like::pack_transposed_bytes(values, (k, n), dest, tile, |x| {
@@ -1239,8 +1255,7 @@ pub(crate) fn schur_depth<const P: u64>(
                 PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::U8Panel
             )
             && n >= min_cols
-            && crate::tuning::active().gemm().skinny_output().route
-                != SkinnyOutputRoute::ForceSkinny
+            && crate::tuning::skinny_output(choice).route != SkinnyOutputRoute::ForceSkinny
     } else {
         (P < 251 && route == PrimeGemmRoute::ByteLaneBaseline)
             || route == PrimeGemmRoute::F64Cascade
@@ -1689,6 +1704,7 @@ pub(super) fn fp_small_try_gemm<const P: u64, M: ResourceMarker>(
             record_executed_prime_gemm_route(PrimeGemmRoute::ByteLaneBaseline);
             let fns = crate::simd::maybe_fp_small().expect("selected byte-lane kernel");
             fp_small_gemm_row_panel::<P, false, FP_SMALL_AVX2_COLUMN_GROUP, M>(
+                choice,
                 a,
                 right,
                 (m, k, n),
@@ -1708,6 +1724,7 @@ pub(super) fn fp_small_try_gemm<const P: u64, M: ResourceMarker>(
     #[cfg(test)]
     crate::field::matrix::record_gemm_observation(|o| o.byte_register_block = Some(false));
     fp_small_gemm_row_panel::<P, false, 1, M>(
+        choice,
         a,
         right,
         (m, k, n),
@@ -1896,7 +1913,7 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
                   fresh: bool,
                   [left, right, _]: &mut [&mut [u8]; 3]| {
         (residues.encode_left)(product.left.as_data_slice(), left);
-        (residues.encode_right)(product.right.as_data_slice(), k, n, right);
+        (residues.encode_right)(residues.choice, product.right.as_data_slice(), k, n, right);
         if fresh {
             product.out = Some(FieldMatrix::new(product.left.rows(), n, Fp::new(0)));
         }
@@ -1928,7 +1945,7 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
             let rows = dest.len() / n;
             let (left, right) = operands[product];
             let left = &left[start * k..(start + rows) * k];
-            (residues.multiply)(left, right, (rows, k, n), dest);
+            (residues.multiply)(residues.choice, left, right, (rows, k, n), dest);
             unpack_small_prime_storage(out, dest);
         });
         (results, tasks)
@@ -1972,12 +1989,14 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn fp_small_gemm_row_panel<
     const P: u64,
     const CANONICAL: bool,
     const COLUMN_GROUP: usize,
     M: ResourceMarker,
 >(
+    choice: crate::reference::Routes,
     a: &[Fp<P, M>],
     right: RightOperand<'_, Fp<P, M>>,
     (m, k, n): (usize, usize, usize),
@@ -1987,15 +2006,25 @@ fn fp_small_gemm_row_panel<
     scratch: Loan<'_>,
 ) {
     let kernel = |left: &[u8], bt: &[u8], dest: &mut [u8]| {
-        byte_row_panels::<COLUMN_GROUP>(left, bt, (m, k, n), P as u8, &row_panel, dest);
+        byte_row_panels::<COLUMN_GROUP>(choice, left, bt, (m, k, n), P as u8, &row_panel, dest);
     };
-    fp_small_gemm_bytes::<P, CANONICAL, M>(a, right, (m, k, n), out, lanes, kernel, scratch);
+    fp_small_gemm_bytes::<P, CANONICAL, M>(
+        choice,
+        a,
+        right,
+        (m, k, n),
+        out,
+        lanes,
+        kernel,
+        scratch,
+    );
 }
 
 /// `dest ← left · btᵀ` for row-major `m × k` and `n × k` byte residues below
 /// `p`, one row panel per output row and column block. A column block holds
 /// half the private L2 in right bytes, whole column groups of the kernel.
 fn byte_row_panels<const COLUMN_GROUP: usize>(
+    choice: crate::reference::Routes,
     left: &[u8],
     bt: &[u8],
     (m, k, n): (usize, usize, usize),
@@ -2006,18 +2035,14 @@ fn byte_row_panels<const COLUMN_GROUP: usize>(
     if m == 0 || n == 0 {
         return;
     }
-    let cols = crate::tuning::active()
-        .gemm()
-        .byte_row_panel_cols()
-        .map_or_else(
-            || {
-                (crate::tuning::host_caches().l2 / 2)
-                    .checked_div(k)
-                    .unwrap_or(n)
-            },
-            std::num::NonZeroUsize::get,
-        );
+    let cols = choice.byte_panels.value().unwrap_or_else(|| {
+        (crate::tuning::host_caches().l2 / 2)
+            .checked_div(k)
+            .unwrap_or(n)
+    });
     let block_cols = byte_row_panel_width(cols, COLUMN_GROUP, n);
+    #[cfg(test)]
+    crate::field::matrix::record_gemm_observation(|o| o.byte_panel_cols = Some(block_cols));
     for j0 in (0..n).step_by(block_cols) {
         let jb = block_cols.min(n - j0);
         let j1 = j0 + jb;
@@ -2051,7 +2076,8 @@ pub(crate) fn fp_compact_residues<const P: u64, M: ResourceMarker>(
         return None;
     }
     use crate::field::panel_gemm::CompactMultiply as Multiply;
-    type EncodeRight<const P: u64, M> = fn(&[Fp<P, M>], usize, usize, &mut [u8]);
+    type EncodeRight<const P: u64, M> =
+        fn(crate::reference::Routes, &[Fp<P, M>], usize, usize, &mut [u8]);
     let scalar: (Multiply, EncodeRight<P, M>, usize) = (
         compact_scalar_product::<P>,
         compact_encode_right::<P, 1, M>,
@@ -2077,6 +2103,7 @@ pub(crate) fn fp_compact_residues<const P: u64, M: ResourceMarker>(
         return None;
     };
     Some(crate::field::panel_gemm::CompactResidues {
+        choice,
         modulus: P as u8,
         lane_width,
         residue: |x| x.value() as u8,
@@ -2109,17 +2136,19 @@ fn compact_buffers<const P: u64, M: ResourceMarker>(
 
 #[cfg(not(verify_lean))]
 fn compact_encode_right<const P: u64, const LANES: usize, M: ResourceMarker>(
+    choice: crate::reference::Routes,
     values: &[Fp<P, M>],
     k: usize,
     n: usize,
     bytes: &mut [u8],
 ) {
     let from_mont = small_prime_byte_conversion::<P, M>().map(|t| &*t.from_mont);
-    RightOperand::RowMajor(values).pack(bytes, k, n, from_mont, LANES);
+    RightOperand::RowMajor(values).pack(choice, bytes, k, n, from_mont, LANES);
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 fn compact_vector_product<const P: u64>(
+    choice: crate::reference::Routes,
     left: &[u8],
     bt: &[u8],
     shape: (usize, usize, usize),
@@ -2127,6 +2156,7 @@ fn compact_vector_product<const P: u64>(
 ) {
     let fns = crate::simd::maybe_fp_small().expect("selected byte-lane kernel");
     byte_row_panels::<FP_SMALL_AVX2_COLUMN_GROUP>(
+        choice,
         left,
         bt,
         shape,
@@ -2138,12 +2168,14 @@ fn compact_vector_product<const P: u64>(
 
 #[cfg(not(verify_lean))]
 fn compact_scalar_product<const P: u64>(
+    choice: crate::reference::Routes,
     left: &[u8],
     bt: &[u8],
     shape: (usize, usize, usize),
     dest: &mut [u8],
 ) {
     byte_row_panels::<1>(
+        choice,
         left,
         bt,
         shape,
@@ -2154,7 +2186,9 @@ fn compact_scalar_product<const P: u64>(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool, M: ResourceMarker>(
+    choice: crate::reference::Routes,
     a: &[Fp<P, M>],
     right: RightOperand<'_, Fp<P, M>>,
     (m, k, n): (usize, usize, usize),
@@ -2176,7 +2210,7 @@ fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool, M: ResourceMarker>(
         } else {
             pack_small_prime_storage(a_u8, a);
         }
-        right.pack(bt_u8, k, n, tables.map(|t| &*t.from_mont), lanes);
+        right.pack(choice, bt_u8, k, n, tables.map(|t| &*t.from_mont), lanes);
         kernel(a_u8, bt_u8, out_u8);
 
         if let Some(tables) = canonical {
@@ -2198,7 +2232,9 @@ fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool, M: ResourceMarker>(
 /// do not match the row-major `m × k`, transposed `n × k` and output `m × n` shapes.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub fn montgomery_byte_lane_gemm_with<const P: u64, const COLUMN_GROUP: usize>(
+    routes: crate::reference::Routes,
     a: &[Fp<P>],
     b_t: &[Fp<P>],
     m: usize,
@@ -2214,6 +2250,7 @@ pub fn montgomery_byte_lane_gemm_with<const P: u64, const COLUMN_GROUP: usize>(
     assert_eq!(m.checked_mul(n), Some(out.len()));
     <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
         fp_small_gemm_row_panel::<P, false, COLUMN_GROUP, _>(
+            routes,
             a,
             RightOperand::Transposed(b_t),
             (m, k, n),
@@ -2225,7 +2262,8 @@ pub fn montgomery_byte_lane_gemm_with<const P: u64, const COLUMN_GROUP: usize>(
     });
 }
 
-/// Runs byte-lane GEMM with both operands in canonical bytes. Returns `false`
+/// Runs byte-lane GEMM with both operands in canonical bytes under the
+/// selected row-panel width. Returns `false`
 /// when the byte-lane kernel is unavailable or the prime is outside `3..=251`.
 /// Detects the kernel even when production SIMD dispatch is disabled.
 ///
@@ -2236,6 +2274,7 @@ pub fn montgomery_byte_lane_gemm_with<const P: u64, const COLUMN_GROUP: usize>(
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn try_canonical_byte_lane_gemm<const P: u64>(
+    routes: crate::reference::Routes,
     a: &[Fp<P>],
     b_t: &[Fp<P>],
     m: usize,
@@ -2251,6 +2290,7 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
     };
     <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
         fp_small_gemm_row_panel::<P, true, FP_SMALL_AVX2_COLUMN_GROUP, _>(
+            routes,
             a,
             RightOperand::Transposed(b_t),
             (m, k, n),
@@ -2975,10 +3015,7 @@ pub(crate) fn prime_gemm_select<const P: u64>(
         if P == 251 {
             let panel = match forced_gf251_gemm_route() {
                 Some(route) => route == PrimeGemmRoute::U8Panel,
-                None => skinny_panel::admitted(
-                    (m, k, n),
-                    crate::tuning::active().gemm().skinny_output(),
-                ),
+                None => skinny_panel::admitted((m, k, n), crate::tuning::skinny_output(choice)),
             };
             if panel && skinny_panel::fits(k, n) && crate::simd::maybe_fp_small_panel().is_some() {
                 return PrimeGemmRoute::U8Panel;
@@ -3014,7 +3051,7 @@ pub(crate) fn prime_gemm_route_dispatch<const P: u64>(
 ) -> PrimeGemmRoute {
     #[cfg(not(verify_lean))]
     if m > 0 && k > 0 && n > 0 && fp_m31_gemm_classical_available::<P>() {
-        return if m31_gemm_plan((m, k, n)).is_some() {
+        return if m31_gemm_plan(choice, (m, k, n)).is_some() {
             PrimeGemmRoute::Mersenne31RowMajor
         } else {
             PrimeGemmRoute::Mersenne31Dot
@@ -4845,15 +4882,15 @@ mod tests {
             let residues =
                 || fp_compact_residues::<7, Ordinary>(Routes::AUTOMATIC, 1, 3, 2).unwrap();
             let panicking = CompactResidues {
-                multiply: |_, _, _, _| std::panic::resume_unwind(Box::new(())),
+                multiply: |_, _, _, _, _| std::panic::resume_unwind(Box::new(())),
                 ..residues()
             };
             // Every row task can re-enter its worker's prime GEMM store.
             let observing = CompactResidues {
-                multiply: |left, bt, shape, dest| {
+                multiply: |choice, left, bt, shape, dest| {
                     with_prime_gemm_store(|part| assert!(part.is_some()));
-                    let residues = fp_compact_residues::<7, Ordinary>(Routes::AUTOMATIC, 1, 3, 2);
-                    (residues.unwrap().multiply)(left, bt, shape, dest);
+                    let residues = fp_compact_residues::<7, Ordinary>(choice, 1, 3, 2).unwrap();
+                    (residues.multiply)(choice, left, bt, shape, dest);
                 },
                 ..residues()
             };

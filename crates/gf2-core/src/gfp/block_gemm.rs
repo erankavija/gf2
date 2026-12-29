@@ -205,7 +205,7 @@ impl DigitPlan {
 
 /// Selects the exact signed kernel for a Montgomery product. The largest
 /// positive width `s` satisfying `k · 2^(2s) ≤ 2^53` bounds every partial
-/// dot of digit pairs. A narrower tuning override uses the same bound.
+/// dot of digit pairs. An explicit digit width obeys the same bound.
 /// With `b = bit_length(P−1)`, `D = ceil(b/s)` balanced digits require
 /// D(D+1)/2 full-length products. Auto can also admit centered words or
 /// split only B under the chunk rules in [`crate::tuning::MontgomeryGemm`].
@@ -219,7 +219,7 @@ pub(super) fn digit_plan<const P: u64>(
     if P < (1 << 16) || !serves::<P>(choice) || forced_scalar() || m == 0 || k == 0 || n == 0 {
         return None;
     }
-    let options = crate::tuning::active().gemm().montgomery();
+    let options = choice.montgomery.resolve();
     select_digits::<P>(
         [m, k, n],
         options,

@@ -3,23 +3,19 @@
 //! Arm `scalar` runs every cell on the scalar backend and arm `simd` on the
 //! detected SIMD backend, at every word count, whatever the library's routing
 //! would select. The word ops call the backend directly through
-//! [`Backend`]; `and_popcount` and `resolve_xor_sources` call the function
-//! their `resolve_*` binds under the arm's installed
-//! `bit_backend.simd_min_words`: `usize::MAX` for `scalar`, 0 for `simd`.
-//! `bit-simd-threshold check <arm>` installs the arm, refuses unless every
+//! [`Backend`]. The two composite operations bind the arm's reference
+//! kernel once per cell, before timing.
+//! `bit-simd-threshold check <arm>` refuses unless every
 //! cell of it runs the arm's kernel, and prints that kernel's name.
 //! `bit-simd-threshold measure <arm> <round> <iterations>` runs the same check,
 //! then prints one CSV row per cell:
 //! `arm,round,operation,words,route,calls,ns_per_call`.
 
-use gf2_core::kernels::ops::{self, AndPopcountFn, PopcountRoute, XorSourcesFn};
+use gf2_core::kernels::ops::{AndPopcountFn, PopcountRoute, XorSourcesFn};
 use gf2_core::kernels::scalar::SCALAR_BACKEND;
 use gf2_core::kernels::simd::maybe_simd;
 use gf2_core::kernels::Backend;
-use gf2_core::tuning::{
-    self, BitBackendSelectors, CompiledProfileProvenance, CoreSelectors, CoreTuning,
-    PreparedEnvelope, ProfileId,
-};
+use gf2_core::reference::{self, BitBackend, Routes};
 use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -52,13 +48,11 @@ impl Arm {
         }
     }
 
-    /// The `bit_backend.simd_min_words` that makes every `resolve_*` call
-    /// bind this arm's kernel.
-    fn resolve_threshold(self) -> usize {
-        match self {
-            Self::Scalar => usize::MAX,
-            Self::Simd => 0,
-        }
+    fn routes(self) -> Routes {
+        Routes::AUTOMATIC.with_bit_backend(match self {
+            Self::Scalar => BitBackend::Scalar,
+            Self::Simd => BitBackend::SimdFrom(0),
+        })
     }
 }
 
@@ -97,22 +91,7 @@ impl Op {
     }
 }
 
-/// Installs the arm's resolve threshold as the process tuning.
-fn install_arm(arm: Arm) -> Result<(), String> {
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.bit_backend = BitBackendSelectors::new(Some(arm.resolve_threshold()));
-    let id = ProfileId::parse("bit-simd-threshold").map_err(|error| error.to_string())?;
-    let prepared =
-        PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
-            .insert(CoreTuning::from_selectors(selectors))
-            .map_err(|error| error.to_string())?
-            .build()
-            .map_err(|error| error.to_string())?;
-    tuning::install(prepared).map_err(|error| error.to_string())
-}
-
-/// The arm's kernels after [`install_arm`], with the name of the backend, or
-/// an error when a cell would run another kernel.
+/// Refuse an unavailable kernel before timing.
 fn arm_kernels(arm: Arm) -> Result<(&'static str, Kernels), String> {
     let expected = match arm {
         Arm::Scalar => PopcountRoute::Scalar,
@@ -120,12 +99,12 @@ fn arm_kernels(arm: Arm) -> Result<(&'static str, Kernels), String> {
     };
     if let Some(&words) = WORD_COUNTS
         .iter()
-        .find(|&&words| ops::and_popcount_route(words) != expected)
+        .find(|&&words| reference::popcount_route(arm.routes(), words) != expected)
     {
         return Err(format!(
             "arm {} resolves {words} words to {}",
             arm.name(),
-            ops::and_popcount_route(words).as_str()
+            reference::popcount_route(arm.routes(), words).as_str()
         ));
     }
     let backend = match arm {
@@ -133,12 +112,19 @@ fn arm_kernels(arm: Arm) -> Result<(&'static str, Kernels), String> {
         Arm::Simd => Some(maybe_simd().ok_or("the host has no SIMD kernel bundle")?),
     };
     let name = backend.map_or(SCALAR_BACKEND.name(), |simd| simd.name());
-    Ok((name, Kernels { backend }))
+    Ok((
+        name,
+        Kernels {
+            backend,
+            routes: arm.routes(),
+        },
+    ))
 }
 
 /// The kernels of one arm: the SIMD backend, or the scalar backend when absent.
 #[derive(Clone, Copy)]
 struct Kernels {
+    routes: Routes,
     backend: Option<&'static gf2_core::kernels::simd::SimdBackend>,
 }
 
@@ -181,18 +167,24 @@ struct Cell {
 /// rounded up to whole laps.
 fn run_cell(kernels: Kernels, words: usize, op: Op, iterations: u64) -> Cell {
     match kernels.backend {
-        Some(simd) => run_cell_on(simd, words, op, iterations),
-        None => run_cell_on(&SCALAR_BACKEND, words, op, iterations),
+        Some(simd) => run_cell_on(simd, kernels.routes, words, op, iterations),
+        None => run_cell_on(&SCALAR_BACKEND, kernels.routes, words, op, iterations),
     }
 }
 
-fn run_cell_on<B: Backend>(backend: &B, words: usize, op: Op, iterations: u64) -> Cell {
+fn run_cell_on<B: Backend>(
+    backend: &B,
+    routes: Routes,
+    words: usize,
+    op: Op,
+    iterations: u64,
+) -> Cell {
     let pristine = buffers(words, SEEDS[0] ^ words as u64);
     let mut dst = pristine.clone();
     let src = buffers(words, SEEDS[1] ^ words as u64);
     let src2 = buffers(words, SEEDS[2] ^ words as u64);
-    let xor_sources: XorSourcesFn = ops::resolve_xor_sources(words);
-    let and_popcount: AndPopcountFn = ops::resolve_and_popcount(words);
+    let xor_sources: XorSourcesFn = reference::bind_xor_sources(routes, words);
+    let and_popcount: AndPopcountFn = reference::bind_and_popcount(routes, words);
     let bank = |i: u64, offset: usize| (i as usize).wrapping_add(offset) & (BANKS - 1);
     let laps = iterations.div_ceil(LAP).max(1);
     let mut check = 0u64;
@@ -240,7 +232,7 @@ fn run_cell_on<B: Backend>(backend: &B, words: usize, op: Op, iterations: u64) -
 }
 
 fn measure(arm: Arm, round: usize, iterations: u64) -> ExitCode {
-    let (kernel, kernels) = match install_arm(arm).and_then(|()| arm_kernels(arm)) {
+    let (kernel, kernels) = match arm_kernels(arm) {
         Ok(found) => found,
         Err(error) => {
             eprintln!("bit-simd-threshold: arm {}: {error}", arm.name());
@@ -272,7 +264,7 @@ fn main() -> ExitCode {
                 eprintln!("bit-simd-threshold: the arm is scalar or simd");
                 return ExitCode::from(64);
             };
-            match install_arm(arm).and_then(|()| arm_kernels(arm)) {
+            match arm_kernels(arm) {
                 Ok((kernel, _)) => {
                     println!("{kernel}");
                     ExitCode::SUCCESS
@@ -317,13 +309,11 @@ mod tests {
         assert_eq!(WORD_COUNTS.len() * OPS.len(), 42);
     }
 
-    /// Kernels of both arms on this host; without process tuning installed,
-    /// the resolved functions follow the default threshold.
     fn both_kernels() -> Vec<Kernels> {
-        let mut kernels = vec![Kernels { backend: None }];
-        kernels.extend(maybe_simd().map(|simd| Kernels {
-            backend: Some(simd),
-        }));
+        let mut kernels = vec![arm_kernels(Arm::Scalar).unwrap().1];
+        if maybe_simd().is_some() {
+            kernels.push(arm_kernels(Arm::Simd).unwrap().1);
+        }
         kernels
     }
 

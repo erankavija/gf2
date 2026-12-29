@@ -1,13 +1,9 @@
 //! Diagnostic probe of the GF(2^4) square product gap, @/issue/fe1ad18b.
 //!
-//! Run through `experiments/gfpn-compare/square-gap.sh`. The code is the
-//! scratch that produced the issue's indications, kept as measured.
+//! Run through `experiments/gfpn-compare/square-gap.sh`.
 #![allow(clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
 
-use gf2_core::tuning::{
-    self, CompiledProfileProvenance, CoreSelectors, CoreTuning, PreparedEnvelope, ProfileId,
-    SkinnyOutputGemm, SkinnyOutputRoute,
-};
+use gf2_core::reference::{self, Extent, Routes, SkinnyLimits, SkinnyOutput};
 use gf2_core::{
     bench_seed::{derive_seed, splitmix64, MASTER_SEED},
     field::matrix::{gemm, FieldMatrix},
@@ -69,44 +65,45 @@ fn baseline<const D: usize, const P: u64>(n: usize, mode: &str) {
         black_box(gemm(&a, &b));
         return;
     }
-    measured(
-        || gemm(&a, &b),
-        7,
-        match n {
-            64 => 60,
-            256 => 6,
-            _ => 1,
-        },
-    );
+    let batch = match n {
+        64 => 60,
+        256 => 6,
+        _ => 1,
+    };
+    if matches!(mode, "tile" | "forced" | "admit") {
+        let routes = routes(mode, n);
+        measured(|| reference::gemm(routes, &a, &b), 7, batch);
+    } else {
+        measured(|| gemm(&a, &b), 7, batch);
+    }
     println!(
         "small={:?} byte={:?}",
         take_small_degree_gemm_route(),
         take_last_gf256_gemm_route()
     );
 }
-fn tune(mode: &str, n: usize) {
-    let mut selector = CoreSelectors::CONSERVATIVE;
-    let mut opt = SkinnyOutputGemm::default();
-    match mode {
-        "tile" => {
-            opt.route = SkinnyOutputRoute::ForceSkinny;
-            opt.max_cols = std::env::args().nth(4).unwrap().parse().ok();
-            opt.slab_bytes = std::env::args().nth(5).unwrap().parse().ok();
-        }
-        "forced" | "win" => opt.route = SkinnyOutputRoute::ForceSkinny,
-        "admit" => opt.max_cols = n.try_into().ok(),
-        _ => return,
-    }
-    selector.gemm = selector.gemm.with_skinny_output(opt);
-    let id = ProfileId::parse("diagnosis").unwrap();
-    tuning::install(
-        PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
-            .insert(CoreTuning::from_selectors(selector))
+fn routes(mode: &str, n: usize) -> Routes {
+    let extent = |index| {
+        std::env::args()
+            .nth(index)
             .unwrap()
-            .build()
-            .unwrap(),
-    )
-    .unwrap();
+            .parse()
+            .map_or(Extent::Automatic, Extent::Exactly)
+    };
+    Routes::AUTOMATIC.with_skinny_output(match mode {
+        "tile" => SkinnyOutput::Force {
+            tile_cols: extent(4),
+            slab_bytes: extent(5),
+        },
+        "forced" | "win" => SkinnyOutput::Force {
+            tile_cols: Extent::Automatic,
+            slab_bytes: Extent::Automatic,
+        },
+        "admit" => SkinnyOutput::Admit(SkinnyLimits::AUTOMATIC.with_max_cols(
+            std::num::NonZeroUsize::new(n).map_or(Extent::Automatic, Extent::Exactly),
+        )),
+        _ => SkinnyOutput::Automatic,
+    })
 }
 fn mul4(mut a: u8, mut b: u8) -> u8 {
     let mut r = 0;
@@ -289,20 +286,16 @@ fn main() {
     let d = args[1].parse::<usize>().unwrap();
     let n = args[2].parse::<usize>().unwrap();
     print!("indication mode={mode} degree={d} order={n} ");
-    tune(mode, n);
     match mode {
         "tower" => tower::run(n, &args[3]),
         "win" => {
             let a = data::<4, 3>(n, "fgemm_rect");
             let b = data::<4, 3>(n, "fgemm_rect_b");
+            let routes = routes(mode, n);
             let op = || {
-                gf2_core::field::winograd::gemm_winograd_with_threshold(
-                    &a,
-                    &b,
-                    args[3].parse().unwrap(),
-                )
+                reference::gemm_winograd_with_threshold(routes, &a, &b, args[3].parse().unwrap())
             };
-            assert_eq!(op(), gemm(&a, &b));
+            assert_eq!(op(), reference::gemm(routes, &a, &b));
             measured(op, 7, 1);
         }
         "group" => grouped::run(n, &args[3]),

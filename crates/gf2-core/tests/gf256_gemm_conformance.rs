@@ -29,7 +29,13 @@ use gf2_core::gf2m::{
     DvbT2Degree16, Gf256GemmRoute, Gf256TableLane, Gf2mElement, Gf2mElement_, Gf2mField,
     Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
-use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
+use gf2_core::reference::{self, Extent, Gf256Padding, Routes, SkinnyOutput, SlicedProduct};
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+
+const FORCE: SkinnyOutput = SkinnyOutput::Force {
+    tile_cols: Extent::Automatic,
+    slab_bytes: Extent::Automatic,
+};
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x + 1`, low eight bits.
 const POLY_11B: u8 = 0x1b;
@@ -287,6 +293,7 @@ fn wide_bytes<Cfg: Gf2mWideConfig<1>>(matrix: &FieldMatrix<Gf2mWide<1, Cfg>>) ->
 /// `gemm` cannot name the zero of a runtime-context field when both factors
 /// carry no storage, so the caller skips `k == 0` with `m > 0` and `n > 0`.
 fn element_gemm(
+    routes: Routes,
     field: &Gf2mField,
     shape: (usize, usize, usize),
     left: &[u8],
@@ -295,12 +302,13 @@ fn element_gemm(
     let (m, k, n) = shape;
     let a = element_matrix(field, m, k, left);
     let b = element_matrix(field, k, n, right);
-    let product = gemm(&a, &b);
+    let product = reference::gemm(routes, &a, &b);
     assert_eq!((product.rows(), product.cols()), (m, n));
     element_bytes(&product)
 }
 
 fn wide_gemm<Cfg: Gf2mWideConfig<1>>(
+    routes: Routes,
     shape: (usize, usize, usize),
     left: &[u8],
     right: &[u8],
@@ -308,14 +316,16 @@ fn wide_gemm<Cfg: Gf2mWideConfig<1>>(
     let (m, k, n) = shape;
     let a = wide_matrix::<Cfg>(m, k, left);
     let b = wide_matrix::<Cfg>(k, n, right);
-    let product = gemm(&a, &b);
+    let product = reference::gemm(routes, &a, &b);
     assert_eq!((product.rows(), product.cols()), (m, n));
     wide_bytes(&product)
 }
 
-fn install_skinny_output(options: SkinnyOutputGemm) {
+fn install_byte_cap(bytes: usize) {
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_skinny_output(options);
+    selectors.gemm = selectors
+        .gemm
+        .with_skinny_output_max_bytes(NonZeroUsize::new(bytes));
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))
@@ -330,8 +340,8 @@ fn byte_gemm_strip() -> usize {
     }
 }
 
-fn rectangular_route_conformance(options: SkinnyOutputGemm) {
-    install_skinny_output(options);
+fn rectangular_route_conformance(route: SkinnyOutput) {
+    let routes = Routes::AUTOMATIC.with_skinny_output(route);
 
     let strip = byte_gemm_strip();
     let boundary = [1, 31, 32, 33];
@@ -352,20 +362,19 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
             };
             // Auto pads a nonempty sub-strip output when the padded right
             // operand and output together fit in the packed left operand.
-            let auto_pads = options.route == SkinnyOutputRoute::Auto
-                && options == SkinnyOutputGemm::default()
+            let auto_pads = route == SkinnyOutput::Automatic
                 && (1..strip).contains(&n)
                 && strip * (m + k) <= m * k;
-            let wide_route =
-                if (options.route == SkinnyOutputRoute::ForceSkinny && n < strip) || auto_pads {
-                    Gf256GemmRoute::PaddedVector
-                } else {
-                    unpadded
-                };
+            let wide_route = if (route == FORCE && n < strip) || auto_pads {
+                Gf256GemmRoute::PaddedVector
+            } else {
+                unpadded
+            };
 
             for reduction_low in SWEEP_POLYNOMIALS {
                 let expected = schoolbook_gemm(&left, &right, shape, reduction_low);
-                let element = element_gemm(&element_field(reduction_low), shape, &left, &right);
+                let element =
+                    element_gemm(routes, &element_field(reduction_low), shape, &left, &right);
                 assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
                 assert_eq!(
                     take_last_gf256_gemm_route(),
@@ -375,8 +384,8 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
                 assert_eq!(element, expected, "element {reduction_low:#04x} {shape:?}");
 
                 let wide = match reduction_low {
-                    POLY_11B => wide_gemm::<Poly11b>(shape, &left, &right),
-                    POLY_11D => wide_gemm::<Poly11d>(shape, &left, &right),
+                    POLY_11B => wide_gemm::<Poly11b>(routes, shape, &left, &right),
+                    POLY_11D => wide_gemm::<Poly11d>(routes, shape, &left, &right),
                     _ => unreachable!(),
                 };
                 assert_eq!(last_gf256_table_lane(), Gf256TableLane::SplitTable);
@@ -399,27 +408,14 @@ fn packed_bits(rows: usize, cols: usize, bytes: &[u8]) -> gf2_core::BitMatrix {
     bits
 }
 
-fn binary_route_conformance(route: SkinnyOutputRoute) {
+fn binary_route_conformance(route: SkinnyOutput) {
     use gf2_core::alg::m4rm::{
         m4rm_effective_schedule_observation, multiply, reset_m4rm_effective_schedule_observation,
         M4rmEffectiveScheduleObservation,
     };
     use gf2_core::compute::{ComputeBackend, CpuBackend};
 
-    let options = SkinnyOutputGemm {
-        route,
-        ..SkinnyOutputGemm::default()
-    };
-    #[cfg(feature = "tuning-profile")]
-    if route == SkinnyOutputRoute::Auto {
-        // Earlier format-2 sections omit the whole skinny-output family.
-        tuning::install(support::prepared_core_json(r#"{"m4rm":{"table_width":8}}"#).unwrap())
-            .unwrap();
-    } else {
-        install_skinny_output(options);
-    }
-    #[cfg(not(feature = "tuning-profile"))]
-    install_skinny_output(options);
+    let routes = Routes::AUTOMATIC.with_skinny_output(route);
     let check = |shape: (usize, usize, usize), left: &[u8], right: &[u8]| {
         let (m, k, n) = shape;
         let lhs = packed_bits(m, k, left);
@@ -429,9 +425,10 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
             && k != 0
             && n != 0
             && match route {
-                SkinnyOutputRoute::Auto => m >= 64 && k >= 64 && n <= 64,
-                SkinnyOutputRoute::Baseline => false,
-                SkinnyOutputRoute::ForceSkinny => true,
+                SkinnyOutput::Automatic => m >= 64 && k >= 64 && n <= 64,
+                SkinnyOutput::Baseline => false,
+                SkinnyOutput::Force { .. } => true,
+                SkinnyOutput::Admit(_) => unreachable!(),
             };
         let verify = |actual| {
             // BitMatrix equality includes the final word's high padding bits.
@@ -453,9 +450,13 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
             }
         };
         reset_m4rm_effective_schedule_observation();
-        verify(multiply(&lhs, &rhs));
-        reset_m4rm_effective_schedule_observation();
-        verify(CpuBackend::new().matmul(&lhs, &rhs));
+        verify(routes.on(&lhs) * &rhs);
+        if route == SkinnyOutput::Automatic {
+            reset_m4rm_effective_schedule_observation();
+            verify(multiply(&lhs, &rhs));
+            reset_m4rm_effective_schedule_observation();
+            verify(CpuBackend::new().matmul(&lhs, &rhs));
+        }
     };
 
     let check_cases = || {
@@ -539,7 +540,12 @@ fn check_byte_squares<Cfg: Gf2mWideConfig<1>>(poly: u8) {
                 expected
             );
 
-            let product = gemm(&matrix::<Cfg>(m, k, a), &matrix::<Cfg>(k, n, b));
+            let product = reference::gemm(
+                Routes::AUTOMATIC
+                    .with_sliced_product(SlicedProduct::FromOrder(NonZeroUsize::new(64).unwrap())),
+                &matrix::<Cfg>(m, k, a),
+                &matrix::<Cfg>(k, n, b),
+            );
             let route = take_last_gf256_gemm_route();
             assert_eq!(product.shape(), (m, n));
             assert_eq!(
@@ -565,70 +571,53 @@ fn check_byte_squares<Cfg: Gf2mWideConfig<1>>(poly: u8) {
     check(1);
 }
 
+#[test]
+fn bit_sliced_byte_products_match_schoolbook_and_scalar() {
+    check_byte_squares::<Poly11b>(POLY_11B);
+    check_byte_squares::<Poly11d>(POLY_11D);
+}
+
+#[test]
+fn forced_strided_schur_products_use_newton_john() {
+    check_strided_schur_products(FORCE);
+}
+
+#[test]
+fn binary_parity_matches_schoolbook() {
+    for route in [SkinnyOutput::Automatic, SkinnyOutput::Baseline, FORCE] {
+        binary_route_conformance(route);
+    }
+}
+
 support::fresh_tuning_test!(
-    bit_sliced_byte_products_match_schoolbook_and_scalar,
-    {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_sliced_karatsuba_min_order(NonZeroUsize::new(64));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        check_byte_squares::<Poly11b>(POLY_11B);
-        check_byte_squares::<Poly11d>(POLY_11D);
-    },
     forced_byte_row_grain_and_padding_preserve_the_product,
     {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_gf256_gemm_padding_lines(NonZeroUsize::new(3));
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
         gf2_core::field::matrix::force_gemm_task_rows(NonZeroUsize::new(7));
-        byte_row_partitions_preserve_every_output_at_each_pool_width();
+        check_byte_partitions(
+            Routes::AUTOMATIC
+                .with_gf256_padding(Gf256Padding::Lines(NonZeroUsize::new(3).unwrap())),
+        );
     },
-    forced_strided_schur_products_use_newton_john,
-    {
-        install_skinny_output(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            ..SkinnyOutputGemm::default()
-        });
-        check_strided_schur_products();
-    },
-    binary_parity_auto_matches_schoolbook,
-    { binary_route_conformance(SkinnyOutputRoute::Auto) },
-    binary_parity_baseline_matches_schoolbook,
-    { binary_route_conformance(SkinnyOutputRoute::Baseline) },
-    binary_parity_forced_matches_schoolbook,
-    { binary_route_conformance(SkinnyOutputRoute::ForceSkinny) },
     skinny_gemm_force_matches_the_schoolbook_product,
     {
-        rectangular_route_conformance(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
-            max_bytes: NonZeroUsize::new(1),
-            ..SkinnyOutputGemm::default()
-        });
-    },
-    skinny_gemm_baseline_matches_the_schoolbook_product,
-    {
-        rectangular_route_conformance(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::Baseline,
-            ..SkinnyOutputGemm::default()
-        });
-    },
-    skinny_gemm_auto_matches_the_schoolbook_product,
-    {
-        rectangular_route_conformance(SkinnyOutputGemm::default());
+        install_byte_cap(1);
+        rectangular_route_conformance(FORCE);
     }
 );
 
 #[test]
+fn skinny_gemm_matches_the_schoolbook_product() {
+    for route in [SkinnyOutput::Automatic, SkinnyOutput::Baseline] {
+        rectangular_route_conformance(route);
+    }
+}
+
+#[test]
 fn byte_row_partitions_preserve_every_output_at_each_pool_width() {
+    check_byte_partitions(Routes::AUTOMATIC);
+}
+
+fn check_byte_partitions(routes: Routes) {
     #[cfg(feature = "parallel")]
     use gf2_core::compute::field::run_in_dedicated_parallel_pool;
     use gf2_core::gf2m::Gf256GemmBlocking;
@@ -653,10 +642,15 @@ fn byte_row_partitions_preserve_every_output_at_each_pool_width() {
         let check = || {
             for scalar in [false, true] {
                 let mut c = vec![0xa5; m * n];
-                field
-                    .clone()
-                    .with_scalar_dispatch(scalar)
-                    .gf256_gemm_with(m, k, n, &a, &b, &mut c, blocking);
+                reference::gf256_gemm_with(
+                    routes,
+                    &field.clone().with_scalar_dispatch(scalar),
+                    (m, k, n),
+                    &a,
+                    &b,
+                    &mut c,
+                    blocking,
+                );
                 assert_eq!(c, expected);
             }
         };
@@ -691,8 +685,8 @@ fn the_element_product_agrees_with_the_path_without_the_table() {
             let left = seeded_bytes(0x9eed_0001 ^ u64::from(reduction_low), m * k);
             let right = seeded_bytes(0x9eed_0002 ^ u64::from(reduction_low), k * n);
 
-            let without = element_gemm(&scalar_field, shape, &left, &right);
-            let with = element_gemm(&field, shape, &left, &right);
+            let without = element_gemm(Routes::AUTOMATIC, &scalar_field, shape, &left, &right);
+            let with = element_gemm(Routes::AUTOMATIC, &field, shape, &left, &right);
 
             assert_eq!(
                 with, without,
@@ -714,10 +708,12 @@ fn the_wide_product_agrees_with_the_path_without_the_table() {
         let left = seeded_bytes(0x9eed_0003, m * k);
         let right = seeded_bytes(0x9eed_0004, k * n);
 
-        let without_b = wide_gemm::<ScalarDispatch<Poly11b>>(shape, &left, &right);
-        let without_d = wide_gemm::<ScalarDispatch<Poly11d>>(shape, &left, &right);
-        let with_b = wide_gemm::<Poly11b>(shape, &left, &right);
-        let with_d = wide_gemm::<Poly11d>(shape, &left, &right);
+        let without_b =
+            wide_gemm::<ScalarDispatch<Poly11b>>(Routes::AUTOMATIC, shape, &left, &right);
+        let without_d =
+            wide_gemm::<ScalarDispatch<Poly11d>>(Routes::AUTOMATIC, shape, &left, &right);
+        let with_b = wide_gemm::<Poly11b>(Routes::AUTOMATIC, shape, &left, &right);
+        let with_d = wide_gemm::<Poly11d>(Routes::AUTOMATIC, shape, &left, &right);
 
         assert_eq!(with_b, without_b, "0x11B, shape {m}x{k}x{n}");
         assert_eq!(with_d, without_d, "0x11D, shape {m}x{k}x{n}");
@@ -745,13 +741,25 @@ fn the_two_representations_agree_with_each_other_over_both_polynomials() {
         let right = seeded_bytes(0x9eed_0006, k * n);
 
         assert_eq!(
-            element_gemm(&element_field(POLY_11B), shape, &left, &right),
-            wide_gemm::<Poly11b>(shape, &left, &right),
+            element_gemm(
+                Routes::AUTOMATIC,
+                &element_field(POLY_11B),
+                shape,
+                &left,
+                &right
+            ),
+            wide_gemm::<Poly11b>(Routes::AUTOMATIC, shape, &left, &right),
             "0x11B, shape {m}x{k}x{n}"
         );
         assert_eq!(
-            element_gemm(&element_field(POLY_11D), shape, &left, &right),
-            wide_gemm::<Poly11d>(shape, &left, &right),
+            element_gemm(
+                Routes::AUTOMATIC,
+                &element_field(POLY_11D),
+                shape,
+                &left,
+                &right
+            ),
+            wide_gemm::<Poly11d>(Routes::AUTOMATIC, shape, &left, &right),
             "0x11D, shape {m}x{k}x{n}"
         );
     }
@@ -767,16 +775,28 @@ fn a_zero_operand_gives_the_zero_matrix() {
     for reduction_low in SWEEP_POLYNOMIALS {
         let field = element_field(reduction_low);
         assert_eq!(
-            element_gemm(&field, shape, &values[..m * k], &zeros[..k * n]),
+            element_gemm(
+                Routes::AUTOMATIC,
+                &field,
+                shape,
+                &values[..m * k],
+                &zeros[..k * n]
+            ),
             vec![0u8; m * n]
         );
         assert_eq!(
-            element_gemm(&field, (k, m, n), &zeros[..k * m], &values[..m * n]),
+            element_gemm(
+                Routes::AUTOMATIC,
+                &field,
+                (k, m, n),
+                &zeros[..k * m],
+                &values[..m * n]
+            ),
             vec![0u8; k * n]
         );
     }
     assert_eq!(
-        wide_gemm::<Poly11d>(shape, &values[..m * k], &zeros[..k * n]),
+        wide_gemm::<Poly11d>(Routes::AUTOMATIC, shape, &values[..m * k], &zeros[..k * n]),
         vec![0u8; m * n]
     );
 }
@@ -793,18 +813,24 @@ fn an_identity_operand_reproduces_the_other_operand() {
     for reduction_low in SWEEP_POLYNOMIALS {
         let field = element_field(reduction_low);
         assert_eq!(
-            element_gemm(&field, (m, k, n), &values, &identity),
+            element_gemm(Routes::AUTOMATIC, &field, (m, k, n), &values, &identity),
             values,
             "poly {reduction_low:#04x}, A · I"
         );
         assert_eq!(
-            element_gemm(&field, (m, k, n), &identity, &values),
+            element_gemm(Routes::AUTOMATIC, &field, (m, k, n), &identity, &values),
             values,
             "poly {reduction_low:#04x}, I · A"
         );
     }
-    assert_eq!(wide_gemm::<Poly11d>((m, k, n), &values, &identity), values);
-    assert_eq!(wide_gemm::<Poly11d>((m, k, n), &identity, &values), values);
+    assert_eq!(
+        wide_gemm::<Poly11d>(Routes::AUTOMATIC, (m, k, n), &values, &identity),
+        values
+    );
+    assert_eq!(
+        wide_gemm::<Poly11d>(Routes::AUTOMATIC, (m, k, n), &identity, &values),
+        values
+    );
 }
 
 #[test]
@@ -818,17 +844,23 @@ fn a_single_column_operand_gives_the_schoolbook_dot_products() {
         let expected = schoolbook_gemm(&left, &right, shape, reduction_low);
         assert_eq!(expected.len(), m);
         assert_eq!(
-            element_gemm(&element_field(reduction_low), shape, &left, &right),
+            element_gemm(
+                Routes::AUTOMATIC,
+                &element_field(reduction_low),
+                shape,
+                &left,
+                &right
+            ),
             expected,
             "poly {reduction_low:#04x}"
         );
     }
     assert_eq!(
-        wide_gemm::<Poly11b>(shape, &left, &right),
+        wide_gemm::<Poly11b>(Routes::AUTOMATIC, shape, &left, &right),
         schoolbook_gemm(&left, &right, shape, POLY_11B)
     );
     assert_eq!(
-        wide_gemm::<Poly11d>(shape, &left, &right),
+        wide_gemm::<Poly11d>(Routes::AUTOMATIC, shape, &left, &right),
         schoolbook_gemm(&left, &right, shape, POLY_11D)
     );
 }
@@ -840,15 +872,21 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
     let left = seeded_bytes(0x9eed_000b, m * k);
     let right = seeded_bytes(0x9eed_000c, k * n);
 
-    let _ = element_gemm(&element_field(POLY_11D), shape, &left, &right);
+    let _ = element_gemm(
+        Routes::AUTOMATIC,
+        &element_field(POLY_11D),
+        shape,
+        &left,
+        &right,
+    );
     let element_lane = last_gf256_table_lane();
-    let _ = wide_gemm::<Poly11d>(shape, &left, &right);
+    let _ = wide_gemm::<Poly11d>(Routes::AUTOMATIC, shape, &left, &right);
     let wide_lane = last_gf256_table_lane();
 
     let scalar_field = element_field(POLY_11D).with_scalar_dispatch(true);
-    let _ = element_gemm(&scalar_field, shape, &left, &right);
+    let _ = element_gemm(Routes::AUTOMATIC, &scalar_field, shape, &left, &right);
     let forced_element_lane = last_gf256_table_lane();
-    let _ = wide_gemm::<ScalarDispatch<Poly11d>>(shape, &left, &right);
+    let _ = wide_gemm::<ScalarDispatch<Poly11d>>(Routes::AUTOMATIC, shape, &left, &right);
     let forced_wide_lane = last_gf256_table_lane();
 
     assert_eq!(element_lane, Gf256TableLane::SplitTable);
@@ -896,13 +934,19 @@ fn every_shape_that_reaches_the_hook_takes_the_table_lane() {
         let left = seeded_bytes(0x9eed_000d, m * k);
         let right = seeded_bytes(0x9eed_000e, k * n);
 
-        let _ = element_gemm(&element_field(POLY_11B), shape, &left, &right);
+        let _ = element_gemm(
+            Routes::AUTOMATIC,
+            &element_field(POLY_11B),
+            shape,
+            &left,
+            &right,
+        );
         assert_eq!(
             last_gf256_table_lane(),
             Gf256TableLane::SplitTable,
             "element, shape {m}x{k}x{n}"
         );
-        let _ = wide_gemm::<Poly11b>(shape, &left, &right);
+        let _ = wide_gemm::<Poly11b>(Routes::AUTOMATIC, shape, &left, &right);
         assert_eq!(
             last_gf256_table_lane(),
             Gf256TableLane::SplitTable,
@@ -1138,8 +1182,8 @@ fn fused_product_and_batch_solve_preserve_both_byte_field_representations() {
     check_fused_and_solve(POLY_11D, 1, wide_matrix::<Poly11d>);
 }
 
-fn check_strided_schur_products() {
-    fn check<F: FiniteField>(element: impl Fn(u8) -> F) {
+fn check_strided_schur_products(route: SkinnyOutput) {
+    fn check<F: FiniteField>(route: SkinnyOutput, element: impl Fn(u8) -> F) {
         let (m, k, n) = (17, 33, 65);
         let mut seed = 12648430;
         let mut matrix = |rows, cols| {
@@ -1167,7 +1211,7 @@ fn check_strided_schur_products() {
         let _ = take_last_gf256_gemm_route();
         assert!(with_gf256_classical_for_test(true, || {
             F::try_simd_schur_update(
-                gf2_core::reference::Routes::AUTOMATIC,
+                Routes::AUTOMATIC.with_skinny_output(route),
                 &a,
                 &b,
                 &mut actual.submat_mut(1..1 + m, 3..3 + n),
@@ -1176,24 +1220,23 @@ fn check_strided_schur_products() {
         }));
         assert_eq!(
             take_last_gf256_gemm_route().is_some(),
-            F::cardinality_log2_hint() == Some(8)
-                && tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::ForceSkinny,
+            F::cardinality_log2_hint() == Some(8) && route != FORCE,
             "degree-eight Schur products use split tables unless Newton–John is forced"
         );
         assert_eq!(actual, expected);
     }
-    fn carriers<Cfg: Gf2mWideConfig<1>>() {
-        check(|byte| Gf2mWide::<1, Cfg>::from_u64(u64::from(byte)));
-        check(gf2_core::gf2m::Gf2mByte::<Cfg>::new);
+    fn carriers<Cfg: Gf2mWideConfig<1>>(route: SkinnyOutput) {
+        check(route, |byte| Gf2mWide::<1, Cfg>::from_u64(u64::from(byte)));
+        check(route, gf2_core::gf2m::Gf2mByte::<Cfg>::new);
     }
-    carriers::<Poly11b>();
-    carriers::<Poly11d>();
-    carriers::<small_degree::Config<4, 0x13>>();
+    carriers::<Poly11b>(route);
+    carriers::<Poly11d>(route);
+    carriers::<small_degree::Config<4, 0x13>>(route);
 }
 
 #[test]
 fn strided_schur_update_accumulates_only_the_destination_window() {
-    check_strided_schur_products();
+    check_strided_schur_products(SkinnyOutput::Automatic);
 }
 
 /// PLE, RREF and inversion results with the byte Schur and triangular-leaf

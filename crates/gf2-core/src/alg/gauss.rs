@@ -5,7 +5,7 @@
 use crate::alg::rref::{ascending_rank, EliminationRows, TableSchedule};
 use crate::kernels::ops::xor_inplace;
 use crate::matrix::BitMatrix;
-use crate::reference::BitInverse;
+use crate::reference::{BitInverse, Choices, Ordinary};
 use crate::{packed_window, BitVec};
 
 /// The selected arm of the [`BitMatrix::inv`] dispatcher.
@@ -49,20 +49,22 @@ impl BitMatrix {
     ///
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<BitMatrix> {
-        self.inv_dispatch(BitInverse::Automatic)
+        self.inv_dispatch(Ordinary)
     }
 
-    pub(crate) fn inv_dispatch(&self, choice: BitInverse) -> Option<BitMatrix> {
+    pub(crate) fn inv_dispatch(&self, choice: impl Choices) -> Option<BitMatrix> {
         let n = self.rows();
         assert_eq!(n, self.cols(), "coefficient matrix must be square");
-        let route = match choice {
+        let route = match choice.routes().bit_inverse {
             BitInverse::Automatic => invert_route(n),
             BitInverse::Scalar => InvertRoute::Scalar,
             BitInverse::M4ri => InvertRoute::M4ri,
         };
         match route {
             InvertRoute::Scalar => invert_scalar(self),
-            InvertRoute::M4ri => self.inv_with_schedule(TableSchedule::for_shape(n, 2 * n)),
+            InvertRoute::M4ri => {
+                self.inv_schedule_dispatch(choice, TableSchedule::for_shape(n, 2 * n))
+            }
         }
     }
 
@@ -87,6 +89,14 @@ impl BitMatrix {
     ///
     /// Panics if the matrix is not square.
     pub fn inv_with_schedule(&self, schedule: TableSchedule) -> Option<BitMatrix> {
+        self.inv_schedule_dispatch(Ordinary, schedule)
+    }
+
+    pub(crate) fn inv_schedule_dispatch(
+        &self,
+        choice: impl Choices,
+        schedule: TableSchedule,
+    ) -> Option<BitMatrix> {
         let n = self.rows();
         assert_eq!(n, self.cols(), "coefficient matrix must be square");
         if n == 0 {
@@ -108,7 +118,7 @@ impl BitMatrix {
         }
 
         // An invertible matrix has a pivot in every left-half column.
-        if ascending_rank(&mut aug, n, schedule) < n {
+        if ascending_rank(choice, &mut aug, n, schedule) < n {
             return None;
         }
 

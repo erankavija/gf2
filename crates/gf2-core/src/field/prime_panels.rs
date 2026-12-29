@@ -273,10 +273,11 @@ pub(super) fn factor<F: FiniteField>(
         return None;
     }
     let lane = F::simd_ple_panel_lane(Some(witness));
-    // A byte prime keeps word elimination unless the selectors disable its
+    // A byte prime keeps word elimination unless the call disables its
     // byte panel lane.
     if p <= u64::from(u8::MAX)
-        && (lane != Some(PlePanelLane::Byte) || profile.ple().panel_byte_lane_max_cols() != 0)
+        && (lane != Some(PlePanelLane::Byte)
+            || choice.ple.byte_lane != crate::reference::BytePanelLane::Disabled)
     {
         return None;
     }
@@ -304,12 +305,14 @@ pub(super) fn factor<F: FiniteField>(
         panel_inv: super::resources::Resolution::of(witness.resource_policy())
             .admit(lane == Some(PlePanelLane::U16))
             .map(|permit| permit.medium_prime_inverses(p)),
-        widths: PleWidths::resolve(SchurProduct::Fused, || lane),
+        widths: PleWidths::resolve(choice, SchurProduct::Fused, || lane),
         choice,
         update,
     };
     factors.factor(0..n)?;
     factors.widths.observe::<RecordObservations>(n);
+    #[cfg(test)]
+    super::matrix::record_gemm_observation(|o| o.resident_factor = true);
     Some(factors)
 }
 

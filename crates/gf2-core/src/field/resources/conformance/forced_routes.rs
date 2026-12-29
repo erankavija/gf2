@@ -28,7 +28,7 @@ use crate::reference::{
     trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked, Routes, SparseForward,
     SparseProduct, TowerPresentation,
 };
-use crate::tuning::{self, CoreSelectors, CoreTuning, PleSelectors};
+use crate::tuning;
 use rayon::ThreadPoolBuilder;
 use std::marker::PhantomData;
 use TableKind::{
@@ -674,24 +674,19 @@ fn prepared_matrix_under_a_budget() {
     }
 }
 
-/// The carriers, order and selectors of the classical GF(2⁸) probe in
+/// The carriers, order and routes of the classical GF(2⁸) probe in
 /// `experiments/gf256-baselines`. Its eliminations request no packed powers
 /// under structural admission and keep the byte tables that the classical
 /// Schur update reads.
 fn classical_probe_reads_no_packed_powers() {
     const ORDER: usize = 96;
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.ple = PleSelectors::new(
-        Some(ORDER / 2),
-        selectors.ple.scalar_base_max_cols(),
-        ORDER / 2,
-        selectors.ple.panel_u16_lane_max_cols(),
-    )
-    .unwrap();
-    let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
-    tuning::install(profile).unwrap();
-
     fn eliminations<F: FiniteField>(value: impl Fn(u64) -> F) -> TableObservations {
+        let half = std::num::NonZeroUsize::new(ORDER / 2).unwrap();
+        let routes = Routes::AUTOMATIC.with_ple(
+            crate::reference::PleShape::AUTOMATIC
+                .with_panel_base(crate::reference::Extent::Exactly(half))
+                .with_byte_lane(crate::reference::BytePanelLane::MaxCols(half)),
+        );
         // The product of a unit lower and a unit upper triangle.
         let mut state = 0x9eed_0011;
         let [lower, upper] = [true, false].map(|lower| {
@@ -717,9 +712,9 @@ fn classical_probe_reads_no_packed_powers() {
                 with_gf256_classical_for_test(classical, || {
                     take_last_gf256_gemm_route();
                     take_table_observations();
-                    assert_eq!(a.clone().ple().rank(), ORDER);
+                    assert_eq!(routes.on(&a).ple().rank(), ORDER);
                     assert_eq!(take_last_gf256_gemm_route().is_some(), classical);
-                    assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
+                    assert_eq!(routes.on(&a).solve_batch(&b).as_ref(), Some(&x));
                     let mut out = x.clone();
                     run_gemm_axpy_dispatch_for_test(&a, &x, &mut out);
                     assert_eq!(out, b);

@@ -15,6 +15,7 @@ use crate::field::resources::{mixed_slices, rebind_all, resolved_get, PolicyWitn
 use crate::field::vec::{dot_product_slices, scale_slice};
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::MatrixLike;
+use crate::reference::Routes;
 
 /// Snapshot of kernel-call counts across all evaluator paths, read by
 /// [`kernel_counts`].
@@ -147,6 +148,16 @@ pub trait Evaluate<F: FiniteField> {
     /// Panics if operands it reads belong to different runtime fields, leaving
     /// the destination's contents unspecified.
     fn evaluate_into(self, out: &mut FieldMatrix<F>);
+
+    /// Entry for [`crate::reference::Owned::evaluate_into`]. Only products
+    /// that bind a matrix kernel or materialize a transpose consume routes.
+    #[doc(hidden)]
+    fn evaluate_into_dispatch(self, _choice: Routes, out: &mut FieldMatrix<F>)
+    where
+        Self: Sized,
+    {
+        self.evaluate_into(out);
+    }
 
     /// Logical shape of the expression, in rows × cols.
     fn shape(&self) -> (usize, usize);
@@ -346,7 +357,12 @@ fn gemm_matrixlike<F: FiniteField>(
 }
 
 /// Kernel `out <- A · B` for concrete operands, through the blocked gemm.
-fn gemm_concrete<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>, out: &mut FieldMatrix<F>) {
+fn gemm_concrete<F: FiniteField>(
+    choice: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    out: &mut FieldMatrix<F>,
+) {
     bump(&KC_GEMM);
     let (m, k1) = (
         <FieldMatrix<F> as MatrixLike<F>>::rows(a),
@@ -375,7 +391,7 @@ fn gemm_concrete<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>, out: &m
     }
     // `gemm` returns a fresh matrix; the O(m·n) move into `out` is
     // dominated by the O(m·k·n) multiplies.
-    let prod = crate::field::matrix::gemm(a, b);
+    let prod = crate::field::matrix::gemm_dispatch(&choice, a, b);
     for r in 0..m {
         for c in 0..n {
             out.set(r, c, <FieldMatrix<F> as MatrixLike<F>>::get(&prod, r, c));
@@ -386,6 +402,7 @@ fn gemm_concrete<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>, out: &m
 /// Kernel `out <- A · B + C`, where `C` can include a scalar factor.
 /// `add_row` is that of [`product_plus`].
 fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     c: &LC,
@@ -442,7 +459,7 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
         let zero = a.as_data_slice()[0].zero_like();
         out.as_data_mut_slice().fill(zero);
     }
-    let b_t = match try_whole_gemm(a, b, out) {
+    let b_t = match try_whole_gemm(choice, a, b, out) {
         Ok(()) => {
             for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {
                 if witness.is_none() && add_row(i, row) {
@@ -484,6 +501,7 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
 /// policy and scalar request, `out` is unspecified and the error holds `Aᵀ` and
 /// `Bᵀ` with their entries unchanged, if they were built.
 fn one_policy_transposed_product<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     site: GemmTileSite,
@@ -493,7 +511,10 @@ fn one_policy_transposed_product<F: FiniteField>(
         return Err(None);
     }
     let ((k, m), n) = (a.shape(), b.cols());
-    let (a_t, b_t) = (a.transpose(), b.transpose());
+    let (a_t, b_t) = (
+        a.transpose_reusing(choice, None),
+        b.transpose_reusing(choice, None),
+    );
     let (row_tile, col_tile) = gemm_tiles::<F>(m, k, n);
     let (a, b) = (a_t.as_data_slice(), b_t.as_data_slice());
     let out = out.as_data_mut_slice();
@@ -515,6 +536,7 @@ fn one_policy_transposed_product<F: FiniteField>(
 
 /// Transpose both operands once so each dot product uses contiguous rows.
 fn gemm_trans_a_concrete<F: FiniteField, LC: MatrixLike<F>>(
+    choice: Routes,
     alpha: Option<F>,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
@@ -555,13 +577,18 @@ fn gemm_trans_a_concrete<F: FiniteField, LC: MatrixLike<F>>(
     // they are without this route.
     let mut transposes = None;
     if F::zero_hint().is_none() && alpha.is_none() && addend.is_none() {
-        match one_policy_transposed_product(a, b, site, out) {
+        match one_policy_transposed_product(choice, a, b, site, out) {
             Ok(()) => return,
             Err(built) => transposes = built,
         }
     }
     let witness = product_witness(alpha.as_ref(), a, b, addend, order);
-    let [mut a_t, mut b_t] = transposes.unwrap_or_else(|| [a.transpose(), b.transpose()]);
+    let [mut a_t, mut b_t] = transposes.unwrap_or_else(|| {
+        [
+            a.transpose_reusing(choice, None),
+            b.transpose_reusing(choice, None),
+        ]
+    });
     let alpha = if let Some(w) = &witness {
         rebind_all(a_t.as_data_mut_slice(), w);
         rebind_all(b_t.as_data_mut_slice(), w);
@@ -1034,8 +1061,11 @@ where
     B: MatrixLike<F> + ConcreteRef<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
         match (A::as_concrete(&self.0), B::as_concrete(&self.1)) {
-            (Some(a), Some(b)) => gemm_concrete(a, b, out),
+            (Some(a), Some(b)) => gemm_concrete(choice, a, b, out),
             _ => {
                 bump(&KC_GEMM);
                 gemm_matrixlike(
@@ -1175,6 +1205,7 @@ where
 /// `add_row` may add a whole row of `C` to that of the product; on
 /// `false` it left the row unchanged and the cells are added one by one.
 fn product_plus<F, A, B, C>(
+    choice: Routes,
     product: Product<A, B>,
     c: &C,
     order: impl Written,
@@ -1194,7 +1225,7 @@ fn product_plus<F, A, B, C>(
         "{shape_error}"
     );
     match (A::as_concrete(&a), B::as_concrete(&b)) {
-        (Some(ar), Some(br)) => gemm_with_beta_concrete(ar, br, c, order, out, add_row),
+        (Some(ar), Some(br)) => gemm_with_beta_concrete(choice, ar, br, c, order, out, add_row),
         _ => {
             bump(&KC_GEMM_BETA);
             gemm_matrixlike(false, None, &a, &b, Some(c), order, out);
@@ -1244,7 +1275,11 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
         product_plus(
+            choice,
             self.0,
             &self.1,
             ProductFirst,
@@ -1265,7 +1300,11 @@ where
     B: MatrixLike<F> + ConcreteRef<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
         product_plus(
+            choice,
             self.1,
             &self.0,
             AddendFirst,
@@ -1287,7 +1326,11 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
         product_plus(
+            choice,
             self.0,
             &self.1,
             ProductFirst,
@@ -1309,7 +1352,11 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
         product_plus(
+            choice,
             self.1,
             &self.0,
             AddendFirst,
@@ -1363,6 +1410,9 @@ where
     B: MatrixLike<F> + ConcreteRef<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
         let (m, n) = (self.0.cols(), self.1.cols());
         assert_eq!(
             <FieldMatrix<F> as MatrixLike<F>>::shape(out),
@@ -1370,9 +1420,15 @@ where
             "TransposedProduct::evaluate_into: output shape mismatch"
         );
         match (A::as_concrete(&self.0), B::as_concrete(&self.1)) {
-            (Some(ar), Some(br)) => {
-                gemm_trans_a_concrete(None, ar, br, None::<&FieldMatrix<F>>, ProductFirst, out)
-            }
+            (Some(ar), Some(br)) => gemm_trans_a_concrete(
+                choice,
+                None,
+                ar,
+                br,
+                None::<&FieldMatrix<F>>,
+                ProductFirst,
+                out,
+            ),
             _ => {
                 bump(&KC_GEMM_TA);
                 gemm_matrixlike(
@@ -1400,6 +1456,9 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
         let (m, n) = (self.0 .0.cols(), self.0 .1.cols());
         assert_eq!(
             <FieldMatrix<F> as MatrixLike<F>>::shape(out),
@@ -1409,7 +1468,7 @@ where
         let TransposedProduct(a, b) = self.0;
         match (A::as_concrete(&a), B::as_concrete(&b)) {
             (Some(ar), Some(br)) => {
-                gemm_trans_a_concrete(None, ar, br, Some(&self.1), ProductFirst, out)
+                gemm_trans_a_concrete(choice, None, ar, br, Some(&self.1), ProductFirst, out)
             }
             _ => {
                 bump(&KC_GEMM_TA_BETA);
@@ -1429,6 +1488,9 @@ where
     B: MatrixLike<F> + ConcreteRef<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
         let ScaledTransposedProduct(alpha, a, b) = self;
         let (m, n) = (a.cols(), b.cols());
         assert_eq!(
@@ -1438,6 +1500,7 @@ where
         );
         match (A::as_concrete(&a), B::as_concrete(&b)) {
             (Some(ar), Some(br)) => gemm_trans_a_concrete(
+                choice,
                 Some(alpha),
                 ar,
                 br,
@@ -1466,6 +1529,7 @@ where
 
 /// `α · Aᵀ · B + β · C` in either written order.
 fn scaled_transposed_plus<F, A, B, C>(
+    choice: Routes,
     product: ScaledTransposedProduct<F, A, B>,
     c: &Scale<F, C>,
     order: impl Written,
@@ -1483,7 +1547,9 @@ fn scaled_transposed_plus<F, A, B, C>(
         "FusedProductPlusScaled<ScaledTransposedProduct, Scale<C>>: output shape mismatch"
     );
     match (A::as_concrete(&a), B::as_concrete(&b)) {
-        (Some(ar), Some(br)) => gemm_trans_a_concrete(Some(alpha), ar, br, Some(c), order, out),
+        (Some(ar), Some(br)) => {
+            gemm_trans_a_concrete(choice, Some(alpha), ar, br, Some(c), order, out)
+        }
         _ => {
             bump(&KC_GEMM_TA_BETA);
             gemm_matrixlike(true, Some(alpha), &a, &b, Some(c), order, out);
@@ -1500,7 +1566,10 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        scaled_transposed_plus(self.0, &self.1, ProductFirst, out);
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
+        scaled_transposed_plus(choice, self.0, &self.1, ProductFirst, out);
     }
     fn shape(&self) -> (usize, usize) {
         (self.0 .1.cols(), self.0 .2.cols())
@@ -1516,7 +1585,10 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        scaled_transposed_plus(self.1, &self.0, AddendFirst, out);
+        self.evaluate_into_dispatch(Routes::AUTOMATIC, out);
+    }
+    fn evaluate_into_dispatch(self, choice: Routes, out: &mut FieldMatrix<F>) {
+        scaled_transposed_plus(choice, self.1, &self.0, AddendFirst, out);
     }
     fn shape(&self) -> (usize, usize) {
         (self.1 .1.cols(), self.1 .2.cols())

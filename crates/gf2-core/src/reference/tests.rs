@@ -5,7 +5,7 @@ use crate::field::matrix::{
     gemm as ordinary, gemm_into_view_with_panel_threshold, gemm_with_panel_threshold, observe_gemm,
 };
 use crate::field::panel_gemm::{
-    last_panel_observation, reset_panel_observation, PanelProduct, PanelRoute, PanelThreshold,
+    last_panel_observation, reset_panel_observation, PanelRoute, PanelThreshold,
 };
 use crate::field::ConstField;
 use crate::gfp::Fp;
@@ -13,8 +13,18 @@ use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, Quadr
 use crate::tuning::{self, CoreSelectors, CoreTuning};
 use crate::{carrier_families as carriers, core_tuning as support};
 
+mod bit_backend;
+mod bit_products;
 #[path = "../../tests/support/byte_products.rs"]
 mod byte_products;
+mod krylov;
+mod packing;
+#[cfg(feature = "parallel")]
+mod panel_schedule;
+mod ple_windows;
+#[cfg(feature = "simd")]
+mod prime_products;
+mod skinny_products;
 #[path = "../../tests/support/tower_fields.rs"]
 mod tower_fields;
 #[path = "../../tests/support/tower_presentations.rs"]
@@ -125,9 +135,10 @@ fn flat_owned_panels_preserve_scoped_kernel_and_fold() {
 #[cfg(feature = "parallel")]
 #[test]
 fn parallel_panel_batch_forwards_routes() {
+    use crate::field::panel_gemm::{PanelProduct, PanelProductBatch};
     let [a, b] = tower_fields::batch_product();
     let mut pairs = [(&a, &b), (&b, &a)].map(|(a, b)| PanelProduct::new(a, b));
-    let product: crate::field::panel_gemm::PanelProductBatch<_> = parallel_base_products;
+    let product: PanelProductBatch<_> = parallel_base_products;
     for (routes, signed) in [(Routes::AUTOMATIC, true), (GENERAL, false)] {
         let (_, observed) = observe_gemm(|| product(routes, &mut pairs, true, None));
         assert_eq!(observed.signed_fold, Some(signed));
@@ -151,4 +162,74 @@ mod serial {
         let (_, observed) = observe_gemm(|| GENERAL.on(&a) * &b);
         assert_eq!(observed.signed_fold, Some(false));
     });
+}
+
+#[test]
+fn dense_transposed_matvec_uses_the_forced_tile() {
+    use crate::field::resources::ResourcePolicy;
+    use crate::gf2m::Gf2mField;
+
+    let field = Gf2mField::gf256();
+    let other = Gf2mField::gf256().with_resources(ResourcePolicy::Prohibit);
+    let a = bit_products::random(17, 7, 149, |x| field.element(x % 256));
+    for rhs in [&field, &other] {
+        let x: FieldVec<_> = (0..17).map(|i| rhs.element(i)).collect();
+        let routes = Routes::AUTOMATIC.with_transpose_tile(bit_products::exactly(3));
+        let (actual, seen) = observe_gemm(|| routes.on(&a).matvec_transpose(&x));
+        assert_eq!(actual, a.matvec_transpose(&x));
+        assert_eq!(seen.transpose_tile, Some(3));
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn quiet_axpy_uses_the_forced_tile_without_recording_dispatch() {
+    let a = bit_products::random(7, 9, 149, Fp::<31>::new);
+    let b = bit_products::random(9, 5, 151, Fp::<31>::new);
+    let mut out = FieldMatrix::new(7, 5, Fp::new(1));
+    let (_, recorded) = observe_gemm(|| matrix::run_gemm_axpy_dispatch_for_test(&a, &b, &mut out));
+    assert!(!recorded.tiles().is_empty());
+    let expected = out.clone();
+    out.as_data_mut_slice().fill(Fp::new(1));
+    let routes = Routes::AUTOMATIC.with_transpose_tile(bit_products::exactly(3));
+    let (_, quiet) = observe_gemm(|| run_gemm_axpy_quiet_for_test(routes, &a, &b, &mut out));
+    assert_eq!(out, expected);
+    assert!(quiet.tiles().is_empty());
+    assert_eq!(quiet.transpose_tile, Some(3));
+}
+
+fn check_quotient_axpy(vector: bool) {
+    type F = ConstQuotient<2, carriers::Gf961>;
+    let mut a = bit_products::random(
+        2,
+        17,
+        179,
+        carriers::const_quotient::<2, carriers::Gf961>(Fp::new),
+    );
+    let factor = F::new([Fp::new(2), Fp::new(0)]);
+    let mut expected = a.clone();
+    expected.axpy_row(1, 0, factor);
+    let routes = Routes::AUTOMATIC.with_byte_panels(bit_products::exactly(3));
+    let seen = if vector {
+        let rhs = a.row(0).to_vec().into();
+        let mut dst = a.row(1).to_vec().into();
+        let (_, seen) = observe_gemm(|| axpy(routes, &mut dst, &factor, &rhs));
+        assert_eq!(dst.as_slice(), expected.row(1));
+        seen
+    } else {
+        let (_, seen) = observe_gemm(|| axpy_row(routes, &mut a, 1, 0, factor));
+        assert_eq!(a, expected);
+        seen
+    };
+    assert_eq!(seen.byte_panel_cols, Some(3));
+}
+
+#[test]
+fn vector_axpy_uses_the_forced_byte_panels() {
+    check_quotient_axpy(true);
+}
+
+#[test]
+fn row_axpy_uses_the_forced_byte_panels() {
+    check_quotient_axpy(false);
 }

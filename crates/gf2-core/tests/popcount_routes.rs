@@ -14,6 +14,7 @@ use gf2_core::kernels::ops::{
     resolve_popcount, AndPopcountFn, PopcountFn, PopcountRoute,
 };
 use gf2_core::kernels::Backend;
+use gf2_core::reference::{self, BitBackend, Routes};
 use gf2_core::BitVec;
 
 use simd_equiv::unaligned_slice;
@@ -76,10 +77,19 @@ fn kernel_bundle() -> gf2_kernels_simd::LogicalFns {
     gf2_kernels_simd::contract::require_detected("avx2", gf2_kernels_simd::detect())
 }
 
+const SCALAR: Routes = Routes::AUTOMATIC.with_bit_backend(BitBackend::Scalar);
+const SIMD: Routes = Routes::AUTOMATIC.with_bit_backend(BitBackend::SimdFrom(0));
+
 fn popcount_routes(len: usize) -> Vec<(String, PopcountFn)> {
     let mut routes: Vec<(String, PopcountFn)> = vec![
         ("ops::popcount".to_owned(), popcount as PopcountFn),
         ("resolve_popcount".to_owned(), resolve_popcount(len)),
+        ("forced scalar".to_owned(), |words| {
+            reference::popcount(SCALAR, words)
+        }),
+        ("forced SIMD".to_owned(), |words| {
+            reference::popcount(SIMD, words)
+        }),
     ];
     let fns = kernel_bundle();
     routes.push(("bundle popcnt_fn".to_owned(), fns.popcnt_fn));
@@ -95,6 +105,12 @@ fn and_routes(len: usize) -> Vec<(String, AndPopcountFn)> {
             and_popcount as AndPopcountFn,
         ),
         ("resolve_and_popcount".to_owned(), resolve_and_popcount(len)),
+        ("forced scalar".to_owned(), |lhs, rhs| {
+            reference::and_popcount(SCALAR, lhs, rhs)
+        }),
+        ("forced SIMD".to_owned(), |lhs, rhs| {
+            reference::and_popcount(SIMD, lhs, rhs)
+        }),
     ];
     let fns = kernel_bundle();
     routes.push(("bundle and_popcnt_fn".to_owned(), fns.and_popcnt_fn));

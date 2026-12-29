@@ -1,4 +1,4 @@
-//! Backend selection follows the tunable threshold.
+//! Backend selection follows the detected vector width.
 
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -8,26 +8,11 @@ use gf2_core::{
         ops::{popcount_route, PopcountRoute},
         select_backend_for_size, SelectedBackend,
     },
-    tuning::{self, CoreTuning},
+    tuning,
 };
 
-support::fresh_tuning_test!(an_omitted_threshold_derives_from_the_vector_width, {
-    assert_eq!(
-        CoreTuning::CONSERVATIVE.bit_backend().simd_min_words(),
-        None
-    );
-    let prepared =
-        support::prepared_core_json(r#"{"bit_backend": {}}"#).expect("test profile is valid");
-    assert_eq!(
-        prepared
-            .section::<CoreTuning>()
-            .unwrap()
-            .unwrap()
-            .section
-            .bit_backend()
-            .simd_min_words(),
-        None
-    );
+support::fresh_tuning_test!(an_unrelated_profile_preserves_the_vector_width, {
+    let prepared = support::prepared_core_json(r#"{"bit_matrix": {}}"#).unwrap();
     tuning::install(prepared).expect("profile has not been resolved");
 
     match gf2_kernels_simd::detect().map(|fns| fns.vector_words) {

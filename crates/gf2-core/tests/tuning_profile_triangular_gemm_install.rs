@@ -10,7 +10,9 @@ use gf2_core::field::triangular::{
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf2mElement, Gf2mField};
-use gf2_core::reference::{trmm_lower, trmm_upper, trsm_lower, trsm_upper, FusedAdmission, Routes};
+use gf2_core::reference::{
+    trmm_lower, trmm_upper, trsm_lower, trsm_upper, Extent, FusedAdmission, Routes, SkinnyOutput,
+};
 use gf2_core::tuning;
 use std::num::NonZeroUsize;
 
@@ -95,17 +97,21 @@ fn check_overrides(body: &str, axpy: GemmAxpyRoute) {
 support::fresh_tuning_test!(
     forced_skinny_updates_keep_the_recursion,
     {
-        let body = r#"{"gemm":{"skinny_output_route":2}}"#;
-        tuning::install(support::prepared_core_json(body).unwrap()).unwrap();
-        // Without updates the route has nothing to select.
-        for (packed, _, _) in runs_under(forced(1), 8, 64) {
-            assert_eq!(packed, usize::from(packs_bytes()));
-        }
-        for cols in [1, 3, 64] {
-            for (packed, route, _) in runs_under(forced(1), 17, cols) {
-                assert_eq!(packed, 0, "{cols} columns");
-                if packs_bytes() {
-                    assert_eq!(route, Some(TriangularRoute::Recursive), "{cols} columns");
+        for admission in [Routes::AUTOMATIC, forced(1)] {
+            let routes = admission.with_skinny_output(SkinnyOutput::Force {
+                tile_cols: Extent::Automatic,
+                slab_bytes: Extent::Automatic,
+            });
+            // Without updates the route has nothing to select.
+            for (packed, _, _) in runs_under(routes, 8, 64) {
+                assert_eq!(packed, usize::from(packs_bytes()));
+            }
+            for cols in [1, 3, 64] {
+                for (packed, route, _) in runs_under(routes, 17, cols) {
+                    assert_eq!(packed, 0, "{cols} columns");
+                    if packs_bytes() {
+                        assert_eq!(route, Some(TriangularRoute::Recursive), "{cols} columns");
+                    }
                 }
             }
         }

@@ -2,6 +2,7 @@
 //! call the M4RM path.
 
 use crate::matrix::BitMatrix;
+use crate::reference::{Choices, Ordinary};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StrassenConfig {
@@ -10,6 +11,15 @@ pub(crate) struct StrassenConfig {
 }
 
 pub(crate) fn multiply_square_with_config(
+    a: &BitMatrix,
+    b: &BitMatrix,
+    cfg: StrassenConfig,
+) -> BitMatrix {
+    multiply_square_dispatch(Ordinary, a, b, cfg)
+}
+
+pub(crate) fn multiply_square_dispatch(
+    choice: impl Choices,
     a: &BitMatrix,
     b: &BitMatrix,
     cfg: StrassenConfig,
@@ -39,7 +49,7 @@ pub(crate) fn multiply_square_with_config(
         b.cols()
     );
 
-    strassen_rec(Square::full(a), Square::full(b), 0, cfg)
+    strassen_rec(choice, Square::full(a), Square::full(b), 0, cfg)
 }
 
 #[derive(Clone, Copy)]
@@ -120,11 +130,17 @@ impl<'a> Square<'a> {
     }
 }
 
-fn strassen_rec(a: Square<'_>, b: Square<'_>, depth: usize, cfg: StrassenConfig) -> BitMatrix {
+fn strassen_rec(
+    choice: impl Choices,
+    a: Square<'_>,
+    b: Square<'_>,
+    depth: usize,
+    cfg: StrassenConfig,
+) -> BitMatrix {
     let n = a.size;
     debug_assert_eq!(b.size, n);
     if !should_recurse(n, depth, cfg) {
-        return leaf_multiply(a, b);
+        return leaf_multiply(choice, a, b);
     }
 
     let h = n / 2;
@@ -141,68 +157,71 @@ fn strassen_rec(a: Square<'_>, b: Square<'_>, depth: usize, cfg: StrassenConfig)
     let mut out = BitMatrix::zeros(n, n);
 
     {
-        let a11_xor_a22 = xor_squares(a11, a22);
-        let b11_xor_b22 = xor_squares(b11, b22);
+        let a11_xor_a22 = xor_squares(choice, a11, a22);
+        let b11_xor_b22 = xor_squares(choice, b11, b22);
         let m1 = strassen_rec(
+            choice,
             Square::full(&a11_xor_a22),
             Square::full(&b11_xor_b22),
             depth + 1,
             cfg,
         );
-        xor_into_quadrant(&mut out, &m1, 0, 0);
-        xor_into_quadrant(&mut out, &m1, h, h);
+        xor_into_quadrant(choice, &mut out, &m1, 0, 0);
+        xor_into_quadrant(choice, &mut out, &m1, h, h);
     }
 
     {
-        let a21_xor_a22 = xor_squares(a21, a22);
-        let m2 = strassen_rec(Square::full(&a21_xor_a22), b11, depth + 1, cfg);
-        xor_into_quadrant(&mut out, &m2, h, 0);
-        xor_into_quadrant(&mut out, &m2, h, h);
+        let a21_xor_a22 = xor_squares(choice, a21, a22);
+        let m2 = strassen_rec(choice, Square::full(&a21_xor_a22), b11, depth + 1, cfg);
+        xor_into_quadrant(choice, &mut out, &m2, h, 0);
+        xor_into_quadrant(choice, &mut out, &m2, h, h);
     }
 
     {
-        let b12_xor_b22 = xor_squares(b12, b22);
-        let m3 = strassen_rec(a11, Square::full(&b12_xor_b22), depth + 1, cfg);
-        xor_into_quadrant(&mut out, &m3, 0, h);
-        xor_into_quadrant(&mut out, &m3, h, h);
+        let b12_xor_b22 = xor_squares(choice, b12, b22);
+        let m3 = strassen_rec(choice, a11, Square::full(&b12_xor_b22), depth + 1, cfg);
+        xor_into_quadrant(choice, &mut out, &m3, 0, h);
+        xor_into_quadrant(choice, &mut out, &m3, h, h);
     }
 
     {
-        let b21_xor_b11 = xor_squares(b21, b11);
-        let m4 = strassen_rec(a22, Square::full(&b21_xor_b11), depth + 1, cfg);
-        xor_into_quadrant(&mut out, &m4, 0, 0);
-        xor_into_quadrant(&mut out, &m4, h, 0);
+        let b21_xor_b11 = xor_squares(choice, b21, b11);
+        let m4 = strassen_rec(choice, a22, Square::full(&b21_xor_b11), depth + 1, cfg);
+        xor_into_quadrant(choice, &mut out, &m4, 0, 0);
+        xor_into_quadrant(choice, &mut out, &m4, h, 0);
     }
 
     {
-        let a11_xor_a12 = xor_squares(a11, a12);
-        let m5 = strassen_rec(Square::full(&a11_xor_a12), b22, depth + 1, cfg);
-        xor_into_quadrant(&mut out, &m5, 0, 0);
-        xor_into_quadrant(&mut out, &m5, 0, h);
+        let a11_xor_a12 = xor_squares(choice, a11, a12);
+        let m5 = strassen_rec(choice, Square::full(&a11_xor_a12), b22, depth + 1, cfg);
+        xor_into_quadrant(choice, &mut out, &m5, 0, 0);
+        xor_into_quadrant(choice, &mut out, &m5, 0, h);
     }
 
     {
-        let a21_xor_a11 = xor_squares(a21, a11);
-        let b11_xor_b12 = xor_squares(b11, b12);
+        let a21_xor_a11 = xor_squares(choice, a21, a11);
+        let b11_xor_b12 = xor_squares(choice, b11, b12);
         let m6 = strassen_rec(
+            choice,
             Square::full(&a21_xor_a11),
             Square::full(&b11_xor_b12),
             depth + 1,
             cfg,
         );
-        xor_into_quadrant(&mut out, &m6, h, h);
+        xor_into_quadrant(choice, &mut out, &m6, h, h);
     }
 
     {
-        let a12_xor_a22 = xor_squares(a12, a22);
-        let b21_xor_b22 = xor_squares(b21, b22);
+        let a12_xor_a22 = xor_squares(choice, a12, a22);
+        let b21_xor_b22 = xor_squares(choice, b21, b22);
         let m7 = strassen_rec(
+            choice,
             Square::full(&a12_xor_a22),
             Square::full(&b21_xor_b22),
             depth + 1,
             cfg,
         );
-        xor_into_quadrant(&mut out, &m7, 0, 0);
+        xor_into_quadrant(choice, &mut out, &m7, 0, 0);
     }
 
     out
@@ -212,26 +231,26 @@ fn should_recurse(n: usize, depth: usize, cfg: StrassenConfig) -> bool {
     n > cfg.leaf_n && depth < cfg.max_depth && n > 1 && n.is_multiple_of(2)
 }
 
-fn leaf_multiply(a: Square<'_>, b: Square<'_>) -> BitMatrix {
+fn leaf_multiply(choice: impl Choices, a: Square<'_>, b: Square<'_>) -> BitMatrix {
     match (a.is_full(), b.is_full()) {
-        (true, true) => crate::alg::m4rm::multiply(a.matrix, b.matrix),
+        (true, true) => crate::alg::m4rm::multiply_serial(choice, a.matrix, b.matrix),
         (true, false) => {
             let b_owned = b.to_matrix();
-            crate::alg::m4rm::multiply(a.matrix, &b_owned)
+            crate::alg::m4rm::multiply_serial(choice, a.matrix, &b_owned)
         }
         (false, true) => {
             let a_owned = a.to_matrix();
-            crate::alg::m4rm::multiply(&a_owned, b.matrix)
+            crate::alg::m4rm::multiply_serial(choice, &a_owned, b.matrix)
         }
         (false, false) => {
             let a_owned = a.to_matrix();
             let b_owned = b.to_matrix();
-            crate::alg::m4rm::multiply(&a_owned, &b_owned)
+            crate::alg::m4rm::multiply_serial(choice, &a_owned, &b_owned)
         }
     }
 }
 
-fn xor_squares(a: Square<'_>, b: Square<'_>) -> BitMatrix {
+fn xor_squares(choice: impl Choices, a: Square<'_>, b: Square<'_>) -> BitMatrix {
     debug_assert_eq!(a.size, b.size);
     let mut out = BitMatrix::zeros(a.size, a.size);
 
@@ -240,7 +259,7 @@ fn xor_squares(a: Square<'_>, b: Square<'_>) -> BitMatrix {
     }
 
     if a.is_word_aligned() && b.is_word_aligned() {
-        let xor = crate::kernels::ops::resolve_xor_inplace(out.stride_words());
+        let xor = crate::kernels::ops::bind_xor_inplace(choice, out.stride_words());
         for row in 0..a.size {
             let out_row = out.row_words_mut(row);
             out_row.copy_from_slice(a.word_row(row));
@@ -257,7 +276,13 @@ fn xor_squares(a: Square<'_>, b: Square<'_>) -> BitMatrix {
     out
 }
 
-fn xor_into_quadrant(dst: &mut BitMatrix, src: &BitMatrix, row0: usize, col0: usize) {
+fn xor_into_quadrant(
+    choice: impl Choices,
+    dst: &mut BitMatrix,
+    src: &BitMatrix,
+    row0: usize,
+    col0: usize,
+) {
     let size = src.rows();
     debug_assert_eq!(src.cols(), size);
 
@@ -268,7 +293,7 @@ fn xor_into_quadrant(dst: &mut BitMatrix, src: &BitMatrix, row0: usize, col0: us
     if col0.is_multiple_of(64) && size.is_multiple_of(64) {
         let dst_word0 = col0 / 64;
         let words = size / 64;
-        let xor = crate::kernels::ops::resolve_xor_inplace(words);
+        let xor = crate::kernels::ops::bind_xor_inplace(choice, words);
         for row in 0..size {
             let dst_row = dst.row_words_mut(row0 + row);
             xor(

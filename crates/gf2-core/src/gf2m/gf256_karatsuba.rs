@@ -1,10 +1,11 @@
 //! Polynomial-basis GF(2^8) square products over binary matrix planes.
 
 use super::byte_table::{GemmShape, Gf256GemmBlocking};
-use super::sliced::{karatsuba, reduce};
-use crate::alg::m4rm::multiply;
+use super::sliced::{explicit_minimum, karatsuba, reduce};
+use crate::alg::m4rm::multiply_serial;
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 use crate::kernels::ops;
+use crate::reference::{Choices, Routes};
 use crate::BitMatrix;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -15,25 +16,25 @@ enum Schedule {
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
-fn enough_parallel_work(n: usize, depth: usize, workers: usize) -> bool {
+fn enough_parallel_work(routes: Routes, n: usize, depth: usize, workers: usize) -> bool {
     const LEAVES: usize = 3usize.pow(u8::BITS.ilog2());
     // To amortize the serial split and join, budget one inner block per
     // worker. Double it when the table stride can cause split vector loads.
     let words = n / 64;
-    let spans = 1 + usize::from(!words.is_multiple_of(ops::resolve_vector_words(words)));
+    let spans = 1 + usize::from(!words.is_multiple_of(ops::bind_vector_words(routes, words)));
     workers <= LEAVES && n / workers / spans >= depth
 }
 
 // One byte block spans half the L2 at the chosen depth and ends at a
 // kernel strip. Slicing amortizes conversion once a row spans several blocks.
 #[inline]
-fn schedule(shape: &GemmShape, blocking: Gf256GemmBlocking) -> Option<Schedule> {
+fn schedule(routes: Routes, shape: &GemmShape, blocking: Gf256GemmBlocking) -> Option<Schedule> {
     let GemmShape { m, k, n } = *shape;
     if m != n || k != n || n == 0 || !n.is_multiple_of(64) {
         return None;
     }
-    let minimum = crate::tuning::active().gemm().sliced_karatsuba_min_order();
-    if minimum.map_or(n <= blocking.width(), |order| n < order.get()) {
+    let minimum = explicit_minimum(routes);
+    if minimum.map_or(n <= blocking.width(), |order| n < order) {
         return None;
     }
     #[cfg(all(feature = "parallel", not(verify_lean)))]
@@ -43,19 +44,25 @@ fn schedule(shape: &GemmShape, blocking: Gf256GemmBlocking) -> Option<Schedule> 
         }
         let workers = rayon::current_num_threads();
         if workers > 1 {
-            return (minimum.is_some() || enough_parallel_work(n, blocking.depth(), workers))
-                .then_some(Schedule::Parallel);
+            return (minimum.is_some()
+                || enough_parallel_work(routes, n, blocking.depth(), workers))
+            .then_some(Schedule::Parallel);
         }
     }
     Some(Schedule::Serial)
 }
 
 /// Whether [`try_multiply`] takes the bit-sliced product at `shape`.
-pub(super) fn takes_bit_sliced_route(shape: &GemmShape, blocking: Gf256GemmBlocking) -> bool {
-    schedule(shape, blocking).is_some()
+pub(super) fn takes_bit_sliced_route(
+    routes: Routes,
+    shape: &GemmShape,
+    blocking: Gf256GemmBlocking,
+) -> bool {
+    schedule(routes, shape, blocking).is_some()
 }
 
 pub(super) fn try_multiply(
+    routes: Routes,
     shape: &GemmShape,
     blocking: Gf256GemmBlocking,
     a: &[u8],
@@ -63,12 +70,15 @@ pub(super) fn try_multiply(
     modulus: u8,
     out: &mut [u8],
 ) -> bool {
-    match schedule(shape, blocking) {
+    let leaf = |a: &_, b: &_| multiply_serial(routes, a, b);
+    match schedule(routes, shape, blocking) {
         None => return false,
-        Some(Schedule::Serial) => product::<false>(a, b, shape.n, modulus, out, multiply, || {}),
+        Some(Schedule::Serial) => {
+            product_dispatch::<false>(routes, [a, b], shape.n, modulus, out, leaf, || {})
+        }
         #[cfg(all(feature = "parallel", not(verify_lean)))]
         Some(Schedule::Parallel) => crate::field::matrix::exclude_pool_waits(|| {
-            product::<true>(a, b, shape.n, modulus, out, multiply, || {});
+            product_dispatch::<true>(routes, [a, b], shape.n, modulus, out, leaf, || {});
         }),
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -142,9 +152,30 @@ fn join(planes: &[BitMatrix], n: usize, out: &mut [u8]) {
 /// Panics unless the buffers are squares of positive order `n` divisible
 /// by 64. The binary product must return a square of the same order.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn product<const PARALLEL: bool>(
     a: &[u8],
     b: &[u8],
+    n: usize,
+    modulus: u8,
+    out: &mut [u8],
+    leaf: impl Fn(&BitMatrix, &BitMatrix) -> BitMatrix + Sync,
+    phase_done: impl FnMut(),
+) {
+    product_dispatch::<PARALLEL>(
+        crate::reference::Ordinary,
+        [a, b],
+        n,
+        modulus,
+        out,
+        leaf,
+        phase_done,
+    );
+}
+
+pub(crate) fn product_dispatch<const PARALLEL: bool>(
+    choice: impl Choices,
+    [a, b]: [&[u8]; 2],
     n: usize,
     modulus: u8,
     out: &mut [u8],
@@ -156,10 +187,10 @@ pub fn product<const PARALLEL: bool>(
     let mut c = {
         let (a, b) = (split(a, n), split(b, n));
         phase_done();
-        karatsuba::<PARALLEL>(&a, &b, &leaf)
+        karatsuba::<PARALLEL>(choice, &a, &b, &leaf)
     };
     phase_done();
-    reduce(&mut c, 8, u64::from(modulus));
+    reduce(choice, &mut c, 8, u64::from(modulus));
     phase_done();
     join(&c, n, out);
     phase_done();
@@ -175,7 +206,7 @@ mod tests {
     fn structural_route_starts_after_one_byte_block_in_one_worker() {
         let blocking = Gf256GemmBlocking::structural();
         let boundary = blocking.width() / 64 * 64;
-        let square = |n| schedule(&GemmShape { m: n, k: n, n }, blocking);
+        let square = |n| schedule(Routes::AUTOMATIC, &GemmShape { m: n, k: n, n }, blocking);
         let check = || {
             assert_eq!(square(boundary), None);
             assert_eq!(square(boundary + 1), None);
@@ -194,7 +225,6 @@ mod tests {
     #[test]
     fn byte_capability_reports_the_bit_sliced_route() {
         use crate::field::FiniteField;
-        use crate::reference::Routes;
         type Byte = crate::gf2m::Gf256<crate::gf2m::Poly11d>;
         let blocking = Gf256GemmBlocking::structural();
         let width = blocking.width() / 64 * 64;
@@ -210,7 +240,7 @@ mod tests {
         let check = || {
             for (m, k, n) in shapes {
                 let shape = GemmShape { m, k, n };
-                let expected = !scalar && schedule(&shape, blocking).is_some();
+                let expected = !scalar && schedule(Routes::AUTOMATIC, &shape, blocking).is_some();
                 assert_eq!(
                     Byte::gemm_capability(Routes::AUTOMATIC, m, k, n).subcubic,
                     expected,
@@ -255,7 +285,6 @@ mod tests {
     #[test]
     fn other_carriers_report_no_subcubic_product() {
         use crate::field::FiniteField;
-        use crate::reference::Routes;
         let n = 2 * Gf256GemmBlocking::structural().width() / 64 * 64;
         assert!(!crate::gfp::Fp::<7>::gemm_capability(Routes::AUTOMATIC, n, n, n).subcubic);
         assert!(
@@ -303,12 +332,41 @@ mod tests {
                 NonZeroUsize::new(width).unwrap(),
                 NonZeroUsize::MIN,
             );
-            schedule(&shape, blocking)
+            schedule(Routes::AUTOMATIC, &shape, blocking)
         };
         for workers in [2, 3, 5, 6] {
             crate::compute::field::run_in_dedicated_parallel_pool(
                 NonZeroUsize::new(workers),
                 || {
+                    // A partial stride doubles the budget only for a
+                    // backend that actually loads more than one word.
+                    if workers == 2 {
+                        use crate::reference::BitBackend;
+                        let words = ops::bind_vector_words(Routes::AUTOMATIC, usize::MAX) + 1;
+                        let n = 64 * words;
+                        let partial = GemmShape { m: n, k: n, n };
+                        let blocking = Gf256GemmBlocking::new(
+                            NonZeroUsize::new(n / workers).unwrap(),
+                            NonZeroUsize::new(64).unwrap(),
+                            NonZeroUsize::MIN,
+                        );
+                        for backend in [
+                            BitBackend::Automatic,
+                            BitBackend::Scalar,
+                            BitBackend::SimdFrom(words),
+                            BitBackend::SimdFrom(words + 1),
+                        ] {
+                            let routes = Routes::AUTOMATIC.with_bit_backend(backend);
+                            let width = ops::bind_vector_words(routes, words);
+                            let expected =
+                                words.is_multiple_of(width).then_some(Schedule::Parallel);
+                            assert_eq!(
+                                schedule(routes, &partial, blocking),
+                                expected,
+                                "{backend:?}"
+                            );
+                        }
+                    }
                     assert_eq!(square(1, shape.n), None);
                     assert_eq!(square(shape.k, 64), None);
                     assert_eq!(square(1, 64), Some(Schedule::Parallel));
@@ -343,8 +401,12 @@ mod tests {
         let mut out = vec![0; n * n];
         assert!(count_strips(2, || drop(&plane * &plane)) > 1);
         let strips = count_strips(2, || {
-            assert_eq!(schedule(&shape, blocking), Some(Schedule::Parallel));
+            assert_eq!(
+                schedule(Routes::AUTOMATIC, &shape, blocking),
+                Some(Schedule::Parallel)
+            );
             assert!(try_multiply(
+                Routes::AUTOMATIC,
                 &shape,
                 blocking,
                 &a,
@@ -359,16 +421,36 @@ mod tests {
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     #[test]
     fn parallel_budget_accounts_for_table_alignment_and_available_leaves() {
-        let vector = ops::resolve_vector_words(usize::MAX);
+        let vector = ops::bind_vector_words(crate::reference::Ordinary, usize::MAX);
         let aligned = 64 * vector;
-        assert!(enough_parallel_work(aligned, aligned / 2, 2));
-        assert!(!enough_parallel_work(aligned, aligned / 2 + 1, 2));
+        assert!(enough_parallel_work(
+            Routes::AUTOMATIC,
+            aligned,
+            aligned / 2,
+            2
+        ));
+        assert!(!enough_parallel_work(
+            Routes::AUTOMATIC,
+            aligned,
+            aligned / 2 + 1,
+            2
+        ));
         if vector > 1 {
             let partial = aligned + 64;
-            assert!(enough_parallel_work(partial, partial / 4, 2));
-            assert!(!enough_parallel_work(partial, partial / 4 + 1, 2));
+            assert!(enough_parallel_work(
+                Routes::AUTOMATIC,
+                partial,
+                partial / 4,
+                2
+            ));
+            assert!(!enough_parallel_work(
+                Routes::AUTOMATIC,
+                partial,
+                partial / 4 + 1,
+                2
+            ));
         }
-        assert!(enough_parallel_work(aligned, 1, 27));
-        assert!(!enough_parallel_work(aligned, 1, 28));
+        assert!(enough_parallel_work(Routes::AUTOMATIC, aligned, 1, 27));
+        assert!(!enough_parallel_work(Routes::AUTOMATIC, aligned, 1, 28));
     }
 }

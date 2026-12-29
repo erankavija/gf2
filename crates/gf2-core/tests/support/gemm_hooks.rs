@@ -1,8 +1,17 @@
-use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::panel_gemm::with_prime_gemm_scratch_borrowed;
 use gf2_core::field::FiniteField;
+use gf2_core::reference::{self, Routes};
 
 pub fn check<F: FiniteField>(
+    cases: impl IntoIterator<Item = (FieldMatrix<F>, FieldMatrix<F>, FieldMatrix<F>)>,
+    sentinel: &F,
+) {
+    check_under(Routes::AUTOMATIC, cases, sentinel);
+}
+
+pub fn check_under<F: FiniteField>(
+    routes: Routes,
     cases: impl IntoIterator<Item = (FieldMatrix<F>, FieldMatrix<F>, FieldMatrix<F>)>,
     sentinel: &F,
 ) {
@@ -10,9 +19,9 @@ pub fn check<F: FiniteField>(
     for (a, b, expected) in cases {
         // A product without a lent part borrows the thread's fallback; while
         // that is held, it allocates its own buffers.
-        assert_eq!(gemm(&a, &b), expected, "lone product");
+        assert_eq!(reference::gemm(routes, &a, &b), expected, "lone product");
         assert_eq!(
-            with_prime_gemm_scratch_borrowed(|| gemm(&a, &b)),
+            with_prime_gemm_scratch_borrowed(|| reference::gemm(routes, &a, &b)),
             expected,
             "lone product with the fallback borrowed"
         );
@@ -28,7 +37,7 @@ pub fn check<F: FiniteField>(
                 out.fill(sentinel.clone());
                 let accepted = if classical {
                     F::try_simd_gemm_classical(
-                        gf2_core::reference::Routes::AUTOMATIC,
+                        routes,
                         a.as_slice(),
                         b_t.as_slice(),
                         m,
@@ -39,7 +48,7 @@ pub fn check<F: FiniteField>(
                     )
                 } else {
                     F::try_simd_gemm_row_major(
-                        gf2_core::reference::Routes::AUTOMATIC,
+                        routes,
                         a.as_slice(),
                         b.as_slice(),
                         m,

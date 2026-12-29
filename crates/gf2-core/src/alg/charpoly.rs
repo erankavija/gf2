@@ -2,6 +2,10 @@
 
 use std::ops::Range;
 
+use crate::alg::matmul::multiply;
+use crate::alg::rref::TableSchedule;
+use crate::field::ple::Ple;
+use crate::reference::{Choices, Ordinary};
 use crate::{copy_packed_bits, BitMatrix, BitPoly};
 
 impl BitMatrix {
@@ -22,7 +26,11 @@ impl BitMatrix {
     ///
     /// Panics if the matrix is not square.
     pub fn charpoly(&self) -> BitPoly {
-        let basis = Krylov::new(self);
+        self.charpoly_dispatch(Ordinary)
+    }
+
+    pub(crate) fn charpoly_dispatch(&self, choice: impl Choices) -> BitPoly {
+        let basis = Krylov::new(choice, self);
         (0..basis.chains.len()).fold(BitPoly::one(), |p, i| p * basis.term(i, i))
     }
 
@@ -50,7 +58,11 @@ impl BitMatrix {
     ///
     /// Panics if the matrix is not square.
     pub fn minpoly(&self) -> BitPoly {
-        let basis = Krylov::new(self);
+        self.minpoly_dispatch(Ordinary)
+    }
+
+    pub(crate) fn minpoly_dispatch(&self, choice: impl Choices) -> BitPoly {
+        let basis = Krylov::new(choice, self);
         let k = basis.chains.len();
         let diagonal: Vec<_> = (0..k).map(|i| basis.term(i, i)).collect();
         let mut order = BitPoly::one();
@@ -102,7 +114,7 @@ struct Krylov {
 }
 
 impl Krylov {
-    fn new(a: &BitMatrix) -> Self {
+    fn new(choice: impl Choices, a: &BitMatrix) -> Self {
         let n = a.rows();
         assert_eq!(n, a.cols(), "matrix must be square");
         let mut basis = BitMatrix::identity(n);
@@ -114,11 +126,11 @@ impl Krylov {
             let image = if width == 1 {
                 a
             } else {
-                power = &power * &power;
-                advanced = &basis * &power;
+                power = multiply(choice, &power, &power);
+                advanced = multiply(choice, &basis, &power);
                 &advanced
             };
-            basis = double_chains(&basis, image, &mut chains, width);
+            basis = double_chains(choice, &basis, image, &mut chains, width);
             width *= 2;
         }
 
@@ -130,10 +142,8 @@ impl Krylov {
             ends.row_words_mut(i)
                 .copy_from_slice(basis.row_words(chain.end - 1));
         }
-        let relations = basis
-            .transpose()
-            .ple()
-            .solve_batch(&(&ends * a).transpose())
+        let relations = ple(choice, basis.transpose())
+            .solve_batch_dispatch(choice, &multiply(choice, &ends, a).transpose())
             .expect("independent Krylov basis")
             .transpose();
         Self { chains, relations }
@@ -161,7 +171,13 @@ impl Krylov {
     }
 }
 
+fn ple(choice: impl Choices, a: BitMatrix) -> Ple<BitMatrix> {
+    let schedule = TableSchedule::for_trailing_rows(a.rows(), a.cols());
+    Ple::<BitMatrix>::factor(choice, a, schedule)
+}
+
 fn double_chains(
+    choice: impl Choices,
     basis: &BitMatrix,
     image: &BitMatrix,
     chains: &mut Vec<Range<usize>>,
@@ -182,7 +198,7 @@ fn double_chains(
     }
     candidates.truncate_rows(next);
     let mut pivot = vec![false; next];
-    for i in candidates.transpose().ple().pivots {
+    for i in ple(choice, candidates.transpose()).pivots {
         pivot[i] = true;
     }
 
