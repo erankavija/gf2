@@ -925,6 +925,23 @@ mod tests {
     }
 
     #[test]
+    fn forced_strips_bypass_cost_but_respect_row_boundaries() {
+        for caller in CALLERS {
+            let select = |route: RowStrips, workers, offsets: &[usize]| {
+                route.select(pool(workers, caller), *offsets.last().unwrap(), 1, |n| {
+                    Strips::of_rows(offsets, n)
+                })
+            };
+            assert!(select(RowStrips::Rayon, 2, &[0, 0, 2]).is_none());
+            let rows = &[0, 1, 2, 12];
+            assert!(select(RowStrips::Automatic, 3, rows).is_none());
+            let split = select(RowStrips::Rayon, 3, rows).unwrap();
+            assert_eq!(split.bounds, [0, 2, 3]);
+            assert_eq!(split.heaviest, 10);
+        }
+    }
+
+    #[test]
     fn admitted_vector_product_runs_on_two_threads_at_once() {
         let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
         pool.install(|| {

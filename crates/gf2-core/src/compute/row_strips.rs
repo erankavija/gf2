@@ -12,7 +12,9 @@ pub enum RowStrips {
     Automatic,
     /// Compute every row on the calling thread.
     Serial,
-    /// Split for every worker of the current pool, whatever the product costs.
+    /// Bypass the cost check and plan up to one strip per pool worker.
+    /// Row boundaries and uneven weights can leave fewer strips, even one.
+    /// Rayon decides how many workers execute them.
     Rayon,
 }
 
