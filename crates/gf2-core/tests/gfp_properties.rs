@@ -55,8 +55,13 @@ fn small_prime_spmm_at_u32_accumulator_boundary() {
         let (rows, cols, values) = a.as_raw_parts();
         let data = b.into_row_major();
         let mut out = [F::new(0); WIDTH];
-        let dispatched =
-            F::try_simd_spmm(rows, cols, values, data.as_slice(), nnz, WIDTH, &mut out);
+        let dispatched = F::try_simd_spmm(
+            (rows, cols, values),
+            data.as_slice(),
+            WIDTH,
+            &mut out,
+            gf2_core::reference::RowStrips::Serial,
+        );
         assert_eq!(
             dispatched,
             cfg!(feature = "simd") && gf2_kernels_simd::fp_small::detect().is_some()

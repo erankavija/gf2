@@ -161,6 +161,7 @@ observation_cells! {
         or crate::field::sparse_matrix::log_products::MATMUL_TABLE;
         #[cfg(all(test, not(verify_lean)))]
         last(None) crate::field::sparse_matrix::MATMUL_PACKED;
+        last(None) crate::field::sparse_matrix::row_split::SPARSE_ROW_STRIPS;
         #[cfg(all(test, not(verify_lean)))]
         last(None) crate::field::sparse_matrix::SPARSE_CARRIER;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRSM_PANEL_ROWS;

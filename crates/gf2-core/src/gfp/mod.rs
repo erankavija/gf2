@@ -934,15 +934,13 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_spmm(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        csr: (&[usize], &[usize], &[Self]),
         b: &[Self],
-        b_rows: usize,
         n: usize,
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
-        simd_ops::fp_try_spmm::<P, M>(a_row_ptr, a_col_idx, a_values, b, b_rows, n, out)
+        simd_ops::fp_try_spmm::<P, M>(csr, b, n, out, strips)
     }
 
     /// Routes to the extension-field scalar Wiedemann minimal-polynomial

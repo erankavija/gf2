@@ -431,6 +431,18 @@ impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
     }
 
     #[cfg(not(verify_lean))]
+    fn product_units<const PREFLIGHT: bool>(
+        &self,
+        tower: crate::reference::TowerPresentation,
+    ) -> usize {
+        let native = self
+            .c0
+            .product_units::<PREFLIGHT>(crate::reference::TowerPresentation::Native)
+            .saturating_mul(3);
+        tower.product_bound(self, native)
+    }
+
+    #[cfg(not(verify_lean))]
     fn presentation_coordinates(
         &self,
     ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {

@@ -486,31 +486,40 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg,
     }
 
     fn word_csr(
-        row_ptr: &[usize],
-        cols: &[usize],
-        values: &[Self],
+        (row_ptr, cols, values): (&[usize], &[usize], &[Self]),
         rhs: &[Self],
         width: usize,
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
         let Some(dot) = Self::word_dot() else {
             if N == 2 && !scalar_dispatch::<N, Cfg>() && width > 0 {
-                Self::two_word_csr(row_ptr, cols, values, rhs, width, out);
+                strips.fill_rows(
+                    row_ptr,
+                    width,
+                    width.saturating_mul(3),
+                    out,
+                    |rows, cells| {
+                        Self::two_word_csr(rows, cols, values, rhs, width, cells);
+                    },
+                );
                 return true;
             }
             return false;
         };
-        dot.csr(
-            row_ptr,
-            cols,
-            values,
-            rhs,
-            width,
-            out,
-            |_| {},
-            |_, x| x.words[0],
-            |cell, value| *cell = Self::from_u64(value),
-        );
+        strips.fill_rows(row_ptr, width, width, out, |row_ptr, out| {
+            dot.csr(
+                row_ptr,
+                cols,
+                values,
+                rhs,
+                width,
+                out,
+                |_| {},
+                |_, x| x.words[0],
+                |cell, value| *cell = Self::from_u64(value),
+            );
+        });
         true
     }
 
@@ -984,26 +993,30 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
         Some(Self::from_u64(value))
     }
 
+    fn product_units<const PREFLIGHT: bool>(
+        &self,
+        _tower: crate::reference::TowerPresentation,
+    ) -> usize {
+        split::sparse_units::<PREFLIGHT, { usize::BITS }>(N, scalar_dispatch::<N, Cfg>())
+    }
+
     fn try_simd_spmv(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        csr: (&[usize], &[usize], &[Self]),
         x: &[Self],
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
-        Self::word_csr(a_row_ptr, a_col_idx, a_values, x, 1, out)
+        Self::word_csr(csr, x, 1, out, strips)
     }
 
     fn try_simd_spmm(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        csr: (&[usize], &[usize], &[Self]),
         b: &[Self],
-        _b_rows: usize,
         n: usize,
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
-        Self::word_csr(a_row_ptr, a_col_idx, a_values, b, n, out)
+        Self::word_csr(csr, b, n, out, strips)
     }
 
     /// Before transposing the right operand, tries Newton–John for degrees

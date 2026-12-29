@@ -28,6 +28,8 @@ pub enum TableKind {
     Convolution,
     /// Split polynomials of a tower matrix in flat coordinates.
     TowerConvolution,
+    /// Right-hand sides a sparse convolution begins packing.
+    ConvolutionRhs,
     /// Decoded generator powers of one sparse product.
     DecodedPowers,
     /// Operand logarithms of a dense packed update.

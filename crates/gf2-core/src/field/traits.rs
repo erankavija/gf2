@@ -861,40 +861,53 @@ pub trait FiniteField:
 
     /// Hook for a whole sparse matrix-vector product `out = A · x`, with `A`
     /// in CSR form as in [`try_simd_spmm`](Self::try_simd_spmm). Returns
-    /// `true` when `out` is populated and `false` (the default) when the
-    /// caller should take the per-row path.
+    /// `true` when `out` is populated. Returning `false` (the default) leaves
+    /// `out` unchanged: the per-row path of the caller then relies on the
+    /// zeros it stored for the empty rows.
     #[doc(hidden)]
     #[inline]
     fn try_simd_spmv(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        csr: (&[usize], &[usize], &[Self]),
         x: &[Self],
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
-        let _ = (a_row_ptr, a_col_idx, a_values, x, out);
+        let _ = (csr, x, out, strips);
         false
     }
 
     /// Hook for a whole sparse-times-dense product `out = A · B`, with `A` in
-    /// CSR form (`a_row_ptr` of length `m + 1`, `a_col_idx` and `a_values` of
-    /// length `nnz`), `b` a `b_rows × n` row-major matrix and `out` the
-    /// `m × n` row-major destination. Returns `true` when `out` is populated
-    /// and `false` (the default) when the caller should take the per-row
-    /// path.
+    /// CSR form (row offsets of length `m + 1`, column indices and entries
+    /// of length `nnz`), `b` a row-major matrix of `n` columns and `out` the
+    /// `m × n` row-major destination. Returns `true` when `out` is populated.
+    /// After `false` (the default) `out` may hold any elements of the field:
+    /// the per-row path of the caller sets every cell, those of empty rows
+    /// included.
     #[doc(hidden)]
     #[inline]
     fn try_simd_spmm(
-        a_row_ptr: &[usize],
-        a_col_idx: &[usize],
-        a_values: &[Self],
+        csr: (&[usize], &[usize], &[Self]),
         b: &[Self],
-        b_rows: usize,
         n: usize,
         out: &mut [Self],
+        strips: crate::reference::RowStrips,
     ) -> bool {
-        let _ = (a_row_ptr, a_col_idx, a_values, b, b_rows, n, out);
+        let _ = (csr, b, n, out, strips);
         false
+    }
+
+    /// Word products of one native multiplication, for the sparse row split.
+    /// Unless the native basis is forced, include the upper bound for any
+    /// configured flat presentation. Preflight rounds a capped estimate
+    /// up so that only the selected route can reject a split in that case.
+    /// This query reads only field and backend metadata.
+    #[doc(hidden)]
+    #[inline]
+    fn product_units<const PREFLIGHT: bool>(
+        &self,
+        _tower: crate::reference::TowerPresentation,
+    ) -> usize {
+        1
     }
 
     /// Hook for the base-field minimal polynomial of the square matrix `a`,

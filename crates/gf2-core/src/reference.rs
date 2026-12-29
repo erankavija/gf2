@@ -15,6 +15,7 @@
 //! [Horner evaluation](crate::field::FieldPoly::eval_batch).
 
 use crate::alg::rref::Rref;
+pub use crate::compute::row_strips::RowStrips;
 use crate::field::{
     matrix::{self, FieldMatrix, MatView, MatViewMut},
     ple::Ple,
@@ -262,6 +263,7 @@ pub struct Routes {
     /// Zero selects structural admission.
     pub(crate) table_budget: usize,
     pub(crate) pivot_window: PivotWindow,
+    pub(crate) row_strips: RowStrips,
     pub(crate) dense_inverse: DenseInverse,
     pub(crate) bit_inverse: BitInverse,
     pub(crate) triangular_leaf: TriangularLeaf,
@@ -282,6 +284,7 @@ impl Routes {
         sparse_forward: SparseForward::Automatic,
         table_budget: 0,
         pivot_window: PivotWindow::Automatic,
+        row_strips: RowStrips::Automatic,
         dense_inverse: DenseInverse::Automatic,
         bit_inverse: BitInverse::Automatic,
         triangular_leaf: TriangularLeaf::Automatic,
@@ -407,6 +410,14 @@ impl Routes {
     #[must_use]
     pub const fn with_fused_admission(mut self, route: FusedAdmission) -> Self {
         self.fused_admission = route;
+        self
+    }
+
+    /// Selects the threads of [`SpFieldMatrix::matvec`] and [`SpFieldMatrix::matmat`].
+    /// Other operations ignore this choice.
+    #[must_use]
+    pub const fn with_row_strips(mut self, strips: RowStrips) -> Self {
+        self.row_strips = strips;
         self
     }
 

@@ -541,20 +541,23 @@ fn large_const_quotient_sparse_products() {
     let (ptr, cols, values) = a.as_raw_parts();
     for width in [0, 1, 2, 17] {
         let b: Vec<_> = (0..inner * width).map(value).collect();
-        let mut out = vec![Q::one(); weights.len() * width];
-        let ran = Q::try_simd_spmm(ptr, cols, values, &b, inner, width, &mut out);
-        assert_eq!(ran, width >= 2);
-        let mut expected = vec![Q::zero(); out.len()];
+        let mut expected = vec![Q::zero(); weights.len() * width];
         for (r, w) in weights.into_iter().enumerate() {
             for j in 0..width {
                 expected[r * width + j] =
                     (0..w).fold(Q::zero(), |sum, k| sum + value(k) * b[k * width + j]);
             }
         }
-        if ran {
-            assert_eq!(out, expected);
-        } else {
-            assert!(out.iter().all(FiniteField::is_one));
+        use gf2_core::reference::RowStrips;
+        for strips in [RowStrips::Serial, RowStrips::Rayon, RowStrips::Automatic] {
+            let mut out = vec![Q::one(); weights.len() * width];
+            let ran = Q::try_simd_spmm((ptr, cols, values), &b, width, &mut out, strips);
+            assert_eq!(ran, width >= 2);
+            if ran {
+                assert_eq!(out, expected);
+            } else {
+                assert!(out.iter().all(FiniteField::is_one));
+            }
         }
         let rhs = FieldMatrix::from_row_major(inner, width, b.into());
         assert_eq!(a.matmat(&rhs).into_row_major().as_slice(), expected);

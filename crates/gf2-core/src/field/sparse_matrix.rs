@@ -19,14 +19,20 @@ use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::{ConstField, FiniteField, RowsOutcome};
 use crate::matrix_like::MatrixLike;
 use crate::reference::PivotWindow;
-use crate::reference::Routes;
 #[cfg(not(verify_lean))]
 use crate::reference::SparseProduct;
+use crate::reference::{Routes, RowStrips};
+#[cfg(not(verify_lean))]
+use std::ops::Range;
 
 #[cfg(not(verify_lean))]
-mod convolution;
+pub(crate) mod convolution;
 #[cfg(not(verify_lean))]
 mod packed_matmul;
+pub(crate) mod row_split;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use row_split::last_row_strips;
 #[cfg(test)]
 mod runtime_policy_tests;
 
@@ -206,27 +212,7 @@ impl<F: FiniteField> Clone for SpFieldMatrixCsc<F> {
     }
 }
 
-pub(super) fn csr_matvec<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
-    row_ptr: &[usize],
-    col_idx: &[usize],
-    values: &'a [V],
-    xs: &[F],
-    zero: &F,
-    value: impl Fn(&'a V) -> B,
-) -> FieldVec<F> {
-    let mut y = vec![zero.clone(); row_ptr.len() - 1];
-    csr_matvec_into(
-        (row_ptr, col_idx, values),
-        xs,
-        zero,
-        value,
-        add_whole_product,
-        &mut y,
-    );
-    FieldVec::from(y)
-}
-
-/// [`csr_matvec`] into a zero-filled `y`, which keeps the zero of each empty row.
+/// A zero-filled output keeps the zero of each empty row.
 ///
 /// Outlined at one call per product, so that the caller of the product does not
 /// decide the register allocation of the row loop.
@@ -363,7 +349,7 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
 }
 
 #[inline(always)]
-fn add_whole_product<F: FiniteField>(sum: &mut F::Wide, a: &F, b: &F) {
+pub(super) fn add_whole_product<F: FiniteField>(sum: &mut F::Wide, a: &F, b: &F) {
     *sum += a.mul_product_sum_wide(b);
 }
 
@@ -807,62 +793,104 @@ pub(crate) mod log_products {
         fn log_rows<'a>(
             &'a self,
             matrix: &'a MatrixLogs,
+            rows: Range<usize>,
         ) -> impl Iterator<Item = (&'a [usize], &'a [u16])> {
-            self.row_ptr.windows(2).map(move |bounds| {
-                let range = bounds[0]..bounds[1];
-                (&self.col_idx[range.clone()], &matrix.values[range])
-            })
+            self.row_ptr[rows.start..=rows.end]
+                .windows(2)
+                .map(move |bounds| {
+                    let range = bounds[0]..bounds[1];
+                    (&self.col_idx[range.clone()], &matrix.values[range])
+                })
         }
 
-        pub(super) fn table_product(
+        #[inline(always)]
+        pub(super) fn table_product<const POOL: bool>(
             &self,
             choice: Routes,
             x: &FieldVec<F>,
             transpose: bool,
             shared: bool,
+            strips: RowStrips,
         ) -> Option<FieldVec<F>> {
             let witness = self.log_witness()?;
             with_coordinates!(coordinates(witness)?, |codec| self
-                .table_product_with(choice, x, transpose, shared, codec))
+                .table_product_with::<POOL>(choice, x, transpose, shared, strips, codec))
         }
 
-        fn table_product_with(
+        /// The rows of a vector product on the pool. It takes the encoded `rhs` as
+        /// a slice: a vector that a strip refers to stays in memory for the serial
+        /// loop of the caller as well.
+        #[inline(never)]
+        fn table_strips(
+            &self,
+            plan: super::row_split::Plan,
+            matrix: &MatrixLogs,
+            rhs: &[u32],
+            write: impl Fn(&mut F, u64) + Sync,
+        ) -> FieldVec<F> {
+            plan.rows(1, &self.values[0].zero_like(), |rows, out| {
+                for ((cols, values), cell) in self.log_rows(matrix, rows).zip(out) {
+                    write(cell, matrix.tables.row_sum(cols, values, rhs));
+                }
+            })
+            .into()
+        }
+
+        fn table_product_with<const POOL: bool>(
             &self,
             choice: Routes,
             x: &FieldVec<F>,
             transpose: bool,
             shared: bool,
+            strips: RowStrips,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldVec<F>> {
             let matrix = self.matrix_logs(&codec, &codec.permit(0, choice.table_budget)?)?;
             let tables: &PackedPowers = &matrix.tables;
-            let rhs = codec.logs(tables, x.as_slice(), shared)?;
+            let strips = if POOL { strips } else { RowStrips::Serial };
+            let rhs = codec.logs(tables, x.as_slice(), shared, strips)?;
             if !transpose
                 && !general_sparse_decode_forced()
                 && (F::zero_hint().is_some()
                     || codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient)
             {
-                let witness = &self.values[0];
-                let lanes = PackedLanes::new(witness.extension_degree());
-                let decode = |sum| codec.fixed_element(sum, lanes);
+                // A static carrier degree makes the lanes constant.
+                let lanes = PackedLanes::new(self.values[0].extension_degree());
                 #[cfg(test)]
                 MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
+                if let Some(plan) = strips
+                    .plan_rows(&self.row_ptr, 1)
+                    .filter(|p| p.shares_logs(&rhs, 1))
+                {
+                    let codec = &codec;
+                    let write = move |cell: &mut F, sum| codec.write_fixed(cell, sum, lanes);
+                    return Some(self.table_strips(plan, matrix, &rhs, write));
+                }
+                let decode = |sum| codec.fixed_element(sum, lanes);
                 return Some(
-                    self.log_rows(matrix)
+                    self.log_rows(matrix, 0..self.rows)
                         .map(|(cols, values)| decode(tables.row_sum(cols, values, &rhs)))
                         .collect(),
                 );
             }
             let unpack = |sum| codec.element(tables, sum, tables.lanes);
-            let rows = self.log_rows(matrix);
             if !transpose {
                 #[cfg(test)]
                 MATVEC_COORDINATES.set(Some(MatvecCoordinates::General));
+                if let Some(plan) = strips
+                    .plan_rows(&self.row_ptr, 1)
+                    .filter(|p| p.shares_logs(&rhs, 1))
+                {
+                    let write = |cell: &mut F, sum| codec.write(cell, tables, sum, tables.lanes);
+                    return Some(self.table_strips(plan, matrix, &rhs, write));
+                }
                 return Some(
-                    rows.map(|(cols, values)| unpack(tables.row_sum(cols, values, &rhs)))
+                    self.log_rows(matrix, 0..self.rows)
+                        .map(|(cols, values)| unpack(tables.row_sum(cols, values, &rhs)))
                         .collect(),
                 );
             }
+            let rows = self.log_rows(matrix, 0..self.rows);
             let mut sums = vec![0; self.cols];
             // A column receives at most one product per CSR row.
             let mut counts = if self.rows > tables.chunk {
@@ -1022,29 +1050,31 @@ pub(crate) mod log_products {
             ))
         }
 
-        pub(super) fn table_matmat(
+        pub(super) fn table_matmat<const POOL: bool>(
             &self,
             choice: Routes,
             b: &FieldMatrix<F>,
             shared: bool,
+            strips: RowStrips,
         ) -> Option<FieldMatrix<F>> {
             with_coordinates!(coordinates(self.log_witness()?)?, |codec| self
-                .table_matmat_with(choice, b, shared, codec))
+                .table_matmat_with::<POOL>(choice, b, shared, strips, codec))
         }
 
-        // Outlined at one call per product, so that the caller of the product does
-        // not decide the register allocation of the row loop.
+        // Outlined once per product to isolate the row loop’s register allocation.
         #[inline(never)]
-        fn table_matmat_with(
+        fn table_matmat_with<const POOL: bool>(
             &self,
             choice: Routes,
             b: &FieldMatrix<F>,
             shared: bool,
+            strips: RowStrips,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldMatrix<F>> {
             let matrix = self.matrix_logs(&codec, &codec.permit(0, choice.table_budget)?)?;
             let tables: &PackedPowers = &matrix.tables;
-            let rhs = codec.logs(tables, b.as_data_slice(), shared)?;
+            let strips = if POOL { strips } else { RowStrips::Serial };
+            let rhs = codec.logs(tables, b.as_data_slice(), shared, strips)?;
             let width = b.cols();
             let block = width.min(tables.column_block(choice.table_budget));
             #[cfg(test)]
@@ -1055,33 +1085,91 @@ pub(crate) mod log_products {
             if !general_sparse_decode_forced()
                 && codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient
             {
-                let decode = |sum| codec.fixed_element(sum, lanes);
+                let codec = &codec;
+                let element = move |sum| codec.fixed_element(sum, lanes);
+                let write = move |cell: &mut F, sum| codec.write_fixed(cell, sum, lanes);
                 #[cfg(test)]
                 MATMAT_DECODER.set(Some(MatmatDecoder::Fixed));
-                return Some(self.table_matmat_with_decoder(matrix, &rhs, (width, block), decode));
+                let decode = (element, write);
+                return Some(self.table_matmat_with_decoder(
+                    matrix,
+                    &rhs,
+                    (width, block),
+                    strips,
+                    decode,
+                ));
             }
             #[cfg(test)]
             MATMAT_DECODER.set(Some(MatmatDecoder::General));
-            let decode = |sum| codec.element(tables, sum, lanes);
-            Some(self.table_matmat_with_decoder(matrix, &rhs, (width, block), decode))
+            let codec = &codec;
+            let element = move |sum| codec.element(tables, sum, lanes);
+            let write = move |cell: &mut F, sum| codec.write(cell, tables, sum, lanes);
+            Some(self.table_matmat_with_decoder(
+                matrix,
+                &rhs,
+                (width, block),
+                strips,
+                (element, write),
+            ))
         }
 
         // Inlined so each decoder keeps the caller's constant lane shifts.
         #[inline(always)]
-        fn table_matmat_with_decoder<D>(
+        fn table_matmat_with_decoder(
             &self,
             matrix: &MatrixLogs,
             rhs: &[u32],
             (width, block): (usize, usize),
-            decode: D,
-        ) -> FieldMatrix<F>
-        where
-            D: Fn(u64) -> F,
-        {
+            strips: RowStrips,
+            (element, write): (impl Fn(u64) -> F, impl Fn(&mut F, u64) + Sync),
+        ) -> FieldMatrix<F> {
+            if let Some(plan) = strips
+                .plan_rows(&self.row_ptr, width)
+                .filter(|p| p.shares_logs(rhs, width))
+            {
+                return self.table_matmat_strips(plan, matrix, rhs, (width, block), write);
+            }
+            let mut out = Vec::with_capacity(self.rows * width);
+            self.table_blocks(matrix, rhs, (width, block), 0..self.rows, |sums| {
+                out.extend(sums.iter_mut().map(|sum| element(std::mem::take(sum))));
+            });
+            FieldMatrix::from_raw_parts(self.rows, width, out.into())
+        }
+
+        #[inline(never)]
+        fn table_matmat_strips(
+            &self,
+            plan: super::row_split::Plan,
+            matrix: &MatrixLogs,
+            rhs: &[u32],
+            (width, block): (usize, usize),
+            write: impl Fn(&mut F, u64) + Sync,
+        ) -> FieldMatrix<F> {
+            let out = plan.rows(width, &self.values[0].zero_like(), |rows, out| {
+                let mut cells = out.iter_mut();
+                self.table_blocks(matrix, rhs, (width, block), rows, |sums| {
+                    for (sum, cell) in sums.iter_mut().zip(&mut cells) {
+                        write(cell, std::mem::take(sum));
+                    }
+                });
+            });
+            FieldMatrix::from_raw_parts(self.rows, width, out.into())
+        }
+
+        /// Hands the packed sums of `rows` to `emit`, at most `block` of the
+        /// `width` columns at a time. `emit` zeroes what it reads.
+        #[inline(always)]
+        fn table_blocks(
+            &self,
+            matrix: &MatrixLogs,
+            rhs: &[u32],
+            (width, block): (usize, usize),
+            rows: Range<usize>,
+            mut emit: impl FnMut(&mut [u64]),
+        ) {
             let tables: &PackedPowers = &matrix.tables;
             let mut sums = vec![0; block];
-            let mut out = Vec::with_capacity(self.rows * width);
-            for (cols, logs) in self.log_rows(matrix) {
+            for (cols, logs) in self.log_rows(matrix, rows) {
                 let mut start = 0;
                 while start < width {
                     let sums = &mut sums[..block.min(width - start)];
@@ -1091,10 +1179,9 @@ pub(crate) mod log_products {
                         tables.accumulate_long_block(sums, cols, logs, &rhs[start..], width);
                     }
                     start += sums.len();
-                    out.extend(sums.iter_mut().map(|sum| decode(std::mem::take(sum))));
+                    emit(sums);
                 }
             }
-            FieldMatrix::from_raw_parts(self.rows, width, out.into())
         }
     }
 
@@ -1105,11 +1192,12 @@ pub(crate) mod log_products {
         let matrix = SpFieldMatrix::<Fp<3>>::identity(2);
         assert!(Fp::<3>::zero().presentation_coordinates().is_some());
         assert!(matrix
-            .table_product(
+            .table_product::<false>(
                 Routes::AUTOMATIC,
                 &FieldVec::from(vec![Fp::<3>::one(); 2]),
                 false,
-                false
+                false,
+                RowStrips::Serial
             )
             .is_none());
     }
@@ -1587,8 +1675,20 @@ pub(crate) mod log_products {
                     let [mut a, mut b] = column_times_row(&one, rows);
                     assert!(!table_taken(routes, &a, &b), "cold logs");
                     let _ = (
-                        a.table_product(LARGE, &FieldVec::from(vec![one]), false, false),
-                        b.table_product(LARGE, &FieldVec::from(vec![one, one]), false, false),
+                        a.table_product::<false>(
+                            LARGE,
+                            &FieldVec::from(vec![one]),
+                            false,
+                            false,
+                            RowStrips::Serial,
+                        ),
+                        b.table_product::<false>(
+                            LARGE,
+                            &FieldVec::from(vec![one, one]),
+                            false,
+                            false,
+                            RowStrips::Serial,
+                        ),
                     );
                     assert!([&a, &b].iter().all(|m| m.cached_logs().is_some()));
                     assert!(!table_taken(routes, &a, &b), "warm logs");
@@ -2007,7 +2107,14 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// computed while the handles were compared. Its cells carry the handle of
     /// the first stored entry, if any. On `false` they are zero and the general
     /// routes resolve the policies.
-    fn one_policy_product(&self, rhs: &[F], width: usize, out: &mut [F]) -> bool {
+    #[inline(always)]
+    fn one_policy_product(
+        &self,
+        strips: RowStrips,
+        rhs: &[F],
+        width: usize,
+        out: &mut [F],
+    ) -> bool {
         if F::zero_hint().is_some() {
             return false;
         }
@@ -2016,6 +2123,23 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         };
         let csr = (&self.row_ptr[..], &self.col_idx[..], &self.values[..]);
         let handles = (left, &rhs[col * width]);
+        if let Some(plan) = strips.plan_rows(&self.row_ptr, width) {
+            // Every strip uses the same two witnesses. An empty range checks
+            // that the field has this kernel before handing work to the pool.
+            if F::try_one_policy_rows_unchecked(csr, rhs, width, handles, 0..0, &mut [])
+                != RowsOutcome::Matched
+            {
+                return false;
+            }
+            let valid = plan.fill(width, out, |rows, cells| {
+                F::try_one_policy_rows_unchecked(csr, rhs, width, handles, rows, cells)
+                    == RowsOutcome::Matched
+            });
+            if !valid {
+                out.fill(left.zero_like());
+            }
+            return valid;
+        }
         match F::try_one_policy_rows_unchecked(csr, rhs, width, handles, 0..self.rows, out) {
             RowsOutcome::Declined => false,
             RowsOutcome::Matched => true,
@@ -2168,17 +2292,30 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// arithmetic. Each fitting row accumulates three widening products per
     /// entry and folds the polynomial once per output. A shared matrix packs
     /// once on first use (16 bytes per nonzero). Each call packs its own RHS.
-    /// Parallel builds distribute packed rows across the active Rayon pool.
-    /// Dense operations retain their panel selection.
-    /// [`SparseForward::Native`](crate::reference::SparseForward::Native)
-    /// skips the packing for tests and comparisons.
+    /// With `parallel`, encoding and rows may split over the current Rayon pool
+    /// when the work leaving the caller covers the hand-over cost. A row is
+    /// never subdivided. See [`Routes::with_row_strips`].
+    /// [Native forward products](crate::reference::SparseForward::Native) skip convolution.
     pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
         self.matvec_dispatch(Routes::AUTOMATIC, x)
     }
 
+    #[inline(always)]
     pub(crate) fn matvec_dispatch(&self, choice: Routes, x: &FieldVec<F>) -> FieldVec<F> {
-        #[cfg(verify_lean)]
-        let _ = choice;
+        if choice.row_strips.uses_pool(self, choice.tower, 1) {
+            self.matvec_with::<true>(choice, x)
+        } else {
+            self.matvec_with::<false>(choice, x)
+        }
+    }
+
+    // Keep the pool closures and their captures out of the one-worker kernel.
+    fn matvec_with<const POOL: bool>(&self, choice: Routes, x: &FieldVec<F>) -> FieldVec<F> {
+        let strips = if POOL {
+            choice.row_strips
+        } else {
+            RowStrips::Serial
+        };
         assert_eq!(
             x.len(),
             self.cols,
@@ -2192,12 +2329,11 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             self.nnz(),
             self.nnz().saturating_add(self.rows).saturating_add(x.len()),
         )) {
-            if let Some(product) = plan.packed_csr_product(choice, self, x.as_slice(), 1) {
+            if let Some(product) = plan.packed_csr_product(choice, self, x.as_slice(), 1, strips) {
                 return product;
             }
-            let x = plan.enter(x.as_slice());
-            let zero = zero_witness(x.as_slice());
-            return plan.leave(plan.csr_product(self, &x, &zero).into()).into();
+            let x = strips.convert(x.as_slice(), |v| plan.enter(v));
+            return plan.csr_product(self, &x, strips);
         }
 
         #[cfg(all(test, not(verify_lean)))]
@@ -2222,46 +2358,48 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         #[cfg(not(verify_lean))]
         if winner.is_none() {
             let product = self
-                .table_product(choice, x, false, shared)
-                .or_else(|| self.convolution_product(choice, rhs, 1, shared));
+                .table_product::<POOL>(choice, x, false, shared, strips)
+                .or_else(|| self.convolution_product::<POOL>(choice, rhs, 1, shared, strips));
             if let Some(product) = product {
                 return product;
             }
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
         let mut y = vec![zero.clone(); self.rows];
-        if winner.is_none() && self.one_policy_product(rhs, 1, &mut y) {
+        if winner.is_none() && self.one_policy_product(strips, rhs, 1, &mut y) {
             return y.into();
         }
-        if winner.is_some()
-            || !F::try_simd_spmv(&self.row_ptr, &self.col_idx, &self.values, rhs, &mut y)
-        {
+        if winner.is_some() || !F::try_simd_spmv(self.as_raw_parts(), rhs, &mut y, strips) {
             if !tabled {
                 winner = resolve().winner;
             }
-            if let Some(winner) = winner {
-                let zero = winner.zero_like();
-                y.fill(zero.clone());
-                csr_matvec_into(
-                    (&self.row_ptr, &self.col_idx, &self.values),
-                    x.as_slice(),
-                    &zero,
-                    |v| v.rebind_like(winner),
-                    add_whole_product,
-                    &mut y,
-                );
+            if F::zero_hint().is_none() {
+                self.runtime_product(strips, rhs, 1, zero, winner, &mut y);
                 return y.into();
             }
-            csr_matvec_into(
-                (&self.row_ptr, &self.col_idx, &self.values),
-                x.as_slice(),
-                &zero,
-                |v| v,
-                add_whole_product,
-                &mut y,
-            );
+            self.native_matvec(strips, rhs, &zero, &mut y);
         }
         FieldVec::from(y)
+    }
+
+    #[inline(always)]
+    fn native_matvec(&self, strips: RowStrips, rhs: &[F], zero: &F, out: &mut [F]) {
+        strips.fill_rows(
+            &self.row_ptr,
+            1,
+            Self::native_units(1, zero),
+            out,
+            |ptr, cells| {
+                csr_matvec_into(
+                    (ptr, &self.col_idx, &self.values),
+                    rhs,
+                    zero,
+                    |v| v,
+                    add_whole_product,
+                    cells,
+                );
+            },
+        );
     }
 
     /// Computes `y = Aᵀ · x`, with `x.len() == self.rows()` and
@@ -2311,7 +2449,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             return self.transpose_product(x, winner, |v| v.rebind_like(winner));
         }
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.table_product(choice, x, true, resolved.shared) {
+        if let Some(product) =
+            self.table_product::<false>(choice, x, true, resolved.shared, RowStrips::Serial)
+        {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
@@ -2363,6 +2503,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// layout fuses lane reduction with coefficient construction. Other
     /// layouts use general decoding.
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
+    /// With `parallel`, encoding and rows follow the same split rule as [`Self::matvec`].
     /// A runtime field settles its resource policy by one entry of each operand
     /// when each operand shares one handle: `A` is scanned by its first product
     /// and `B` by every product. Otherwise it resolves the rows of `B` that `A`
@@ -2372,9 +2513,22 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         self.matmat_dispatch(Routes::AUTOMATIC, b)
     }
 
+    #[inline(always)]
     pub(crate) fn matmat_dispatch(&self, choice: Routes, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-        #[cfg(verify_lean)]
-        let _ = choice;
+        if choice.row_strips.uses_pool(self, choice.tower, b.cols()) {
+            self.matmat_with::<true>(choice, b)
+        } else {
+            self.matmat_with::<false>(choice, b)
+        }
+    }
+
+    // Keep the pool closures and their captures out of the one-worker kernel.
+    fn matmat_with<const POOL: bool>(&self, choice: Routes, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        let strips = if POOL {
+            choice.row_strips
+        } else {
+            RowStrips::Serial
+        };
         assert_eq!(
             self.cols,
             b.rows(),
@@ -2389,24 +2543,37 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             self.nnz()
                 .saturating_add(b.rows().saturating_add(self.rows).saturating_mul(b.cols())),
         )) {
-            if let Some(product) =
-                plan.packed_csr_product(choice, self, b.as_data_slice(), b.cols())
-            {
-                return FieldMatrix::from_raw_parts(self.rows, b.cols(), product);
+            let (rhs, width) = (b.as_data_slice(), b.cols());
+            if let Some(product) = plan.packed_csr_product(choice, self, rhs, width, strips) {
+                return FieldMatrix::from_raw_parts(self.rows, width, product);
             }
-            let b = b.map_entries(|v| plan.enter(v));
-            return plan.leave_matrix(self.map_values(|v| plan.enter(v)).matmat_native(choice, &b));
+            let enter = |v: &[F]| strips.convert(v, |v| plan.enter(v));
+            let product =
+                self.map_values(enter)
+                    .matmat_native::<POOL>(choice, &b.map_entries(enter), strips);
+            if POOL {
+                let leave = |v: &[_]| plan.leave(v.to_vec());
+                if let Some(product) = strips.convert_strips(product.as_data_slice(), leave) {
+                    return FieldMatrix::from_raw_parts(self.rows, width, product.into());
+                }
+            }
+            return plan.leave_matrix(product);
         }
 
-        self.matmat_native(choice, b)
+        self.matmat_native::<POOL>(choice, b, strips)
     }
 
     #[inline(always)]
-    fn matmat_native(&self, choice: Routes, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-        #[cfg(verify_lean)]
-        let _ = choice;
+    fn matmat_native<const POOL: bool>(
+        &self,
+        choice: Routes,
+        b: &FieldMatrix<F>,
+        strips: RowStrips,
+    ) -> FieldMatrix<F> {
         #[cfg(all(test, not(verify_lean)))]
         record_sparse_carrier::<F>();
+        #[cfg(verify_lean)]
+        let _ = choice;
         let out_cols = b.cols();
         if self.rows == 0 || out_cols == 0 {
             return FieldMatrix::<F>::from_raw_parts(self.rows, out_cols, FieldVec::new());
@@ -2427,10 +2594,12 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         let _ = shared;
         #[cfg(not(verify_lean))]
         if winner.is_none() {
-            if let Some(product) = self.table_matmat(choice, b, shared) {
+            if let Some(product) = self.table_matmat::<POOL>(choice, b, shared, strips) {
                 return product;
             }
-            if let Some(product) = self.convolution_product(choice, rhs, out_cols, shared) {
+            if let Some(product) =
+                self.convolution_product::<POOL>(choice, rhs, out_cols, shared, strips)
+            {
                 return FieldMatrix::from_raw_parts(self.rows, out_cols, product);
             }
         }
@@ -2447,48 +2616,145 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             );
         };
         let mut out = vec![zero.clone(); self.rows * out_cols];
-        if winner.is_none() && self.one_policy_product(rhs, out_cols, &mut out) {
+        if winner.is_none() && self.one_policy_product(strips, rhs, out_cols, &mut out) {
             return FieldMatrix::from_raw_parts(self.rows, out_cols, out.into());
         }
         let data = if winner.is_none()
-            && F::try_simd_spmm(
-                &self.row_ptr,
-                &self.col_idx,
-                &self.values,
-                rhs,
-                b.rows(),
-                out_cols,
-                &mut out,
-            ) {
+            && F::try_simd_spmm(self.as_raw_parts(), rhs, out_cols, &mut out, strips)
+        {
             out.into()
-        } else if let Some(winner) = winner.or_else(|| (!tabled).then(resolve)?.winner) {
-            self.matmat_rows(rhs, out_cols, winner.zero_like(), out, |v| {
-                v.rebind_like(winner)
-            })
-        } else if F::zero_hint().is_some() && zero.extension_degree() > 1 {
-            // An element of a compile-time field is plain data. Its own copy keeps
-            // several coefficients in registers while the accumulator is written.
-            self.matmat_rows_by_value(rhs, out_cols, zero, out)
+        } else if F::zero_hint().is_none() {
+            let winner = winner.or_else(|| (!tabled).then(resolve)?.winner);
+            self.runtime_product(strips, rhs, out_cols, zero, winner, &mut out);
+            out.into()
         } else {
-            self.matmat_rows(rhs, out_cols, zero, out, |v| v)
+            // An element of a compile-time extension field is plain data. Its own
+            // copy keeps several coefficients in registers while the accumulator
+            // is written.
+            let rows = if zero.extension_degree() > 1 {
+                Self::matmat_rows::<true>
+            } else {
+                Self::matmat_rows::<false>
+            };
+            let units = Self::native_units(out_cols, &zero);
+            strips.fill_rows(&self.row_ptr, out_cols, units, &mut out, |ptr, cells| {
+                rows(self, ptr, rhs, out_cols, &zero, cells);
+            });
+            out.into()
         };
         FieldMatrix::from_raw_parts(self.rows, out_cols, data)
     }
 
-    /// Outlined at one call per product, so that the caller of the product does
-    /// not decide the register allocation of the row loops.
+    /// Work per stored entry of the native product with `width` columns.
+    #[inline(always)]
+    fn native_units(width: usize, zero: &F) -> usize {
+        width.saturating_mul(
+            zero.product_units::<false>(crate::reference::TowerPresentation::Native),
+        )
+    }
+
+    /// The native product over a runtime field. `winner` is resolved over the
+    /// whole product, so that no strip depends on the entries of another.
+    #[inline(always)]
+    fn runtime_product(
+        &self,
+        strips: RowStrips,
+        rhs: &[F],
+        width: usize,
+        zero: F,
+        winner: Option<&F>,
+        out: &mut [F],
+    ) {
+        if let Some(plan) = strips.plan_rows(&self.row_ptr, Self::native_units(width, &zero)) {
+            plan.fill(width, out, |rows, cells| {
+                self.runtime_rows(rhs, width, zero.clone(), winner, rows.start, cells);
+                true
+            });
+        } else {
+            self.runtime_rows(rhs, width, zero, winner, 0, out);
+        }
+    }
+
+    /// Writes the rows from `first_row` that `out` holds, reusing a single
+    /// scratch element. Outlined so that both dense products share one loop.
     #[inline(never)]
-    fn matmat_rows_by_value(
+    fn runtime_rows(
         &self,
         rhs: &[F],
+        width: usize,
+        mut scratch: F,
+        winner: Option<&F>,
+        first_row: usize,
+        out: &mut [F],
+    ) {
+        debug_assert!(
+            out.len().is_multiple_of(width) && first_row + out.len() / width <= self.rows,
+            "the output strip holds whole rows of the product"
+        );
+        // Holds one left entry at a time on the resolved handle. Copying from
+        // `zero` and adding the entry keep that handle, so no entry updates the
+        // reference count that all strips share.
+        let mut rebound = winner.map(|handle| {
+            let zero = handle.zero_like();
+            out.fill(zero.clone());
+            (zero.clone(), zero)
+        });
+        // A declined dense hook may have written any cell. On policy ties the
+        // first left product decides the handle, or the original zero witness
+        // for an empty row. Scratch need not remain a field value after use.
+        let witness = self
+            .values
+            .first()
+            .or_else(|| rhs.first())
+            .expect("runtime zero witness");
+        let rows = self.row_ptr[first_row..].windows(2);
+        for (bounds, cells) in rows.zip(out.chunks_exact_mut(width)) {
+            let range = bounds[0]..bounds[1];
+            let values = &self.values[range.clone()];
+            let handle = values.first().unwrap_or(witness);
+            if winner.is_none()
+                && cells
+                    .iter()
+                    .any(|cell| !cell.shares_handle(handle) || !cell.is_zero())
+            {
+                cells.fill(handle.zero_like());
+            }
+            for (left, &k) in values.iter().zip(&self.col_idx[range]) {
+                // The products of an entry are on the resolved handle before
+                // any multiply reads a table.
+                let a = match &mut rebound {
+                    Some((entry, zero)) if !left.shares_handle(zero) => {
+                        entry.clone_from(zero);
+                        *entry += left;
+                        &*entry
+                    }
+                    _ => left,
+                };
+                for (cell, b) in cells.iter_mut().zip(&rhs[k * width..][..width]) {
+                    cell.mul_add_assign(a, b, &mut scratch);
+                }
+            }
+        }
+    }
+
+    /// Sets every cell of the rows of `row_ptr`. Several coefficients per
+    /// element, `BY_VALUE`, put the inner loops into functions of their own.
+    ///
+    /// Outlined at one call per product or strip, so that the caller does not
+    /// decide the register allocation of the row loops.
+    #[inline(never)]
+    fn matmat_rows<const BY_VALUE: bool>(
+        &self,
+        row_ptr: &[usize],
+        rhs: &[F],
         out_cols: usize,
-        zero: F,
-        mut out_data: Vec<F>,
-    ) -> FieldVec<F> {
+        zero: &F,
+        out: &mut [F],
+    ) {
         let kmax = F::max_unreduced_additions().max(1);
         let mut wide_row = vec![zero.to_wide(); out_cols];
-        let rows = out_data.chunks_exact_mut(out_cols);
-        for (bounds, cells) in self.row_ptr.windows(2).zip(rows) {
+        let rows = out.chunks_exact_mut(out_cols);
+        for (bounds, cells) in row_ptr.windows(2).zip(rows) {
             let range = bounds[0]..bounds[1];
             if range.is_empty() {
                 cells.fill(zero.clone());
@@ -2499,12 +2765,16 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 .chunks(kmax)
                 .zip(self.values[range].chunks(kmax))
             {
-                Self::products_by_value(&mut wide_row, cols, values, rhs, out_cols);
-                Self::reduce_row(&wide_row, cells, first);
+                if BY_VALUE {
+                    Self::products_by_value(&mut wide_row, cols, values, rhs, out_cols);
+                    Self::reduce_row_outlined(&wide_row, cells, first);
+                } else {
+                    Self::accumulate_products(&mut wide_row, cols, values, rhs, out_cols, &|v| v);
+                    Self::reduce_row(&wide_row, cells, first);
+                }
                 first = false;
             }
         }
-        out_data.into()
     }
 
     // The loops over the products and over the reductions each need most
@@ -2520,8 +2790,13 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         Self::accumulate_products(wide_row, cols, values, rhs, out_cols, &F::clone);
     }
 
-    /// Stores the reduced sums, or adds them after the `first` chunk of a row.
     #[inline(never)]
+    fn reduce_row_outlined(wide_row: &[F::Wide], cells: &mut [F], first: bool) {
+        Self::reduce_row(wide_row, cells, first);
+    }
+
+    /// Stores the reduced sums, or adds them after the `first` chunk of a row.
+    #[inline(always)]
     fn reduce_row(wide_row: &[F::Wide], cells: &mut [F], first: bool) {
         let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
         if first {
@@ -2556,51 +2831,6 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 *w += a.borrow().mul_product_sum_wide(bkj);
             }
         }
-    }
-
-    fn matmat_rows<'a, B: Borrow<F>>(
-        &'a self,
-        rhs: &'a [F],
-        out_cols: usize,
-        zero: F,
-        mut out_data: Vec<F>,
-        bind: impl Fn(&'a F) -> B,
-    ) -> FieldVec<F> {
-        // Per-row accumulator in `F::Wide`: each output cell is reduced once
-        // per row, or once per chunk of `kmax` non-zeros when the row has
-        // more.
-        let kmax = F::max_unreduced_additions().max(1);
-        let mut wide_row = vec![zero.to_wide(); out_cols];
-        out_data.clear();
-        for bounds in self.row_ptr.windows(2) {
-            let range = bounds[0]..bounds[1];
-            if range.is_empty() {
-                out_data.resize(out_data.len() + out_cols, zero.clone());
-                continue;
-            }
-            let start = out_data.len();
-            for (cols, values) in self.col_idx[range.clone()]
-                .chunks(kmax)
-                .zip(self.values[range].chunks(kmax))
-            {
-                Self::accumulate_products(&mut wide_row, cols, values, rhs, out_cols, &bind);
-                let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
-                if start == out_data.len() {
-                    out_data.extend(reduced);
-                    // An unbounded accumulator takes the whole row. End the loop
-                    // explicitly to keep chunk state out of its cleanup path.
-                    if kmax == usize::MAX && std::mem::needs_drop::<F::Wide>() {
-                        break;
-                    }
-                } else {
-                    for (cell, sum) in out_data[start..].iter_mut().zip(reduced) {
-                        *cell += sum;
-                    }
-                }
-            }
-        }
-
-        out_data.into()
     }
 
     /// Returns the dense transpose of this matrix as an owned

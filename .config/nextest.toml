@@ -77,6 +77,28 @@ filter = '''
 '''
 threads-required = 4
 
+# Sparse products use one explicit pool at a time, with up to 12 workers.
+[[profile.default.overrides]]
+filter = '''
+    package(gf2-core) and (binary(=sparse_row_split) or (kind(lib)
+        and test(=field::sparse_matrix::row_split::tests::one_mixed_strip_discards_the_rows_of_every_strip)))
+'''
+threads-required = 12
+
+[[profile.default.overrides]]
+filter = '''
+    package(gf2-core) and kind(lib)
+    and test(/^field::sparse_matrix::row_split::tests::(an_encoding_declines_when_one_strip_does|every_arithmetic_route_splits|native_runtime_strips_keep_the_handles_of_the_serial_product)$/)
+'''
+threads-required = 4
+
+[[profile.default.overrides]]
+filter = '''
+    package(gf2-core) and kind(lib)
+    and test(/^field::sparse_matrix::row_split::tests::(admitted_vector_product_runs_on_two_threads_at_once|every_strip_takes_scalar_dispatch_from_the_resolved_handle|prime_rows_charge_full_and_partial_vectors)$/)
+'''
+threads-required = 2
+
 # Resource-policy conformance opens explicit pools. The first override names
 # the cases with pools of four workers and takes precedence over the second,
 # whose cases open pools of at most two. The remaining cases of the suite run

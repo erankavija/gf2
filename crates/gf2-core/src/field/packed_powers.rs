@@ -4,6 +4,8 @@ use crate::field::resources::{PackedPowersHome, PackedTable, Resolution, TablePe
 #[cfg(not(verify_lean))]
 use crate::field::ResolvedCoordinates;
 use crate::field::{FieldId, FiniteField, PresentationCoordinates};
+#[cfg(not(verify_lean))]
+use crate::reference::RowStrips;
 
 /// The permit for packed powers of `witness`'s field beside `extra` bytes the
 /// operation derives from them. Declines an ineligible presentation.
@@ -287,7 +289,7 @@ impl PackedPowers {
     }
 }
 
-pub(super) trait PowerCoordinates<F> {
+pub(super) trait PowerCoordinates<F>: Sync {
     fn presentation(&self) -> &impl PresentationCoordinates<F>;
     /// Admits the packed powers beside `extra` derived bytes under the raw
     /// `budget`. Precedes every read of a table or of its logarithms.
@@ -301,50 +303,54 @@ pub(super) trait PowerCoordinates<F> {
     /// field. The caller states in `shared` that all values share a handle,
     /// and the first then decides for all.
     #[cfg(not(verify_lean))]
-    fn logs(&self, tables: &PackedPowers, values: &[F], shared: bool) -> Option<Vec<u32>>
+    fn logs(
+        &self,
+        tables: &PackedPowers,
+        values: &[F],
+        shared: bool,
+        strips: RowStrips,
+    ) -> Option<Vec<u32>>
     where
         F: FiniteField,
     {
-        fn collect<F>(values: &[F], log: impl Fn(&F) -> Option<u32>) -> Option<Vec<u32>> {
-            // Mapping the exact-length slice fills the allocation in a single pass.
-            let mut compatible = true;
-            let logs = values
-                .iter()
-                .map(|v| {
-                    log(v).unwrap_or_else(|| {
-                        compatible = false;
-                        0
-                    })
-                })
-                .collect();
-            compatible.then_some(logs)
+        fn collect<F: Sync>(
+            strips: RowStrips,
+            values: &[F],
+            log: impl Fn(&F) -> Option<u32> + Sync,
+        ) -> Option<Vec<u32>> {
+            strips.encode(values, 1, 0, || (), |(), v| log(v))
         }
         let codec = self.presentation();
         if F::zero_hint().is_none() && shared {
             codec.encode_u16_unchecked(values.first()?)?;
-            let codes = values
-                .iter()
-                .map(|v| codec.encode_u16_same_field_unchecked(v));
-            return Some(if let Some(direct) = tables.direct_logs() {
-                codes.map(|c| u32::from(direct[usize::from(c)])).collect()
+            let code = |v: &F| codec.encode_u16_same_field_unchecked(v);
+            return if let Some(direct) = tables.direct_logs() {
+                collect(strips, values, |v| {
+                    Some(u32::from(direct[usize::from(code(v))]))
+                })
             } else {
-                codes.map(|c| tables.log(c)).collect()
-            });
+                collect(strips, values, |v| Some(tables.log(code(v))))
+            };
         }
         if let Some(direct) = tables.direct_logs() {
-            collect(values, |v| {
-                Some(u32::from(
-                    direct[usize::from(codec.encode_u16_unchecked(v)?)],
-                ))
+            collect(strips, values, |v| {
+                let code = codec.encode_u16_unchecked(v)?;
+                Some(u32::from(direct[usize::from(code)]))
             })
         } else {
-            collect(values, |v| self.log(tables, v))
+            collect(strips, values, |v| self.log(tables, v))
         }
     }
 
     #[cfg(not(verify_lean))]
     fn fixed_element(&self, sum: u64, lanes: PackedLanes) -> F;
     fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F;
+    /// Decodes into `cell`, an element of this presentation, whose handle it
+    /// keeps.
+    #[cfg(not(verify_lean))]
+    fn write_fixed(&self, cell: &mut F, sum: u64, lanes: PackedLanes);
+    /// [`write_fixed`](Self::write_fixed) for every layout.
+    fn write(&self, cell: &mut F, tables: &PackedPowers, sum: u64, lanes: PackedLanes);
 }
 
 #[cfg(not(verify_lean))]
@@ -422,18 +428,29 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
     #[inline]
     fn fixed_element(&self, sum: u64, lanes: PackedLanes) -> F {
         let mut result = self.witness.zero_like();
-        self.presentation
-            .decode_residues(&mut result, |i| u64::from(lanes.lane_sum(sum, i)));
+        self.write_fixed(&mut result, sum, lanes);
         result
     }
 
     fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F {
+        let mut result = self.witness.zero_like();
+        self.write(&mut result, tables, sum, lanes);
+        result
+    }
+
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn write_fixed(&self, cell: &mut F, sum: u64, lanes: PackedLanes) {
+        self.presentation
+            .decode_residues(cell, |i| u64::from(lanes.lane_sum(sum, i)));
+    }
+
+    #[inline]
+    fn write(&self, cell: &mut F, tables: &PackedPowers, sum: u64, lanes: PackedLanes) {
         let mut digits = [0; 16];
         let digits = &mut digits[..lanes.degree];
         tables.unpack(sum, lanes, digits);
-        let mut result = self.witness.zero_like();
-        self.presentation.decode(&mut result, digits);
-        result
+        self.presentation.decode(cell, digits);
     }
 }
 
@@ -485,7 +502,9 @@ mod tests {
                 assert_eq!(tables.direct_logs().is_some(), direct);
                 let zero = one.zero_like();
                 let values = [zero, one, zero, one + one];
-                let batch = codec.logs(&tables, &values, false).unwrap();
+                let batch = codec
+                    .logs(&tables, &values, false, RowStrips::Serial)
+                    .unwrap();
                 for (value, log) in values.iter().zip(batch) {
                     assert_eq!(codec.log(&tables, value), Some(log));
                 }
