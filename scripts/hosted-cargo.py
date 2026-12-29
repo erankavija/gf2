@@ -1,4 +1,4 @@
-"""Limit concurrent Cargo builds and sample the hosted runner until Cargo exits."""
+"""Monitor a Cargo subcommand or, after --, a script that invokes Cargo."""
 
 from contextlib import suppress
 import os
@@ -32,27 +32,33 @@ def main():
     with suppress(OSError):
         print(f"CPUs available: {len(os.sched_getaffinity(0))}, CARGO_BUILD_JOBS={jobs}", flush=True)
 
-    # A runner may signal the step before Cargo has finished starting.
-    cargo = None
+    # The CI script and its nested Cargo must receive cancellation together.
+    nested = sys.argv[1:2] == ["--"]
+    command = sys.argv[2:] if nested else ["cargo", *sys.argv[1:]]
+    build = None
     cancelled = None
 
     def forward(signum, _frame):
         nonlocal cancelled
         cancelled = signum
-        if cargo is not None:
-            cargo.send_signal(signum)
+        if build is not None:
+            if nested:
+                with suppress(ProcessLookupError):
+                    os.killpg(build.pid, signum)
+            else:
+                build.send_signal(signum)
 
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, forward)
 
     env = dict(os.environ, CARGO_BUILD_JOBS=jobs)
-    with subprocess.Popen(["cargo", *sys.argv[1:]], env=env) as cargo:
+    with subprocess.Popen(command, env=env, start_new_session=nested) as build:
         if cancelled:
-            cargo.send_signal(cancelled)
+            forward(cancelled, None)
         while True:
             sample()
             try:
-                status = cargo.wait(timeout=60)
+                status = build.wait(timeout=60)
                 break
             except subprocess.TimeoutExpired:
                 continue
