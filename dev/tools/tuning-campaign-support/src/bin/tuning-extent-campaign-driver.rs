@@ -1742,12 +1742,6 @@ fn cited_sources(
             format!("{}-manifest.json", owner.name.as_str()),
         ));
     }
-    if declaration.measures(Owner::Core) {
-        sources.push((
-            "gf2-core resolved owner manifest".to_owned(),
-            "core-resolved-manifest.json".to_owned(),
-        ));
-    }
     for owner in &declaration.measured_owners {
         sources.push((
             format!("{} owner response", owner.owner.as_str()),
@@ -1856,7 +1850,7 @@ fn render_receipt(
     decisions: &[u8],
 ) -> io::Result<String> {
     let decisions_lead = if facts.declaration.measures(Owner::Core) {
-        "GEMM row/column decisions are joint; dot chunk decisions cite this campaign. Owner projections preserve ties, schedule plateaus, cross-stratum conflicts and fallbacks"
+        "Owner projections preserve ties, schedule plateaus, cross-stratum conflicts and fallbacks"
     } else {
         "Owner projections preserve every field's extent decision"
     };
@@ -2756,6 +2750,61 @@ mod tests {
             "gf2-a83583e0-19700101t000000z-1",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn fresh_core_receipt_cites_only_published_manifests() {
+        let stage = scratch("gf2-core-receipt");
+        let mut declaration = extent_declaration();
+        declaration
+            .measured_owners
+            .retain(|entry| entry.name == Owner::Core);
+        declaration.imported_owners.clear();
+        assert!(declaration.measures(Owner::Core));
+        fs::create_dir(stage.join("checkpoints")).unwrap();
+        for path in [
+            "campaign.json",
+            "core-manifest.json",
+            "core-owner-response.json",
+            "composition.json",
+            "checkpoints/manifest.json",
+            "receipt-projection.json",
+        ] {
+            fs::write(stage.join(path), b"{}").unwrap();
+        }
+        let facts = ReceiptFacts {
+            campaign_id: "fresh-core".into(),
+            declaration_path: "declaration.json".into(),
+            declaration_sha256: Sha256Digest::of(b"{}"),
+            source_revision: String::new(),
+            affinity: String::new(),
+            owners: vec![],
+            cited: cited_sources(&declaration, &[], &stage).unwrap(),
+            counts: DeclaredCounts::for_cells(declaration.total_cells()).unwrap(),
+            declaration,
+            attempts: 0,
+            orchestration: 0,
+            sessions: 1,
+        };
+        publish_receipt_documents(&stage, &facts, std::iter::empty(), &[]).unwrap();
+        let receipt = fs::read_to_string(stage.join("receipt.md")).unwrap();
+        for path in ["core-manifest.json", "core-owner-response.json"] {
+            assert!(receipt.contains(&format!(
+                "| `{path}` | `{}` |",
+                Sha256Digest::of(b"{}").as_str()
+            )));
+        }
+        let mut current = facts;
+        let mut render = || {
+            current.cited = cited_sources(&current.declaration, &[], &stage).unwrap();
+            let index = fs::read(stage.join(RAW_RESULT_INDEX)).unwrap();
+            let decisions = fs::read(stage.join(OWNER_DECISIONS)).unwrap();
+            render_receipt(&current, &stage, &[], &index, &decisions)
+        };
+        fs::write(stage.join("core-resolved-manifest.json"), b"stale").unwrap();
+        assert_eq!(render().unwrap(), receipt);
+        fs::rename(stage.join("core-manifest.json"), stage.join("unpublished")).unwrap();
+        assert_eq!(render().unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
