@@ -104,11 +104,7 @@ fn set_token_admits_no_uncoded_point() {
 #[test]
 fn uncoded_interrupt_saves_the_last_point() {
     let dir = tempfile::tempdir().unwrap();
-    let link = LinkIdentity::new(
-        "uncoded".parse().unwrap(),
-        "all-zero llrs".parse().unwrap(),
-        "hard_decision".parse().unwrap(),
-    );
+    let link = LinkIdentity::uncoded("all-zero llrs".parse().unwrap());
     let mut config = SimulationConfig {
         checkpoint_dir: Some(dir.path().to_owned()),
         link: Some(link),

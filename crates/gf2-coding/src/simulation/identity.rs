@@ -107,9 +107,9 @@ fn schedule(values: &[f32]) -> String {
     format!("[{}]", values.join(" "))
 }
 
-/// [`ComponentEngine::GpuBcjr`] gives the part of [`ComponentEngine::Bcjr`],
-/// which decodes to the same output and takes over for it. The SOGRAND
-/// parameters are stated for the engine that reads them.
+/// The part names the configured engine, also where [`ComponentEngine::Bcjr`]
+/// takes over for [`ComponentEngine::GpuBcjr`]. The SOGRAND parameters are
+/// stated for the engine that reads them.
 impl From<&TurboDecoderConfig> for IdentityPart {
     fn from(config: &TurboDecoderConfig) -> Self {
         let TurboDecoderConfig {
@@ -130,9 +130,7 @@ impl From<&TurboDecoderConfig> for IdentityPart {
                 engine.name(),
                 optional(*list_bler_threshold)
             ),
-            ComponentEngine::Bcjr | ComponentEngine::GpuBcjr => {
-                ComponentEngine::Bcjr.name().to_owned()
-            }
+            ComponentEngine::Bcjr | ComponentEngine::GpuBcjr => engine.name().to_owned(),
         };
         Self::described(format!(
             "turbo {engine} iterations={max_iterations} alpha={alpha} alpha_final={} \
@@ -192,10 +190,10 @@ impl From<&GldpcDecoderConfig> for IdentityPart {
 /// What a sweep simulates: the code, the channel with its modulation and
 /// demapping, and the decoder with its parameters.
 ///
-/// Stored results resume only under the identity that they record. The
-/// identity compares descriptions, so each part has to state every choice that
-/// affects a result, with the values that the sweep runs with: a decoder that
-/// was built with defaults is described by the values they resolve to.
+/// Stored results resume only under the identity that they record. Each part
+/// states every choice that affects a result, with the values that the sweep
+/// runs with: a decoder that was built with defaults is described by the values
+/// they resolve to.
 ///
 /// The text form, which the serde implementations use, is
 /// `code=<part>;channel=<part>;decoder=<part>`, followed by
@@ -234,6 +232,27 @@ impl LinkIdentity {
         }
     }
 
+    /// The identity of an uncoded transmission over `channel`.
+    ///
+    /// ```
+    /// use gf2_coding::simulation::{LinkIdentity, SimulationConfig, SimulationRunner};
+    ///
+    /// let dir = tempfile::tempdir().unwrap();
+    /// let config = SimulationConfig {
+    ///     link: Some(LinkIdentity::uncoded("bpsk awgn".parse().unwrap())),
+    ///     checkpoint_dir: Some(dir.path().join("uncoded")),
+    ///     max_frames: 1000,
+    ///     ..SimulationConfig::quick_test()
+    /// };
+    /// let points = SimulationRunner::run_uncoded_ber(&config).unwrap();
+    /// # assert_eq!(points.len(), config.eb_n0_points_db.len());
+    /// ```
+    #[must_use]
+    pub fn uncoded(channel: IdentityPart) -> Self {
+        let part = |text: &str| IdentityPart(text.to_owned());
+        Self::new(part("uncoded"), channel, part("none"))
+    }
+
     /// This identity with the iteration cap that the caller of the decoder
     /// passes to it. The runners of [`SimulationRunner`](super::SimulationRunner)
     /// set [`SimulationConfig::max_decoder_iterations`](super::SimulationConfig::max_decoder_iterations).
@@ -256,11 +275,11 @@ impl LinkIdentity {
 
     /// Writes each field in which `self`, the stored identity, differs from
     /// `requested`, on a line of its own.
-    pub(super) fn write_differences(
-        &self,
-        requested: &Self,
-        f: &mut fmt::Formatter<'_>,
-    ) -> fmt::Result {
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the formatter.
+    pub fn write_differences(&self, requested: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for ((name, stored), (_, requested)) in self.fields().iter().zip(requested.fields()) {
             if *stored != requested {
                 write!(
@@ -341,6 +360,10 @@ mod tests {
         let text = "code=a b=1;channel=c;decoder=d e=0.75";
         let capped = link.clone().with_max_iterations(50);
         for (link, text) in [
+            (
+                LinkIdentity::uncoded(part("c")),
+                "code=uncoded;channel=c;decoder=none".to_owned(),
+            ),
             (link, text.to_owned()),
             (capped, format!("{text};max_iterations=50")),
         ] {
@@ -446,9 +469,10 @@ mod tests {
                 ..base()
             })
         };
+        parts.push(bcjr(ComponentEngine::GpuBcjr, 4));
         parts.push(bcjr(ComponentEngine::Bcjr, 4));
         assert_distinct(&parts);
-        assert_eq!(parts.last(), Some(&bcjr(ComponentEngine::GpuBcjr, 1)));
+        assert_eq!(parts.last(), Some(&bcjr(ComponentEngine::Bcjr, 1)));
     }
 
     #[test]

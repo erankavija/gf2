@@ -385,10 +385,11 @@ pub struct SimulationConfig {
     /// The code, channel and decoder of the sweep, which the runners record
     /// with every result and require of the results that they resume.
     ///
-    /// The runners cannot derive it from the encoder, channel and decoder that
-    /// they are given: the caller describes them, with the parameters that the
-    /// decoder resolves to. The runners add
-    /// [`max_decoder_iterations`](Self::max_decoder_iterations).
+    /// The caller is responsible for its accuracy. The runners compare what
+    /// they are given and cannot check it against the encoder, channel and
+    /// decoder that run. They add
+    /// [`max_decoder_iterations`](Self::max_decoder_iterations). An uncoded
+    /// sweep takes [`LinkIdentity::uncoded`].
     ///
     /// A sweep with `None` runs and writes its output, and resumes nothing:
     /// the runners return [`SimulationError::MissingIdentity`] for a CSV that

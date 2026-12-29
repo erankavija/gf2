@@ -161,6 +161,8 @@ fn assert_resumes_only_under_its_link(
         };
         let same = at(config());
         assert_eq!(sweep(&same).unwrap(), expected, "{name}");
+        let csv = || fs::read_to_string(dir.path().join(CSV)).ok();
+        let uninterrupted = csv();
         lose_last_point(dir.path());
 
         for (other, stored, requested) in other_links() {
@@ -194,6 +196,7 @@ fn assert_resumes_only_under_its_link(
         );
 
         assert_eq!(sweep(&same).unwrap(), expected, "{name}, resumed");
+        assert_eq!(csv(), uninterrupted, "{name}, resumed");
 
         strip_link(dir.path());
         let error = refusal(name, sweep, &same, dir.path());
