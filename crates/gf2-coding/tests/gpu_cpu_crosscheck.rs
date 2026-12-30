@@ -39,7 +39,14 @@ fn assert_agree(
         gpu.iter()
             .zip(cpu)
             .map(|(gpu, cpu)| (gpu - cpu.value()).abs())
-            .fold(0.0, |a: f32, b| if b.is_nan() { b } else { a.max(b) })
+            .fold(0.0, |a: f32, b| {
+                // `f32::max` drops a NaN operand; keep it so the bound check fails.
+                if a.is_nan() || b.is_nan() {
+                    f32::NAN
+                } else {
+                    a.max(b)
+                }
+            })
     };
     let (mut app_gap, mut extrinsic_gap) = (0.0f32, 0.0f32);
     for (frame, input) in inputs.iter().enumerate() {
