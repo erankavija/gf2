@@ -23,6 +23,7 @@ mod policy_tests;
 mod product_tests;
 mod split;
 mod two_word;
+pub(crate) use split::clmul_portable_into;
 #[cfg(not(verify_lean))]
 pub(crate) use split::release_split_scratch;
 #[cfg(feature = "test-support")]
@@ -1662,25 +1663,6 @@ pub fn clmul_wide<const N: usize, const M: usize>(a: &[u64; N], b: &[u64; N]) ->
 #[inline]
 pub fn clmul_wide_slice<const N: usize>(a: &[u64; N], b: &[u64; N], out: &mut [u64]) {
     clmul_wide_dispatch::<N>(a, b, out, ProductWrite::Accumulate, false);
-}
-
-/// [`clmul_wide_slice`] when `accumulate`, otherwise the product
-/// [`clmul_wide`] writes over `out`, held for this call on the portable lane
-/// when `scalar_only`.
-#[cfg(any(test, feature = "test-support"))]
-pub fn clmul_wide_slice_with_choice<const N: usize>(
-    a: &[u64; N],
-    b: &[u64; N],
-    out: &mut [u64],
-    accumulate: bool,
-    scalar_only: bool,
-) {
-    let write = if accumulate {
-        ProductWrite::Accumulate
-    } else {
-        ProductWrite::Overwrite
-    };
-    clmul_wide_dispatch::<N>(a, b, out, write, scalar_only);
 }
 
 /// The portable bit-by-bit schoolbook carry-less product: the reference every

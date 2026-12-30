@@ -3,7 +3,7 @@
 mod simd_equiv;
 
 use gf2_core::matrix::{matvec_route, MatvecRoute};
-use gf2_core::{BitMatrix, BitVec};
+use gf2_core::{reference, BitMatrix, BitVec};
 use proptest::prelude::any;
 use proptest::strategy::{Just, Strategy};
 
@@ -108,10 +108,10 @@ type Lane = (&'static str, fn(&BitMatrix, &BitVec) -> BitVec);
 const LANES: [Lane; 4] = [
     ("matvec", |matrix, x| matrix.matvec(x)),
     ("scalar lane", |matrix, x| {
-        matrix.matvec_with_route(x, MatvecRoute::Scalar)
+        reference::matvec(MatvecRoute::Scalar, matrix, x)
     }),
     ("simd lane", |matrix, x| {
-        matrix.matvec_with_route(x, MatvecRoute::Simd)
+        reference::matvec(MatvecRoute::Simd, matrix, x)
     }),
     ("parity kernel", |matrix, x| matrix.matvec_parity_kernel(x)),
 ];
@@ -229,17 +229,17 @@ fn each_route_matches_the_reference_at_stride_and_word_boundaries() {
             for col in 0..cols {
                 vector.push_bit(((col * 13 + rows) & 1) == 0);
             }
-            let reference = scalar_matvec_reference(&matrix, &vector);
+            let expected = scalar_matvec_reference(&matrix, &vector);
 
             for (lane, product_of) in LANES {
                 let context = format!("rows={rows} cols={cols} lane={lane}");
                 let product = product_of(&matrix, &vector);
-                assert_eq!(product, reference, "{context}");
+                assert_eq!(product, expected, "{context}");
                 assert_zero_tail(&product, &context);
             }
             assert_eq!(
                 matrix.matvec(&vector),
-                matrix.matvec_with_route(&vector, matvec_route(cols.div_ceil(64))),
+                reference::matvec(matvec_route(cols.div_ceil(64)), &matrix, &vector),
                 "rows={rows} cols={cols}"
             );
         }
@@ -250,7 +250,7 @@ fn each_route_matches_the_reference_at_stride_and_word_boundaries() {
 #[should_panic(expected = "input BitVec length must equal cols")]
 fn a_pinned_route_rejects_a_vector_of_another_length() {
     let matrix = BitMatrix::zeros(2, 65);
-    let _ = matrix.matvec_with_route(&BitVec::zeros(64), MatvecRoute::Scalar);
+    let _ = reference::matvec(MatvecRoute::Scalar, &matrix, &BitVec::zeros(64));
 }
 
 #[test]

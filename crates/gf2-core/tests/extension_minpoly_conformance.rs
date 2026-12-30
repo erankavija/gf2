@@ -21,6 +21,7 @@ use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuotientElement, QuotientField,
 };
+use gf2_core::reference::{minpoly_generic, Routes};
 
 #[path = "support/tower_fields.rs"]
 mod tower_fields;
@@ -107,7 +108,7 @@ fn rejects_early_divisor<F: FiniteField>(n: usize, zero: &F, element: &impl Fn(u
         &divisor * &FieldPoly::new(vec![-c2, one]),
         "order {n}"
     );
-    assert_eq!(minpoly, a.minpoly_generic_route(), "order {n}");
+    assert_eq!(minpoly, minpoly_generic(Routes::AUTOMATIC, &a), "order {n}");
 }
 
 /// The degree-8 construction's minimal polynomial `f` is certified on the
@@ -140,11 +141,13 @@ fn conformance<F: FiniteField>(
         if n == 0 && !const_empty {
             let a = FieldMatrix::new(0, 0, zero.clone());
             assert!(catch_unwind(AssertUnwindSafe(|| a.minpoly())).is_err());
-            assert!(catch_unwind(AssertUnwindSafe(|| a.minpoly_generic_route())).is_err());
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| minpoly_generic(Routes::AUTOMATIC, &a))).is_err()
+            );
             continue;
         }
         for (family, a) in families(n, &zero, &element) {
-            let expected: FieldPoly<F> = a.minpoly_generic_route();
+            let expected: FieldPoly<F> = minpoly_generic(Routes::AUTOMATIC, &a);
             assert_eq!(a.minpoly(), expected, "order {n}, {family}");
         }
         if n >= 2 {

@@ -229,18 +229,6 @@ impl BitMatrix {
     }
 }
 
-/// Runs [`BitMatrix::rref`] with one table of `block_size` pivots per stripe, clamped to
-/// `1..=10`; `block_size = 1` eliminates one pivot per stripe.
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-support"))]
-pub fn rref_with_block_size_for_test(
-    matrix: &BitMatrix,
-    order: PivotOrder,
-    block_size: usize,
-) -> Rref<BitMatrix> {
-    matrix.rref_with_schedule(order, TableSchedule::new(block_size, 0))
-}
-
 /// Pivot-stripe schedule of the blocked GF(2) elimination behind [`BitMatrix::rref`],
 /// [`BitMatrix::ple`], [`BitMatrix::inv`] and [`ordered_column_elimination`].
 ///
@@ -2130,19 +2118,24 @@ mod tests {
         }
     }
 
+    fn rref_with_table_bits(matrix: &BitMatrix, table_bits: usize) -> Rref<BitMatrix> {
+        crate::reference::Routes::AUTOMATIC
+            .on(matrix)
+            .rref_with_schedule(PivotOrder::LeftToRight, TableSchedule::new(table_bits, 0))
+    }
+
     #[test]
     fn test_blocked_rref_boundary_full_rank_and_deficient() {
         for n in [0usize, 1, 63, 64, 65, 128, 129] {
             let full = boundary_full_rank(n);
             let full_prod = full.rref_with_metadata();
-            let full_baseline = rref_with_block_size_for_test(&full, PivotOrder::LeftToRight, 1);
+            let full_baseline = rref_with_table_bits(&full, 1);
             assert_eq!(full_prod, full_baseline, "full-rank boundary n={n}");
             assert_eq!(full_prod.rank, n, "full-rank boundary rank n={n}");
 
             let deficient = boundary_rank_deficient(n);
             let deficient_prod = deficient.rref_with_metadata();
-            let deficient_baseline =
-                rref_with_block_size_for_test(&deficient, PivotOrder::LeftToRight, 1);
+            let deficient_baseline = rref_with_table_bits(&deficient, 1);
             assert_eq!(
                 deficient_prod, deficient_baseline,
                 "rank-deficient boundary n={n}"
@@ -2159,18 +2152,16 @@ mod tests {
     fn test_blocked_rref_block_size_8_equivalence() {
         for n in [513usize, 1024] {
             let full = boundary_full_rank(n);
-            let full_block_8 = rref_with_block_size_for_test(&full, PivotOrder::LeftToRight, 8);
-            let full_baseline = rref_with_block_size_for_test(&full, PivotOrder::LeftToRight, 1);
+            let full_block_8 = rref_with_table_bits(&full, 8);
+            let full_baseline = rref_with_table_bits(&full, 1);
             assert_eq!(
                 full_block_8, full_baseline,
                 "full-rank n={n} block=8 must match block=1 baseline"
             );
 
             let deficient = boundary_rank_deficient(n);
-            let deficient_block_8 =
-                rref_with_block_size_for_test(&deficient, PivotOrder::LeftToRight, 8);
-            let deficient_baseline =
-                rref_with_block_size_for_test(&deficient, PivotOrder::LeftToRight, 1);
+            let deficient_block_8 = rref_with_table_bits(&deficient, 8);
+            let deficient_baseline = rref_with_table_bits(&deficient, 1);
             assert_eq!(
                 deficient_block_8, deficient_baseline,
                 "rank-deficient n={n} block=8 must match block=1 baseline"

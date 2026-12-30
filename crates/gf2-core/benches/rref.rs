@@ -2,7 +2,8 @@
 #![allow(missing_docs)]
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::alg::rref::rref_with_block_size_for_test;
+use gf2_core::alg::rref::TableSchedule;
+use gf2_core::reference::Routes;
 use gf2_core::{BitMatrix, PivotOrder};
 
 #[path = "common/seed.rs"]
@@ -50,11 +51,12 @@ fn bench_gf2_echelon_target_rows(c: &mut Criterion) {
                 &matrix,
                 |bench, matrix| {
                     bench.iter(|| {
-                        black_box(rref_with_block_size_for_test(
-                            black_box(matrix),
-                            PivotOrder::LeftToRight,
-                            1,
-                        ));
+                        black_box(
+                            Routes::AUTOMATIC.on(black_box(matrix)).rref_with_schedule(
+                                PivotOrder::LeftToRight,
+                                TableSchedule::new(1, 0),
+                            ),
+                        );
                     });
                 },
             );

@@ -25,8 +25,8 @@ use crate::gf2m::Gf2mField;
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, QuadraticExt};
 use crate::reference::{
-    trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked, Routes, SparseForward,
-    SparseProduct, TowerPresentation,
+    charpoly_cubic_generic, minpoly_generic, trsm_lower, trsm_lower_blocked, trsm_upper,
+    trsm_upper_blocked, Routes, SparseForward, SparseProduct, TowerPresentation,
 };
 use crate::tuning;
 use rayon::ThreadPoolBuilder;
@@ -188,8 +188,8 @@ fn dense_budgets<F: FiniteField>(one: &F) {
     // The generic routes decline both table hooks.
     let small = Routes::AUTOMATIC.with_table_budget(Some(1));
     let polynomials = (
-        repeated.charpoly_cubic_generic_route(),
-        repeated.minpoly_generic_route(),
+        charpoly_cubic_generic(Routes::AUTOMATIC, &repeated),
+        minpoly_generic(Routes::AUTOMATIC, &repeated),
     );
     assert!(polynomials.1.degree().is_some_and(|d| d <= half));
     assert_eq!(small.on(&repeated).charpoly(), polynomials.0);

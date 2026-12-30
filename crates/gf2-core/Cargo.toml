@@ -102,7 +102,7 @@ harness = false
 [[bench]]
 name = "matmul_parallel"
 harness = false
-required-features = ["parallel", "test-support"]
+required-features = ["parallel"]
 
 [[bench]]
 name = "wide_logical"

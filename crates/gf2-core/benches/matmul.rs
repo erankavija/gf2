@@ -7,6 +7,7 @@ use gf2_core::kernels::scalar::SCALAR_BACKEND;
 use gf2_core::kernels::select_backend_for_size;
 use gf2_core::kernels::Backend;
 use gf2_core::matrix::BitMatrix;
+use gf2_core::reference::{mul_row_xor, Routes};
 
 const FALLBACK_ROWS: usize = 512;
 const FALLBACK_INNER: usize = 1;
@@ -132,7 +133,7 @@ fn bench_row_xor_fallback(c: &mut Criterion) {
 
     group.bench_function(BenchmarkId::new("dispatch_helper", "512x1x8192"), |bench| {
         bench.iter(|| {
-            let _result = black_box(&lhs).mul_row_xor_for_test(black_box(&rhs));
+            let _result = mul_row_xor(Routes::AUTOMATIC, black_box(&lhs), black_box(&rhs));
         });
     });
 

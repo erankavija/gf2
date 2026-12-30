@@ -2,6 +2,7 @@
 
 mod simd_equiv;
 
+use gf2_core::reference::{mul_row_xor, Routes};
 use gf2_core::BitMatrix;
 use proptest::prelude::{any, prop_assert_eq};
 use proptest::strategy::{Just, Strategy};
@@ -106,7 +107,7 @@ fn matmul_word_boundary_lengths_match_scalar_reference() {
             "BitMatrix::mul diverged from scalar reference at n={n}"
         );
         assert_eq!(
-            lhs.mul_row_xor_for_test(&rhs),
+            mul_row_xor(Routes::AUTOMATIC, &lhs, &rhs),
             expected,
             "row-XOR fallback diverged from scalar reference at n={n}"
         );
@@ -158,7 +159,7 @@ fn row_xor_matmul_matches_scalar_reference_proptest_sizes_0_to_512() {
         },
         |fixture| {
             let (lhs, rhs) = fixture_to_inputs(fixture);
-            lhs.mul_row_xor_for_test(&rhs)
+            mul_row_xor(Routes::AUTOMATIC, &lhs, &rhs)
         },
         matmul_strategy(),
     );

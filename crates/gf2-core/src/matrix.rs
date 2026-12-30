@@ -19,8 +19,9 @@ pub enum MatvecRoute {
 
 /// Reports the word-count arm of [`BitMatrix::matvec`].
 ///
-/// The threshold is compiled in. Use [`BitMatrix::matvec_with_route`] to choose
-/// a lane explicitly. Both entry points fall back to scalar when SIMD is unavailable.
+/// The threshold is compiled in. Tests and comparisons choose a lane with
+/// [`reference::matvec`](crate::reference::matvec). Both entry points fall back
+/// to scalar when SIMD is unavailable.
 #[must_use]
 pub fn matvec_route(stride_words: usize) -> MatvecRoute {
     #[cfg(feature = "simd")]
@@ -325,17 +326,6 @@ impl BitMatrix {
         update(0, &mut self.data);
         #[cfg(any(test, feature = "test-support"))]
         crate::alg::m4rm::M4RM_ROW_STRIPS.set(Some(1));
-    }
-
-    /// Test-support hook for exercising the non-M4RM row-XOR multiplier.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `self.cols() != rhs.rows()`.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn mul_row_xor_for_test(&self, rhs: &BitMatrix) -> BitMatrix {
-        self.mul_row_xor_dispatch(crate::reference::Ordinary, rhs, 1)
     }
 
     /// Creates a new zero-initialized matrix with the given dimensions.
@@ -1166,17 +1156,8 @@ impl BitMatrix {
         }
     }
 
-    /// [`Self::matvec`] on a caller-chosen lane.
-    ///
-    /// [`MatvecRoute::Simd`] runs the scalar lane in a build without the
-    /// `simd` cargo feature and on a host whose kernel bundle is not
-    /// detected, as [`Self::matvec`] does, and for a matrix without columns;
-    /// both lanes return the same bits.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `x.len() != self.cols()`.
-    pub fn matvec_with_route(&self, x: &crate::BitVec, route: MatvecRoute) -> crate::BitVec {
+    /// [`Self::matvec`] on the lane of [`crate::reference::matvec`].
+    pub(crate) fn matvec_on(&self, route: MatvecRoute, x: &crate::BitVec) -> crate::BitVec {
         // Without `simd` both routes are the scalar lane `matvec` runs;
         // delegating keeps that lane's one inlined copy.
         #[cfg(not(feature = "simd"))]

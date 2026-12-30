@@ -268,18 +268,6 @@ pub(crate) fn multiply_serial(choice: impl Choices, a: &BitMatrix, b: &BitMatrix
     multiply_with_row_strips(choice, a, b, RowStrips::Serial)
 }
 
-/// Forces the baseline M4RM product and partitions its output rows over the
-/// current Rayon pool, including a single-worker pool.
-///
-/// # Panics
-///
-/// Panics if the inner dimensions differ.
-#[doc(hidden)]
-#[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
-pub fn multiply_parallel_for_test(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-    multiply_with_row_strips(Ordinary, a, b, RowStrips::Rayon)
-}
-
 /// Admitted skinny products run serially. Other products select the M4RM
 /// schedule and then select row strips for the current Rayon pool. The
 /// `BitMatrix` multiplication operator routes here.
@@ -1379,7 +1367,10 @@ pub(crate) mod tests {
             M4RM_ROW_STRIPS.set(None);
             assert_eq!(CpuBackend::new().matmul(&a, &b), a);
             assert_eq!(M4RM_ROW_STRIPS.get(), Some(1));
-            assert_eq!(multiply_parallel_for_test(&a, &b), a);
+            assert_eq!(
+                crate::reference::m4rm_multiply_parallel(Routes::AUTOMATIC, &a, &b),
+                a
+            );
             assert_eq!(M4RM_ROW_STRIPS.get(), Some(4));
         });
     }
@@ -1396,7 +1387,8 @@ pub(crate) mod tests {
                     let a = BitMatrix::random_seeded(rows, inner, 653);
                     reset_m4rm_effective_schedule_observation();
                     assert_eq!(m4rm_row_strips_observation(), None);
-                    let product = multiply_parallel_for_test(&a, &b);
+                    let product =
+                        crate::reference::m4rm_multiply_parallel(Routes::AUTOMATIC, &a, &b);
                     assert_eq!(
                         m4rm_row_strips_observation(),
                         Some(strips),
@@ -1419,7 +1411,10 @@ pub(crate) mod tests {
                 b
             );
             #[cfg(feature = "parallel")]
-            assert_eq!(multiply_parallel_for_test(&a, &b), b);
+            assert_eq!(
+                crate::reference::m4rm_multiply_parallel(Routes::AUTOMATIC, &a, &b),
+                b
+            );
         }
     }
 

@@ -4,7 +4,8 @@
 #![allow(missing_docs)]
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::alg::m4rm::{multiply, multiply_parallel_for_test};
+use gf2_core::alg::m4rm::multiply;
+use gf2_core::reference::{m4rm_multiply_parallel, Routes};
 use gf2_core::BitMatrix;
 use std::cell::OnceCell;
 use std::hint::black_box;
@@ -23,7 +24,9 @@ fn bench(c: &mut Criterion) {
                     "serial",
                     multiply as fn(&BitMatrix, &BitMatrix) -> BitMatrix,
                 ),
-                ("rayon", multiply_parallel_for_test),
+                ("rayon", |a, b| {
+                    m4rm_multiply_parallel(Routes::AUTOMATIC, a, b)
+                }),
             ] {
                 group.bench_function(
                     BenchmarkId::new(format!("{route}-{workers}"), n),
@@ -33,7 +36,7 @@ fn bench(c: &mut Criterion) {
                             let b = BitMatrix::random_seeded(n, n, 43);
                             assert_eq!(
                                 multiply(&a, &b),
-                                pool.install(|| multiply_parallel_for_test(&a, &b))
+                                pool.install(|| m4rm_multiply_parallel(Routes::AUTOMATIC, &a, &b))
                             );
                             (a, b)
                         });

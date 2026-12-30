@@ -1392,10 +1392,8 @@ impl<F: FiniteField> FieldMatrix<F> {
         })
     }
 
-    /// Column-by-column PLE without recursive solves or Schur products.
-    /// Panics if a nonzero pivot fails to invert.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn ple_scalar_for_test(mut self) -> Ple<Self> {
+    /// [`Self::ple`] on the route of [`crate::reference::ple_scalar`].
+    pub(crate) fn ple_scalar(mut self) -> Ple<Self> {
         resolve_in_place(self.as_data_mut_slice());
         let (m, n) = self.shape();
         let mut rows = Permutation::identity(m);
@@ -3464,7 +3462,7 @@ mod tests {
     pub(super) fn ple_scalar_oracle<F: FiniteField>(
         a: &FieldMatrix<F>,
     ) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
-        oracle_tuple(a.clone().ple_scalar_for_test())
+        oracle_tuple(crate::reference::ple_scalar(a.clone()))
     }
 
     proptest::proptest! {

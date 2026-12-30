@@ -2,14 +2,15 @@
 //! [`clmul_slice_with`] at every operand length around each split point, and
 //! the const-width API at the long widths, against the portable schoolbook
 //! [`clmul_wide_slice_portable`], on the dispatched lanes and on the portable
-//! lane each call is held on by its scalar choice.
+//! lane.
 
 #![cfg(feature = "test-support")]
 
 use gf2_core::gf2m::wide::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, clmul_wide,
-    clmul_wide_slice, clmul_wide_slice_portable, clmul_wide_slice_with_choice, ClmulSplit,
+    clmul_wide_slice, clmul_wide_slice_portable, ClmulSplit,
 };
+use gf2_core::reference::clmul_wide_portable;
 use gf2_core::rng::splitmix64;
 use std::num::NonZeroUsize;
 
@@ -121,7 +122,7 @@ fn assert_width<const N: usize, const M: usize>(forced: bool) {
     clmul_wide_slice_portable::<N>(&a, &b, &mut want);
     let owned = if forced {
         let mut out = vec![u64::MAX; M];
-        clmul_wide_slice_with_choice::<N>(&a, &b, &mut out, false, true);
+        clmul_wide_portable::<N>(&a, &b, &mut out, false);
         out
     } else {
         clmul_wide::<N, M>(&a, &b).to_vec()
@@ -129,7 +130,7 @@ fn assert_width<const N: usize, const M: usize>(forced: bool) {
     assert_eq!(owned, want, "clmul_wide::<{N}>, forced {forced}");
     let mut got = vec![0u64; M];
     if forced {
-        clmul_wide_slice_with_choice::<N>(&a, &b, &mut got, true, true);
+        clmul_wide_portable::<N>(&a, &b, &mut got, true);
     } else {
         clmul_wide_slice::<N>(&a, &b, &mut got);
     }

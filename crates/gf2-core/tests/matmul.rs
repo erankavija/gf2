@@ -380,9 +380,13 @@ fn matmul_routes_match_bitwise_on_rectangular_boundaries() {
                 *expected,
                 "automatic {m} × {k} × {n} with {workers} workers"
             );
-            #[cfg(all(feature = "parallel", feature = "test-support"))]
+            #[cfg(feature = "parallel")]
             assert_eq!(
-                gf2_core::alg::m4rm::multiply_parallel_for_test(a, b),
+                gf2_core::reference::m4rm_multiply_parallel(
+                    gf2_core::reference::Routes::AUTOMATIC,
+                    a,
+                    b
+                ),
                 *expected,
                 "forced rayon {m} × {k} × {n} with {workers} workers"
             );

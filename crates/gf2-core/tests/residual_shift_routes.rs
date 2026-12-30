@@ -2,9 +2,10 @@
 //! [`BitVec::shift_left`] and [`BitVec::shift_right`], the branch a non-zero
 //! `k % 64` reaches. One corpus and one bit-addressed zero-fill reference
 //! drive the scalar funnel, held for each call by
-//! [`BitVec::shift_with_residual_choice`], and the route the library selects;
-//! the lane witness says which route each arm ran.
+//! [`shift_left_scalar`] and [`shift_right_scalar`], and the route the library
+//! selects; the lane witness says which route each arm ran.
 
+use gf2_core::reference::{shift_left_scalar, shift_right_scalar};
 use gf2_core::residual_shift::{
     last_residual_shift_route, reset_last_residual_shift_route, residual_shift_route,
     ResidualShiftRoute,
@@ -28,7 +29,8 @@ impl Direction {
         match (self, scalar_only) {
             (Direction::Left, false) => bv.shift_left(k),
             (Direction::Right, false) => bv.shift_right(k),
-            (_, true) => bv.shift_with_residual_choice(k, self == Direction::Left, true),
+            (Direction::Left, true) => shift_left_scalar(bv, k),
+            (Direction::Right, true) => shift_right_scalar(bv, k),
         }
     }
 }

@@ -156,7 +156,7 @@ fn product_matches_field_and_dispatched_lane() {
     assert_eq!(last_clmul_wide_lane(), expected_lane);
     assert_eq!(Poly::from(&product), expected);
 
-    let product = a.mul_with_choice(&b, true);
+    let product = gf2_core::reference::bitpoly_mul_portable(&a, &b);
     assert_eq!(last_clmul_wide_lane(), WideProductLane::Portable);
     assert_eq!(Poly::from(&product), expected);
 }

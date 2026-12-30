@@ -1884,28 +1884,17 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     /// [`Self::charpoly_cubic`] with every field hook of the Krylov
-    /// decomposition declined: the generic route that conformance suites
-    /// compare the hooked routes against.
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::charpoly_cubic`].
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn charpoly_cubic_generic_route(&self) -> FieldPoly<F> {
-        self.charpoly_cubic_generic_route_dispatch(Routes::AUTOMATIC)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn charpoly_cubic_generic_route_dispatch(&self, choice: Routes) -> FieldPoly<F> {
+    /// decomposition declined, as [`crate::reference::charpoly_cubic_generic`]
+    /// describes.
+    pub(crate) fn charpoly_cubic_generic(&self, choice: Routes) -> FieldPoly<F> {
         let (m, n) = self.shape();
         assert_eq!(
             m, n,
-            "FieldMatrix::charpoly_cubic_generic_route: input must be square (got {m}×{n})",
+            "charpoly_cubic_generic: input must be square (got {m}×{n})",
         );
         if n == 0 {
-            let zero = F::zero_hint()
-                .expect("FieldMatrix::charpoly_cubic_generic_route: empty matrix needs ConstField");
+            let zero =
+                F::zero_hint().expect("charpoly_cubic_generic: empty matrix needs ConstField");
             return FieldPoly::one_like(&zero);
         }
         let blocks =
@@ -2042,30 +2031,13 @@ impl<F: FiniteField> FieldMatrix<F> {
         self.with_krylov_input(|a| minpoly_dispatch(choice, a, true))
     }
 
-    /// [`minpoly`](Self::minpoly) without the field's packed hooks, early
-    /// termination, the generator certificate or the acceptance of a
-    /// degree-`n` candidate without a second projection: the reference the
-    /// packed route is tested against.
-    ///
-    /// # Panics
-    ///
-    /// As [`minpoly`](Self::minpoly).
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn minpoly_generic_route(&self) -> FieldPoly<F> {
-        self.minpoly_generic_route_dispatch(Routes::AUTOMATIC)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn minpoly_generic_route_dispatch(&self, choice: Routes) -> FieldPoly<F> {
+    /// [`Self::minpoly`] on the route [`crate::reference::minpoly_generic`]
+    /// describes.
+    pub(crate) fn minpoly_generic(&self, choice: Routes) -> FieldPoly<F> {
         let (m, n) = self.shape();
-        assert_eq!(
-            m, n,
-            "FieldMatrix::minpoly_generic_route: input must be square (got {m}×{n})",
-        );
+        assert_eq!(m, n, "minpoly_generic: input must be square (got {m}×{n})",);
         if n == 0 {
-            let zero = F::zero_hint()
-                .expect("FieldMatrix::minpoly_generic_route: empty matrix needs ConstField");
+            let zero = F::zero_hint().expect("minpoly_generic: empty matrix needs ConstField");
             return FieldPoly::one_like(&zero);
         }
         self.with_krylov_input(|a| minpoly_dispatch(choice, a, false))
@@ -2318,6 +2290,7 @@ mod tests {
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
     use crate::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
     use crate::gfp::Fp;
+    use crate::reference::{charpoly_cubic_generic, minpoly_generic};
     use proptest::prelude::*;
 
     const MERSENNE_31: u64 = 2_147_483_647;
@@ -2347,17 +2320,17 @@ mod tests {
             // Order 3 makes the Keller–Gehrig basis square its matrix.
             let entries = [2, 1, 0, 3, 5, 1, 1, 7, 5].map(|v| f.element(v));
             let mut a = FieldMatrix::from_row_major(3, 3, entries.to_vec().into());
-            let expected = a.charpoly_cubic_generic_route();
+            let expected = charpoly_cubic_generic(Routes::AUTOMATIC, &a);
             let form = a.frobenius_form();
             assert!(take_table_observations()[TableKind::BinaryLogs].local > 0);
             a.set(2, 2, last.clone());
             for p in [
                 a.charpoly(),
                 a.charpoly_cubic(),
-                a.charpoly_cubic_generic_route(),
+                charpoly_cubic_generic(Routes::AUTOMATIC, &a),
                 a.charpoly_keller_gehrig(1).unwrap(),
                 a.minpoly(),
-                a.minpoly_generic_route(),
+                minpoly_generic(Routes::AUTOMATIC, &a),
             ] {
                 assert_eq!(p, expected);
                 check_policy(p.iter(), &last);
@@ -2385,10 +2358,14 @@ mod tests {
         const RUNS: [Run; 8] = [
             ("charpoly", |a| drop(a.charpoly())),
             ("charpoly_cubic", |a| drop(a.charpoly_cubic())),
-            ("cubic generic", |a| drop(a.charpoly_cubic_generic_route())),
+            ("cubic generic", |a| {
+                drop(charpoly_cubic_generic(Routes::AUTOMATIC, a))
+            }),
             ("keller_gehrig", |a| drop(a.charpoly_keller_gehrig(1))),
             ("minpoly", |a| drop(a.minpoly())),
-            ("minpoly generic", |a| drop(a.minpoly_generic_route())),
+            ("minpoly generic", |a| {
+                drop(minpoly_generic(Routes::AUTOMATIC, a))
+            }),
             ("frobenius_form", |a| drop(a.frobenius_form())),
             ("matvec", |a| {
                 let ones = vec![a.get(0, 0).one_like(); a.cols()];
@@ -3370,8 +3347,8 @@ mod tests {
         for width in [1usize, 2] {
             let choice =
                 Routes::AUTOMATIC.with_byte_panels(Extent::Exactly(width.try_into().unwrap()));
-            let (cp, cubic) = observe_gemm(|| choice.on(&first).charpoly_cubic_generic_route());
-            let (mp, generic) = observe_gemm(|| choice.on(&a).minpoly_generic_route());
+            let (cp, cubic) = observe_gemm(|| charpoly_cubic_generic(choice, &first));
+            let (mp, generic) = observe_gemm(|| minpoly_generic(choice, &a));
             let (count, check) = observe_gemm(|| choice.on(&a).minpoly_annihilation_check(&p));
             assert_eq!(cp, expected);
             assert_eq!(mp, p);
@@ -3912,7 +3889,7 @@ mod tests {
                 let cp = a.charpoly();
                 assert_eq!(
                     cp,
-                    a.charpoly_cubic_generic_route(),
+                    charpoly_cubic_generic(Routes::AUTOMATIC, &a),
                     "charpoly {name} n={n}"
                 );
                 let taken = wiedemann_full_degree_charpoly(Routes::AUTOMATIC, &a);
@@ -3923,7 +3900,11 @@ mod tests {
                     assert_eq!(taken.is_some(), expected, "shortcut {name} n={n}");
                 }
                 let mp = a.minpoly();
-                assert_eq!(mp, a.minpoly_generic_route(), "minpoly {name} n={n}");
+                assert_eq!(
+                    mp,
+                    minpoly_generic(Routes::AUTOMATIC, &a),
+                    "minpoly {name} n={n}"
+                );
                 if n > 0 {
                     assert_eq!(mp, ref_minpoly_via_basis_lcm(&a), "minpoly {name} n={n}");
                 }
@@ -3969,7 +3950,7 @@ mod tests {
         );
         for n in [0, 1, 63, 64, 65] {
             for (name, a, cyclic, _) in wiedemann_shortcut_inputs::<65521>(n) {
-                let expected = a.charpoly_cubic_generic_route();
+                let expected = charpoly_cubic_generic(Routes::AUTOMATIC, &a);
                 for width in [2, 4, 12] {
                     let result = block_krylov::full_degree(Routes::AUTOMATIC, &a, width);
                     if let Some(p) = result.as_ref() {
@@ -4118,7 +4099,7 @@ mod tests {
         let a = random_fp::<7>(16, 16, 1);
         assert_eq!(minpoly_route::<Fp<7>>(16).arm, MinpolyArm::MultiSeed);
         assert!(wiedemann_full_degree_charpoly(Routes::AUTOMATIC, &a).is_none());
-        assert_eq!(a.charpoly(), a.charpoly_cubic_generic_route());
+        assert_eq!(a.charpoly(), charpoly_cubic_generic(Routes::AUTOMATIC, &a));
         let b = random_gf2m16(16, 16, 2);
         assert_eq!(minpoly_route::<Gf2m16>(16).arm, MinpolyArm::ScalarWiedemann);
         assert!(wiedemann_full_degree_charpoly(Routes::AUTOMATIC, &b).is_none());

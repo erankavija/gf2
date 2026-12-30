@@ -518,23 +518,12 @@ impl BitVec {
     /// Cargo feature and `avx2` on `x86_64`. Shifts by a partial word use
     /// the route reported by [`crate::residual_shift::residual_shift_route`].
     pub fn shift_left(&mut self, k: usize) {
-        self.shift_left_routed(k, false);
+        self.shift_left_routed::<false>(k);
     }
 
-    /// [`shift_left`](Self::shift_left) when `left`, otherwise
-    /// [`shift_right`](Self::shift_right), with the residual branch held on
-    /// [`ScalarFunnel`](crate::residual_shift::ResidualShiftRoute::ScalarFunnel)
-    /// for this call when `scalar_only`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn shift_with_residual_choice(&mut self, k: usize, left: bool, scalar_only: bool) {
-        if left {
-            self.shift_left_routed(k, scalar_only);
-        } else {
-            self.shift_right_routed(k, scalar_only);
-        }
-    }
-
-    fn shift_left_routed(&mut self, k: usize, scalar_only: bool) {
+    /// [`Self::shift_left`], with the residual branch held on the scalar funnel
+    /// when `SCALAR`.
+    pub(crate) fn shift_left_routed<const SCALAR: bool>(&mut self, k: usize) {
         if k == 0 || self.len_bits == 0 {
             return;
         }
@@ -561,11 +550,10 @@ impl BitVec {
             let zeroed = word_shift.min(data.len());
             data[..zeroed].fill(0);
         } else {
-            crate::residual_shift::shift_left(
+            crate::residual_shift::shift_left::<SCALAR>(
                 self.words_mut(),
                 word_shift,
                 bit_shift as u32,
-                scalar_only,
             );
         }
 
@@ -579,10 +567,11 @@ impl BitVec {
     /// The same two branches as [`BitVec::shift_left`], under the same cargo
     /// feature and processor features.
     pub fn shift_right(&mut self, k: usize) {
-        self.shift_right_routed(k, false);
+        self.shift_right_routed::<false>(k);
     }
 
-    fn shift_right_routed(&mut self, k: usize, scalar_only: bool) {
+    /// [`Self::shift_right`], held as in [`Self::shift_left_routed`].
+    pub(crate) fn shift_right_routed<const SCALAR: bool>(&mut self, k: usize) {
         if k == 0 || self.len_bits == 0 {
             return;
         }
@@ -609,11 +598,10 @@ impl BitVec {
             }
             data[kept..].fill(0);
         } else {
-            crate::residual_shift::shift_right(
+            crate::residual_shift::shift_right::<SCALAR>(
                 self.words_mut(),
                 word_shift,
                 bit_shift as u32,
-                scalar_only,
             );
         }
 

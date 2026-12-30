@@ -58,7 +58,7 @@ fn check_bits() {
         let a = BitMatrix::random_seeded(m, k, 97);
         let b = BitMatrix::random_seeded(k, n, 101);
         let (product, kernel) = observed(|| routes.on(&a) * &b);
-        assert_eq!(product, a.mul_row_xor_for_test(&b));
+        assert_eq!(product, mul_row_xor(Routes::AUTOMATIC, &a, &b));
         kernel == Observed::Parity
     };
     let narrow = (64, 64, 8);
