@@ -28,9 +28,9 @@ use crate::field::{
     sparse_matrix::SpFieldMatrix,
     triangular, winograd, FieldPoly, FieldVec, FiniteField,
 };
-use crate::gf2m::{Gf256GemmBlocking, Gf2mField};
+use crate::gf2m::{wide, Gf256GemmBlocking, Gf2mField};
 use crate::kernels::ops;
-use crate::matrix::BitMatrix;
+use crate::matrix::{BitMatrix, MatvecRoute};
 #[cfg(not(verify_lean))]
 use crate::matrix_like::MatrixLike;
 use crate::sparse::{SpBitMatrix, SpBitMatrixBlockCsr};
@@ -815,6 +815,24 @@ impl FusedAdmission {
     }
 }
 
+/// Classical matrix products over split tables of GF(2^8) elements. For tests
+/// and comparisons, bypass automatic selection with the same result.
+///
+/// The choice covers fused updates, eliminations and triangular operations,
+/// including the packed panels and leaves of GF(2^4). Whole-matrix products of
+/// the byte carrier [`Gf2mByte`](crate::gf2m::Gf2mByte) ignore it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gf256Product {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Take the byte product for eligible operands on every backend, the
+    /// portable one included.
+    Classical,
+    /// Decline the byte product and the packed kernels that depend on it.
+    PerCell,
+}
+
 /// Per-call algorithm choices for tests and comparisons.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -843,6 +861,7 @@ pub struct Routes {
     pub(crate) panel_schedule: PanelSchedule,
     pub(crate) montgomery: MontgomeryProduct,
     pub(crate) byte_panels: Extent,
+    pub(crate) gf256_product: Gf256Product,
     pub(crate) gf256_padding: Gf256Padding,
     pub(crate) transpose_tile: Extent,
     pub(crate) ple: PleShape,
@@ -881,6 +900,7 @@ impl Routes {
         panel_schedule: PanelSchedule::AUTOMATIC,
         montgomery: MontgomeryProduct::AUTOMATIC,
         byte_panels: Extent::Automatic,
+        gf256_product: Gf256Product::Automatic,
         gf256_padding: Gf256Padding::Automatic,
         transpose_tile: Extent::Automatic,
         ple: PleShape::AUTOMATIC,
@@ -1063,6 +1083,14 @@ impl Routes {
     #[must_use]
     pub const fn with_byte_panels(mut self, cols: Extent) -> Self {
         self.byte_panels = cols;
+        self
+    }
+
+    /// Select the classical product of GF(2^8), including nested updates on
+    /// every worker.
+    #[must_use]
+    pub const fn with_gf256_product(mut self, product: Gf256Product) -> Self {
+        self.gf256_product = product;
         self
     }
 
@@ -1527,21 +1555,6 @@ impl<F: FiniteField> Reference<'_, FieldMatrix<F>> {
             .minpoly_annihilation_check_dispatch(self.routes, p)
     }
 
-    /// [`FieldMatrix::minpoly_generic_route`] under the chosen routes.
-    /// Same cost and panics.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn minpoly_generic_route(&self) -> FieldPoly<F> {
-        self.matrix.minpoly_generic_route_dispatch(self.routes)
-    }
-
-    /// [`FieldMatrix::charpoly_cubic_generic_route`] under the chosen routes.
-    /// Same cost and panics.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn charpoly_cubic_generic_route(&self) -> FieldPoly<F> {
-        self.matrix
-            .charpoly_cubic_generic_route_dispatch(self.routes)
-    }
-
     /// [`FieldMatrix::frobenius_form`] under the chosen reduction routes.
     /// Same cost and panics.
     pub fn frobenius_form(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
@@ -1650,21 +1663,135 @@ pub fn and_popcount(routes: Routes, lhs: &[u64], rhs: &[u64]) -> u64 {
     ops::bind_and_popcount(routes, lhs.len().min(rhs.len()))(lhs, rhs)
 }
 
-/// Multiply by XORing rows as in [`BitMatrix::mul_row_xor_for_test`],
-/// using the selected bit backend. Panics when the inner dimensions differ.
-#[cfg(any(test, feature = "test-support"))]
+/// Multiply by a matrix-vector product as in [`BitMatrix::matvec`] for tests
+/// and comparisons, on the given lane whatever the row width. The result is
+/// the same, with O(m·⌈n/64⌉) word operations.
+///
+/// [`MatvecRoute::Simd`] runs the scalar lane in a build without the `simd`
+/// feature, on a host without the kernels and for a matrix without columns.
+///
+/// # Panics
+///
+/// Panics if `x.len() != a.cols()`.
+#[must_use]
+pub fn matvec(route: MatvecRoute, a: &BitMatrix, x: &BitVec) -> BitVec {
+    a.matvec_on(route, x)
+}
+
+/// Shift left as in [`BitVec::shift_left`] for tests and comparisons, with the
+/// partial-word shift on
+/// [`ScalarFunnel`](crate::residual_shift::ResidualShiftRoute::ScalarFunnel)
+/// instead of the automatic route. Same result and O(⌈n/64⌉) word operations.
+pub fn shift_left_scalar(v: &mut BitVec, k: usize) {
+    v.shift_left_routed::<true>(k);
+}
+
+/// Shift right as in [`BitVec::shift_right`] for tests and comparisons, on the
+/// route of [`shift_left_scalar`]. Same result and O(⌈n/64⌉) word operations.
+pub fn shift_right_scalar(v: &mut BitVec, k: usize) {
+    v.shift_right_routed::<true>(k);
+}
+
+/// Multiply as in [`BitPoly::mul`] for tests and comparisons, bypassing the
+/// dispatched carry-less kernels for the portable ones. Same result and
+/// asymptotic cost.
+#[must_use]
+pub fn bitpoly_mul_portable(a: &BitPoly, b: &BitPoly) -> BitPoly {
+    a.mul_blocks(b, |a, b, out| {
+        wide::clmul_portable_into(a, b, out, wide::ProductWrite::Overwrite);
+    })
+}
+
+/// Multiply `N`-word binary polynomials for tests and comparisons, bypassing
+/// the dispatched carry-less kernels for the portable split product. Adds the
+/// product to `out` as [`wide::clmul_wide_slice`] does when `accumulate`, and
+/// otherwise writes the words of [`wide::clmul_wide`]. Same result and
+/// asymptotic cost.
+///
+/// # Panics
+///
+/// Panics unless `out.len() == 2 * N`.
+pub fn clmul_wide_portable<const N: usize>(
+    a: &[u64; N],
+    b: &[u64; N],
+    out: &mut [u64],
+    accumulate: bool,
+) {
+    let write = if accumulate {
+        wide::ProductWrite::Accumulate
+    } else {
+        wide::ProductWrite::Overwrite
+    };
+    wide::clmul_portable_into(a, b, out, write);
+}
+
+/// Factor as in [`FieldMatrix::ple`] for tests and comparisons, eliminating
+/// one column at a time without panel kernels, triangular solves or Schur
+/// products. Same factors and O(m·n·min(m,n)) field operations.
+///
+/// # Panics
+///
+/// Panics if a nonzero pivot fails to invert.
+#[must_use]
+pub fn ple_scalar<F: FiniteField>(a: FieldMatrix<F>) -> Ple<FieldMatrix<F>> {
+    a.ple_scalar()
+}
+
+/// Compute [`FieldMatrix::charpoly`] for tests and comparisons by the cubic
+/// Krylov decomposition, with every packed field hook declined. Same
+/// polynomial in O(n³) field operations.
+///
+/// # Panics
+///
+/// As [`FieldMatrix::charpoly_cubic`].
+#[must_use]
+pub fn charpoly_cubic_generic<F: FiniteField>(routes: Routes, a: &FieldMatrix<F>) -> FieldPoly<F> {
+    a.charpoly_cubic_generic(routes)
+}
+
+/// Compute [`FieldMatrix::minpoly`] for tests and comparisons without the
+/// field's packed hooks, early termination, the generator certificate or the
+/// acceptance of a degree-`n` candidate without a second projection. Same
+/// polynomial. A degree-d candidate may take O(d·n³) operations to verify.
+///
+/// # Panics
+///
+/// As [`FieldMatrix::minpoly`].
+#[must_use]
+pub fn minpoly_generic<F: FiniteField>(routes: Routes, a: &FieldMatrix<F>) -> FieldPoly<F> {
+    a.minpoly_generic(routes)
+}
+
+/// Multiply bit matrices for tests and comparisons by XORing, for each output
+/// row, the rows of `b` that the row of `a` selects. This bypasses the
+/// combination tables of the automatic product with the same result, in
+/// O(nnz(a)·⌈n/64⌉) word operations under the selected bit backend.
+/// Panics when the inner dimensions differ.
 #[must_use]
 pub fn mul_row_xor(routes: Routes, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     a.mul_row_xor_dispatch(routes, b, 1)
 }
 
-/// Run the baseline M4RM product on the current Rayon pool, including
-/// one-worker pools, with the selected table geometry and bit backend.
-/// Panics when the inner dimensions differ.
-#[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
+/// Multiply bit matrices for tests and comparisons by the baseline M4RM
+/// product with one row strip per worker of the current Rayon pool, including
+/// one-worker pools. This bypasses skinny-output and strip admission under the
+/// selected table geometry and bit backend, with the same result and
+/// O(m·k·⌈n/64⌉) word operations. Panics when the inner dimensions differ.
+#[cfg(feature = "parallel")]
 #[must_use]
 pub fn m4rm_multiply_parallel(routes: Routes, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-    m4rm::multiply_with_row_strips(routes, a, b, RowStrips::Rayon)
+    /// A type of its own keeps this call's Rayon arm out of the code that
+    /// ordinary field products share through [`Routes`].
+    #[derive(Clone, Copy)]
+    struct Baseline(Routes);
+    impl Choices for Baseline {
+        #[inline(always)]
+        fn routes(self) -> Routes {
+            self.0
+        }
+    }
+    let choice = Baseline(routes.with_skinny_output(SkinnyOutput::Baseline));
+    m4rm::multiply_with_row_strips(choice, a, b, RowStrips::Rayon)
 }
 
 /// Multiply row-major GF(256) squares with the chosen XOR kernels and
@@ -1729,26 +1856,6 @@ pub fn build_gray_table_flat(
     buffer: &mut [u64],
 ) {
     m4rm::build_gray_table_dispatch(routes, b, start, width, buffer);
-}
-
-/// Multiply as in [`BitMatrix::strassen_mul_for_test`] with the chosen
-/// routes for sums and leaf products. Panics unless both operands are
-/// square and of equal order. Each recursive level uses seven products.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub fn strassen_mul(
-    routes: Routes,
-    a: &BitMatrix,
-    b: &BitMatrix,
-    leaf_n: usize,
-    max_depth: usize,
-) -> BitMatrix {
-    crate::alg::strassen::multiply_square_dispatch(
-        routes,
-        a,
-        b,
-        crate::alg::strassen::StrassenConfig { leaf_n, max_depth },
-    )
 }
 
 /// The schedule of a [`BitMatrix`] product when skinny-output admission declines, as

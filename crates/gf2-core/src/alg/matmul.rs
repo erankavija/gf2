@@ -1,6 +1,4 @@
-//! GF(2) matrix multiplication dispatch: `BitMatrix` products use M4RM. The
-//! Strassen-family implementation is compiled only for tests and the
-//! `test-support` feature.
+//! GF(2) matrix multiplication dispatch: `BitMatrix` products use M4RM.
 
 use crate::matrix::BitMatrix;
 use crate::reference::Choices;

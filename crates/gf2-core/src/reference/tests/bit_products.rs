@@ -65,7 +65,7 @@ fn check_bit_products() {
     for (m, k, n) in [(1, 65, 64), (9, 1, 65), (63, 64, 65), (65, 131, 257)] {
         let a = BitMatrix::random_seeded(m, k, 61);
         let b = BitMatrix::random_seeded(k, n, 67);
-        let expected = a.mul_row_xor_for_test(&b);
+        let expected = mul_row_xor(Routes::AUTOMATIC, &a, &b);
         for shape in shapes() {
             let routes = Routes::AUTOMATIC.with_m4rm(shape);
             let case = format!("{m}x{k}x{n} {shape:?}");
@@ -122,7 +122,7 @@ fn products_take_the_forced_row_strips() {
         ] {
             let a = BitMatrix::random_seeded(m, k, 61);
             let b = BitMatrix::random_seeded(k, n, 67);
-            let expected = a.mul_row_xor_for_test(&b);
+            let expected = mul_row_xor(Routes::AUTOMATIC, &a, &b);
             let passes = if k == 1 { 1 } else { 2 * k };
             let bytes_per_row = (passes * n.div_ceil(64) * size_of::<u64>()).max(1);
             for (minimum, strips) in [
@@ -160,7 +160,7 @@ fn skinny_parity_precedes_the_forced_row_split() {
         for (order, cols) in [(64, 64), (65, 1)] {
             let a = BitMatrix::random_seeded(order, order, 61);
             let b = BitMatrix::random_seeded(order, cols, 67);
-            let expected = a.mul_row_xor_for_test(&b);
+            let expected = mul_row_xor(Routes::AUTOMATIC, &a, &b);
             reset_m4rm_effective_schedule_observation();
             assert_eq!(routes.on(&a) * &b, expected);
             assert_eq!(m4rm_effective_schedule_observation(), Observed::Parity);
@@ -196,7 +196,7 @@ fn automatic_row_strips_child() {
         [(65, 1, 65), (65, 65, 65), (4096, 8, 128)].map(|(m, k, n)| {
             let a = BitMatrix::random_seeded(m, k, 61);
             let b = BitMatrix::random_seeded(k, n, 67);
-            let expected = a.mul_row_xor_for_test(&b);
+            let expected = mul_row_xor(Routes::AUTOMATIC, &a, &b);
             reset_m4rm_effective_schedule_observation();
             assert_eq!(&a * &b, expected);
             let ordinary = m4rm_row_strips_observation();
@@ -231,7 +231,7 @@ fn row_xor_binds_the_forced_backend() {
 fn parallel_m4rm_binds_the_forced_backend_and_schedule() {
     let a = BitMatrix::random_seeded(9, 65, 61);
     let b = BitMatrix::random_seeded(65, 257, 67);
-    let expected = a.mul_row_xor_for_test(&b);
+    let expected = mul_row_xor(Routes::AUTOMATIC, &a, &b);
     for workers in [1, 2] {
         on_pool(workers, || {
             super::bit_backend::check(&expected, &format!("{workers} workers"), |forced| {
@@ -243,6 +243,15 @@ fn parallel_m4rm_binds_the_forced_backend_and_schedule() {
                     Observed::Completed(m4rm_schedule(routes, a.cols(), b.cols()))
                 );
                 assert_eq!(m4rm::m4rm_row_strips_observation(), Some(workers));
+                let skinny = routes.with_skinny_output(SkinnyOutput::Force {
+                    tile_cols: Extent::Automatic,
+                    slab_bytes: Extent::Automatic,
+                });
+                assert_eq!(m4rm_multiply_parallel(skinny, &a, &b), product);
+                assert_eq!(
+                    m4rm_effective_schedule_observation(),
+                    Observed::Completed(m4rm_schedule(routes, a.cols(), b.cols()))
+                );
                 product
             });
         });
@@ -411,44 +420,6 @@ fn gray_tables_bind_the_forced_backend() {
             );
         } else {
             super::bit_backend::check(&expected, &format!("{cols} columns"), build);
-        }
-    }
-}
-
-#[test]
-fn strassen_binds_the_forced_backend_and_leaf_schedule() {
-    let shape = M4rmShape::AUTOMATIC
-        .with_table_width(exactly(3))
-        .with_table_count(exactly(2))
-        .with_row_block(exactly(7));
-    // Two levels of aligned quadrant XORs and a ragged leaf.
-    for n in [256, 260] {
-        let a = BitMatrix::random_seeded(n, n, 79);
-        let b = BitMatrix::random_seeded(n, n, 83);
-        let expected = a.mul_row_xor_for_test(&b);
-        assert_eq!(a.strassen_mul_for_test(&b, 1, 2), expected);
-        let routes = Routes::AUTOMATIC
-            .with_m4rm(shape)
-            .with_skinny_output(SkinnyOutput::Baseline);
-        let leaf = m4rm_schedule(routes, n / 4, n / 4);
-        super::bit_backend::check(&expected, &format!("order {n}"), |forced| {
-            reset_m4rm_effective_schedule_observation();
-            let product = strassen_mul(routes.with_bit_backend(forced.bit_backend), &a, &b, 1, 2);
-            assert_eq!(
-                m4rm_effective_schedule_observation(),
-                Observed::Completed(leaf)
-            );
-            product
-        });
-        if n == 256 {
-            let parity = routes.with_skinny_output(SkinnyOutput::Force {
-                tile_cols: Extent::Automatic,
-                slab_bytes: Extent::Automatic,
-            });
-            assert_eq!(
-                observed(|| strassen_mul(parity, &a, &b, 1, 2)),
-                (expected, Observed::Parity)
-            );
         }
     }
 }

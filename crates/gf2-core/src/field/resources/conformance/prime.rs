@@ -12,7 +12,7 @@ use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::{ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PlePanelLane};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
-use crate::reference::{self, BytePrimeBatch, Routes, TowerPresentation};
+use crate::reference::{self, BytePrimeBatch, Gf256Product, Routes, TowerPresentation};
 use crate::simd::maybe_fp_small;
 use proptest::strategy::Strategy;
 use rayon::{ThreadPool, ThreadPoolBuilder};
@@ -50,7 +50,7 @@ fn converts<const P: u64>() -> bool {
 /// Byte products convert storage words through the small-prime tables unless
 /// the Montgomery scale is one. Panel elimination reads the pivot inverses.
 fn witness<const P: u64>() -> Option<TableKind> {
-    let lane = Fp::<P>::simd_ple_panel_lane(None);
+    let lane = Fp::<P>::simd_ple_panel_lane(Gf256Product::Automatic, None);
     match P {
         3..=251 => (converts::<P>() || lane.is_some()).then_some(SmallPrime),
         _ => (lane == Some(PlePanelLane::U16)).then_some(MediumInverse),

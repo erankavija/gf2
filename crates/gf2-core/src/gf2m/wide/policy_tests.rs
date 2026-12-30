@@ -7,7 +7,7 @@ use crate::field::sparse_matrix::SpFieldMatrix;
 use crate::field::FiniteField;
 use crate::gf2m::wide_config::WordConfig;
 use crate::gf2m::{Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch};
-use crate::reference::Routes;
+use crate::reference::{Gf256Product, Routes};
 
 fn assert_no_tables() {
     assert_eq!(take_table_observations(), Default::default());
@@ -139,21 +139,25 @@ fn forced_sparse_tables_respect_opt_out() {
 
 #[test]
 fn declined_byte_hooks_leave_output_untouched() {
+    const CLASSICAL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::Classical);
     fn check<C: Gf2mWideConfig<1>>() {
         let n = 64;
         let a = FieldMatrix::<Plain<C>>::identity(n);
         let mut out = a.clone();
         let data = a.as_data_slice();
         take_table_observations();
-        assert_eq!(Plain::<C>::simd_ple_panel_lane(None), None);
+        assert_eq!(
+            Plain::<C>::simd_ple_panel_lane(Gf256Product::Classical, None),
+            None
+        );
         assert!(!Plain::<C>::try_simd_axpy(
-            Routes::AUTOMATIC,
+            CLASSICAL,
             out.as_data_mut_slice(),
             &Plain::<C>::one(),
             data
         ));
         assert!(!Plain::<C>::try_simd_gemm_row_major(
-            Routes::AUTOMATIC,
+            CLASSICAL,
             data,
             &data[..n],
             n,
@@ -163,14 +167,14 @@ fn declined_byte_hooks_leave_output_untouched() {
             None
         ));
         assert!(!Plain::<C>::try_simd_schur_update(
-            Routes::AUTOMATIC,
+            CLASSICAL,
             &a.submat(.., ..),
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
             None
         ));
         assert!(!Plain::<C>::try_triangular_leaf::<true>(
-            Routes::AUTOMATIC,
+            CLASSICAL,
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
             None,
@@ -178,7 +182,7 @@ fn declined_byte_hooks_leave_output_untouched() {
         ));
         assert_eq!(out, a);
         let used = Plain::<C>::try_simd_gemm_classical(
-            Routes::AUTOMATIC,
+            CLASSICAL,
             data,
             data,
             n,
@@ -191,8 +195,6 @@ fn declined_byte_hooks_leave_output_untouched() {
         assert_eq!(out, a);
         assert_no_tables();
     }
-    crate::gf2m::with_gf256_classical_for_test(true, || {
-        check::<WordConfig<4, 3>>();
-        check::<Poly11d>();
-    });
+    check::<WordConfig<4, 3>>();
+    check::<Poly11d>();
 }

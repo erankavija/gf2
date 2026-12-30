@@ -504,7 +504,7 @@ fn extension_ple_matches_scalar() {
     fn check<F: FieldIdentity>(fixture: &FieldFixture<F>) {
         for order in carriers::ORDERS {
             for_each_matrix(fixture, order, |a, _| {
-                assert_eq!(a.clone().ple(), a.clone().ple_scalar_for_test());
+                assert_eq!(a.clone().ple(), gf2_core::reference::ple_scalar(a.clone()));
             });
         }
     }
@@ -523,7 +523,7 @@ fn runtime_ple_switches_presentations_on_one_thread() {
     ] {
         let field = QuotientField::new(Fp::<7>::zero(), modulus).unwrap();
         let a = field_matrix_from_seed(&field.indeterminate(), 8, 8, 207);
-        assert_eq!(a.clone().ple(), a.ple_scalar_for_test());
+        assert_eq!(a.clone().ple(), gf2_core::reference::ple_scalar(a));
     }
 }
 

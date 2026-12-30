@@ -77,7 +77,7 @@ pub fn residual_shift_route() -> ResidualShiftRoute {
 /// Writes `data[word_shift ..]` as the left shift by
 /// `64 * word_shift + bit_shift` bits of the original contents and zeroes
 /// `data[.. word_shift]`. Bits shifted past the top word are lost; the caller
-/// owns the tail mask above its own bit length. `scalar_only` holds the call
+/// owns the tail mask above its own bit length. `SCALAR` holds the call
 /// on [`ResidualShiftRoute::ScalarFunnel`].
 ///
 /// # Panics
@@ -85,9 +85,9 @@ pub fn residual_shift_route() -> ResidualShiftRoute {
 /// Panics unless `word_shift < data.len()` and `bit_shift` lies in `1..64`,
 /// which is what the public shifts' `k < len_bits` split and their
 /// word-aligned branch leave for this path.
-pub(crate) fn shift_left(data: &mut [u64], word_shift: usize, bit_shift: u32, scalar_only: bool) {
+pub(crate) fn shift_left<const SCALAR: bool>(data: &mut [u64], word_shift: usize, bit_shift: u32) {
     assert_residual_arguments(data.len(), word_shift, bit_shift);
-    let funnel = select(scalar_only);
+    let funnel = select(SCALAR);
     record_route(funnel.route());
     match funnel {
         Funnel::Portable => portable_shift_left_funnel(data, word_shift, bit_shift),
@@ -108,9 +108,9 @@ pub(crate) fn shift_left(data: &mut [u64], word_shift: usize, bit_shift: u32, sc
 /// # Panics
 ///
 /// As [`shift_left`].
-pub(crate) fn shift_right(data: &mut [u64], word_shift: usize, bit_shift: u32, scalar_only: bool) {
+pub(crate) fn shift_right<const SCALAR: bool>(data: &mut [u64], word_shift: usize, bit_shift: u32) {
     assert_residual_arguments(data.len(), word_shift, bit_shift);
-    let funnel = select(scalar_only);
+    let funnel = select(SCALAR);
     record_route(funnel.route());
     match funnel {
         Funnel::Portable => portable_shift_right_funnel(data, word_shift, bit_shift),
@@ -225,11 +225,11 @@ mod tests {
 
     #[test]
     fn the_selected_route_agrees_with_the_portable_funnel() {
-        type Branch = fn(&mut [u64], usize, u32, bool);
+        type Branch = fn(&mut [u64], usize, u32);
         type Reference = fn(&[u64], usize, u32) -> Vec<u64>;
         let branches: [(&str, Branch, Reference); 2] = [
-            ("left", shift_left, reference_left),
-            ("right", shift_right, reference_right),
+            ("left", shift_left::<false>, reference_left),
+            ("right", shift_right::<false>, reference_right),
         ];
         let source: Vec<u64> = (0..9u64)
             .map(|i| 0x0123_4567_89AB_CDEF ^ (i * 0x9E37))
@@ -239,7 +239,7 @@ mod tests {
                 for (direction, branch, reference) in branches {
                     let expected = reference(&source, word_shift, bit_shift);
                     let mut actual = source.clone();
-                    branch(&mut actual, word_shift, bit_shift, false);
+                    branch(&mut actual, word_shift, bit_shift);
                     assert_eq!(
                         actual, expected,
                         "{direction}: word_shift {word_shift} bit_shift {bit_shift}"
@@ -254,13 +254,13 @@ mod tests {
         reset_last_residual_shift_route();
         assert_eq!(last_residual_shift_route(), None);
         let reported = residual_shift_route();
-        shift_left(&mut [1u64, 2, 3], 1, 5, false);
+        shift_left::<false>(&mut [1u64, 2, 3], 1, 5);
         assert_eq!(last_residual_shift_route(), Some(reported));
     }
 
     #[test]
     #[should_panic(expected = "bit_shift")]
     fn a_word_aligned_offset_is_not_this_module_s_to_run() {
-        shift_left(&mut [0u64; 2], 0, 0, false);
+        shift_left::<false>(&mut [0u64; 2], 0, 0);
     }
 }

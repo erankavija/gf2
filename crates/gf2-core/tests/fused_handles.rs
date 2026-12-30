@@ -1,15 +1,21 @@
 //! Runtime binary fields in a fused matrix update.
 use gf2_core::field::{
-    matrix::{
-        gemm_axpy_into_view_with_panel_threshold as update, last_gemm_axpy_dispatch_route,
-        FieldMatrix, GemmAxpyRoute,
-    },
+    matrix::{last_gemm_axpy_dispatch_route, FieldMatrix, GemmAxpyRoute},
     panel_gemm::PanelThreshold::Generic,
     resources::ResourcePolicy,
     FieldVec, FiniteField,
 };
-use gf2_core::gf2m::{with_gf256_classical_for_test, Gf2mElement, Gf2mField};
+use gf2_core::gf2m::{Gf2mElement, Gf2mField};
+use gf2_core::reference::{panel_gemm_axpy_into_view as update, Gf256Product, Routes};
 use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+
+fn routes(force: Option<bool>) -> Routes {
+    Routes::AUTOMATIC.with_gf256_product(match force {
+        None => Gf256Product::Automatic,
+        Some(true) => Gf256Product::Classical,
+        Some(false) => Gf256Product::PerCell,
+    })
+}
 
 fn check(fields: [&Gf2mField; 5], k: usize, factors: (u64, u64), scalar: bool, eligible: bool) {
     let [x, l, r, y, d] = fields;
@@ -41,21 +47,15 @@ fn check(fields: [&Gf2mField; 5], k: usize, factors: (u64, u64), scalar: bool, e
         .unwrap();
     let run = |force: Option<bool>| {
         let mut out = FieldMatrix::new(16, 16, old.clone());
-        let mut call = || {
-            update(
-                alpha.clone(),
-                &a.submat(.., ..),
-                &b.submat(.., ..),
-                beta.clone(),
-                out.submat_mut(.., ..),
-                Generic,
-            )
-        };
-        if let Some(enabled) = force {
-            with_gf256_classical_for_test(enabled, call)
-        } else {
-            call()
-        }
+        update(
+            routes(force),
+            alpha.clone(),
+            &a.submat(.., ..),
+            &b.submat(.., ..),
+            beta.clone(),
+            out.submat_mut(.., ..),
+            Generic,
+        );
         let route = last_gemm_axpy_dispatch_route().unwrap();
         if k == 0 || scalar || policy == Prohibit || force == Some(false) {
             assert_eq!(route, GemmAxpyRoute::PerCell);
@@ -172,6 +172,7 @@ fn incompatible_participants_panic() {
                 let right = FieldMatrix::new(16, 16, r.one());
                 let mut out = FieldMatrix::new(16, 16, d.one());
                 update(
+                    routes(force),
                     -x.one(),
                     &left.submat(.., ..),
                     &right.submat(.., ..),
@@ -180,14 +181,7 @@ fn incompatible_participants_panic() {
                     Generic,
                 );
             };
-            assert!(
-                std::panic::catch_unwind(|| match force {
-                    None => run(),
-                    Some(enabled) => with_gf256_classical_for_test(enabled, run),
-                })
-                .is_err(),
-                "{index} {force:?}"
-            );
+            assert!(std::panic::catch_unwind(run).is_err(), "{index} {force:?}");
         }
     }
 }

@@ -313,14 +313,12 @@ fn sliced_product<const PARALLEL: bool>(
             gf2_core::alg::m4rm::multiply(a, b)
         } else if leaf == 1 {
             tiled(a, b)
-        } else if leaf == 2 {
+        } else {
             gf2_core::reference::m4rm_multiply_serial(
                 m4rm_routes(env_or("SCHED_WIDTH", 8), env_or("SCHED_COUNT", 8)),
                 a,
                 b,
             )
-        } else {
-            a.strassen_mul_for_test(b, leaf, 16)
         };
         MUL_NS.fetch_add(s.elapsed().as_nanos() as u64, Ordering::Relaxed);
         p
@@ -351,8 +349,8 @@ usage: gf256-gap-probe MODE N ARGS... (N the order, REPS the timed calls after o
   binary N REPS                  BitMatrix product (M4RM)
   sched N WIDTH COUNT REPS        M4RM with a forced table schedule
   tiled N REPS                   eight-bit-table GF(2) product (TILE_W, TILE_D)
-  strassen N LEAF REPS           test-support Strassen over M4RM leaves
   sliced N LEAF REPS             measurement arm: bytes to 8 bit planes, 27 Karatsuba products, reduce, bytes
+                                 (LEAF 0 BitMatrix product, 1 tiled, 2 M4RM at SCHED_WIDTH, SCHED_COUNT)
   win N THRESH REPS              field::winograd over Gf256
 env: PBLOCK splits block rows over Rayon; PSLICED runs the 27 products as Rayon tasks;
      PERF_CTL / PERF_ACK name perf --control fifos, enabled around timed calls only";
@@ -419,19 +417,11 @@ fn main() {
             );
             report("bitmatrix-mul", &bit_bytes(&c), &bit_bytes(&(&a * &b)));
         }
-        "strassen" => {
-            let a = BitMatrix::random_seeded(n, n, 1);
-            let b = BitMatrix::random_seeded(n, n, 2);
-            let leaf = num(2);
-            assert!(a.strassen_mul_for_test(&b, leaf, 16) == &a * &b);
-            let c = measured(|| a.strassen_mul_for_test(&b, leaf, 16), num(3));
-            println!("route strassen leaf={leaf} k=16");
-            report("bitmatrix-mul", &bit_bytes(&c), &bit_bytes(&(&a * &b)));
-        }
         "sliced" => {
             let a = bytes(&matrix(n, 0xc0ffee));
             let b = bytes(&matrix(n, 0xc0ffef));
             let leaf = num(2);
+            assert!(leaf <= 2, "leaf selector {leaf}\n{USAGE}");
             let parallel = std::env::var("PSLICED").is_ok();
             let sliced = if parallel {
                 sliced_product::<true>
@@ -462,8 +452,7 @@ fn main() {
             let leaf_route = match leaf {
                 0 => "bitmatrix-mul",
                 1 => "tiled",
-                2 => "forced-schedule",
-                _ => "strassen",
+                _ => "forced-schedule",
             };
             let tasks = if parallel { "pool" } else { "serial" };
             println!(

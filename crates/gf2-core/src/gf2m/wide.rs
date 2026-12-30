@@ -23,6 +23,7 @@ mod policy_tests;
 mod product_tests;
 mod split;
 mod two_word;
+pub(crate) use split::clmul_portable_into;
 #[cfg(not(verify_lean))]
 pub(crate) use split::release_split_scratch;
 #[cfg(feature = "test-support")]
@@ -751,12 +752,16 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
     type Wide = Self;
 
     #[cfg(not(verify_lean))]
-    fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
-        super::elimination::panel_lane::<Self>()
+    fn simd_ple_panel_lane(
+        product: crate::reference::Gf256Product,
+        _sample: Option<&Self>,
+    ) -> Option<crate::field::PlePanelLane> {
+        super::elimination::panel_lane::<Self>(product)
     }
 
     #[cfg(not(verify_lean))]
     fn try_simd_ple_panel_base(
+        product: crate::reference::Gf256Product,
         matrix: &mut [Self],
         parent_cols: usize,
         m: usize,
@@ -766,7 +771,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
         pivot_cols: &mut Vec<usize>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
-        Self::simd_ple_panel_lane(None)?;
+        Self::simd_ple_panel_lane(product, None)?;
         assert_eq!(perm.len(), m);
         super::elimination::with_scratch(scratch, (), |(), s| {
             super::elimination::ple_panel(
@@ -807,8 +812,15 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
             return false;
         }
         super::elimination::with_scratch(scratch, (), |(), s| {
-            super::elimination::triangular::<_, UPPER>(choice.fused_admission, a, b, s, diagonal)
-                .is_some()
+            super::elimination::triangular::<_, UPPER>(
+                choice.gf256_product,
+                choice.fused_admission,
+                a,
+                b,
+                s,
+                diagonal,
+            )
+            .is_some()
         })
     }
 
@@ -1103,7 +1115,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> FiniteField
                 classical: true,
                 ..GemmCapability::PER_CELL
             },
-            (1, 8) if Self::BYTE_TABLES => super::byte_table::classical_capability(true),
+            (1, 8) if Self::BYTE_TABLES => {
+                super::byte_table::classical_capability(routes.gf256_product, true)
+            }
             (1, 8 | 16 | 32)
                 if !scalar_dispatch::<N, Cfg>() && crate::simd::maybe_gf2m_gemm().is_some() =>
             {
@@ -1662,25 +1676,6 @@ pub fn clmul_wide<const N: usize, const M: usize>(a: &[u64; N], b: &[u64; N]) ->
 #[inline]
 pub fn clmul_wide_slice<const N: usize>(a: &[u64; N], b: &[u64; N], out: &mut [u64]) {
     clmul_wide_dispatch::<N>(a, b, out, ProductWrite::Accumulate, false);
-}
-
-/// [`clmul_wide_slice`] when `accumulate`, otherwise the product
-/// [`clmul_wide`] writes over `out`, held for this call on the portable lane
-/// when `scalar_only`.
-#[cfg(any(test, feature = "test-support"))]
-pub fn clmul_wide_slice_with_choice<const N: usize>(
-    a: &[u64; N],
-    b: &[u64; N],
-    out: &mut [u64],
-    accumulate: bool,
-    scalar_only: bool,
-) {
-    let write = if accumulate {
-        ProductWrite::Accumulate
-    } else {
-        ProductWrite::Overwrite
-    };
-    clmul_wide_dispatch::<N>(a, b, out, write, scalar_only);
 }
 
 /// The portable bit-by-bit schoolbook carry-less product: the reference every

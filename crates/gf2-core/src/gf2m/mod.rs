@@ -25,8 +25,6 @@ pub mod wide;
 pub mod wide_config;
 mod word_basis;
 
-#[cfg(feature = "test-support")]
-pub use byte_table::with_gf256_classical_for_test;
 pub use byte_table::Gf256GemmBlocking;
 #[cfg(any(test, feature = "test-support"))]
 pub use byte_table::{

@@ -5,18 +5,19 @@ use gf2_core::field::{
     FiniteField,
 };
 use gf2_core::gf2m::{
-    take_last_gf256_gemm_route, with_gf256_classical_for_test, Gf256, Gf2mByte, Gf2mField,
-    Gf2mWideConfig, Poly11d,
+    take_last_gf256_gemm_route, Gf256, Gf2mByte, Gf2mField, Gf2mWideConfig, Poly11d,
 };
-use gf2_core::reference::{self, FusedAdmission, Routes};
+use gf2_core::reference::{self, FusedAdmission, Gf256Product, Routes};
 use std::num::NonZeroUsize;
 
-fn forced(min: usize) -> Routes {
-    Routes::AUTOMATIC
-        .with_fused_admission(FusedAdmission::MinVolume(NonZeroUsize::new(min).unwrap()))
+const CLASSICAL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::Classical);
+
+fn forced(base: Routes, min: usize) -> Routes {
+    base.with_fused_admission(FusedAdmission::MinVolume(NonZeroUsize::new(min).unwrap()))
 }
 
 fn check_schur<F: FiniteField>(
+    base: Routes,
     one: F,
     (m, k, n): (usize, usize, usize),
     eligible: bool,
@@ -39,9 +40,9 @@ fn check_schur<F: FiniteField>(
         assert_eq!(&out, if used { &expected } else { &seed });
         used
     };
-    assert_eq!(run(forced(1)), eligible, "forced {m} × {k} × {n}");
-    assert!(!run(forced(usize::MAX)));
-    assert_eq!(run(Routes::AUTOMATIC), eligible && pays, "{m} × {k} × {n}");
+    assert_eq!(run(forced(base, 1)), eligible, "forced {m} × {k} × {n}");
+    assert!(!run(forced(base, usize::MAX)));
+    assert_eq!(run(base), eligible && pays, "{m} × {k} × {n}");
 }
 
 #[test]
@@ -58,21 +59,43 @@ fn prime_panels_price_padding() {
     };
     #[cfg(not(feature = "simd"))]
     let (byte, medium) = (false, false);
-    check_schur(Fp::<7>::new(1), (3, 7, 14), byte, true);
-    check_schur(Fp::<65521>::new(1), (3, 32, 512), medium, true);
-    check_schur(Fp::<7>::new(1), (4, 5, 24), byte, true);
-    check_schur(Fp::<7>::new(1), (32, 33, 4), byte, false);
-    check_schur(Fp::<251>::new(1), (8, 3, 24), byte, true);
-    check_schur(Fp::<65521>::new(1), (4, 1, 512), medium, true);
-    check_schur(Fp::<65521>::new(1), (2, 1, 512), medium, false);
+    check_schur(Routes::AUTOMATIC, Fp::<7>::new(1), (3, 7, 14), byte, true);
+    check_schur(
+        Routes::AUTOMATIC,
+        Fp::<65521>::new(1),
+        (3, 32, 512),
+        medium,
+        true,
+    );
+    check_schur(Routes::AUTOMATIC, Fp::<7>::new(1), (4, 5, 24), byte, true);
+    check_schur(Routes::AUTOMATIC, Fp::<7>::new(1), (32, 33, 4), byte, false);
+    check_schur(Routes::AUTOMATIC, Fp::<251>::new(1), (8, 3, 24), byte, true);
+    check_schur(
+        Routes::AUTOMATIC,
+        Fp::<65521>::new(1),
+        (4, 1, 512),
+        medium,
+        true,
+    );
+    check_schur(
+        Routes::AUTOMATIC,
+        Fp::<65521>::new(1),
+        (2, 1, 512),
+        medium,
+        false,
+    );
 }
 
 #[test]
 fn byte_schur_prices_packing() {
-    with_gf256_classical_for_test(true, || {
-        check_schur(Gf256::<Poly11d>::new(1), (8, 9, 32), true, true);
-        check_schur(Gf256::<Poly11d>::new(1), (64, 65, 2), true, false);
-    });
+    check_schur(CLASSICAL, Gf256::<Poly11d>::new(1), (8, 9, 32), true, true);
+    check_schur(
+        CLASSICAL,
+        Gf256::<Poly11d>::new(1),
+        (64, 65, 2),
+        true,
+        false,
+    );
 }
 
 struct Quartic;
@@ -85,41 +108,51 @@ impl Gf2mWideConfig<1> for Quartic {
 #[test]
 fn coefficient_tables_amortize_across_rows() {
     for (m, pays) in [(2, false), (8, true)] {
-        check_schur(Gf2mByte::<Quartic>::new(1), (m, 7, 8), true, pays);
-        check_schur(Gf2mByte::<Quartic>::new(1), (m, 7, 9), true, pays);
+        check_schur(
+            Routes::AUTOMATIC,
+            Gf2mByte::<Quartic>::new(1),
+            (m, 7, 8),
+            true,
+            pays,
+        );
+        check_schur(
+            Routes::AUTOMATIC,
+            Gf2mByte::<Quartic>::new(1),
+            (m, 7, 9),
+            true,
+            pays,
+        );
     }
 }
 
 fn check_triangular_leaf<F: FiniteField>(one: F, widths: &[(usize, bool)]) {
-    with_gf256_classical_for_test(true, || {
-        let zero = one.zero_like();
-        let a = FieldMatrix::new(8, 8, one.clone());
-        for &(n, pays) in widths {
-            let b = FieldMatrix::new(8, n, one.clone());
-            for (route, want) in [
-                (Routes::AUTOMATIC, pays),
-                (forced(1), true),
-                (forced(usize::MAX), false),
-            ] {
-                let mut out = b.clone();
-                assert_eq!(
-                    F::try_triangular_leaf::<false>(
-                        route,
-                        &a.submat(.., ..),
-                        &mut out.submat_mut(.., ..),
-                        None,
-                        UnitDiag::Stored
-                    ),
-                    want,
-                    "8 by {n}, {route:?}"
-                );
-                for i in 0..8 {
-                    let expected = if !want || i == 0 { &one } else { &zero };
-                    assert!(out.row(i).iter().all(|v| v == expected));
-                }
+    let zero = one.zero_like();
+    let a = FieldMatrix::new(8, 8, one.clone());
+    for &(n, pays) in widths {
+        let b = FieldMatrix::new(8, n, one.clone());
+        for (route, want) in [
+            (CLASSICAL, pays),
+            (forced(CLASSICAL, 1), true),
+            (forced(CLASSICAL, usize::MAX), false),
+        ] {
+            let mut out = b.clone();
+            assert_eq!(
+                F::try_triangular_leaf::<false>(
+                    route,
+                    &a.submat(.., ..),
+                    &mut out.submat_mut(.., ..),
+                    None,
+                    UnitDiag::Stored
+                ),
+                want,
+                "8 by {n}, {route:?}"
+            );
+            for i in 0..8 {
+                let expected = if !want || i == 0 { &one } else { &zero };
+                assert!(out.row(i).iter().all(|v| v == expected));
             }
         }
-    });
+    }
 }
 
 #[test]
@@ -141,7 +174,11 @@ fn quartic_leaf_pays_for_the_codec() {
 #[test]
 fn runtime_packing_and_inner_products_decide_separately() {
     let field = Gf2mField::gf256();
-    let vector = gf2_core::gf2m::Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
+    let vector = gf2_core::gf2m::Gf2mElement::simd_ple_panel_lane(
+        Gf256Product::Automatic,
+        Some(&field.one()),
+    )
+    .is_some();
     for (m, n, packed, product) in [
         (8, 3, false, false),
         (8, 32, true, false),
@@ -174,7 +211,11 @@ fn runtime_packing_and_inner_products_decide_separately() {
 #[test]
 fn triangle_products_match_scalar_substitution_at_strip_edges() {
     let field = Gf2mField::gf256();
-    let vector = gf2_core::gf2m::Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
+    let vector = gf2_core::gf2m::Gf2mElement::simd_ple_panel_lane(
+        Gf256Product::Automatic,
+        Some(&field.one()),
+    )
+    .is_some();
     for m in [32, 64] {
         for stride in [Some(1), Some(13), None] {
             let a = FieldMatrix::from_row_major(
@@ -211,7 +252,11 @@ fn triangle_products_match_scalar_substitution_at_strip_edges() {
                         expected.set(i, j, value);
                     }
                 }
-                for route in [forced(m * m * n), forced(1), Routes::AUTOMATIC] {
+                for route in [
+                    forced(Routes::AUTOMATIC, m * m * n),
+                    forced(Routes::AUTOMATIC, 1),
+                    Routes::AUTOMATIC,
+                ] {
                     let mut out = input.clone();
                     take_last_gf256_gemm_route();
                     reference::trsm_lower(route, a.submat(.., ..), out.submat_mut(.., ..));
@@ -220,7 +265,7 @@ fn triangle_products_match_scalar_substitution_at_strip_edges() {
                         gf2_core::field::matrix::gemm_axpy_route(m / 2, m / 2, n)
                             == gf2_core::field::matrix::GemmAxpyRoute::WholeGemm
                     } else {
-                        route == forced(1)
+                        route == forced(Routes::AUTOMATIC, 1)
                     };
                     assert_eq!(
                         take_last_gf256_gemm_route().is_some(),

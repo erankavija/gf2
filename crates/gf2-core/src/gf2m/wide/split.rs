@@ -360,6 +360,26 @@ pub(super) fn clmul_array_into<const N: usize>(
     plan.run(a, b, out, write, scratch);
 }
 
+/// The product of two `n`-word operands on the portable lane, split as on a
+/// host with no kernel and written to `out` as `write` says.
+///
+/// # Panics
+///
+/// As [`clmul_slice`].
+pub(crate) fn clmul_portable_into(a: &[u64], b: &[u64], out: &mut [u64], write: ProductWrite) {
+    check_lengths(a, b, out);
+    if a.is_empty() {
+        return;
+    }
+    let plan = Plan {
+        basecase: 1,
+        leaf: 1,
+        kernels: Kernels::detect(true),
+    };
+    let mut scratch = vec![0; plan.total_scratch_words(a.len(), write)];
+    plan.run(a, b, out, write, &mut scratch);
+}
+
 std::thread_local! {
     // Caller-owned split scratch was slower (CORE-09, @/issue/7556f4cf).
     static SCRATCH: RefCell<ThreadBuffers<[Vec<u64>; 1]>> =

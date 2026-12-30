@@ -160,7 +160,7 @@ pub(super) fn leaf_max_dim(choice: Routes) -> usize {
 
 fn trsm_base_max_dim<F: FiniteField>(choice: Routes, a: &MatView<'_, F>, cols: usize) -> usize {
     let base = leaf_max_dim(choice);
-    if F::simd_ple_panel_lane(None) == Some(super::PlePanelLane::Byte)
+    if F::simd_ple_panel_lane(choice.gf256_product, None) == Some(super::PlePanelLane::Byte)
         && F::cardinality_log2_hint() == Some(4)
         && a.rows() != 0
         && a.row_slice(0)[0].extension_degree() == 4
@@ -577,7 +577,8 @@ fn update_route_is_forced<F: FiniteField>(
 ) -> bool {
     !blocks.is_direct(m)
         && tuning::skinny_output(choice).route == tuning::SkinnyOutputRoute::ForceSkinny
-        && F::simd_ple_panel_lane(Some(sample)) == Some(super::PlePanelLane::Byte)
+        && F::simd_ple_panel_lane(choice.gf256_product, Some(sample))
+            == Some(super::PlePanelLane::Byte)
 }
 
 /// Runs `op` on packed rows of `b`. The passes over `a` and `b` decide the
@@ -596,7 +597,8 @@ fn try_packed<F: FiniteField, const UPPER: bool>(
         return None;
     }
     if op == TriangularOp::MultiplyUnitLower && n != m
-        || F::simd_ple_panel_lane(Some(&a.row_slice(0)[0])) != Some(super::PlePanelLane::Byte)
+        || F::simd_ple_panel_lane(choice.gf256_product, Some(&a.row_slice(0)[0]))
+            != Some(super::PlePanelLane::Byte)
         || !admits_triangle(choice.fused_admission, m, n)
         || update_route_is_forced(choice, &a.row_slice(0)[0], m, blocks)
     {
@@ -2235,6 +2237,7 @@ mod tests {
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
     use crate::gf2m::{Gf2mElement, Gf2mField, Gf2mWide, Poly11b};
     use crate::gfp::Fp;
+    use crate::reference::Gf256Product;
     use proptest::prelude::*;
 
     fn runtime_fields() -> (Gf2mField, Gf2mField, Gf2mField) {
@@ -2692,7 +2695,7 @@ mod tests {
     #[test]
     fn packed_rows_reuse_the_triangle_across_columns() {
         let field = Gf2mField::gf256();
-        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one()));
+        let lane = Gf2mElement::simd_ple_panel_lane(Gf256Product::Automatic, Some(&field.one()));
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         if std::is_x86_feature_detected!("avx2") {
             assert_eq!(lane, Some(crate::field::PlePanelLane::Byte));
@@ -2736,7 +2739,8 @@ mod tests {
     fn blocked_solves_run_packed_rows_in_the_given_blocks() {
         use crate::gf2m::take_last_gf256_gemm_route;
         let field = Gf2mField::gf256();
-        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
+        let lane =
+            Gf2mElement::simd_ple_panel_lane(Gf256Product::Automatic, Some(&field.one())).is_some();
         type Blocked = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>, usize);
         type Forced = fn(Routes, MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>, usize);
         let solves: [(Run, Blocked, Forced); 2] = [
@@ -2789,7 +2793,8 @@ mod tests {
     #[test]
     fn panels_of_order_one_run_on_a_small_stack() {
         let field = Gf2mField::gf256();
-        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
+        let lane =
+            Gf2mElement::simd_ple_panel_lane(Gf256Product::Automatic, Some(&field.one())).is_some();
         let [a, b] = runtime_operands(&field, 1024, 4, false);
         let [solved, multiplied] =
             [[trsm_lower, trsm_upper], [trmm_lower, trmm_upper]].map(|runs| {
@@ -2861,7 +2866,7 @@ mod tests {
     fn a_packed_solve_requests_its_tables_once() {
         use crate::field::resources::TableKind::ByteRegistry;
         let field = Gf2mField::gf256();
-        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one()));
+        let lane = Gf2mElement::simd_ple_panel_lane(Gf256Product::Automatic, Some(&field.one()));
         let [a, b] = runtime_operands(&field, 64, 64, true);
         for solve in [trsm_lower, trsm_upper] {
             take_table_observations();

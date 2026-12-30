@@ -161,7 +161,10 @@ impl BitPoly {
     /// Multiplies with the dispatched carry-less product in O(M(n)) word
     /// operations. Unequal widths use blocks of the shorter operand's width.
     pub fn mul(&self, rhs: &Self) -> Self {
-        self.mul_split(rhs, ClmulSplit::structural())
+        let split = ClmulSplit::structural();
+        self.mul_blocks(rhs, |a, b, out| {
+            clmul_slice_overwrite_with(a, b, out, split);
+        })
     }
 
     /// Returns the product reduced modulo `modulus` using one multiplication
@@ -209,14 +212,13 @@ impl BitPoly {
         result
     }
 
-    /// [`BitPoly::mul`] with its products held on the portable lane when
-    /// `scalar_only`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn mul_with_choice(&self, rhs: &Self, scalar_only: bool) -> Self {
-        self.mul_split(rhs, ClmulSplit::structural_for(scalar_only))
-    }
-
-    fn mul_split(&self, rhs: &Self, split: ClmulSplit) -> Self {
+    /// The block walk of [`Self::mul`], where `multiply` writes the product of
+    /// two operands of equal width.
+    pub(crate) fn mul_blocks(
+        &self,
+        rhs: &Self,
+        multiply: impl Fn(&[u64], &[u64], &mut [u64]),
+    ) -> Self {
         let (short, long) = if self.words.len() <= rhs.words.len() {
             (self, rhs)
         } else {
@@ -228,7 +230,7 @@ impl BitPoly {
         }
         if n == long.words.len() {
             let mut out = vec![0; 2 * n];
-            clmul_slice_overwrite_with(&short.words, &long.words, &mut out, split);
+            multiply(&short.words, &long.words, &mut out);
             return BitPoly::from_words(out);
         }
 
@@ -237,11 +239,11 @@ impl BitPoly {
         let mut product = vec![0; 2 * n];
         for (i, chunk) in long.words.chunks(n).enumerate() {
             if chunk.len() == n {
-                clmul_slice_overwrite_with(&short.words, chunk, &mut product, split);
+                multiply(&short.words, chunk, &mut product);
             } else {
                 let mut padded = vec![0; n];
                 padded[..chunk.len()].copy_from_slice(chunk);
-                clmul_slice_overwrite_with(&short.words, &padded, &mut product, split);
+                multiply(&short.words, &padded, &mut product);
             }
             let len = n + chunk.len();
             xor_inplace(&mut out[i * n..i * n + len], &product[..len]);

@@ -20,7 +20,7 @@ use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
 
-use gf2_core::reference::Routes;
+use gf2_core::reference::{charpoly_cubic_generic, Routes};
 
 #[path = "support/tower_fields.rs"]
 mod tower_fields;
@@ -525,11 +525,15 @@ fn conformance_with<F: PanelCarrier>(
         if n == 0 && !const_empty {
             let a = FieldMatrix::new(0, 0, zero.clone());
             assert!(catch_unwind(AssertUnwindSafe(|| a.charpoly())).is_err());
-            assert!(catch_unwind(AssertUnwindSafe(|| a.charpoly_cubic_generic_route())).is_err());
+            assert!(catch_unwind(AssertUnwindSafe(|| charpoly_cubic_generic(
+                Routes::AUTOMATIC,
+                &a
+            )))
+            .is_err());
             continue;
         }
         for (family, a) in families(n, &zero, &element) {
-            let expected: FieldPoly<F> = a.charpoly_cubic_generic_route();
+            let expected: FieldPoly<F> = charpoly_cubic_generic(Routes::AUTOMATIC, &a);
             assert_eq!(expected.degree(), Some(n), "order {n}, {family}");
             assert_eq!(routes.on(&a).charpoly(), expected, "order {n}, {family}");
         }

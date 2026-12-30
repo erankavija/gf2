@@ -73,8 +73,8 @@ shape, the element size and the per-core L2, with no setting.
 `gemm_winograd` peels a level when the half dimension $h$ meets
 $h^2 s \ge L_2/2$ for $s$-byte elements and the field's own product takes
 no subcubic route at that shape, such as the bit-sliced $\mathbb{F}_{2^8}$
-product. Use `BitMatrix::matvec_with_route` to select the scalar or SIMD
-lane per call.
+product. Tests and comparisons select the scalar or SIMD matrix-vector lane
+per call with `gf2_core::reference::matvec`.
 The tuning envelope applies process-wide to runtime selectors.
 `gf2_core::tuning::install` accepts one envelope, once, before the first
 tuning read; after a read it returns `AlreadyResolved`, and the process keeps

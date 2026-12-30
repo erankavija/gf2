@@ -6,6 +6,7 @@
 #![allow(missing_docs)]
 
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
+use gf2_core::reference::{shift_left_scalar, shift_right_scalar};
 use gf2_core::residual_shift::{last_residual_shift_route, reset_last_residual_shift_route};
 use gf2_core::BitVec;
 use serde::{Deserialize, Serialize};
@@ -149,7 +150,8 @@ fn apply_shift(vector: &mut BitVec, direction: Direction, offset: usize, scalar_
     match (left, scalar_only) {
         (true, false) => vector.shift_left(offset),
         (false, false) => vector.shift_right(offset),
-        (_, true) => vector.shift_with_residual_choice(offset, left, true),
+        (true, true) => shift_left_scalar(vector, offset),
+        (false, true) => shift_right_scalar(vector, offset),
     }
 }
 

@@ -973,6 +973,7 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_ple_panel_base(
+        _product: crate::reference::Gf256Product,
         matrix: &mut [Self],
         parent_cols: usize,
         m: usize,
@@ -1004,7 +1005,10 @@ impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     /// that admits the prime's tables. Returns `None` otherwise.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<PlePanelLane> {
+    fn simd_ple_panel_lane(
+        _product: crate::reference::Gf256Product,
+        _sample: Option<&Self>,
+    ) -> Option<PlePanelLane> {
         simd_ops::fp_ple_panel_lane::<P, M>()
     }
 }

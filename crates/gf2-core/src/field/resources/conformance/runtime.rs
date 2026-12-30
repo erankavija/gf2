@@ -499,76 +499,72 @@ fn byte_hooks_validate_all_handles_before_binding() {
             let y = last.element(3);
             // The classical GEMM hook requires one shared descriptor.
             let lane = if allowed { field.element(3) } else { y.clone() };
-            with_gf256_classical_for_test(true, || {
-                let mut out = [field.zero()];
-                take_table_observations();
-                assert_eq!(
-                    F::try_simd_gemm_classical(
-                        Routes::AUTOMATIC,
-                        &[x.clone(), x.clone()],
-                        &[x.clone(), lane.clone()],
-                        1,
-                        2,
-                        1,
-                        &mut out,
-                        None
-                    ),
-                    allowed
-                );
-                assert_registry_access(allowed);
-                assert_eq!(
-                    F::try_simd_axpy(Routes::AUTOMATIC, &mut out, &x, &[lane]),
-                    allowed
-                );
-                assert_registry_access(allowed);
-                assert_eq!(
-                    out[0],
-                    if allowed {
-                        field.element(4)
-                    } else {
-                        field.zero()
-                    }
-                );
-                let mut panel = [x.clone(), y.clone()];
-                let rank = F::try_simd_ple_panel_base(
-                    &mut panel,
+            let mut out = [field.zero()];
+            take_table_observations();
+            assert_eq!(
+                F::try_simd_gemm_classical(
+                    CLASSICAL,
+                    &[x.clone(), x.clone()],
+                    &[x.clone(), lane.clone()],
                     1,
                     2,
-                    0,
                     1,
-                    &mut [0, 1],
-                    &mut Vec::new(),
+                    &mut out,
+                    None
+                ),
+                allowed
+            );
+            assert_registry_access(allowed);
+            assert_eq!(F::try_simd_axpy(CLASSICAL, &mut out, &x, &[lane]), allowed);
+            assert_registry_access(allowed);
+            assert_eq!(
+                out[0],
+                if allowed {
+                    field.element(4)
+                } else {
+                    field.zero()
+                }
+            );
+            let mut panel = [x.clone(), y.clone()];
+            let rank = F::try_simd_ple_panel_base(
+                Gf256Product::Classical,
+                &mut panel,
+                1,
+                2,
+                0,
+                1,
+                &mut [0, 1],
+                &mut Vec::new(),
+                None,
+            );
+            assert_eq!(rank, allowed.then_some(1));
+            assert_registry_access(allowed);
+            let a = carrier_families::diagonal(64, &field.zero(), |_| x.clone());
+            let mut b = FieldMatrix::new(64, 64, x.clone());
+            b.set(63, 63, y.clone());
+            let mut out = FieldMatrix::new(64, 64, field.zero());
+            assert_eq!(
+                F::try_simd_schur_update(
+                    CLASSICAL,
+                    &a.submat(.., ..),
+                    &b.submat(.., ..),
+                    &mut out.submat_mut(.., ..),
+                    None
+                ),
+                allowed
+            );
+            assert_registry_access(allowed);
+            assert_eq!(
+                F::try_triangular_leaf::<true>(
+                    CLASSICAL,
+                    &a.submat(..8, ..8),
+                    &mut b.submat_mut(56.., ..),
                     None,
-                );
-                assert_eq!(rank, allowed.then_some(1));
-                assert_registry_access(allowed);
-                let a = carrier_families::diagonal(64, &field.zero(), |_| x.clone());
-                let mut b = FieldMatrix::new(64, 64, x.clone());
-                b.set(63, 63, y.clone());
-                let mut out = FieldMatrix::new(64, 64, field.zero());
-                assert_eq!(
-                    F::try_simd_schur_update(
-                        Routes::AUTOMATIC,
-                        &a.submat(.., ..),
-                        &b.submat(.., ..),
-                        &mut out.submat_mut(.., ..),
-                        None
-                    ),
-                    allowed
-                );
-                assert_registry_access(allowed);
-                assert_eq!(
-                    F::try_triangular_leaf::<true>(
-                        Routes::AUTOMATIC,
-                        &a.submat(..8, ..8),
-                        &mut b.submat_mut(56.., ..),
-                        None,
-                        UnitDiag::Stored
-                    ),
-                    allowed
-                );
-                assert_registry_access(allowed);
-            });
+                    UnitDiag::Stored
+                ),
+                allowed
+            );
+            assert_registry_access(allowed);
         }
     }
 }

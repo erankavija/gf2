@@ -1,15 +1,16 @@
 //! Shared conformance suite for the wide carry-less product: the public
 //! [`clmul_wide`] and [`clmul_wide_slice`] API, the capability dispatch and the
-//! portable fallback a call is held on by its scalar choice are compared, over the complete double-width
-//! output, against the independent shift-and-XOR oracle [`bitwise_product`].
+//! portable product of [`clmul_wide_portable`] are compared, over the complete
+//! double-width output, against the independent shift-and-XOR oracle [`bitwise_product`].
 
 #![cfg(feature = "test-support")]
 
 use gf2_core::gf2m::wide::{
     clmul_slice, clmul_slice_overwrite, clmul_wide, clmul_wide_slice, clmul_wide_slice_portable,
-    clmul_wide_slice_with_choice, last_clmul_wide_lane, WideProductLane,
+    last_clmul_wide_lane, WideProductLane,
 };
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
+use gf2_core::reference::clmul_wide_portable;
 use gf2_core::rng::splitmix64;
 
 const RANDOM_PAIRS: usize = 48;
@@ -184,11 +185,16 @@ fn two_word_writes_match_the_oracle_and_padded_reference() {
                 clmul_slice_overwrite(&a, &b, &mut reference);
             }
             assert_eq!(reference, expected);
-            for scalar in [false, true] {
-                let mut fixed = dirty;
-                clmul_wide_slice_with_choice(&a, &b, &mut fixed, accumulate, scalar);
-                assert_eq!(fixed, expected);
+            let mut fixed = dirty;
+            clmul_wide_portable(&a, &b, &mut fixed, accumulate);
+            assert_eq!(fixed, expected);
+            let mut fixed = dirty;
+            if accumulate {
+                clmul_wide_slice(&a, &b, &mut fixed);
+            } else {
+                fixed = clmul_wide::<2, 4>(&a, &b);
             }
+            assert_eq!(fixed, expected);
         }
     }
 }
@@ -210,8 +216,8 @@ fn expected_lane() -> WideProductLane {
 }
 
 /// Asserts that both public entry points run on the dispatched lane of width
-/// `N`, and that the scalar choice holds the same calls on the portable
-/// fallback without changing a single output word.
+/// `N`, and that [`clmul_wide_portable`] runs both write modes on the portable
+/// lane without changing a single output word.
 fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
     let lane = expected_lane();
     eprintln!("dispatch-lane-witness N={N} lane={}", lane.name());
@@ -232,18 +238,18 @@ fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
     );
 
     let mut portable_owned = vec![u64::MAX; M];
-    clmul_wide_slice_with_choice::<N>(&a, &b, &mut portable_owned, false, true);
+    clmul_wide_portable::<N>(&a, &b, &mut portable_owned, false);
     assert_eq!(
         last_clmul_wide_lane(),
         WideProductLane::Portable,
-        "clmul_wide::<{N}, {M}> ignored the scalar choice"
+        "the portable overwrite at width {N} left its lane"
     );
     let mut portable_slice = vec![0u64; M];
-    clmul_wide_slice_with_choice::<N>(&a, &b, &mut portable_slice, true, true);
+    clmul_wide_portable::<N>(&a, &b, &mut portable_slice, true);
     assert_eq!(
         last_clmul_wide_lane(),
         WideProductLane::Portable,
-        "clmul_wide_slice::<{N}> ignored the scalar choice"
+        "the portable accumulation at width {N} left its lane"
     );
 
     assert_eq!(
@@ -257,15 +263,14 @@ fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
     );
 }
 
-/// Asserts the portable fallback the scalar choice holds a call on produces
-/// the oracle's words at width `N` for every operand pair, which is the
-/// coverage a host outside `clmul_wide_dispatch`'s dispatch predicate gets
+/// Asserts that [`clmul_wide_portable`] produces the oracle's words at width
+/// `N` for every operand pair, which is the coverage a host outside `clmul_wide_dispatch`'s dispatch predicate gets
 /// from its own dispatch.
 fn check_portable_fallback<const N: usize, const M: usize>(seed: u64) {
     for (a, b) in pairs::<N>(seed) {
         let expected = bitwise_product::<N>(&a, &b);
         let mut owned = vec![u64::MAX; M];
-        clmul_wide_slice_with_choice::<N>(&a, &b, &mut owned, false, true);
+        clmul_wide_portable::<N>(&a, &b, &mut owned, false);
         assert_eq!(
             owned.as_slice(),
             expected.as_slice(),
@@ -273,7 +278,7 @@ fn check_portable_fallback<const N: usize, const M: usize>(seed: u64) {
         );
         assert_eq!(last_clmul_wide_lane(), WideProductLane::Portable);
         let mut slice = vec![0u64; M];
-        clmul_wide_slice_with_choice::<N>(&a, &b, &mut slice, true, true);
+        clmul_wide_portable::<N>(&a, &b, &mut slice, true);
         assert_eq!(
             slice.as_slice(),
             expected.as_slice(),

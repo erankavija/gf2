@@ -39,7 +39,10 @@ fn check_windows<const P: u64>() {
     assert_eq!(scalar, (ORDER, PleBaseRoute::ScalarBase));
     assert_eq!(panel, None);
 
-    let lane = <Fp<P> as FiniteField>::simd_ple_panel_lane(a.as_data_slice().first());
+    let lane = <Fp<P> as FiniteField>::simd_ple_panel_lane(
+        Gf256Product::Automatic,
+        a.as_data_slice().first(),
+    );
     let (_, ordinary) = windows(Routes::AUTOMATIC, &a);
     let Some(ordinary) = ordinary else {
         return;
@@ -65,7 +68,7 @@ fn check_binary64<const P: u64>() {
     let order = tuning::active().prime_route().resident_min_order();
     let disabled = shaped(PleShape::AUTOMATIC.with_byte_lane(BytePanelLane::Disabled));
     let available = gf2_kernels_simd::fp_medium_f64::detect().is_some()
-        && Fp::<P>::simd_ple_panel_lane(None) == Some(PlePanelLane::Byte);
+        && Fp::<P>::simd_ple_panel_lane(Gf256Product::Automatic, None) == Some(PlePanelLane::Byte);
     for n in [order - 1, order] {
         let a = random(n, n, 113, Fp::<P>::new);
         let expected = (a.clone().ple(), a.rref(), a.inv());

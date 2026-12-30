@@ -3,6 +3,12 @@
 # M4RIE at orders 1024-4096, and the go/no-go part `req01` of @/issue/49c91433
 # under the rule of @/issue/ddb90ffb's recommendation.
 #
+# It compares the gf2 square product over GF(2^8), by its default, byte-block,
+# bit-sliced and Winograd routes, with M4RIE's sliced products, and the gf2
+# `BitMatrix` product under the bit-sliced route, by its default, forced M4RM
+# table schedules and an eight-bit-table product, with M4RI's auto and M4RM
+# products. --list names the comparison of each part.
+#
 # Usage: gf256-gap.sh --list | build | PART. CPUS (a taskset list; one CPU for
 # every part but `slot`) is required for every timed part. Each part writes
 # its output to
@@ -55,7 +61,7 @@ case "$part" in
   --list)
     echo "build: cargo build of the probe (untimed)"
     echo "counters: perf counts of gf2 gemm and the block kernel at strides n, n+64, n+256; orders 1024-4096, two rounds"
-    echo "binary: gf2 BitMatrix product and test-support Strassen against M4RI auto, then the serial sliced route"
+    echo "binary: gf2 BitMatrix product against M4RI auto, then the serial sliced route over that product"
     echo "routes: same-condition M4RIE sliced Karatsuba against gf2 default, sliced and Winograd routes, two rounds"
     echo "leaf: gf2 BitMatrix product and table schedules against M4RI auto and m4rm on four builds, two rounds"
     echo "tiled: gf2 M4RM against the eight-bit-table product at 16-word tiles, four chunks per slab"
@@ -92,10 +98,9 @@ case "$part" in
     for n in 1024 2048 4096; do
       r=$((n == 4096 ? 3 : 5))
       counted binary "$n" "$r"
-      for leaf in 512 1024; do ((leaf < n)) && counted strassen "$n" "$leaf" "$r"; done
       for b in default m4ri-l2-256k m4ri-nosse2; do reference m4ri "$b" 2 "$n" auto 3; done
     done
-    for n in 1024 2048 4096; do for leaf in 0 1024; do ((leaf < n)) && counted sliced "$n" "$leaf" 2; done; done ;;
+    for n in 1024 2048 4096; do counted sliced "$n" 0 2; done ;;
   routes)
     for _ in 1 2; do
       reference m4rie m4ri-l2-256k 285 1024 sliced-karatsuba 5; g auto 1024 5; g sliced 1024 0 3

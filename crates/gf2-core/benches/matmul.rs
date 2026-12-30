@@ -7,6 +7,7 @@ use gf2_core::kernels::scalar::SCALAR_BACKEND;
 use gf2_core::kernels::select_backend_for_size;
 use gf2_core::kernels::Backend;
 use gf2_core::matrix::BitMatrix;
+use gf2_core::reference::{mul_row_xor, Routes};
 
 const FALLBACK_ROWS: usize = 512;
 const FALLBACK_INNER: usize = 1;
@@ -76,8 +77,8 @@ fn bench_matmul_square(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_matmul_square_strassen_compare(c: &mut Criterion) {
-    let mut group = c.benchmark_group("matmul_square_strassen_compare");
+fn bench_matmul_square_dispatch(c: &mut Criterion) {
+    let mut group = c.benchmark_group("matmul_square_dispatch");
     group.sample_size(10);
 
     for size in [1024, 2048, 4096, 8192].iter() {
@@ -95,19 +96,6 @@ fn bench_matmul_square_strassen_compare(c: &mut Criterion) {
                 let _result = black_box(&a) * black_box(&b);
             });
         });
-
-        if *size >= 2048 {
-            group.bench_with_input(
-                BenchmarkId::new("strassen_forced_1", size),
-                size,
-                |bench, _| {
-                    bench.iter(|| {
-                        let _result =
-                            black_box(&a).strassen_mul_for_test(black_box(&b), size / 2, 1);
-                    });
-                },
-            );
-        }
     }
 
     group.finish();
@@ -145,7 +133,7 @@ fn bench_row_xor_fallback(c: &mut Criterion) {
 
     group.bench_function(BenchmarkId::new("dispatch_helper", "512x1x8192"), |bench| {
         bench.iter(|| {
-            let _result = black_box(&lhs).mul_row_xor_for_test(black_box(&rhs));
+            let _result = mul_row_xor(Routes::AUTOMATIC, black_box(&lhs), black_box(&rhs));
         });
     });
 
@@ -161,7 +149,7 @@ fn bench_row_xor_fallback(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_matmul_square,
-    bench_matmul_square_strassen_compare,
+    bench_matmul_square_dispatch,
     bench_matmul_rectangular,
     bench_row_xor_fallback
 );

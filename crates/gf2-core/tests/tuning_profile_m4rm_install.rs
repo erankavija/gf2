@@ -1,7 +1,7 @@
 //! Forced group geometry is used by matrix products and binary matrix polynomials.
 
 use gf2_core::alg::m4rm::{m4rm_effective_schedule_observation, M4rmEffectiveScheduleObservation};
-use gf2_core::reference::{m4rm_schedule, Extent, M4rmShape, Routes, SkinnyOutput};
+use gf2_core::reference::{m4rm_schedule, mul_row_xor, Extent, M4rmShape, Routes, SkinnyOutput};
 use gf2_core::BitMatrix;
 
 fn geometry() -> Routes {
@@ -21,7 +21,10 @@ fn forced_m4rm_geometry_reaches_product() {
     let route = m4rm_schedule(routes, 131, 257);
     let lhs = BitMatrix::random_seeded(16, 131, 1);
     let rhs = BitMatrix::random_seeded(131, 257, 2);
-    assert_eq!(routes.on(&lhs) * &rhs, lhs.mul_row_xor_for_test(&rhs));
+    assert_eq!(
+        routes.on(&lhs) * &rhs,
+        mul_row_xor(Routes::AUTOMATIC, &lhs, &rhs)
+    );
     assert_eq!(
         m4rm_effective_schedule_observation(),
         M4rmEffectiveScheduleObservation::Completed(route)

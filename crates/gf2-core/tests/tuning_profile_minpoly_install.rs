@@ -3,7 +3,7 @@
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::vec::FieldVec;
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{OfferWindow, Routes};
+use gf2_core::reference::{minpoly_generic, OfferWindow, Routes};
 
 #[test]
 fn a_long_window_reaches_the_krylov_sequence() {
@@ -18,6 +18,9 @@ fn a_long_window_reaches_the_krylov_sequence() {
     u.set(0, Fp::new(1));
     let v = FieldVec::from(vec![Fp::<7>::new(1); n]);
     assert_eq!(routes.on(&a).minpoly_krylov_offer(&u, &v), (None, false));
-    assert_eq!(routes.on(&a).minpoly(), a.minpoly_generic_route());
+    assert_eq!(
+        routes.on(&a).minpoly(),
+        minpoly_generic(Routes::AUTOMATIC, &a)
+    );
     assert_eq!(routes.on(&a).minpoly(), a.minpoly());
 }

@@ -25,13 +25,16 @@ use std::num::NonZeroUsize;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    last_gf256_table_lane, take_last_gf256_gemm_route, with_gf256_classical_for_test,
-    DvbT2Degree16, Gf256GemmRoute, Gf256TableLane, Gf2mElement, Gf2mElement_, Gf2mField,
-    Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
+    last_gf256_table_lane, take_last_gf256_gemm_route, DvbT2Degree16, Gf256GemmRoute,
+    Gf256TableLane, Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig,
+    Poly11b, Poly11d, ScalarDispatch,
 };
 use gf2_core::reference::{
-    self, Extent, Gf256Padding, Routes, SkinnyBytes, SkinnyOutput, SlicedProduct,
+    self, Extent, Gf256Padding, Gf256Product, Routes, SkinnyBytes, SkinnyOutput, SlicedProduct,
 };
+
+const CLASSICAL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::Classical);
+const PER_CELL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::PerCell);
 
 const FORCE: SkinnyOutput = SkinnyOutput::Force {
     tile_cols: Extent::Automatic,
@@ -1069,14 +1072,13 @@ fn gf256_classical_availability_uses_the_field_degree() {
         );
     }
     let smaller_field = Gf2mField::new(4, 0x13);
-    with_gf256_classical_for_test(true, || {
-        assert!(
-            !smaller_field
-                .element(1)
-                .gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC, 32, 32, 16)
-                .classical
-        );
-    });
+    assert!(
+        !smaller_field
+            .element(1)
+            .gemm_capability_for(CLASSICAL, 32, 32, 16)
+            .classical
+    );
+
     // The dynamic type alone cannot distinguish degree eight from other fields.
     assert!(
         !<Gf2mElement as FiniteField>::gemm_capability(
@@ -1114,7 +1116,7 @@ fn check_fused_and_solve<F: FiniteField>(
     minimum_rhs: usize,
     matrix: impl Fn(usize, usize, &[u8]) -> FieldMatrix<F>,
 ) {
-    use gf2_core::field::matrix::run_gemm_axpy_dispatch_for_test;
+    use gf2_core::field::panel_gemm::PanelThreshold;
     use gf2_core::field::triangular::{
         last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
     };
@@ -1146,18 +1148,24 @@ fn check_fused_and_solve<F: FiniteField>(
         let bytes = seeded_bytes(0x9eed_0012, n * cols);
         let x = matrix(n, cols, &bytes);
         let b = matrix(n, cols, &schoolbook_gemm(&left, &bytes, (n, n, cols), poly));
-        for classical in [false, true] {
-            with_gf256_classical_for_test(classical, || {
-                let mut out = x.clone();
-                run_gemm_axpy_dispatch_for_test(&a, &x, &mut out);
-                assert_eq!(out, b);
-                reset_last_effective_trsm_panel_rows();
-                assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
-                assert_eq!(
-                    last_effective_trsm_panel_rows().is_some(),
-                    classical && cols >= minimum_rhs
-                );
-            });
+        for (routes, classical) in [(PER_CELL, false), (CLASSICAL, true)] {
+            let mut out = x.clone();
+            reference::panel_gemm_axpy_into_view(
+                routes,
+                a.get(0, 0).one_like(),
+                &a.submat(.., ..),
+                &x.submat(.., ..),
+                a.get(0, 0).zero_like(),
+                out.submat_mut(.., ..),
+                PanelThreshold::Structural,
+            );
+            assert_eq!(out, b);
+            reset_last_effective_trsm_panel_rows();
+            assert_eq!(routes.on(&a).solve_batch(&b).as_ref(), Some(&x));
+            assert_eq!(
+                last_effective_trsm_panel_rows().is_some(),
+                classical && cols >= minimum_rhs
+            );
         }
     }
 }
@@ -1199,15 +1207,13 @@ fn check_strided_schur_products(route: SkinnyOutput) {
             }
         }
         let _ = take_last_gf256_gemm_route();
-        assert!(with_gf256_classical_for_test(true, || {
-            F::try_simd_schur_update(
-                Routes::AUTOMATIC.with_skinny_output(route),
-                &a,
-                &b,
-                &mut actual.submat_mut(1..1 + m, 3..3 + n),
-                None,
-            )
-        }));
+        assert!(F::try_simd_schur_update(
+            CLASSICAL.with_skinny_output(route),
+            &a,
+            &b,
+            &mut actual.submat_mut(1..1 + m, 3..3 + n),
+            None,
+        ));
         assert_eq!(
             take_last_gf256_gemm_route().is_some(),
             F::cardinality_log2_hint() == Some(8) && route != FORCE,
@@ -1233,16 +1239,15 @@ fn strided_schur_update_accumulates_only_the_destination_window() {
 /// hooks, under one or several workers.
 fn elimination_results<F: FiniteField + Send + Sync>(
     a: &FieldMatrix<F>,
-    classical: bool,
+    routes: Routes,
     workers: usize,
 ) -> impl PartialEq + std::fmt::Debug {
     let run = || {
-        with_gf256_classical_for_test(classical, || {
-            let factors = a.clone().ple();
-            let rank = factors.rank();
-            let (perm, l, e) = factors.into_factors();
-            (perm, l, e, rank, a.rref(), a.inv())
-        })
+        let a = routes.on(a);
+        let factors = a.ple();
+        let rank = factors.rank();
+        let (perm, l, e) = factors.into_factors();
+        (perm, l, e, rank, a.rref(), a.inv())
     };
     #[cfg(feature = "parallel")]
     return rayon::ThreadPoolBuilder::new()
@@ -1280,15 +1285,52 @@ fn check_elimination_agreement<F: FiniteField + Send + Sync>(
 ) {
     for (n, bytes) in elimination_cases() {
         let a = matrix(n, n, &bytes);
-        let expected = elimination_results(&a, false, 1);
+        let expected = elimination_results(&a, PER_CELL, 1);
         for workers in [1, 4] {
             assert_eq!(
-                elimination_results(&a, true, workers),
+                elimination_results(&a, CLASSICAL, workers),
                 expected,
                 "order {n}, {workers} workers"
             );
         }
     }
+}
+
+/// The choice travels with the call to every worker.
+#[cfg(feature = "parallel")]
+#[test]
+fn forced_per_cell_elimination_runs_no_byte_product_on_any_worker() {
+    fn check<F: FiniteField>(a: FieldMatrix<F>) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let run = |routes: Routes| {
+            pool.broadcast(|_| take_last_gf256_gemm_route());
+            let results = pool.install(|| {
+                let on = routes.on(&a);
+                (
+                    on.ple().into_factors(),
+                    on.rref(),
+                    on.solve_batch(&a),
+                    on.inv(),
+                )
+            });
+            let recorded = pool.broadcast(|_| take_last_gf256_gemm_route());
+            (results, recorded)
+        };
+        let (expected, _) = run(Routes::AUTOMATIC);
+        let (results, recorded) = run(PER_CELL);
+        assert_eq!(recorded, [None; 4]);
+        assert_eq!(results, expected);
+        let (results, recorded) = run(CLASSICAL);
+        assert!(recorded.iter().any(Option::is_some));
+        assert_eq!(results, expected);
+    }
+    let n = 256;
+    let bytes = seeded_bytes(0x5eed_e11e, n * n);
+    check(element_matrix(&element_field(POLY_11D), n, n, &bytes));
+    check(wide_matrix::<Poly11d>(n, n, &bytes));
 }
 
 #[test]

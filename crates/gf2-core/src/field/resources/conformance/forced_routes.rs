@@ -6,13 +6,11 @@ use super::extension::{element, Carrier, Quotient, RuntimeQuotient};
 use super::extension_matrix::{block, runtime_quintic, sparse, Fourth, Quintic};
 use super::operations::observe;
 use super::{
-    support, take_last_gf256_gemm_route, take_table_observations, with_gf256_classical_for_test,
-    Gf2mWide, Ordinary, Poly11b, Poly11d, Prepare, Prohibit, ResourceMarker, ResourcePolicy,
-    TableCounts, TableKind, TableObservations,
+    support, take_last_gf256_gemm_route, take_table_observations, Gf2mWide, Ordinary, Poly11b,
+    Poly11d, Prepare, Prohibit, ResourceMarker, ResourcePolicy, TableCounts, TableKind,
+    TableObservations,
 };
-use crate::field::matrix::{
-    gemm_with_panel_threshold, run_gemm_axpy_dispatch_for_test, FieldMatrix,
-};
+use crate::field::matrix::{gemm_with_panel_threshold, FieldMatrix};
 use crate::field::packed_powers::PackedPowers as Table;
 use crate::field::panel_gemm::PanelThreshold;
 use crate::field::ple::EliminationWorkspace;
@@ -25,7 +23,8 @@ use crate::gf2m::Gf2mField;
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, QuadraticExt};
 use crate::reference::{
-    trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked, Routes, SparseForward,
+    charpoly_cubic_generic, minpoly_generic, panel_gemm_axpy_into_view, trsm_lower,
+    trsm_lower_blocked, trsm_upper, trsm_upper_blocked, Gf256Product, Routes, SparseForward,
     SparseProduct, TowerPresentation,
 };
 use crate::tuning;
@@ -188,8 +187,8 @@ fn dense_budgets<F: FiniteField>(one: &F) {
     // The generic routes decline both table hooks.
     let small = Routes::AUTOMATIC.with_table_budget(Some(1));
     let polynomials = (
-        repeated.charpoly_cubic_generic_route(),
-        repeated.minpoly_generic_route(),
+        charpoly_cubic_generic(Routes::AUTOMATIC, &repeated),
+        minpoly_generic(Routes::AUTOMATIC, &repeated),
     );
     assert!(polynomials.1.degree().is_some_and(|d| d <= half));
     assert_eq!(small.on(&repeated).charpoly(), polynomials.0);
@@ -708,18 +707,28 @@ fn classical_probe_reads_no_packed_powers() {
                 (0..ORDER * cols).map(|_| value(crate::rng::splitmix64(&mut state) & 0xff));
             let x = FieldMatrix::from_row_major(ORDER, cols, entries.collect::<Vec<_>>().into());
             let b = gemm_with_panel_threshold(&a, &x, PanelThreshold::Generic);
-            for classical in [false, true] {
-                with_gf256_classical_for_test(classical, || {
-                    take_last_gf256_gemm_route();
-                    take_table_observations();
-                    assert_eq!(routes.on(&a).ple().rank(), ORDER);
-                    assert_eq!(take_last_gf256_gemm_route().is_some(), classical);
-                    assert_eq!(routes.on(&a).solve_batch(&b).as_ref(), Some(&x));
-                    let mut out = x.clone();
-                    run_gemm_axpy_dispatch_for_test(&a, &x, &mut out);
-                    assert_eq!(out, b);
-                    total = total + take_table_observations();
-                });
+            for (product, classical) in [
+                (Gf256Product::PerCell, false),
+                (Gf256Product::Classical, true),
+            ] {
+                let routes = routes.with_gf256_product(product);
+                take_last_gf256_gemm_route();
+                take_table_observations();
+                assert_eq!(routes.on(&a).ple().rank(), ORDER);
+                assert_eq!(take_last_gf256_gemm_route().is_some(), classical);
+                assert_eq!(routes.on(&a).solve_batch(&b).as_ref(), Some(&x));
+                let mut out = x.clone();
+                panel_gemm_axpy_into_view(
+                    routes,
+                    value(1),
+                    &a.submat(.., ..),
+                    &x.submat(.., ..),
+                    value(0),
+                    out.submat_mut(.., ..),
+                    PanelThreshold::Structural,
+                );
+                assert_eq!(out, b);
+                total = total + take_table_observations();
             }
         }
         total
