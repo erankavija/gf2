@@ -17,8 +17,7 @@ rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
-# Enables test-support for this package's own tests under CI's explicit feature sets.
-permanent-benchmarks = { path = ".", features = ["test-support"] }
+gf2-algebra = { path = "../../crates/gf2-algebra", default-features = false, features = ["test-support"] }
 
 [features]
 f5 = ["gf2-algebra/f5"]
@@ -29,31 +28,30 @@ test-support = ["gf2-algebra/test-support"]
 
 [[example]]
 name = "parallel_permanent_comparison"
-required-features = ["parallel", "test-support", "f5", "f7"]
+required-features = ["parallel", "f5", "f7"]
 
 [[example]]
 name = "parallel_scaling_sweep"
-required-features = ["parallel", "test-support"]
+required-features = ["parallel"]
 
 [[example]]
 name = "s3_scalar_vs_avx2_sanity"
-required-features = ["simd", "test-support"]
+required-features = ["simd"]
 
 [[bench]]
 name = "s1_n36_speedup"
 harness = false
-required-features = ["simd", "test-support"]
+required-features = ["simd"]
 
 [[bench]]
 name = "determinant_companion"
 harness = false
-required-features = ["test-support"]
 
 [[bench]]
 name = "batched_f3_permanent"
 harness = false
-required-features = ["simd", "test-support"]
+required-features = ["simd"]
 
 [[test]]
 name = "batched_f3_permanent_harness"
-required-features = ["simd", "test-support"]
+required-features = ["simd"]
