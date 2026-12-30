@@ -514,7 +514,7 @@ class RenderTests(unittest.TestCase):
         try:
             axis, = figure.axes
             missing = next(collection for collection in axis.collections if collection.get_label() == "missing")
-            positions = sorted(float(point[0]) for point in missing.get_offsets())
+            positions = sorted(round(float(point[0]), 6) for point in missing.get_offsets())
             self.assertEqual(positions, [0.82, 1.18, 1.36])
             self.assertIn("missing", [text.get_text() for text in axis.get_legend().get_texts()])
         finally:
@@ -527,7 +527,7 @@ class RenderTests(unittest.TestCase):
         try:
             axis, = figure.axes
             missing = next(collection for collection in axis.collections if collection.get_label() == "missing")
-            self.assertEqual(sorted(float(point[0]) for point in missing.get_offsets()), [0.82, 1.0, 1.18, 1.36])
+            self.assertEqual(sorted(round(float(point[0]), 6) for point in missing.get_offsets()), [0.82, 1.0, 1.18, 1.36])
         finally:
             MODULE.plt.close(figure)
 
