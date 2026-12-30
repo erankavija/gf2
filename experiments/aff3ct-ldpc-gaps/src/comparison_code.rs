@@ -40,6 +40,15 @@ impl ComparisonCode {
         }
     }
 
+    /// The matching code in the shared frame streams.
+    pub fn stream_code(self) -> experiments_common::ldpc::Code {
+        use experiments_common::ldpc::Code;
+        match self {
+            Self::DvbT2R12 => Code::DvbT2NormalR12,
+            Self::NrBg1R12 => Code::NrBg1Z384,
+        }
+    }
+
     /// Builds the `LdpcCode` for this configuration.
     ///
     /// # Complexity
@@ -58,6 +67,26 @@ impl ComparisonCode {
                     QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg1, 16896, 8448).unwrap();
                 rm.mother_code().clone()
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_codes_have_the_edges_of_the_comparison_codes() {
+        for code in [ComparisonCode::DvbT2R12, ComparisonCode::NrBg1R12] {
+            let (built, drawn) = (code.build(), code.stream_code().build());
+            assert_eq!((built.n(), built.k()), (drawn.n(), drawn.k()));
+            let edges = |c: &LdpcCode| {
+                let h = c.tanner_matrix();
+                (0..c.m())
+                    .map(|row| h.row_iter(row).collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(edges(&built), edges(&drawn), "{}", code.name());
         }
     }
 }

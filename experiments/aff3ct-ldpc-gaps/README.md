@@ -60,8 +60,8 @@ batch, or at batch 1 a single frame. With $P$ physical cores and $T$ logical
 CPUs the grid needs $\max(32P, 16T)$ frames per code, 384 for 12 cores with 24
 CPUs and 128 for four indication CPUs.
 
-`write-bundle` writes a bundle of any size, for indications and development, into
-a new directory outside the repository. The directories take the names in
+`write-bundle` writes keyed timing frames into a new directory outside the
+repository. The directories take the names in
 [arms.json](arms.json), and `GF2_LDPC_BUNDLES` names their parent:
 
 ```sh
@@ -410,3 +410,65 @@ and the held, empty and active lane-steps and syndrome visits of each schedule.
 A signed difference is the net time of the scheduling choice, including changed
 masks, syndrome work and drain; it assigns no time to individual lanes.
 
+
+## Matched error counts
+
+`gf2-error-count` and `aff3ct-error-count` draw fresh BPSK AWGN frames for
+calibration, qualification and development in @/issue/3a883ebe. The seed, code,
+stage, point and frame index select the message and standardized noise. Eb/N0
+scales the noise. The timing bundle uses its own stage.
+
+Build both counters from the repository root. The AFF3CT build uses
+`GF2_AFF3CT_ROOT` as described above.
+
+```sh
+cargo build --locked --release -p aff3ct-ldpc-gaps --bin gf2-error-count
+cargo build --locked --release --manifest-path experiments/aff3ct-ldpc-gaps/aff3ct/Cargo.toml --bin aff3ct-error-count
+```
+
+Both executables take the same arguments. Use the configuration words of the
+corresponding fast-bench inventory.
+
+```text
+run DIR CODE KIND SIMD PRECISION WORKERS BATCH SEED FRAME_CEILING CORE_HOUR_CEILING BATCH_CORE_HOURS STAGE POINT EBN0_DB FRAMES [STATE]
+summary DIR LEVEL
+```
+
+Use a directory outside the repository for each code and decoder configuration.
+The campaign request lists each decoder's ceilings before its log is created.
+Pass the timing harness state file as `STATE` for `calibration` or
+`qualification`. Before its top-level `clearance` contains a nonblank string,
+only the AFF3CT leader candidates named for that code in the state can run
+those stages. The `development` stage uses a separate stream and can omit
+`STATE`.
+
+For example, run a small development count on NR, then repeat the command to
+resume it. Run from the repository root with `COUNT_ROOT` set to a directory
+outside the checkout.
+
+```sh
+target/release/gf2-error-count run "$COUNT_ROOT/nr-default" \
+  nr-bg1-r12 default auto f32 1 8 7 128 0.01 0.001 development 0 2.0 64
+target/release/gf2-error-count run "$COUNT_ROOT/nr-default" \
+  nr-bg1-r12 default auto f32 1 8 7 128 0.01 0.001 development 0 2.0 64
+target/release/gf2-error-count summary "$COUNT_ROOT/nr-default" 0.95
+```
+
+AFF3CT takes one native wave per call. gf2 uses the requested call batch and
+records the route it executed. Its frame decoders report single-frame waves
+and its batch decoders group full calls into waves of up to eight frames.
+Every point's frame count must be a whole number of calls.
+
+The manifest fixes the executable digest, decoder settings, host, seed and
+ceilings. A later command can add a point under that manifest. Repeating a
+stage and point requires the original Eb/N0 and frame count. A batch that
+begins without a result keeps its frame and core-hour charges. Resume
+redraws its frames and scores them once. In-flight calls finish after intake
+closes at half the reserve, and the next batch resumes at the first unscored
+frame. A ceiling stop ends the count directory.
+
+The summary writes one JSON line per point with the frame error rate, the
+unbiased variance across wave error fractions, dispersion and core-hours.
+Complete points carry the requested Clopper–Pearson interval at width one
+or empirical Bernstein interval at wider widths. An incomplete point has
+a null interval and dispersion.

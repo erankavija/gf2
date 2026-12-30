@@ -8,6 +8,8 @@
 mod build_profile;
 mod execution_log;
 mod identity;
+#[cfg(feature = "ldpc-frames")]
+pub mod ldpc;
 mod publish;
 mod repository;
 mod run;

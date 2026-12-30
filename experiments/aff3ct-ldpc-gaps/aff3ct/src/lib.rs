@@ -480,6 +480,13 @@ impl Aff3ctWorker {
     }
 }
 
+impl aff3ct_ldpc_gaps::error_count::Decoder for Aff3ctWorker {
+    fn decode(&mut self, llrs: &[f32]) -> std::io::Result<(&[u8], Vec<String>)> {
+        self.decode_batch(llrs);
+        Ok((&self.decisions, Vec::new()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -810,14 +817,17 @@ mod tests {
                 1
             };
             assert_eq!(prototype.wave(), lanes, "{selection:?}");
-            let frames = 2 * lanes;
-            let mut worker = Aff3ctWorker::new(&prototype, frames, Fixture::K).expect("clone");
-            worker.decode_batch(&Fixture::weak_reversals(frames, Fixture::STRONG));
-            assert_eq!(
-                worker.decisions,
-                Fixture::information(frames),
-                "{selection:?}"
-            );
+            let mut worker = Aff3ctWorker::new(&prototype, lanes, Fixture::K).expect("clone");
+            let input = Fixture::weak_reversals(2 * lanes, Fixture::STRONG);
+            let want = Fixture::information(2 * lanes);
+            for (llrs, expected) in input
+                .chunks_exact(lanes * Fixture::N)
+                .zip(want.chunks_exact(lanes * Fixture::K))
+            {
+                let (decisions, _) =
+                    aff3ct_ldpc_gaps::error_count::Decoder::decode(&mut worker, llrs).unwrap();
+                assert_eq!(decisions, expected, "{selection:?}");
+            }
         }
     }
 
