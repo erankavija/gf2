@@ -13,7 +13,7 @@ use aff3ct_ldpc_gaps::batch::{
     standard_corpus_code, wave_routes, ArmPolicy, BatchRoute, BatchWorker, FrameWorker,
     LaneBackend,
 };
-use aff3ct_ldpc_gaps::fast::{self, Candidate, FastCell, ITERATION_CAP, NORMALIZATION};
+use aff3ct_ldpc_gaps::fast::{self, Candidate, FastCell, Slices, ITERATION_CAP, NORMALIZATION};
 use gf2_coding::ldpc::{DecoderConfig, LayeredDecoder, LdpcBatchDecoder, LdpcCode, QcDecoder};
 use serde::Serialize;
 use std::io::Write;
@@ -326,6 +326,8 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         return Err(format!("gf2 decodes f32, not {}", cell.precision));
     }
     let workload = cell.load()?;
+    let frames = workload.manifest.frames;
+    let slices = Slices::new(frames, cell.workers, cell.batch)?;
     let raw = raw_corpus_code(&workload)?;
     let code = route.code(&raw, &cell.code)?;
     let default = LdpcBatchDecoder::new(standard_corpus_code(&raw, &cell.code)?);
@@ -343,10 +345,10 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let (algorithm, iteration_cap) = (quality.algorithm(), quality.iteration_cap());
     drop(quality);
 
-    let llrs = workload.frames(0, cell.batch);
-    let (median_call_ns, mut timed) = cell.median_call_ns(
+    let (times, mut timed) = cell.time_calls(
+        &slices,
         |_| route.build(&code, &cell.code, cell.batch),
-        |worker| worker.decode(llrs, workers),
+        |worker, first| worker.decode(workload.frames(first, cell.batch), workers),
     )?;
     let reports = timed
         .iter_mut()
@@ -360,12 +362,11 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     });
     let decoder = format!("gf2-{}-{}", cell.kind, cell.simd);
     cell.report(
+        &workload.manifest,
         &decoder,
         iteration_cap,
-        k,
-        median_call_ns,
-        quality_frames,
-        frame_errors,
+        &times,
+        Some((quality_frames, frame_errors)),
         &settings,
         out,
     )

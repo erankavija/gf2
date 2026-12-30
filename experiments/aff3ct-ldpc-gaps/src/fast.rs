@@ -3,6 +3,7 @@
 //! JSON line shared by `gf2-fast-bench` and `aff3ct-fast-bench`.
 
 use crate::arm::DecoderCase;
+use crate::bundle::BundleManifest;
 use crate::pool::{physical_first_cpus, pin_current_thread};
 use crate::workload::{median_u64, Workload};
 use std::io::Write;
@@ -45,6 +46,60 @@ impl Pinning {
             Self::Pinned => "pinned",
             Self::Unpinned => "unpinned",
         }
+    }
+}
+
+/// The frames each call of each worker decodes. They depend on the bundle's
+/// size, the cell, the worker and the call index alone, so every decoder of a
+/// cell decodes the same ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slices {
+    /// First frames of neighbouring workers lie this far apart.
+    stride: usize,
+    /// Batches a worker cycles through.
+    batches: usize,
+    batch: usize,
+}
+
+impl Slices {
+    /// Gives each of `workers` an equal share of `frames` frames.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a share holds no whole batch, or a single frame.
+    pub fn new(frames: usize, workers: usize, batch: usize) -> Result<Self, String> {
+        let stride = frames / workers;
+        // One frame's iteration count would stand for the whole reading.
+        let least = batch.max(2);
+        if stride < least {
+            return Err(format!(
+                "{workers} workers with batches of {batch} need {} frames; the bundle holds {frames}",
+                workers * least
+            ));
+        }
+        Ok(Self {
+            stride,
+            batches: stride / batch,
+            batch,
+        })
+    }
+
+    /// First frame of call `call` of worker `worker`, warm-up calls included.
+    #[must_use]
+    pub fn first(&self, worker: usize, call: usize) -> usize {
+        worker * self.stride + call % self.batches * self.batch
+    }
+}
+
+/// The timed calls of one run in nanoseconds, by worker and in call order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallTimes(pub Vec<Vec<u64>>);
+
+impl CallTimes {
+    /// The median over workers of each worker's median call time.
+    #[must_use]
+    pub fn median(&self) -> u64 {
+        median_u64(self.0.iter().cloned().map(median_u64).collect())
     }
 }
 
@@ -98,14 +153,15 @@ impl FastCell {
     /// # Errors
     ///
     /// Returns the usage on another argument count, and an error for a
-    /// non-positive count or an unknown pinning.
+    /// non-positive count, an unknown pinning, or a single timed call of a
+    /// single frame, whose iteration count would stand for the whole reading.
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let [bundle, code, kind, simd, precision, workers, batch, calls, pinning] = args else {
             return Err(
                 "usage: BUNDLE CODE KIND SIMD PRECISION WORKERS BATCH CALLS PINNING".to_owned(),
             );
         };
-        Ok(Self {
+        let cell = Self {
             bundle: bundle.clone(),
             code: code.clone(),
             kind: kind.clone(),
@@ -115,7 +171,11 @@ impl FastCell {
             batch: positive(batch, "BATCH")?,
             calls: positive(calls, "CALLS")?,
             pinning: Pinning::parse(pinning)?,
-        })
+        };
+        if cell.batch == 1 && cell.calls == 1 {
+            return Err("batch 1 needs at least 2 timed calls".to_owned());
+        }
+        Ok(cell)
     }
 
     /// Loads the bundle of the cell.
@@ -129,18 +189,20 @@ impl FastCell {
 
     /// Runs `init` and then [`WARM_CALLS`] and `calls` calls of `call` on
     /// each of `workers` threads placed as `pinning` says, and returns the
-    /// median over workers of each worker's median call time, with the
-    /// workers in index order. Timed calls start together.
+    /// timed calls with the workers in index order. `call` receives the first
+    /// of the `batch` frames that `slices` gives it. Timed calls start
+    /// together.
     ///
     /// # Errors
     ///
     /// Returns an error when the host has fewer CPUs than pinned workers,
     /// when pinning or `init` fails, or when a worker panics.
-    pub fn median_call_ns<W: Send>(
+    pub fn time_calls<W: Send>(
         &self,
+        slices: &Slices,
         init: impl Fn(usize) -> Result<W, String> + Sync,
-        call: impl Fn(&mut W) + Sync,
-    ) -> Result<(u64, Vec<W>), String> {
+        call: impl Fn(&mut W, usize) + Sync,
+    ) -> Result<(CallTimes, Vec<W>), String> {
         let cpus = match self.pinning {
             Pinning::Pinned => {
                 let cpus = physical_first_cpus()?;
@@ -157,11 +219,11 @@ impl FastCell {
         };
         let start = std::sync::Barrier::new(self.workers);
         let timed = std::sync::Barrier::new(self.workers);
-        let (medians, workers) = std::thread::scope(|scope| {
+        let (times, workers) = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..self.workers)
                 .map(|index| {
                     let (init, call, start, timed, cpus) = (&init, &call, &start, &timed, &cpus);
-                    scope.spawn(move || -> Result<(u64, W), String> {
+                    scope.spawn(move || -> Result<(Vec<u64>, W), String> {
                         // Every worker reaches both barriers, so one failure
                         // cannot leave the others waiting. The second one
                         // starts the timed calls of all workers together, so
@@ -174,8 +236,8 @@ impl FastCell {
                         start.wait();
                         let mut worker = match worker {
                             Ok(mut worker) => {
-                                for _ in 0..WARM_CALLS {
-                                    call(&mut worker);
+                                for warm in 0..WARM_CALLS {
+                                    call(&mut worker, slices.first(index, warm));
                                 }
                                 timed.wait();
                                 worker
@@ -186,28 +248,30 @@ impl FastCell {
                             }
                         };
                         let nanoseconds = (0..self.calls)
-                            .map(|_| {
+                            .map(|nth| {
+                                let first = slices.first(index, WARM_CALLS + nth);
                                 let begin = Instant::now();
-                                call(&mut worker);
+                                call(&mut worker, first);
                                 begin.elapsed().as_nanos() as u64
                             })
                             .collect();
-                        Ok((median_u64(nanoseconds), worker))
+                        Ok((nanoseconds, worker))
                     })
                 })
                 .collect();
             handles
                 .into_iter()
                 .map(|handle| handle.join().map_err(|_| "a worker panicked".to_owned())?)
-                .collect::<Result<(Vec<u64>, Vec<W>), String>>()
+                .collect::<Result<(Vec<_>, Vec<W>), String>>()
         })?;
-        Ok((median_u64(medians), workers))
+        Ok((CallTimes(times), workers))
     }
 
-    /// Writes the cell's JSON line to `out`. `frame_errors` counts the frames
-    /// of the untimed quality pass over `quality_frames` frames that decode
-    /// with an information-bit error, and `settings` holds what the decoder
-    /// reports of itself.
+    /// Writes the cell's JSON line to `out`. `counted` holds the frames of an
+    /// untimed quality pass over the bundle of `manifest` and how many of them
+    /// decode with an information-bit error; a run without the pass writes
+    /// both as null. `settings` holds what the decoder reports of itself. The
+    /// line keeps every timed call, by worker and in call order.
     ///
     /// # Errors
     ///
@@ -215,15 +279,15 @@ impl FastCell {
     #[allow(clippy::too_many_arguments)]
     pub fn report(
         &self,
+        manifest: &BundleManifest,
         decoder: &str,
         iteration_cap: usize,
-        k: usize,
-        median_call_ns: u64,
-        quality_frames: usize,
-        frame_errors: usize,
+        times: &CallTimes,
+        counted: Option<(usize, usize)>,
         settings: &serde_json::Value,
         out: &mut dyn Write,
     ) -> Result<(), String> {
+        let median_call_ns = times.median();
         let frames_per_second = (self.workers * self.batch) as f64 / (median_call_ns as f64 * 1e-9);
         writeln!(
             out,
@@ -239,11 +303,13 @@ impl FastCell {
                 "batch": self.batch,
                 "calls": self.calls,
                 "pinning": self.pinning.as_str(),
+                "call_ns": times.0,
                 "median_call_ns": median_call_ns,
                 "frames_per_second": frames_per_second,
-                "info_mbps": frames_per_second * k as f64 / 1e6,
-                "quality_frames": quality_frames,
-                "frame_errors": frame_errors,
+                "info_mbps": frames_per_second * manifest.k as f64 / 1e6,
+                "llrs_sha256": manifest.llrs_sha256,
+                "quality_frames": counted.map(|(frames, _)| frames),
+                "frame_errors": counted.map(|(_, errors)| errors),
                 "settings": settings,
             })
         )
@@ -322,7 +388,8 @@ pub fn main_with(
 
 #[cfg(test)]
 mod tests {
-    use super::{FastCell, Pinning};
+    use super::{CallTimes, FastCell, Pinning, Slices, WARM_CALLS};
+    use crate::bundle::{BundleManifest, CodewordSource};
 
     fn args(pinning: &str) -> Vec<String> {
         ["dir", "code", "qc", "avx2", "f32", "2", "16", "3", pinning]
@@ -345,16 +412,36 @@ mod tests {
     }
 
     #[test]
+    fn timed_calls_of_single_frames_cover_more_than_one() {
+        let parse = |batch: &str, calls: &str| {
+            let mut args = args("pinned");
+            args[6] = batch.to_owned();
+            args[7] = calls.to_owned();
+            FastCell::parse(&args)
+        };
+        assert!(parse("1", "1").is_err());
+        assert!(parse("2", "1").is_ok());
+        let calls = parse("1", "2").unwrap().calls;
+        // The smallest share a worker can have.
+        let slices = Slices::new(2, 1, 1).unwrap();
+        let timed: std::collections::BTreeSet<_> = (WARM_CALLS..WARM_CALLS + calls)
+            .map(|call| slices.first(0, call))
+            .collect();
+        assert_eq!(timed.len(), 2);
+    }
+
+    #[test]
     fn no_call_is_timed_while_a_worker_warms_up() {
-        use super::WARM_CALLS;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let mut cell = FastCell::parse(&args("unpinned")).unwrap();
         cell.workers = 3;
         let warmed = AtomicUsize::new(0);
         let early = AtomicBool::new(false);
-        cell.median_call_ns(
+        let slices = Slices::new(128, 3, 16).unwrap();
+        cell.time_calls(
+            &slices,
             |index| Ok((index, 0usize)),
-            |(index, calls)| {
+            |(index, calls), _| {
                 if *calls < WARM_CALLS {
                     // Worker 0 warms up slowest.
                     if *index == 0 {
@@ -369,5 +456,94 @@ mod tests {
         )
         .unwrap();
         assert!(!early.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn workers_share_no_frame_and_stay_in_the_bundle() {
+        for (frames, workers, batch) in [(128, 1, 1), (128, 4, 16), (128, 4, 32), (384, 24, 16)] {
+            let slices = Slices::new(frames, workers, batch).unwrap();
+            let mut owner = vec![None; frames];
+            for worker in 0..workers {
+                for call in 0..2 * frames {
+                    let first = slices.first(worker, call);
+                    for frame in &mut owner[first..first + batch] {
+                        assert_eq!(*frame.get_or_insert(worker), worker);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_frame_batches_cycle_through_a_workers_whole_share() {
+        let slices = Slices::new(8, 2, 1).unwrap();
+        let first = |worker| {
+            (0..5)
+                .map(|call| slices.first(worker, call))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(first(0), [0, 1, 2, 3, 0]);
+        assert_eq!(first(1), [4, 5, 6, 7, 4]);
+    }
+
+    #[test]
+    fn a_bundle_too_small_for_the_cell_is_refused() {
+        assert!(Slices::new(384, 24, 16).is_ok());
+        assert!(Slices::new(383, 24, 16).is_err());
+        assert!(Slices::new(8, 1, 16).is_err());
+        assert!(Slices::new(4, 2, 1).is_ok());
+        assert!(Slices::new(3, 2, 1).is_err(), "one frame per worker");
+    }
+
+    #[test]
+    fn every_timed_call_is_kept_with_the_frames_of_its_slice() {
+        let cell = FastCell::parse(&args("unpinned")).unwrap();
+        let slices = Slices::new(128, 2, 16).unwrap();
+        let (times, firsts) = cell
+            .time_calls(&slices, |_| Ok(Vec::new()), |seen, first| seen.push(first))
+            .unwrap();
+        assert!(times.0.len() == 2 && times.0.iter().all(|calls| calls.len() == 3));
+        for (worker, seen) in firsts.iter().enumerate() {
+            let expected: Vec<_> = (0..WARM_CALLS + 3)
+                .map(|call| slices.first(worker, call))
+                .collect();
+            assert_eq!(*seen, expected);
+        }
+
+        let times = CallTimes(vec![vec![9, 1, 5], vec![2, 8, 4], vec![7, 3, 6]]);
+        assert_eq!(times.median(), 5);
+        let mut line = Vec::new();
+        let manifest = BundleManifest {
+            schema: String::new(),
+            code: String::new(),
+            n: 4,
+            k: 2,
+            m: 2,
+            nnz: 4,
+            h_sha256: String::new(),
+            codewords_sha256: String::new(),
+            llrs_sha256: "digest".to_owned(),
+            frames: 128,
+            seed: 0,
+            esn0_db: 0.0,
+            sigma: 1.0,
+            codeword_source: CodewordSource::Random,
+            punctured_prefix: 0,
+        };
+        cell.report(
+            &manifest,
+            "d",
+            50,
+            &times,
+            None,
+            &serde_json::json!({}),
+            &mut line,
+        )
+        .unwrap();
+        let line: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(line["call_ns"], serde_json::json!(times.0));
+        assert_eq!(line["median_call_ns"], 5);
+        assert_eq!(line["llrs_sha256"], "digest");
+        assert!(line["frame_errors"].is_null() && line["quality_frames"].is_null());
     }
 }
