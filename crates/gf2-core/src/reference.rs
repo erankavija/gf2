@@ -1823,6 +1823,23 @@ impl Reference<'_, Ple<BitMatrix>> {
     }
 }
 
+/// Block-CSR matvec that, on x86_64, hints the input word of the entry
+/// `prefetch_distance` places later in the same row; zero issues no hint.
+/// O(rows + nnz). This bypasses the schedule of
+/// [`SpBitMatrixBlockCsr::matvec`](crate::sparse::SpBitMatrixBlockCsr::matvec)
+/// and exists for tests and comparisons: every distance gives the same result.
+///
+/// # Panics
+///
+/// Panics if `x.len() != matrix.cols()`.
+pub fn block_csr_matvec_with_prefetch_distance(
+    matrix: &crate::sparse::SpBitMatrixBlockCsr,
+    x: &crate::BitVec,
+    prefetch_distance: usize,
+) -> crate::BitVec {
+    matrix.matvec_with_prefetch_distance(x, prefetch_distance)
+}
+
 /// Sparse bit-matrix products for tests and comparisons.
 impl Reference<'_, SpBitMatrix> {
     /// [`SpBitMatrix::matmat`] under the chosen [`BitBackend`], with the same

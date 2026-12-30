@@ -5,6 +5,7 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::matrix::BitMatrix;
+use gf2_core::reference::block_csr_matvec_with_prefetch_distance;
 use gf2_core::sparse::{
     deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture, SpBitMatrix, SpBitMatrixDual,
 };
@@ -171,8 +172,8 @@ fn bench_dual_matvec_transpose(c: &mut Criterion) {
     group.finish();
 }
 
-/// `block_csr_no_prefetch` sets the prefetch distance to 0, isolating the
-/// prefetch hint from the block-CSR layout. `block_csr_prefetch` runs only
+/// `block_csr_no_prefetch` is the ordinary block-CSR `matvec`, which issues no
+/// hint. `block_csr_prefetch` runs only
 /// where that distance issues a hint: on x86_64, for a matrix with a longer row.
 fn bench_ldpc_block_csr_matvec(c: &mut Criterion) {
     const DISTANCE: usize = 16;
@@ -198,21 +199,23 @@ fn bench_ldpc_block_csr_matvec(c: &mut Criterion) {
         );
         if cfg!(target_arch = "x86_64") && (0..rows).any(|r| csr.row_iter(r).count() > DISTANCE) {
             assert_eq!(
-                block.matvec_with_prefetch_distance(&x, DISTANCE),
+                block_csr_matvec_with_prefetch_distance(&block, &x, DISTANCE),
                 csr.matvec(&x)
             );
             group.bench_with_input(
                 BenchmarkId::new("block_csr_prefetch", &case),
                 &(&block, &x),
                 |b, (block, x)| {
-                    b.iter(|| black_box(block.matvec_with_prefetch_distance(x, DISTANCE)))
+                    b.iter(|| {
+                        black_box(block_csr_matvec_with_prefetch_distance(block, x, DISTANCE))
+                    })
                 },
             );
         }
         group.bench_with_input(
             BenchmarkId::new("block_csr_no_prefetch", &case),
             &(&block, &x),
-            |b, (block, x)| b.iter(|| black_box(block.matvec_with_prefetch_distance(x, 0))),
+            |b, (block, x)| b.iter(|| black_box(block.matvec(x))),
         );
     }
 

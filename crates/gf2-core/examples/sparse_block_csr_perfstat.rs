@@ -3,6 +3,7 @@
 //! adapt the iteration count. `block_csr_prefetch` mode requires a distance and
 //! a matrix that issue at least one prefetch hint.
 
+use gf2_core::reference::block_csr_matvec_with_prefetch_distance;
 use gf2_core::sparse::{deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture};
 use std::env;
 use std::hint::black_box;
@@ -53,7 +54,7 @@ fn main() {
         "distance {prefetch_distance} issues no prefetch hint on this matrix and target"
     );
     assert_eq!(
-        block.matvec_with_prefetch_distance(&x, distance),
+        block_csr_matvec_with_prefetch_distance(&block, &x, distance),
         csr.matvec(&x),
         "block-CSR harness must match CSR before timing"
     );
@@ -63,8 +64,10 @@ fn main() {
     for _ in 0..iters {
         let y = match mode {
             "csr" => csr.matvec(black_box(&x)),
-            "block_csr_no_prefetch" => block.matvec_with_prefetch_distance(black_box(&x), 0),
-            "block_csr_prefetch" => block.matvec_with_prefetch_distance(black_box(&x), distance),
+            "block_csr_no_prefetch" => block.matvec(black_box(&x)),
+            "block_csr_prefetch" => {
+                block_csr_matvec_with_prefetch_distance(&block, black_box(&x), distance)
+            }
             other => panic!(
                 "unknown --mode {other}; expected csr, block_csr_no_prefetch, or block_csr_prefetch"
             ),

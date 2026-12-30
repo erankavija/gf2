@@ -1,6 +1,7 @@
 //! Properties of sparse matrix operations.
 
 use gf2_core::matrix::BitMatrix;
+use gf2_core::reference::block_csr_matvec_with_prefetch_distance;
 use gf2_core::sparse::{SpBitMatrix, SpBitMatrixDual};
 use gf2_core::BitVec;
 use proptest::prelude::*;
@@ -28,6 +29,7 @@ proptest! {
         cols in 0usize..160,
         block_rows in 1usize..8,
         p in 0.0f64..0.25,
+        distance in 0usize..24,
         seed in any::<u64>(),
     ) {
         let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -38,7 +40,10 @@ proptest! {
         let blocked = csr.to_block_csr(block_rows);
 
         prop_assert_eq!(blocked.matvec(&x), csr.matvec(&x));
-        prop_assert_eq!(blocked.matvec_with_prefetch_distance(&x, 0), csr.matvec(&x));
+        prop_assert_eq!(
+            block_csr_matvec_with_prefetch_distance(&blocked, &x, distance),
+            csr.matvec(&x)
+        );
     }
 
     #[test]

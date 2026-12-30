@@ -1,5 +1,6 @@
 //! Sparse bit matrix operations.
 
+use gf2_core::reference::block_csr_matvec_with_prefetch_distance;
 use gf2_core::sparse::{block_csr_from_csr, SpBitMatrix, SpBitMatrixDual};
 use gf2_core::{matrix::BitMatrix, BitVec};
 
@@ -134,9 +135,9 @@ fn test_block_csr_matvec_matches_csr_word_boundaries() {
                 "cols={cols} block_rows={block_rows}"
             );
             assert_eq!(
-                blocked.matvec_with_prefetch_distance(&x, 0),
+                block_csr_matvec_with_prefetch_distance(&blocked, &x, 1),
                 expected,
-                "no-prefetch cols={cols} block_rows={block_rows}"
+                "prefetch cols={cols} block_rows={block_rows}"
             );
         }
     }
@@ -156,7 +157,7 @@ fn block_csr_prefetch_stays_within_each_row() {
         let expected = csr.matvec(&x);
         assert_eq!(blocked.matvec(&x), expected);
         for distance in [0, 1, 3, 4, usize::MAX - 1, usize::MAX] {
-            let actual = blocked.matvec_with_prefetch_distance(&x, distance);
+            let actual = block_csr_matvec_with_prefetch_distance(&blocked, &x, distance);
             assert_eq!(actual.len(), rows);
             assert_eq!(
                 actual.words(),
