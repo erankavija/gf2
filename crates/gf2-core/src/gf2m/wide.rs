@@ -19,6 +19,8 @@ use super::wide_config::{scalar_dispatch, Gf2mWideConfig};
 
 #[cfg(test)]
 mod policy_tests;
+#[cfg(test)]
+mod product_tests;
 mod split;
 mod two_word;
 #[cfg(not(verify_lean))]
@@ -1411,6 +1413,14 @@ impl WideProductLane {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WideProductObservation {
+    lane: WideProductLane,
+    #[cfg(test)]
+    kernel_words: usize,
+}
+
 /// Records the lane a carry-less product just ran on, for the conformance
 /// suite's dispatch witness.
 ///
@@ -1418,19 +1428,23 @@ impl WideProductLane {
 /// is an empty inlined function.
 #[cfg(any(test, feature = "test-support"))]
 #[inline]
-fn record_clmul_wide_lane(lane: WideProductLane) {
-    LAST_CLMUL_WIDE_LANE.with(|cell| cell.set(Some(lane)));
+fn record_clmul_wide_lane(lane: WideProductLane, _kernel_words: usize) {
+    LAST_CLMUL_WIDE_LANE.set(Some(WideProductObservation {
+        lane,
+        #[cfg(test)]
+        kernel_words: _kernel_words,
+    }));
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
 #[inline(always)]
-fn record_clmul_wide_lane(_lane: WideProductLane) {}
+fn record_clmul_wide_lane(_lane: WideProductLane, _kernel_words: usize) {}
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     /// Lane of the most recent carry-less product on this thread.
     // Restored by field::matrix::observation_cells.
-    pub(crate) static LAST_CLMUL_WIDE_LANE: std::cell::Cell<Option<WideProductLane>> =
+    pub(crate) static LAST_CLMUL_WIDE_LANE: std::cell::Cell<Option<WideProductObservation>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -1442,8 +1456,8 @@ std::thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn last_clmul_wide_lane() -> WideProductLane {
     LAST_CLMUL_WIDE_LANE
-        .with(std::cell::Cell::get)
-        .unwrap_or(WideProductLane::Portable)
+        .get()
+        .map_or(WideProductLane::Portable, |obs| obs.lane)
 }
 
 /// How a carry-less product reaches the caller's destination.
@@ -1470,9 +1484,9 @@ pub(crate) enum ProductWrite {
 /// docs of this module and [`crate::gf2m::barrett`]) cites it by name rather
 /// than restate it.
 ///
-/// A width runs its own kernel directly only at 4 words (GF(2^256)) and 9 words
-/// (GF(2^571)), and any kernel of `gf2-kernels-simd` (4, 8 and 9 words) runs
-/// only when *all* of the following hold, exactly as
+/// Two words use a single term of the unreduced dot product. Four and nine
+/// words run their exact-width multiplication kernels. These and the split's
+/// basecase kernels run only when *all* of the following hold, exactly as
 /// `gf2_kernels_simd::gf2m_wide::detect` evaluates them:
 ///
 /// 1. The crate's `simd` feature is enabled.
@@ -1512,7 +1526,17 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
 
     #[cfg(feature = "simd")]
     if !scalar_only {
-        if N == 4 {
+        if N == 2 {
+            if let Some(fns) = crate::simd::maybe_gf2m_wide() {
+                record_clmul_wide_lane(WideProductLane::Kernel(fns.lane), N);
+                let product = (fns.dot128_fn)(a.as_chunks::<2>().0, b.as_chunks::<2>().0);
+                match write {
+                    ProductWrite::Overwrite => out.copy_from_slice(&product),
+                    ProductWrite::Accumulate => xor_into(out, &product),
+                }
+                return;
+            }
+        } else if N == 4 {
             if let Some(fns) = crate::simd::maybe_gf2m_wide256() {
                 let a_arr: &[u64; 4] = (&a[..])
                     .try_into()
@@ -1520,7 +1544,7 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
                 let b_arr: &[u64; 4] = (&b[..])
                     .try_into()
                     .expect("N == 4 guarantees a 4-limb slice");
-                record_clmul_wide_lane(WideProductLane::Kernel(fns.lane));
+                record_clmul_wide_lane(WideProductLane::Kernel(fns.lane), N);
                 match write {
                     ProductWrite::Overwrite => {
                         let out_arr: &mut [u64; 8] = out
@@ -1544,7 +1568,7 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
                 let b_arr: &[u64; 9] = (&b[..])
                     .try_into()
                     .expect("N == 9 guarantees a 9-limb slice");
-                record_clmul_wide_lane(WideProductLane::Kernel(fns.lane));
+                record_clmul_wide_lane(WideProductLane::Kernel(fns.lane), N);
                 match write {
                     ProductWrite::Overwrite => {
                         let out_arr: &mut [u64; 18] = out
@@ -1677,7 +1701,7 @@ pub fn clmul_wide_slice_with_choice<const N: usize>(
 #[inline]
 pub fn clmul_wide_slice_portable<const N: usize>(a: &[u64; N], b: &[u64; N], out: &mut [u64]) {
     debug_assert_eq!(out.len(), 2 * N);
-    record_clmul_wide_lane(WideProductLane::Portable);
+    record_clmul_wide_lane(WideProductLane::Portable, 1);
     for i in 0..N {
         for j in 0..N {
             let product: u128 = super::barrett::clmul(a[i], b[j]);

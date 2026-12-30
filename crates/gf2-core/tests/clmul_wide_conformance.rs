@@ -6,8 +6,8 @@
 #![cfg(feature = "test-support")]
 
 use gf2_core::gf2m::wide::{
-    clmul_wide, clmul_wide_slice, clmul_wide_slice_portable, clmul_wide_slice_with_choice,
-    last_clmul_wide_lane, WideProductLane,
+    clmul_slice, clmul_slice_overwrite, clmul_wide, clmul_wide_slice, clmul_wide_slice_portable,
+    clmul_wide_slice_with_choice, last_clmul_wide_lane, WideProductLane,
 };
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
 use gf2_core::rng::splitmix64;
@@ -162,30 +162,50 @@ fn check_public_product<const N: usize, const M: usize>() {
     proptest::proptest!(config, |(pair in (words, words))| check(pair));
 }
 
+#[test]
+fn two_word_writes_match_the_oracle_and_padded_reference() {
+    let basis = |i: usize| {
+        let mut words = [0; 2];
+        words[i / 64] = 1u64 << (i % 64);
+        words
+    };
+    let single_bits = (0..128).flat_map(|i| (0..128).map(move |j| (basis(i), basis(j))));
+    for (a, b) in pairs::<2>(0x1C60_2857_0302).into_iter().chain(single_bits) {
+        let product = bitwise_product(&a, &b);
+        assert_eq!(product[3] >> 63, 0);
+        for accumulate in [false, true] {
+            let dirty = [1, 2, 3, u64::MAX];
+            let expected: [u64; 4] =
+                std::array::from_fn(|i| product[i] ^ if accumulate { dirty[i] } else { 0 });
+            let mut reference = dirty;
+            if accumulate {
+                clmul_slice(&a, &b, &mut reference);
+            } else {
+                clmul_slice_overwrite(&a, &b, &mut reference);
+            }
+            assert_eq!(reference, expected);
+            for scalar in [false, true] {
+                let mut fixed = dirty;
+                clmul_wide_slice_with_choice(&a, &b, &mut fixed, accumulate, scalar);
+                assert_eq!(fixed, expected);
+            }
+        }
+    }
+}
+
 /// The lane a width is required to run on when the host has the capability
-/// and the build enables it: its own kernel at 4 and 9 words, otherwise the
-/// kernel of the split's last basecase product, the narrowest that holds it.
+/// and the build enables it. Every kernel in the detected bundle shares a lane.
 #[cfg(feature = "simd")]
-fn expected_lane<const N: usize>() -> WideProductLane {
+fn expected_lane() -> WideProductLane {
     let Some(fns) = gf2_kernels_simd::gf2m_wide::detect() else {
         return WideProductLane::Portable;
     };
-    let mut words = N;
-    if N != 4 && N != 9 {
-        while words > 9 {
-            words = words.div_ceil(2);
-        }
-    }
-    WideProductLane::Kernel(if words <= 4 {
-        fns.wide256.lane
-    } else {
-        fns.wide571.lane
-    })
+    WideProductLane::Kernel(fns.lane)
 }
 
 /// Without the `simd` feature no width dispatches, whatever the host detects.
 #[cfg(not(feature = "simd"))]
-fn expected_lane<const N: usize>() -> WideProductLane {
+fn expected_lane() -> WideProductLane {
     WideProductLane::Portable
 }
 
@@ -193,7 +213,7 @@ fn expected_lane<const N: usize>() -> WideProductLane {
 /// `N`, and that the scalar choice holds the same calls on the portable
 /// fallback without changing a single output word.
 fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
-    let lane = expected_lane::<N>();
+    let lane = expected_lane();
     eprintln!("dispatch-lane-witness N={N} lane={}", lane.name());
     let (a, b) = pairs::<N>(seed)[0];
 
@@ -276,21 +296,9 @@ fn public_product_matches_the_oracle_at_every_width() {
     #[cfg(feature = "simd")]
     let implementations = {
         let mut implementations = vec![(WideProductLane::Portable.name(), true)];
-        let dispatched_lanes = [
-            expected_lane::<1>(),
-            expected_lane::<2>(),
-            expected_lane::<3>(),
-            expected_lane::<4>(),
-            expected_lane::<5>(),
-            expected_lane::<8>(),
-            expected_lane::<9>(),
-            expected_lane::<16>(),
-        ];
-        for lane in dispatched_lanes {
-            let candidate = (lane.name(), true);
-            if !implementations.contains(&candidate) {
-                implementations.push(candidate);
-            }
+        let candidate = (expected_lane().name(), true);
+        if !implementations.contains(&candidate) {
+            implementations.push(candidate);
         }
         implementations
     };
@@ -346,7 +354,7 @@ fn field_multiplication_shares_the_canonical_dispatch() {
     ]);
 
     let dispatched = a * b;
-    assert_eq!(last_clmul_wide_lane(), expected_lane::<4>());
+    assert_eq!(last_clmul_wide_lane(), expected_lane());
 
     let scalar = |x: Gf2mWide<4, Gf2m256Config>| {
         Gf2mWide::<4, ScalarDispatch<Gf2m256Config>>::new(*x.words())
