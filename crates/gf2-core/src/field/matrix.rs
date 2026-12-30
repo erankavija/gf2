@@ -2321,11 +2321,25 @@ pub(super) fn gemm_with_presentation<F: FiniteField>(
     if let Some(FlatPresentation(plan)) =
         F::flat_presentation(FlatShape::gemm(*choice, a.rows(), a.cols(), b.cols()))
     {
-        return plan.gemm(*choice, a, b);
+        return plan.gemm(*choice, a, b, None);
     }
     #[cfg(verify_lean)]
     let _ = (choice, a, b);
     native()
+}
+
+/// Runs an admitted flat product with the caller's panel workspace.
+#[cfg(all(feature = "test-support", not(verify_lean)))]
+#[doc(hidden)]
+pub fn gemm_flat_with_workspace_for_test<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    panel: &mut WorkspacePart,
+) -> Option<FieldMatrix<F>> {
+    let choice = Routes::AUTOMATIC;
+    let shape = FlatShape::gemm(choice, a.rows(), a.cols(), b.cols());
+    let FlatPresentation(plan) = F::flat_presentation(shape)?;
+    Some(plan.gemm(choice, a, b, Some(panel)))
 }
 
 pub(super) fn gemm_native<F: FiniteField>(

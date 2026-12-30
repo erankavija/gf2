@@ -3,7 +3,8 @@
 use super::matrix::FieldMatrix;
 use super::packed_powers::{powers_permit, PackedLanes};
 use super::panel_gemm::{
-    base_product_count, panel_route_with_policy, PanelCarrier, PanelRoute, PanelThreshold,
+    base_product_count, panel_route_with_policy, BaseLoan, PanelCarrier, PanelRoute,
+    PanelThreshold, PanelWorkspace, WorkspacePart,
 };
 use super::resources::{Ordinary, Rebound, Resolution, ResourceMarker};
 use super::sparse_matrix::{csr_matvec_into, SpFieldMatrix};
@@ -172,7 +173,13 @@ pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
         FieldMatrix::from_row_major(m, n, self.leave(matrix.into_row_major().into()).into())
     }
 
-    fn gemm(&self, choice: Routes, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T>;
+    fn gemm(
+        &self,
+        choice: Routes,
+        a: &FieldMatrix<T>,
+        b: &FieldMatrix<T>,
+        panel: Option<&mut WorkspacePart>,
+    ) -> FieldMatrix<T>;
 
     fn packed_csr_product(
         &self,
@@ -379,7 +386,13 @@ where
         )
     }
 
-    fn gemm(&self, choice: Routes, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T> {
+    fn gemm(
+        &self,
+        choice: Routes,
+        a: &FieldMatrix<T>,
+        b: &FieldMatrix<T>,
+        panel: Option<&mut WorkspacePart>,
+    ) -> FieldMatrix<T> {
         let zero = ConstQuotient::<D, C>::zero();
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
         if let (LinearMap::Permutation(enter), LinearMap::Permutation(leave)) =
@@ -405,35 +418,43 @@ where
                 };
                 let len = m.checked_mul(n).expect("matrix size overflow");
                 let mut result = Vec::with_capacity(len);
-                super::panel_gemm::with_ordinary_panels::<Fp<P, R>, _>(
-                    witness.resource_policy(),
-                    |workspace, loan| {
-                        workspace.set_algorithm(Some(algorithm));
-                        super::panel_gemm::panel_product(
-                            choice,
-                            &zero,
-                            (m, k, n),
-                            (workspace, loan),
-                            true,
-                            true,
-                            (
-                                |left: &mut [_]| gather(a, left),
-                                |right: &mut [_]| gather(b, right),
-                            ),
-                            |planes, _| {
-                                let planes = leave.map(|i| planes[i].as_data_slice());
-                                result.extend((0..len).map(|i| {
-                                    let mut value = T::zero();
-                                    writer.decode_prime(
-                                        &mut value,
-                                        &planes.map(|p| Rebound::<Ordinary>::rebound(p[i])),
-                                    );
-                                    value
-                                }));
-                            },
-                        );
-                    },
-                );
+                let mut product = |workspace: &mut PanelWorkspace<Fp<P, R>>,
+                                   loan: Option<&mut BaseLoan>| {
+                    workspace.set_algorithm(Some(algorithm));
+                    super::panel_gemm::panel_product(
+                        choice,
+                        &zero,
+                        (m, k, n),
+                        (workspace, loan),
+                        true,
+                        true,
+                        (
+                            |left: &mut [_]| gather(a, left),
+                            |right: &mut [_]| gather(b, right),
+                        ),
+                        |planes, _| {
+                            let planes = leave.map(|i| planes[i].as_data_slice());
+                            result.extend((0..len).map(|i| {
+                                let mut value = T::zero();
+                                writer.decode_prime(
+                                    &mut value,
+                                    &planes.map(|p| Rebound::<Ordinary>::rebound(p[i])),
+                                );
+                                value
+                            }));
+                        },
+                    );
+                };
+                if let Some(panel) = panel {
+                    panel
+                        .get::<PanelWorkspace<Fp<P, R>>>()
+                        .with_loan(|workspace, loan| product(workspace, Some(loan)));
+                } else {
+                    super::panel_gemm::with_ordinary_panels::<Fp<P, R>, _>(
+                        witness.resource_policy(),
+                        product,
+                    );
+                }
                 return FieldMatrix::from_row_major(m, n, result.into());
             }
         }
@@ -865,6 +886,7 @@ mod tests {
                     Routes::AUTOMATIC,
                     &a,
                     &b,
+                    None,
                 );
                 assert_eq!(actual, expected);
             });

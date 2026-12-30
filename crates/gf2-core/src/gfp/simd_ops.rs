@@ -1490,7 +1490,7 @@ pub(crate) struct PrimeGemmScratch {
     /// Left, right transpose and output bytes.
     bytes: [Vec<u8>; 3],
     /// Operand, evaluation and product residues of a compact evaluation
-    /// product, and its coefficient and evaluation sums.
+    /// product that holds no loan, and its coefficient and evaluation sums.
     compact: (Vec<u8>, Vec<u16>),
     /// Left, right transpose, output and the kernel's packed panels. The
     /// matvec packs its vector in the first and sums its rows in the third.
@@ -2134,14 +2134,13 @@ pub(crate) fn fp_compact_residues<const P: u64, M: ResourceMarker>(
     })
 }
 
-/// Runs `f` on the compact buffers of the lent part's GEMM scratch, or of
-/// the thread's prime GEMM store when the caller lends none.
+/// Runs `f` on the compact buffers of the thread's prime GEMM store, or on
+/// fresh ones while that is in use.
 #[cfg(not(verify_lean))]
 fn compact_buffers<const P: u64, M: ResourceMarker>(
-    part: Loan<'_>,
     f: &mut dyn FnMut(&mut Vec<u8>, &mut Vec<u16>),
 ) {
-    crate::field::panel_gemm::with_lent_fields::<Fp<P, M>, _>(part, |part| {
+    <Fp<P, M> as crate::field::FiniteField>::with_gemm_scratch(|part| {
         with_gemm_buffers::<P, M, _>(part, |scratch| {
             let (bytes, sums) = &mut scratch.compact;
             f(bytes, sums);

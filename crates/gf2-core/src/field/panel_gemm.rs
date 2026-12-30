@@ -106,8 +106,8 @@ pub struct CompactResidues<B> {
     /// `dest ← left · rightᵀ mod p` for row-major `m × k` left and `n × k`
     /// right residues, given as `(choice, left, right, (m, k, n), dest)`.
     pub multiply: CompactMultiply,
-    /// Runs the closure with the byte and `u16` buffers of the lent part, or
-    /// with the thread's when none is given.
+    /// Runs the closure with the thread's byte and `u16` buffers, for a product
+    /// that holds no loan.
     pub buffers: CompactBuffers,
     /// The elements whose scaled residues are the given sums modulo `p`.
     pub decode: fn(&[u16], &mut [B]),
@@ -129,8 +129,7 @@ pub(crate) type CompactMultiply = fn(Routes, &[u8], &[u8], (usize, usize, usize)
 
 /// The buffer loan of [`CompactResidues::buffers`].
 #[cfg(not(verify_lean))]
-pub(crate) type CompactBuffers =
-    fn(Option<&mut WorkspacePart>, &mut dyn FnMut(&mut Vec<u8>, &mut Vec<u16>));
+pub(crate) type CompactBuffers = fn(&mut dyn FnMut(&mut Vec<u8>, &mut Vec<u16>));
 
 /// An extension carrier whose elements are $d$ coefficients over an
 /// immediate base field modulo a monic modulus, the shape [`panel_gemm`]
@@ -819,9 +818,10 @@ impl<B: FiniteField> PanelBuffers<B> {
 /// each operand, the Karatsuba sums and product planes, transposed right operands,
 /// evaluated operands, reduced result panels, one output cell, and the packing
 /// buffers of the base products, one set for the serial products and one per
-/// pair of a concurrent batch. Compact byte residues and `u16` sums use the
-/// serial set. The evaluation/interpolation map and its byte residues are
-/// cached for the workspace's modulus.
+/// pair of a concurrent batch. Compact evaluation adds one vector of byte
+/// residues and one of `u16` sums, sized to the last product. The
+/// evaluation/interpolation map and its byte residues are cached for the
+/// workspace's modulus.
 ///
 /// The workspace owns these buffers on whichever thread or pool uses it, and
 /// frees them when dropped. A product that panics drops the packing buffers;
@@ -926,9 +926,12 @@ impl<B: FiniteField> PanelWorkspace<B> {
         self.route = Some(route);
     }
 
-    /// Lends the base products' parts to `product` and takes them back when it
-    /// returns. A panic drops them.
-    fn with_loan<R>(&mut self, product: impl FnOnce(&mut Self, &mut BaseLoan) -> R) -> R {
+    /// Lends the base products' parts and the compact buffers to `product` and
+    /// takes them back when it returns. A panic drops them.
+    pub(super) fn with_loan<R>(
+        &mut self,
+        product: impl FnOnce(&mut Self, &mut BaseLoan) -> R,
+    ) -> R {
         let mut loan = std::mem::take(&mut self.loan);
         let result = product(self, &mut loan);
         self.loan = loan;
@@ -955,7 +958,13 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 #[cfg(not(verify_lean))]
 thread_local! {
     static RETENTION_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    // Retention across callers is tracked by @/issue/7faf5f78.
+    // The elimination, panel and field parts of automatic calls. Call-local
+    // storage was slower for each role. The largest median ratios of a quiet
+    // run on fraktaali (takt 006255, table in @/issue/7faf5f78) are
+    // elimination panels 1.173, Horner panels 1.549 and field part 1.045,
+    // sparse RREF 1.429, elimination buffers 1.225, binary elimination 1.128,
+    // prime elimination hooks 1.043, word products 1.445, and byte products
+    // 1.194 with one copy and 2.824 with three buffers.
     static RETAINED_WORKSPACE: std::cell::RefCell<Option<Box<StoredPart>>> =
         const { std::cell::RefCell::new(None) };
     // The buffers of the thread's last ordinary panel product, empty while one
@@ -975,8 +984,13 @@ thread_local! {
 #[cfg(not(verify_lean))]
 thread_local! {
     // Caller-owned prime packing and output buffers were slower
-    // (CORE-11, @/issue/7556f4cf). Integer panels and compact evaluation
-    // are separate roles covered by @/issue/a272ba22.
+    // (CORE-11, @/issue/7556f4cf). Quiet runs on fraktaali, recorded in
+    // @/issue/7faf5f78, give the other two roles of a product without a loan.
+    // Compact evaluation under a one-byte retention bound took 1.06 to 1.73
+    // times as long with vectors of its own (six cells of takt 006303) and
+    // 1.11 to 5.26 times with column slabs (twelve cells of 006334). The
+    // 1 x 513 x 5 product over a 62-bit prime took 1.05 to 1.06 times as long
+    // with its own integer right panel (006255, 006303, 006334).
     static PRIME_GEMM_SCRATCH: std::cell::Cell<Option<WorkspacePart>> =
         const {
             std::cell::Cell::new(Some(WorkspacePart {
@@ -1061,9 +1075,10 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// starting a global pool. A change of pool width takes effect on reuse.
 ///
 /// The pack and output buffers of base-prime products that run on no lent part
-/// are one set per thread. These are lone products, medium-prime matrix-vector
-/// products and, under a positive explicit bound, the base products of
-/// ordinary panel products. Each set retains its peak capacity outside `B` to
+/// are one set per thread, which includes the integer right panel and the
+/// vectors of compact evaluation. These are lone products, medium-prime
+/// matrix-vector products and, under a positive explicit bound, the base
+/// products and compact evaluation of ordinary panel products. Each set retains its peak capacity outside `B` to
 /// avoid repeatedly faulting in fresh pages for nested products
 /// (@/issue/4681d2c3). At a bound of zero, an elimination or panel product
 /// releases an idle set before it runs. After release, the next use allocates
@@ -1779,6 +1794,8 @@ pub(super) fn with_ordinary_panels<B: FiniteField, R>(
 pub(crate) struct BaseLoan {
     serial: ProductParts,
     concurrent: Vec<ProductParts>,
+    /// Residue bytes and sum lanes of the last product, if it ran compact.
+    compact: (Vec<u8>, Vec<u16>),
 }
 
 #[cfg(not(verify_lean))]
@@ -1792,12 +1809,14 @@ impl BaseLoan {
     }
 
     fn idle_bytes(&mut self) -> usize {
-        let parts = self.concurrent.capacity() * size_of::<ProductParts>();
+        let own = self.concurrent.capacity() * size_of::<ProductParts>()
+            + self.compact.0.capacity()
+            + self.compact.1.capacity() * size_of::<u16>();
         std::iter::once(&mut self.serial)
             .chain(&mut self.concurrent)
             .map(|parts| parts.panels.idle_bytes() + parts.fields.idle_bytes())
             .sum::<usize>()
-            + parts
+            + own
     }
 }
 
@@ -2134,6 +2153,11 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     if workspace.exact {
         let route = (algorithm, compact.is_some(), batch.is_some());
         workspace.keep_for_route(route, loan.as_deref_mut());
+    }
+    if compact.is_none() {
+        if let Some(loan) = loan.as_deref_mut() {
+            loan.compact = Default::default();
+        }
     }
     let use_signed_fold = owned
         && algorithm == PanelAlgorithm::Karatsuba
@@ -3173,14 +3197,10 @@ fn compact_product<F: PanelCarrier>(
     let block_sums_len = (block_count - 1) * block_chunk + chunk.min(last_rows * k);
     let output_sums_len = d * mn;
 
-    let part = loan.map(|loan| &mut loan.serial.fields);
-    (residues.buffers)(part, &mut |bytes: &mut Vec<u8>, sums: &mut Vec<u16>| {
-        bytes.resize(d * mk + d * kn + (r - 2) * kn + mk + mn, 0);
-        sums.clear();
-        sums.resize(
-            output_sums_len + (r - 2) * evaluation_chunk + block_sums_len,
-            0,
-        );
+    let bytes_len = d * mk + d * kn + (r - 2) * kn + mk + mn;
+    let sums_len = output_sums_len + (r - 2) * evaluation_chunk + block_sums_len;
+    // Overwrites every byte before reading it. The sums start at zero.
+    let product: &mut dyn FnMut(&mut [u8], &mut [u16]) = &mut |bytes, sums| {
         let (output_sums, scratch) = sums.split_at_mut(output_sums_len);
         let (evaluation_sums, block_sums) = scratch.split_at_mut((r - 2) * evaluation_chunk);
         let (left, rest) = bytes.split_at_mut(d * mk);
@@ -3312,7 +3332,27 @@ fn compact_product<F: PanelCarrier>(
                     .zip(blocks),
             )
             .for_each(|task| block((left, right, evaluated), task));
-    });
+    };
+    if let Some(loan) = loan {
+        // A holder keeps the capacity of its last product.
+        let (bytes, sums) = &mut loan.compact;
+        if bytes.capacity() != bytes_len {
+            *bytes = vec![0; bytes_len];
+        }
+        if sums.capacity() == sums_len {
+            sums.fill(0);
+        } else {
+            *sums = vec![0; sums_len];
+        }
+        product(bytes, sums);
+    } else {
+        (residues.buffers)(&mut |bytes, sums| {
+            bytes.resize(bytes_len, 0);
+            sums.clear();
+            sums.resize(sums_len, 0);
+            product(bytes, sums);
+        });
+    }
     record_executed_panel_evaluation(record_observations, parallel);
 }
 
@@ -4848,7 +4888,10 @@ mod tests {
 
     /// Whether an explicit product left packing buffers in `workspace`.
     fn holds_loan<B: FiniteField>(workspace: &PanelWorkspace<B>) -> bool {
-        workspace.loan.serial.fields.storage.is_some() || !workspace.loan.concurrent.is_empty()
+        let loan = &workspace.loan;
+        loan.serial.fields.storage.is_some()
+            || !loan.concurrent.is_empty()
+            || loan.compact.0.capacity() > 0
     }
 
     /// A foreign operand, scalar factor or destination entry stops the product,
@@ -5353,6 +5396,81 @@ mod tests {
             });
         });
         assert_eq!(retained_thread_scratch_bytes(), bound);
+    }
+
+    /// A held workspace keeps the compact vectors of its last product, as a
+    /// fresh workspace would, across extensions of one base, shapes and routes.
+    #[test]
+    fn held_compact_vectors_follow_the_last_product() {
+        type Base = Fp<31>;
+        type Shape = (usize, usize, usize);
+        fn product<const D: usize>(
+            workspace: &mut PanelWorkspace<Base>,
+            algorithm: PanelAlgorithm,
+            (m, k, n): Shape,
+        ) -> [usize; 2] {
+            let zero = ConstQuotient::<D, Dense<31>>::new([Base::new(0); D]);
+            let matrix = |rows: usize, cols: usize, salt: usize| {
+                let entry = |x: usize| {
+                    ConstQuotient::new(std::array::from_fn(|i| {
+                        coordinate((salt + D * x + i) as u64)
+                    }))
+                };
+                FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect())
+            };
+            let (a, b) = (matrix(m, k, 3), matrix(k, n, 5));
+            let mut out = FieldMatrix::new(m, n, zero.one_like());
+            workspace.set_algorithm(Some(algorithm));
+            let view = &mut out.submat_mut(.., ..);
+            panel_gemm(&zero.one_like(), &a, &b, &zero, view, workspace);
+            let expected = if k == 0 {
+                FieldMatrix::new(m, n, zero)
+            } else {
+                crate::field::matrix::gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+            };
+            assert_eq!(out, expected, "degree {D}, {algorithm:?}, {m}x{k}x{n}");
+            let (bytes, sums) = &workspace.loan.compact;
+            [bytes.capacity(), sums.capacity()]
+        }
+        type Product = fn(&mut PanelWorkspace<Base>, PanelAlgorithm, Shape) -> [usize; 2];
+        let evaluation = PanelAlgorithm::EvaluationInterpolation;
+        let large = (65, 63, 64);
+        let steps: [(Product, PanelAlgorithm, Shape); 9] = [
+            (product::<3>, evaluation, (5, 7, 3)),
+            (product::<6>, evaluation, large),
+            (product::<3>, evaluation, large),
+            (product::<2>, evaluation, (3, 65, 7)),
+            (product::<6>, PanelAlgorithm::Karatsuba, (9, 8, 7)),
+            (product::<6>, evaluation, large),
+            (product::<6>, evaluation, (4, 0, 6)),
+            (product::<6>, evaluation, (0, 4, 6)),
+            (product::<3>, evaluation, (64, 1, 65)),
+        ];
+        let check = || {
+            let mut held = PanelWorkspace::new();
+            let mut last = [0; 2];
+            for (product, algorithm, shape) in steps {
+                let (m, k, n) = shape;
+                // An empty product returns before it reaches the workspace.
+                if m * k * n > 0 {
+                    last = product(&mut PanelWorkspace::new(), algorithm, shape);
+                }
+                assert_eq!(last == [0; 2], algorithm != evaluation, "{shape:?}");
+                for _ in 0..2 {
+                    assert_eq!(product(&mut held, algorithm, shape), last, "{shape:?}");
+                }
+            }
+        };
+        #[cfg(feature = "parallel")]
+        for workers in [1, 4] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(check);
+        }
+        #[cfg(not(feature = "parallel"))]
+        check();
     }
 
     /// `p - 1` for every seed divisible by 7, uniform otherwise.

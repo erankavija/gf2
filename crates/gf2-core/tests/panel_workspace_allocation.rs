@@ -771,6 +771,36 @@ fn prohibited_fields_keep_nothing(retention: Option<usize>) {
     });
 }
 
+/// A forced compact product leaves its vectors in the prime store under a
+/// positive bound, and nothing on any thread under `Prohibit`.
+fn prohibited_compact_products_keep_nothing() {
+    fn check<M: ResourceMarker>() {
+        let (a, b) = (
+            filled(65, 64, &marked::<M>),
+            filled(64, 63, &|x| marked::<M>(x + 5)),
+        );
+        let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+        release_every_thread();
+        for _ in 0..2 {
+            let product =
+                gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation);
+            assert_eq!(product, expected);
+            let kept = on_every_thread(prime_gemm_scratch_bytes)
+                .iter()
+                .sum::<usize>();
+            let keeps = M::POLICY != ResourcePolicy::Prohibit;
+            assert_eq!(kept > 0, keeps, "{:?}", M::POLICY);
+            let idle = on_every_thread(retained_thread_scratch_bytes);
+            assert!(idle.iter().all(|&bytes| bytes == 0));
+        }
+        release_every_thread();
+    }
+    on_pools(Some(1), || {
+        check::<Prohibit>();
+        check::<Ordinary>();
+    });
+}
+
 /// An operation that lends one panel workspace to all its products returns it
 /// to the calling thread, unless the field prohibits retention.
 fn prohibited_operations_keep_no_panels() {
@@ -1577,6 +1607,10 @@ support::fresh_tuning_test!(
     {
         prohibited_fields_keep_nothing(Some(usize::MAX));
     },
+    prohibited_compact_products_keep_nothing_under_a_bound,
+    {
+        prohibited_compact_products_keep_nothing();
+    },
     prohibited_operations_keep_no_panel_workspace,
     {
         prohibited_operations_keep_no_panels();
@@ -1589,9 +1623,25 @@ support::fresh_tuning_test!(
     {
         warm_dense_ple_cells();
     },
-    nested_tower_keeps_prime_scratch_beyond_the_plane_bound,
+    held_nested_and_flat_products_reuse_compact_scratch_at_one_byte,
     {
-        nested_tower::keeps_prime_scratch();
+        nested_tower::held_products_reuse_compact_scratch();
+    },
+    ordinary_prime_product_reuses_packing_at_one_byte,
+    {
+        nested_tower::ordinary_prime_product_reuses_packing();
+    },
+    ordinary_compact_products_keep_their_scratch_in_the_prime_store,
+    {
+        nested_tower::ordinary_products_keep_compact_scratch();
+    },
+    release_on_every_thread_frees_compact_scratch,
+    {
+        nested_tower::release_frees_compact_scratch();
+    },
+    zero_retention_frees_compact_scratch_within_the_call,
+    {
+        nested_tower::zero_retention_frees_compact_scratch();
     },
     elimination_lends_nested_and_concurrent_prime_products,
     {
@@ -1692,8 +1742,8 @@ mod listed_fields {
     }
 }
 
-/// A lone product over a quadratic-over-cubic tower of `F_31` keeps the prime
-/// base's scratch across calls when the retention bound sheds every panel plane.
+/// Compact evaluation over a quadratic-over-cubic tower of `F_31`, by a holder
+/// of its workspace and in ordinary products.
 mod nested_tower {
     use super::*;
     use gf2_core::field::{FlatPresentation, FlatShape};
@@ -1750,6 +1800,14 @@ mod nested_tower {
         a
     }
 
+    fn tower_matrix<C: ExtConfig<BaseField = CubicExt<Cubic>>>(
+        n: usize,
+    ) -> FieldMatrix<QuadraticExt<C>> {
+        let prime = |x: u64| Fp::<31>::new(x % 31);
+        let cubic = |x: u64| CubicExt::<Cubic>::new(prime(x), prime(x >> 3), prime(x + 5));
+        matrix(n, |x| QuadraticExt::<C>::new(cubic(x), cubic(x + 9)))
+    }
+
     /// Bytes a cold lone product requests beyond its output, and how many of
     /// them a warm one saves.
     fn saved_by_warming<F: ConstField>(a: &FieldMatrix<F>) -> (u64, u64) {
@@ -1760,32 +1818,113 @@ mod nested_tower {
         (cold.bytes - output, cold.bytes - warm.bytes)
     }
 
-    pub(super) fn keeps_prime_scratch() {
-        // A bound of one byte sheds every panel plane at every nesting level.
+    fn prime_product() -> (u64, u64) {
+        saved_by_warming(&matrix(256, |x| Fp::<31>::new(x % 31)))
+    }
+
+    pub(super) fn ordinary_prime_product_reuses_packing() {
+        install_bound(1);
+        on_serial_worker(|| {
+            let (scratch, saved) = prime_product();
+            assert!(scratch > 0 && saved > 0, "{saved} of {scratch}");
+            assert!(prime_gemm_scratch_bytes() > 0);
+        });
+    }
+
+    pub(super) fn held_products_reuse_compact_scratch() {
+        // A bound of one byte sheds every panel plane of an ordinary product.
         install_bound(1);
         on_serial_worker(|| {
             let n = 256;
-            let prime = |x: u64| Fp::<31>::new(x % 31);
-            let (scratch, _) = saved_by_warming(&matrix(n, prime));
+            let (scratch, _) = prime_product();
             assert!(scratch > 0, "the prime base holds scratch at order {n}");
-            let cubic = |x: u64| CubicExt::<Cubic>::new(prime(x), prime(x >> 3), prime(x + 5));
-            let tower = |x: u64| QuadraticExt::<Quadratic>::new(cubic(x), cubic(x + 9));
-            let (_, saved) = saved_by_warming(&matrix(n, tower));
+            release_thread_scratch();
+
+            let nested = tower_matrix::<Quadratic>(n);
+            let mut workspace = PanelWorkspace::new();
+            let mut nested_out = FieldMatrix::zeros(n, n);
+            let cold = held_product(&nested, &mut nested_out, &mut workspace);
+            let warm = held_product(&nested, &mut nested_out, &mut workspace);
+            let saved = cold.bytes.saturating_sub(warm.bytes);
             assert!(
                 saved >= scratch / 4,
                 "nested panel route: {saved} of {scratch}"
             );
-            let flat = |x: u64| QuadraticExt::<FlatQuadratic>::new(cubic(x), cubic(x + 9));
-            let a = matrix(n, flat);
-            let (_, saved) = saved_by_warming(&a);
-            assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
 
+            let flat = tower_matrix::<FlatQuadratic>(n);
+            let mut panel = Default::default();
+            let mut product = || {
+                gf2_core::field::matrix::gemm_flat_with_workspace_for_test(&flat, &flat, &mut panel)
+                    .expect("the flat presentation admits this product")
+            };
+            let (flat_out, cold) = count(&mut product);
+            let (warm_out, warm) = count(&mut product);
+            let saved = cold.bytes.saturating_sub(warm.bytes);
+            assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
+            assert_eq!(warm_out, flat_out);
+
+            // The holder owns every buffer.
+            assert_eq!(kept_bytes(), 0);
+            assert_eq!(nested_out, gemm(&nested, &nested));
+            assert_eq!(flat_out, gemm(&flat, &flat));
+        });
+    }
+
+    fn keeps_compact_scratch<F: ConstField>(a: &FieldMatrix<F>) {
+        release_thread_scratch();
+        let cold = gemm(a, a);
+        let kept = prime_gemm_scratch_bytes();
+        assert!(kept > 0);
+        assert_eq!(retained_thread_scratch_bytes(), 0);
+        let (warm, requests) = count(|| gemm(a, a));
+        assert_eq!(warm, cold);
+        assert_eq!(kept_bytes(), kept);
+        // While the store is in use, a product allocates its own vectors.
+        use gf2_core::field::panel_gemm::with_prime_gemm_scratch_borrowed;
+        let (nested, fresh) = count(|| with_prime_gemm_scratch_borrowed(|| gemm(a, a)));
+        assert_eq!(nested, cold);
+        assert!(
+            fresh.bytes >= requests.bytes + kept as u64,
+            "{fresh:?} beside {requests:?} for {kept} kept bytes"
+        );
+        assert_eq!(kept_bytes(), kept);
+    }
+
+    pub(super) fn ordinary_products_keep_compact_scratch() {
+        install_bound(1);
+        on_serial_worker(|| {
+            keeps_compact_scratch(&tower_matrix::<Quadratic>(256));
+            let a = tower_matrix::<FlatQuadratic>(256);
+            keeps_compact_scratch(&a);
             let (expected, owned) = count(|| gemm(&a, &a));
             let (actual, leaf) = count(|| {
                 gf2_core::field::winograd::gemm_winograd_with_threshold(&a, &a, usize::MAX)
             });
             assert_eq!(actual, expected);
             assert_eq!(leaf, owned);
+        });
+    }
+
+    pub(super) fn release_frees_compact_scratch() {
+        on_pools(Some(1), || {
+            fn check<F: ConstField>(a: &FieldMatrix<F>) {
+                gemm(a, a);
+                assert!(on_every_thread(kept_bytes).iter().any(|&bytes| bytes > 0));
+                release_every_thread();
+            }
+            check(&tower_matrix::<Quadratic>(128));
+            check(&tower_matrix::<FlatQuadratic>(128));
+        });
+    }
+
+    pub(super) fn zero_retention_frees_compact_scratch() {
+        on_pools(Some(0), || {
+            fn check<F: ConstField>(a: &FieldMatrix<F>) {
+                gemm(a, a);
+                assert!(on_every_thread(kept_bytes).iter().all(|&bytes| bytes == 0));
+            }
+            check(&tower_matrix::<Quadratic>(128));
+            check(&tower_matrix::<FlatQuadratic>(128));
         });
     }
 }
