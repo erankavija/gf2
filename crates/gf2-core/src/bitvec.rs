@@ -1103,7 +1103,11 @@ impl BitVec {
         }
     }
 
-    /// Applies polar transform G_N = [1 0; 1 1]^⊗log2(n) to first `n` bits.
+    /// Returns a copy whose first `n` bits, as a column vector `x`, are replaced
+    /// by `G_N x` with `G_N = [1 0; 1 1]^⊗log2(n)`.
+    ///
+    /// Polar encoding multiplies a row vector, `u G_N`. That product is this
+    /// transform with the first `n` bits in reverse order before and after it.
     ///
     /// # Panics
     ///

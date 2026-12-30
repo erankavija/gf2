@@ -328,6 +328,41 @@ fn test_polar_transform_matrix_equivalence_n4() {
     }
 }
 
+/// `u G_N` by the definition of the matrix product: entry `(i, j)` of `G_N` is
+/// one exactly when the set bits of `j` are among those of `i`.
+fn row_vector_product(u: &BitVec) -> BitVec {
+    let n = u.len();
+    let mut product = BitVec::zeros(n);
+    for j in 0..n {
+        let bit = (0..n).filter(|i| i & j == j && u.get(*i)).count() % 2 == 1;
+        product.set(j, bit);
+    }
+    product
+}
+
+fn in_reverse_order(bits: &BitVec) -> BitVec {
+    let mut reversed = BitVec::zeros(bits.len());
+    for i in 0..bits.len() {
+        reversed.set(bits.len() - 1 - i, bits.get(i));
+    }
+    reversed
+}
+
+#[test]
+fn test_polar_transform_between_reversals_is_the_row_vector_product() {
+    for n in [1usize, 4, 64, 128] {
+        for i in 0..n {
+            let mut u = BitVec::zeros(n);
+            u.set(i, true);
+            let encoded = in_reverse_order(&in_reverse_order(&u).polar_transform(n));
+            assert_eq!(encoded, row_vector_product(&u), "n = {n}, unit vector {i}");
+        }
+        let u = BitVec::random_seeded(n, 0x5EED ^ n as u64);
+        let encoded = in_reverse_order(&in_reverse_order(&u).polar_transform(n));
+        assert_eq!(encoded, row_vector_product(&u), "n = {n}, random input");
+    }
+}
+
 /// Bit-by-bit butterfly `(a, b) -> (a, a ^ b)` over the first `n` bits; the
 /// reference for the word-level paths `polar_transform_into` takes for
 /// `n >= 64`.
