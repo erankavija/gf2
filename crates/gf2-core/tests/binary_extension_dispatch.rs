@@ -1171,15 +1171,23 @@ fn check_runtime_elimination<C: Gf2mWideConfig<1>>(routes: Routes, classical: bo
     let field = Gf2mField::new(8, 0x100 | C::MODULUS[0]);
     let scalar = field.clone().with_scalar_dispatch(true);
     let narrow = |a: &Runtime| map_matrix(a, Gf256::<C>::zero(), |x| Gf256::new(x.value() as u8));
-    for (n, rank) in [0usize, 1, 63, 64, 65]
+    for (n, rank, gaps) in [0usize, 1, 63, 64, 65]
         .into_iter()
         .flat_map(|n| [(n, 0), (n, n / 2), (n, n)])
+        .flat_map(|(n, rank)| [(n, rank, false), (n, rank, true)])
     {
         let mut a = field_matrix_with_rank_from_seed(&Gf256::<C>::zero(), n, n, rank, 0x13);
         if n > 1 {
             a.swap_rows(0, n - 1);
         }
+        if gaps {
+            // Zero columns split the pivots into runs.
+            for (i, j) in (0..n).flat_map(|i| (0..n).step_by(5).map(move |j| (i, j))) {
+                a.set(i, j, Gf256::zero());
+            }
+        }
         let (p, l, e) = a.clone().ple().into_factors();
+        let rank = e.rows();
         let rref = a.rref_with_metadata();
         let inv = a.inv();
         for (field, expect_panel) in [(&field, classical), (&scalar, false)] {

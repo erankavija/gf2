@@ -2,7 +2,7 @@
 //! (`@/citation/DumasPernet2012` §2.2, alg. 2.5) and the row-echelon, RREF,
 //! rank and nullspace operations derived from it.
 
-use super::matrix::{SchurProduct, UpdateBuffers, UpdateWorkspace};
+use super::matrix::{assign_all, SchurProduct, UpdateBuffers, UpdateWorkspace};
 use super::panel_gemm::WorkspacePart;
 use super::resources::resolve_in_place;
 #[cfg(test)]
@@ -1203,24 +1203,25 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
     let r = pivots.len();
     let zero = a.get(row_off, pivots[0]).zero_like();
     let one = zero.one_like();
-    block.refill(r, r, zero);
+    let mut lower = block.scratch_view(r, r, || zero.clone());
     let view = a.as_view();
     let first = pivots[0];
     let contiguous = pivots[r - 1] - first == r - 1;
     for i in 0..r {
-        let (src, dst) = (view.row_slice(row_off + i), block.row_mut(i));
+        let (src, dst) = (view.row_slice(row_off + i), lower.row_slice_mut(i));
         if contiguous {
             dst[..i].clone_from_slice(&src[first..first + i]);
         } else {
             for (cell, &col) in dst.iter_mut().zip(&pivots[..i]) {
-                *cell = src[col].clone();
+                cell.clone_from(&src[col]);
             }
         }
-        dst[i] = one.clone();
+        dst[i].clone_from(&one);
+        assign_all(&mut dst[i + 1..], &zero);
     }
     trsm_lower_with_product::<F, O>(
         choice,
-        block.submat(.., ..),
+        lower.as_view(),
         a.submat_mut(row_off..row_off + r, tail.clone()),
         product,
         Some(work.updates),
@@ -1229,12 +1230,13 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
 
     let bottom = row_off + r;
     if bottom < a.rows() {
-        materialise_block_at_cols(&a.as_view(), bottom, pivots, a.rows() - bottom, block);
+        let left =
+            materialise_block_at_cols(&a.as_view(), bottom, pivots, a.rows() - bottom, block);
         let right = a.submat_mut(row_off.., tail);
         let (top, out) = right.split_rows_mut(r);
         product.subtract::<F, O>(
             choice,
-            &block.submat(.., ..),
+            &left.as_view(),
             &top.as_view(),
             out,
             Some(work.updates),
@@ -1243,30 +1245,32 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
 }
 
 /// Gathers strictly increasing columns. A contiguous selection copies one slice per row.
-fn materialise_block_at_cols<F: FiniteField>(
+fn materialise_block_at_cols<'o, F: FiniteField>(
     a: &MatView<'_, F>,
     row_off: usize,
     pivot_cols: &[usize],
     rows: usize,
-    out: &mut FieldMatrix<F>,
-) {
+    out: &'o mut FieldMatrix<F>,
+) -> MatViewMut<'o, F> {
     let cols = pivot_cols.len();
     debug_assert!(
         rows > 0 && cols > 0,
         "materialise_block_at_cols: empty (rows={rows}, cols={cols})"
     );
-    let dst = out.scratch_cells(rows, cols);
     let first = pivot_cols[0];
-    if pivot_cols[cols - 1] - first == cols - 1 {
-        for i in row_off..row_off + rows {
-            dst.extend_from_slice(&a.row_slice(i)[first..first + cols]);
-        }
-    } else {
-        for i in row_off..row_off + rows {
-            let src = a.row_slice(i);
-            dst.extend(pivot_cols.iter().map(|&j| src[j].clone()));
+    let mut dst = out.scratch_view(rows, cols, || a.row_slice(row_off)[first].clone());
+    let contiguous = pivot_cols[cols - 1] - first == cols - 1;
+    for i in 0..rows {
+        let (src, dst) = (a.row_slice(row_off + i), dst.row_slice_mut(i));
+        if contiguous {
+            dst.clone_from_slice(&src[first..first + cols]);
+        } else {
+            for (cell, &j) in dst.iter_mut().zip(pivot_cols) {
+                cell.clone_from(&src[j]);
+            }
         }
     }
+    dst
 }
 
 /// Splits the compact storage of `working` into `L` (`m × rank`) and `E`
@@ -1802,7 +1806,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             upper.refill(rank, rank, zero.clone());
             for i in 0..rank {
                 for (value, &j) in upper.row_mut(i)[i..].iter_mut().zip(&pivot_cols[i..]) {
-                    *value = self.row(i)[j].clone();
+                    value.clone_from(&self.row(i)[j]);
                 }
             }
             if leading {
@@ -1816,17 +1820,18 @@ impl<F: FiniteField> FieldMatrix<F> {
                 let mut pivots = pivot_cols.iter().copied().peekable();
                 free_cols.clear();
                 free_cols.extend((0..n).filter(|j| pivots.next_if_eq(j).is_none()));
-                materialise_block_at_cols(&self.submat(.., ..), 0, free_cols, rank, free);
+                let mut free =
+                    materialise_block_at_cols(&self.submat(.., ..), 0, free_cols, rank, free);
                 super::triangular::trsm_upper_with_policy::<F, RecordObservations>(
                     choice,
                     upper.submat(.., ..),
-                    free.submat_mut(.., ..),
+                    free.reborrow(),
                     Some(updates),
                 );
                 for i in 0..rank {
                     let row = self.row_mut(i);
-                    for (&j, value) in free_cols.iter().zip(free.row(i)) {
-                        row[j] = value.clone();
+                    for (&j, value) in free_cols.iter().zip(free.as_view().row_slice(i)) {
+                        row[j].clone_from(value);
                     }
                 }
             }
@@ -1837,13 +1842,13 @@ impl<F: FiniteField> FieldMatrix<F> {
         bottom.fill(zero.clone());
         for (row, &pivot) in top.chunks_exact_mut(n).zip(pivot_cols) {
             if leading {
-                row[..rank].fill(zero.clone());
+                assign_all(&mut row[..rank], &zero);
             } else {
                 for &j in pivot_cols {
-                    row[j] = zero.clone();
+                    row[j].clone_from(&zero);
                 }
             }
-            row[pivot] = one.clone();
+            row[pivot].clone_from(&one);
         }
     }
 

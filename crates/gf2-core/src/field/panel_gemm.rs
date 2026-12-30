@@ -769,7 +769,9 @@ impl<B: FiniteField> PanelBuffers<B> {
             assert_eq!(x.shape(), y.shape(), "panel sum: operand shape mismatch");
             let (left, right) = (x.as_data_slice(), y.as_data_slice());
             return if let Some(mut out) = spare {
-                extend_with_sums(out.scratch_cells(rows, cols), left, right);
+                let cells = out.scratch_cells(rows, cols);
+                cells.clear();
+                extend_with_sums(cells, left, right);
                 out
             } else {
                 let mut data = FieldVec::with_capacity(left.len());
