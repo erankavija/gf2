@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 RENDERER = ROOT / "experiments/gfpn-compare/render.py"
@@ -105,6 +106,13 @@ def render(output: Path, paths: list[Path], *flags: str) -> dict[str, bytes]:
 
 
 class RenderTests(unittest.TestCase):
+    def capture_result_figure(self, cell, row, budget="core-set"):
+        figures = []
+        with patch.object(MODULE, "save", side_effect=lambda figure, path: figures.append(figure)):
+            MODULE.result_figure([cell], [budget], {(0, cell["id"], budget): row}, ["closure · host"],
+                                 "Closure fields", Path("unused.svg"))
+        return figures[0]
+
     def test_single_eligible_reference_by_scope_and_worker_variant(self):
         winner = "fast/workers-1/variant-0"
         other = "other/workers-6/variant-1"
@@ -458,6 +466,94 @@ class RenderTests(unittest.TestCase):
             self.assertEqual([p["order"] for p in points], [64, 256, 512])
             self.assertEqual(points[0]["gf2"], [500000, None, 1e9 / 6000])
             self.assertEqual(points[1]["reference"], [1000000, 2000000, 3000000])
+
+    def test_series_keeps_reference_when_gf2_median_is_missing(self) -> None:
+        cell = {"id": "7^2/gemm/n64", "workload": GEMM}
+        result = unit(GEMM, "one-core", 90, 1000)
+        reading = result["unit"]
+        del reading["medians_ns"]["gf2"]
+        with_rounds(result, [(800,), (1000,), (1200,)])
+        fixed = {"including-first-call": MODULE.Minimum("reference-other", 500, "native", False, (400, 800))}
+        for minimum, rate, span in ((None, 1e6, (1e9 / 1200, 1e9 / 800)), (fixed, 2e6, (1e9 / 800, 1e9 / 400))):
+            with self.subTest(minimum=minimum is not None):
+                row = MODULE.cell_row("measured", "", reading, reading, "gf2", "including-first-call", minimum, False)
+                self.assertEqual((row["status"], row["ratio"]), ("missing", None))
+                point, = MODULE.series_data([cell], "gemm", "dense-random", "one-core",
+                                            {(0, cell["id"], "one-core"): row}, 1)["7^2"]
+                self.assertEqual((point["gf2"], point["gf2_bounds"]), ([None], [None]))
+                self.assertEqual((point["reference"], point["reference_bounds"]), ([rate], [span]))
+
+    def test_series_keeps_the_cross_window_reference_whatever_the_unit_status(self) -> None:
+        best = with_rounds(unit(GEMM, "one-core", 100, 500), [(100, 400), (100, 500), (100, 800)])
+        cases = {"missing": [], "failed": [unit(GEMM, "one-core", 0.0, failure="deadline exceeded")],
+                 "identity-conflict": [unit(GEMM, "one-core", 90, 1000), unit(GEMM, "one-core", 90, 1000, digit="b")]}
+        for status, units in cases.items():
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                paths = write(root, {name: [run(name), *units] for name in ("baseline", "closure")})
+                source, = write(root, {"reference": [run("reference"), best]})
+                minima = root / "minima.tsv"
+                minima.write_text(f"7^2/gemm/n64\tone-core\t0.0005\treference-fast\t{source}\n")
+                drawn = {}
+                with patch.object(MODULE, "series_figure",
+                                  side_effect=lambda fields, operation, budget, *_: drawn.update({(operation, budget): fields})):
+                    MODULE.render(GRID, paths, root / "out", DATES, minimum=minima)
+                point = next(p for p in drawn["gemm", "one-core"]["7^2"] if p["order"] == 64)
+                self.assertEqual((point["gf2"], point["gf2_bounds"]), ([None] * 2, [None] * 2))
+                self.assertEqual((point["reference"], point["reference_bounds"]),
+                                 ([2e6] * 2, [(1e9 / 800, 1e9 / 400)] * 2))
+                row = next(line for line in (root / "out/cells.md").read_text().splitlines()
+                           if "| 7^2/gemm/n64 | one-core |" in line)
+                self.assertIn(f"| {status} |", row)
+                self.assertIn("fixed cross-window minimum", row)
+
+    def test_expected_pool_worker_without_reading_has_missing_status_marker(self) -> None:
+        cell = {"id": "7^2/gemm/n64"}
+        reading = unit(GEMM, "core-set", 2, 4)["unit"]
+        row = MODULE.cell_row("measured", "", reading, reading, "gf2", "including-first-call", None, True)
+        self.assertEqual((row["ratio"], row["pool_ratio"], row["both"]), (0.5, None, "missing"))
+
+        figure = self.capture_result_figure(cell, row)
+        try:
+            axis, = figure.axes
+            missing = next(collection for collection in axis.collections if collection.get_label() == "missing")
+            self.assertEqual([float(point[0]) for point in missing.get_offsets()], [1.18])
+            self.assertIn("missing", [text.get_text() for text in axis.get_legend().get_texts()])
+        finally:
+            MODULE.plt.close(figure)
+
+    def test_missing_sparse_first_use_is_marked_for_each_expected_calling_thread(self) -> None:
+        cell = {"id": "7^2/sparse-matvec/n64"}
+        workload = {**GEMM, "operation": "sparse-matvec"}
+        reading = unit(workload, "core-set", 2, 4)["unit"]
+        reading["first_use"] = {"medians_ns": {"reference-fast": 20},
+                                "denominator_arm": "reference-fast", "denominator_kind": "native", "ratio": None}
+        row = MODULE.cell_row("measured", "", reading, reading, "gf2", "steady-state", None, True)
+        row["first_use"] = MODULE.cell_row("measured", "", reading, reading["first_use"], "gf2",
+                                           MODULE.FIRST_USE, None, True)
+        self.assertEqual((row["ratio"], row["first_use"]["ratio"], row["first_use"]["both"]),
+                         (0.5, None, "missing"))
+
+        figure = self.capture_result_figure(cell, row)
+        try:
+            axis, = figure.axes
+            missing = next(collection for collection in axis.collections if collection.get_label() == "missing")
+            positions = sorted(round(float(point[0]), 6) for point in missing.get_offsets())
+            self.assertEqual(positions, [0.82, 1.18, 1.36])
+            self.assertIn("missing", [text.get_text() for text in axis.get_legend().get_texts()])
+        finally:
+            MODULE.plt.close(figure)
+
+    def test_sparse_cell_without_a_unit_marks_every_expected_reading(self) -> None:
+        cell = {"id": "7^2/sparse-matvec/n64"}
+        row = MODULE.cell_row("missing", "", None, None, "gf2", "steady-state", None, True)
+        figure = self.capture_result_figure(cell, row)
+        try:
+            axis, = figure.axes
+            missing = next(collection for collection in axis.collections if collection.get_label() == "missing")
+            self.assertEqual(sorted(round(float(point[0]), 6) for point in missing.get_offsets()), [0.82, 1.0, 1.18, 1.36])
+        finally:
+            MODULE.plt.close(figure)
 
     def test_working_and_held_out_select_carriers_even_if_no_median(self) -> None:
         tower = {**GEMM, "field": "31^6"}
