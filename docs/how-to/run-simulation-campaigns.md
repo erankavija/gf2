@@ -219,6 +219,15 @@ At a fixed seed and fallback schedule, the deterministic CSV columns match an
 uninterrupted run byte for byte.
 [Campaign resume tests](../../experiments/dvb-t2-awgn/tests/campaign_cli_flags.rs)
 
+A `gf2-sim` sweep of your own stages checkpoints through
+`run_sweep_checkpointed`. Name its code, channel and decoder with
+`Chain::with_link`, and pass the `pipeline_link` of the built pipeline to
+`CheckpointWriter::new`. Name every parameter that affects the counts: two
+sweeps with the same link and run configuration continue each other's
+checkpoint. Without a link, `pipeline_link` returns an error and the sweep has
+no checkpoints. The DVB-T2 and 5G NR presets describe themselves.
+[Custom pipeline resume tests](../../crates/gf2-sim/tests/custom_pipeline_resume.rs)
+
 The output directory also holds `curve_<rate>_<modulation>.csv` with columns
 `es_n0_db`, `fer`, `ber`, `frames`, `errors`, `mean_iters` and `wall_seconds`,
 the event log `<output-dir>/tracing.jsonl`, and a `README.md` recording the

@@ -17,14 +17,15 @@ use gf2_sim::snr_checkpoint::{
 };
 use gf2_sim::PipelineConfig;
 
-fn configs(root: &Path) -> (SimulationConfig, PipelineConfig) {
+/// The link of both campaigns.
+fn synthetic_link() -> LinkIdentity {
     let part = |text: &str| text.parse().unwrap();
+    LinkIdentity::new(part("synthetic"), part("none"), part("synthetic"))
+}
+
+fn configs(root: &Path) -> (SimulationConfig, PipelineConfig) {
     let coding = SimulationConfig {
-        link: Some(LinkIdentity::new(
-            part("synthetic"),
-            part("none"),
-            part("synthetic"),
-        )),
+        link: Some(synthetic_link()),
         eb_n0_points_db: vec![EbN0Db(0.0), EbN0Db(1.0)],
         min_errors: 2,
         max_frames: 5,
@@ -41,7 +42,8 @@ fn run_sim(
     resume: Option<CheckpointV5>,
     observe: impl Fn(usize) + Sync,
 ) -> CheckpointedRun {
-    let writer = CheckpointWriter::new(sim.checkpoint_dir.as_ref().unwrap()).unwrap();
+    let writer =
+        CheckpointWriter::new(sim.checkpoint_dir.as_ref().unwrap(), synthetic_link()).unwrap();
     run_snr_point_checkpointed(
         sim,
         0,
@@ -120,10 +122,14 @@ fn shared_interrupt_flushes_both_campaigns() {
     assert!(!dir.join("snr_0001.json").exists());
     // With no heartbeat and zero errors, the first two-frame chunk can
     // persist only through the interrupt flush.
-    let saved = CheckpointReader::new(sim.checkpoint_dir.as_ref().unwrap(), config_hash(&sim))
-        .load(0)
-        .unwrap()
-        .unwrap_or_else(|| panic!("missing gf2-sim interrupt checkpoint (child {status})"));
+    let saved = CheckpointReader::new(
+        sim.checkpoint_dir.as_ref().unwrap(),
+        config_hash(&sim),
+        synthetic_link(),
+    )
+    .load(0)
+    .unwrap()
+    .unwrap_or_else(|| panic!("missing gf2-sim interrupt checkpoint (child {status})"));
     assert_eq!(saved.frames_completed, sim.target_errors);
     assert!(!saved.completed);
     assert!(status.success(), "{status}");

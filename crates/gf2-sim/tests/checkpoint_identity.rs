@@ -176,7 +176,7 @@ fn resume_under_a_different_identity_reuses_no_checkpoint() {
     assert_eq!(sweep.results.per_point[0].frames, 1);
     let on_disk = checkpoint_bytes(dir.path());
 
-    let base = pipeline_link(&written);
+    let base = pipeline_link(&written).unwrap();
     for (field, link) in single_field_variants() {
         let resumed = link.pipeline(Some(dir.path().to_path_buf()));
         let error = Scheduler::from_pipeline(&resumed)
@@ -186,8 +186,8 @@ fn resume_under_a_different_identity_reuses_no_checkpoint() {
         assert!(
             matches!(&error,
                 SweepError::Load(FatalError::BuildError(BuildError::LinkMismatch { loaded, expected, .. }))
-                if loaded.as_deref() == base.as_ref()
-                    && expected.as_deref() == pipeline_link(&resumed).as_ref()
+                if loaded.as_deref() == Some(&base)
+                    && **expected == pipeline_link(&resumed).unwrap()
             ),
             "{field}: {error}"
         );

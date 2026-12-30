@@ -14,11 +14,11 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 use gf2_coding::simulation::{
-    SimulationConfig, SimulationError, SimulationResult, SimulationRunner,
+    LinkIdentity, SimulationConfig, SimulationError, SimulationResult, SimulationRunner,
 };
 use gf2_coding::EbN0Db;
 use gf2_sim::parallel::FrameOutcome;
-use gf2_sim::snr_checkpoint::{config_hash, run_snr_point_checkpointed, CheckpointWriter};
+use gf2_sim::snr_checkpoint::{kernel_config_hash, run_snr_point_checkpointed, CheckpointWriter};
 use gf2_sim::{EsN0Db, PipelineConfig};
 
 fn say(line: &str) {
@@ -54,8 +54,9 @@ fn main() -> ExitCode {
         interrupt: Arc::clone(&interrupt),
     };
     std::thread::spawn(move || {
-        let writer = CheckpointWriter::new(&dir).expect("open the checkpoint directory");
-        let hash = config_hash(&sim_config);
+        let link = LinkIdentity::uncoded("none".parse().expect("a valid identity part"));
+        let hash = kernel_config_hash(&sim_config, &link);
+        let writer = CheckpointWriter::new(&dir, link).expect("open the checkpoint directory");
         let mut first = true;
         let run = run_snr_point_checkpointed(
             &sim_config,

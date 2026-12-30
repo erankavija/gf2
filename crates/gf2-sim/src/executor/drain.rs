@@ -288,11 +288,9 @@ impl Scheduler {
             ))
         })?;
         let expected_hash = self.checkpoint_hash(pipeline);
-        let link = pipeline_link(pipeline);
-        let writer = CheckpointWriter::new(&dir)
-            .map_err(SweepError::Io)?
-            .with_link(link.clone());
-        let reader = CheckpointReader::new(dir, expected_hash).with_link(link);
+        let link = pipeline_link(pipeline).map_err(|error| SweepError::Stage(error.into()))?;
+        let writer = CheckpointWriter::new(&dir, link.clone()).map_err(SweepError::Io)?;
+        let reader = CheckpointReader::new(dir, expected_hash, link);
 
         let mut per_point = Vec::with_capacity(config.es_n0_points_db.len());
         let mut interrupted = false;
@@ -834,7 +832,7 @@ mod tests {
             inject_gpu_oom_modulus: None,
             interrupt: Default::default(),
         };
-        let pipeline = Pipeline::from_parts(vec![], vec![], config);
+        let pipeline = Pipeline::from_parts(vec![], vec![], config, None);
         let sched = Scheduler::new(NonZeroUsize::new(1).unwrap(), false, 0).unwrap();
         let err = sched
             .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
