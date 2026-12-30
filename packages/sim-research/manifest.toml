@@ -1,7 +1,7 @@
 [profile]
 manifest-version = 2
 id = "sim-research"
-version = "1.3.0"
+version = "1.3.1"
 compatible-jit = ">=1.0.0, <2.0.0"
 
 [[dependency]]
@@ -301,7 +301,7 @@ reserved = {}
 [contribution.value.checker]
 type = "exec"
 command = "./scripts/cargo-ci.sh"
-timeout_seconds = 900
+timeout_seconds = 1800
 pass_context = false
 env = {}
 
@@ -428,6 +428,27 @@ exclude = [
     "crates/*/benches",
     "crates/*/tests",
 ]
+
+[[contribution]]
+kind = "keyed-array"
+target = "gates"
+identity = "test-budgets"
+
+[contribution.value]
+version = 1
+key = "test-budgets"
+title = "Fast-tier budgets on a quiet host"
+description = "Wait for a quiet host and enforce the configured per-test and suite limits through the budget profile."
+stage = "postcheck"
+mode = "auto"
+priority = 100
+
+[contribution.value.checker]
+type = "exec"
+command = "./scripts/test-budgets-gate.sh"
+timeout_seconds = 1800
+pass_context = false
+env = {}
 
 [[contribution]]
 kind = "keyed-array"
@@ -778,9 +799,9 @@ identity = "test-tier-budgets"
 
 [contribution.value]
 id = "test-tier-budgets"
-statement = "Fast-tier task runs report slow tests without killing them; the quiet-host epic gate enforces their per-test and suite budgets through the budget profile. Ignored slow and simulation tests respect the nightly budget or an explicitly serialized or host-gated execution path; slower work carries a descriptive ignore tier."
+statement = "Fast-tier task runs report slow tests without killing them; the quiet-host epic gate enforces their per-test and suite budgets through the budget profile. The crates hold no slow or simulation tests; those of experiments and research programs carry a descriptive ignore tier and respect the nightly budget or an explicitly serialized or host-gated execution path."
 kind = "enforced"
-enforced-by = "@/gate/cargo-ci"
+enforced-by = "@/gate/test-budgets"
 
 [[contribution]]
 kind = "keyed-array"
