@@ -23,6 +23,10 @@ The workflow rules are in the JIT workflow section of
   store's files under the primary checkout's `.jit/`. A gate run there records
   the caller's `JIT_AGENT_ID`, otherwise the holder of the issue's active
   lease, otherwise `agent:<worktree name>`.
+- In the primary checkout jit records `JIT_AGENT_ID` when set, otherwise its
+  configured agent. A change to an issue another agent leases is refused; the
+  refusal names the holder. The holder reruns the command with `JIT_AGENT_ID`
+  set to that name.
 - jit limits each agent's indefinite leases by
   `[coordination] max_indefinite_leases_per_agent`, read from
   `.jit/config.toml`, which leaves it unset, so jit's default of two applies;
