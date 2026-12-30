@@ -1074,7 +1074,8 @@ second against order using the including-first-call medians. Each snapshot's
 dashed line gives its corresponding fastest reference throughput. Whiskers
 span the minimum and maximum rates over complete rounds in each arm's source
 window. An eligible reference point and its whiskers remain when the gf2
-median is missing.
+median is missing. A cross-window minimum remains whatever the status of the
+snapshot's own unit.
 
 For off-grid figures, supply the matching `--list-json --grid offgrid` output
 and a single closure log, with the corresponding minimum and window date. The

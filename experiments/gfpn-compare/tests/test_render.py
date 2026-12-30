@@ -483,6 +483,30 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual((point["gf2"], point["gf2_bounds"]), ([None], [None]))
                 self.assertEqual((point["reference"], point["reference_bounds"]), ([rate], [span]))
 
+    def test_series_keeps_the_cross_window_reference_whatever_the_unit_status(self) -> None:
+        best = with_rounds(unit(GEMM, "one-core", 100, 500), [(100, 400), (100, 500), (100, 800)])
+        cases = {"missing": [], "failed": [unit(GEMM, "one-core", 0.0, failure="deadline exceeded")],
+                 "identity-conflict": [unit(GEMM, "one-core", 90, 1000), unit(GEMM, "one-core", 90, 1000, digit="b")]}
+        for status, units in cases.items():
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                paths = write(root, {name: [run(name), *units] for name in ("baseline", "closure")})
+                source, = write(root, {"reference": [run("reference"), best]})
+                minima = root / "minima.tsv"
+                minima.write_text(f"7^2/gemm/n64\tone-core\t0.0005\treference-fast\t{source}\n")
+                drawn = {}
+                with patch.object(MODULE, "series_figure",
+                                  side_effect=lambda fields, operation, budget, *_: drawn.update({(operation, budget): fields})):
+                    MODULE.render(GRID, paths, root / "out", DATES, minimum=minima)
+                point = next(p for p in drawn["gemm", "one-core"]["7^2"] if p["order"] == 64)
+                self.assertEqual((point["gf2"], point["gf2_bounds"]), ([None] * 2, [None] * 2))
+                self.assertEqual((point["reference"], point["reference_bounds"]),
+                                 ([2e6] * 2, [(1e9 / 800, 1e9 / 400)] * 2))
+                row = next(line for line in (root / "out/cells.md").read_text().splitlines()
+                           if "| 7^2/gemm/n64 | one-core |" in line)
+                self.assertIn(f"| {status} |", row)
+                self.assertIn("fixed cross-window minimum", row)
+
     def test_expected_pool_worker_without_reading_has_missing_status_marker(self) -> None:
         cell = {"id": "7^2/gemm/n64"}
         reading = unit(GEMM, "core-set", 2, 4)["unit"]

@@ -262,9 +262,11 @@ def series_data(grid, operation, regime, budget, rows, count):
         for index in range(count):
             row = rows[index, cell["id"], budget]
             for arm, timing in (("gf2", "gf2_ns"), ("reference", "ref_ns")):
-                # A missing gf2 median leaves the reference reading valid.
-                shown = {"measured", "fallback", "no-reference"} | ({"missing"} if arm == "reference" else set())
-                ns = row[timing] if row["status"] in shown else None
+                # A missing gf2 median leaves the reference reading valid, and a
+                # cross-window minimum is valid whatever the status of this unit.
+                shown = row["status"] in {"measured", "fallback", "no-reference"} or (
+                    arm == "reference" and (row["status"] == "missing" or row["fixed_reference"]))
+                ns = row[timing] if shown else None
                 point[arm].append(1e9 / ns if ns else None)
                 span = row[timing + "_bounds"] if ns else None
                 point[arm + "_bounds"].append((1e9 / span[1], 1e9 / span[0]) if span else None)
@@ -447,23 +449,23 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
     fixed_ref_ns = reference_bounds = None
     if timing == LEGACY_SPARSE:
         status = "historical" if status == "measured" else status
-    elif status == "measured":
-        if minimum is not None and (timing in minimum or
-                                    (kind != "none" and timing == INCLUDING_FIRST_CALL)):
-            winner = minimum[timing]
-            arm, ref_ns, kind, reference_bounds = winner.arm, winner.ns, winner.kind, winner.bounds
-            fixed_ref_ns = ref_ns
-            # Only gf2 is read from this window.
-            single_call = {name for name in single_call if name.split("-")[0] == "gf2"}
-            if timing == INCLUDING_FIRST_CALL and winner.single_call:
-                single_call.add(arm)
+    elif minimum is not None and (timing in minimum or (status == "measured" and kind != "none"
+                                                        and timing == INCLUDING_FIRST_CALL)):
+        winner = minimum[timing]
+        arm, ref_ns, kind, reference_bounds = winner.arm, winner.ns, winner.kind, winner.bounds
+        fixed_ref_ns = ref_ns
+        # Only gf2 is read from this window.
+        single_call = {name for name in single_call if name.split("-")[0] == "gf2"}
+        if timing == INCLUDING_FIRST_CALL and winner.single_call:
+            single_call.add(arm)
+    if status == "measured":
         if gf2_ns is None:
             status, detail = "missing", f"{gf2_arm} median missing"
         else:
             status = {"fallback": "fallback", "none": "no-reference"}.get(kind, "measured")
     details = [detail] if detail else []
     paired = status in {"measured", "fallback"}
-    if paired and minimum is not None:
+    if minimum is not None and (paired or fixed_ref_ns is not None):
         details.append("fixed cross-window minimum" if fixed_ref_ns is not None else "same-window reference")
     if paired:
         variants = (minimum[timing].single_reference_variants if fixed_ref_ns is not None
@@ -496,7 +498,7 @@ def cell_row(status, detail, unit, summary, gf2_arm, timing, minimum, both_threa
     return {
         "timing": timing, "first_use_arms": ", ".join(sorted(single_call)),
         "status": status, "detail": ", ".join(details), "gf2_ns": gf2_ns, "ref_ns": ref_ns,
-        "ref_arm": arm, "kind": kind, "ratio": ratio,
+        "ref_arm": arm, "kind": kind, "ratio": ratio, "fixed_reference": fixed_ref_ns is not None,
         "gf2_ns_bounds": arm_bounds(rounds, gf2_arm),
         "ref_ns_bounds": reference_bounds,
         "ratio_bounds": ratio_bounds(rounds, gf2_arm, arm, fixed_ref_ns) if paired else None,
