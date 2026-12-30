@@ -1718,6 +1718,13 @@ mod concurrent_workspace {
             })
             .build()
             .unwrap();
+        // The count covers the process, and a worker allocates its job queue
+        // when its thread starts and its Crossbeam participant when it first
+        // looks for work. A broadcast job is stolen by its own worker, so both
+        // exist once every worker has run one. The reference products use the
+        // global pool.
+        rayon::broadcast(|_| ());
+        pool.broadcast(|_| ());
         let mut workspace = PanelWorkspace::new();
         workspace.set_algorithm(Some(algorithm));
         let order = split_order.unwrap_or(128);
