@@ -8,6 +8,8 @@
 use std::any::TypeId;
 use std::collections::VecDeque;
 
+use gf2_coding::simulation::LinkIdentity;
+
 use crate::error::BuildError;
 use crate::pipeline::Pipeline;
 use crate::stage::{AnyStage, ExecutionClass};
@@ -88,6 +90,7 @@ pub struct Chain {
     stages: Vec<Box<dyn AnyStage>>,
     edges: Vec<Edge>,
     config: Option<PipelineConfig>,
+    link: Option<LinkIdentity>,
 }
 
 impl std::fmt::Debug for Chain {
@@ -96,6 +99,7 @@ impl std::fmt::Debug for Chain {
             .field("stages", &self.stages.len())
             .field("edges", &self.edges)
             .field("config", &self.config)
+            .field("link", &self.link)
             .finish_non_exhaustive()
     }
 }
@@ -116,12 +120,31 @@ impl Chain {
             stages: Vec::new(),
             edges: Vec::new(),
             config: None,
+            link: None,
         }
     }
 
     /// Sets the [`PipelineConfig`] the built [`Pipeline`] carries.
     pub fn with_config(mut self, config: PipelineConfig) -> Self {
         self.config = Some(config);
+        self
+    }
+
+    /// States the code, channel and decoder that the chain simulates, for the
+    /// checkpoints of its sweeps.
+    ///
+    /// The stages do not describe themselves: the caller names every parameter
+    /// that affects the counted results, since two chains with equal links and
+    /// run configurations continue each other's checkpoint. The library's
+    /// decoder configurations convert into their description. A chain without
+    /// a link builds and runs, and
+    /// [`pipeline_link`](crate::snr_checkpoint::pipeline_link) refuses it, so
+    /// it writes and resumes no checkpoint. The [`presets`](crate::presets)
+    /// take their link from their own settings and offer no way to state
+    /// another.
+    #[must_use]
+    pub fn with_link(mut self, link: LinkIdentity) -> Self {
+        self.link = Some(link);
         self
     }
 
@@ -219,6 +242,7 @@ impl Chain {
             stages.into_iter().map(|(_, stage)| stage).collect(),
             edges,
             self.config.unwrap_or_else(default_pipeline_config),
+            self.link,
         ))
     }
 

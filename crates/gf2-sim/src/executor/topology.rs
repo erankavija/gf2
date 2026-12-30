@@ -1226,7 +1226,7 @@ mod tests {
     /// Assembles a raw (builder-bypassing) pipeline so the defensive arms —
     /// unreachable through `Chain::build` — can be exercised.
     fn raw_pipeline(stages: Vec<Box<dyn AnyStage>>, edges: Vec<Edge>) -> Pipeline {
-        Pipeline::from_parts(stages, edges, neutral_config())
+        Pipeline::from_parts(stages, edges, neutral_config(), None)
     }
 
     fn bit_edge(from: u32, to: u32) -> Edge {

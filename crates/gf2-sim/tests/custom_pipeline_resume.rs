@@ -8,10 +8,12 @@ use std::sync::atomic::Ordering;
 
 use rand::Rng as _;
 
+use gf2_coding::simulation::LinkIdentity;
 use gf2_sim::graph::Chain;
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
-    checkpoint_path, pipeline_config_hash, run_sweep_checkpointed, CheckpointWriter, SweepRun,
+    checkpoint_path, pipeline_config_hash, pipeline_link, run_sweep_checkpointed, CheckpointWriter,
+    SweepRun,
 };
 use gf2_sim::stage::{erase, BatchSize, ExecutionClass, Stage};
 use gf2_sim::{EsN0Db, Pipeline, PipelineConfig, Scheduler, StageError, TopologyExecutor};
@@ -80,7 +82,12 @@ fn decoder_chain(combined: usize) -> Chain {
 }
 
 fn pipeline(combined: usize) -> Pipeline {
-    decoder_chain(combined).build().unwrap()
+    let link = LinkIdentity::new(
+        format!("repetition n={REPEATS}").parse().unwrap(),
+        "uniform noise".parse().unwrap(),
+        format!("sum combined={combined}").parse().unwrap(),
+    );
+    decoder_chain(combined).with_link(link).build().unwrap()
 }
 
 /// Sweeps `pipeline` with checkpoints in `dir`.
@@ -90,7 +97,7 @@ fn sweep(
     resume: bool,
     on_heartbeat: impl FnMut(usize, u64),
 ) -> Result<SweepRun, Box<dyn Error>> {
-    let writer = CheckpointWriter::new(dir)?;
+    let writer = CheckpointWriter::new(dir, pipeline_link(pipeline)?)?;
     let scheduler = Scheduler::new(NonZeroUsize::MIN, false, 0)?;
     let scheduler = &scheduler;
     Ok(run_sweep_checkpointed(

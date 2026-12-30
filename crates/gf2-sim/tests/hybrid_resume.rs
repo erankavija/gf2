@@ -59,8 +59,8 @@ fn interrupt_at(
     interrupt.store(false, Ordering::SeqCst);
 
     let dir = pipeline.config().checkpoint_dir.as_ref().unwrap();
-    CheckpointReader::new(dir, pipeline_config_hash(pipeline))
-        .with_link(pipeline_link(pipeline))
+    let link = pipeline_link(pipeline).unwrap();
+    CheckpointReader::new(dir, pipeline_config_hash(pipeline), link)
         .load(point)
         .expect("the checkpoint loads")
         .expect("the checkpoint was flushed")

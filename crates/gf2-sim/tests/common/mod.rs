@@ -367,6 +367,11 @@ fn graph_chain_config(seed: u64, parallelism: std::num::NonZeroUsize) -> gf2_sim
     }
 }
 
+/// The link of sweeps whose frame closure simulates no real code or channel.
+pub fn synthetic_link() -> gf2_coding::simulation::LinkIdentity {
+    gf2_coding::simulation::LinkIdentity::uncoded("synthetic".parse().unwrap())
+}
+
 /// Creates a unique, empty temporary directory for use by a single test.
 ///
 /// # Panics

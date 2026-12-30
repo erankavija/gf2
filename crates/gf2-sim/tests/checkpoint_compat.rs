@@ -121,7 +121,7 @@ where
     let h = config_hash(&full);
 
     let dir_ref = common::tempdir(&format!("ckcompat-{tag}-ref"));
-    let w_ref = CheckpointWriter::new(dir_ref.path()).unwrap();
+    let w_ref = CheckpointWriter::new(dir_ref.path(), common::synthetic_link()).unwrap();
     let reference = run_snr_point_checkpointed(
         &full,
         0,
@@ -138,7 +138,7 @@ where
     assert_eq!(reference.counters.frames, 40);
 
     let dir = common::tempdir(&format!("ckcompat-{tag}-resume"));
-    let writer = CheckpointWriter::new(dir.path()).unwrap();
+    let writer = CheckpointWriter::new(dir.path(), common::synthetic_link()).unwrap();
     let interrupted = run_snr_point_checkpointed(
         &full,
         0,
@@ -162,7 +162,7 @@ where
         interrupted.counters
     );
 
-    let reader = CheckpointReader::new(dir.path(), h);
+    let reader = CheckpointReader::new(dir.path(), h, common::synthetic_link());
     let loaded = reader.load(0).unwrap().unwrap();
     assert!(!loaded.completed, "[{tag}] the checkpoint is resumable");
     let resumed = run_snr_point_checkpointed(
@@ -351,7 +351,7 @@ fn run_batch_campaign(
         config,
         0,
         EsN0Db(6.25),
-        &CheckpointWriter::new(dir).unwrap(),
+        &CheckpointWriter::new(dir, common::synthetic_link()).unwrap(),
         config_hash(config),
         resume,
         BatchWorker::default,
@@ -444,10 +444,11 @@ fn test_v2_resume_byte_identical_batch_decode() {
             "[{tag}] the checkpoint must cut each worker's last batch short: {before:?}"
         );
 
-        let loaded = CheckpointReader::new(dir.path(), config_hash(&full))
-            .load(0)
-            .unwrap()
-            .unwrap();
+        let loaded =
+            CheckpointReader::new(dir.path(), config_hash(&full), common::synthetic_link())
+                .load(0)
+                .unwrap()
+                .unwrap();
         assert!(!loaded.completed, "[{tag}] the checkpoint is resumable");
         assert_eq!(loaded.frames_completed as usize, boundary);
         let (resumed, after) =
@@ -499,7 +500,7 @@ fn test_v2_resume_nonzero_errors_present() {
     let c = cfg(2, 20, 7);
     let h = config_hash(&c);
     let dir = common::tempdir("ckcompat-nonzero");
-    let w = CheckpointWriter::new(dir.path()).unwrap();
+    let w = CheckpointWriter::new(dir.path(), common::synthetic_link()).unwrap();
     let run = run_snr_point_checkpointed(
         &c,
         0,
@@ -525,7 +526,7 @@ fn test_snr_checkpoint_uses_generic_envelope() {
     let c = cfg(1, 1, 1);
     let h = config_hash(&c);
     let dir = common::tempdir("ckcompat-generic-envelope");
-    let writer = CheckpointWriter::new(dir.path()).unwrap();
+    let writer = CheckpointWriter::new(dir.path(), common::synthetic_link()).unwrap();
     let ch = Awgn::new(EsN0Db(0.0), 1);
     run_snr_point_checkpointed(
         &c,
@@ -1022,7 +1023,7 @@ const STORED_CHECKPOINT: &str = r#"{
     "snr_index": 0,
     "es_n0_db": 6.25,
     "config_hash": "blake3:55d129589bcf5ae087aadc98ebaba6c7b88469706591de3c48de4a8d9115030c",
-    "link": null,
+    "link": "code=uncoded;channel=synthetic;decoder=none",
     "frames_target": 40,
     "errors_target": 0,
     "max_frames": 40,
@@ -1048,12 +1049,16 @@ fn test_stored_checkpoint_loads_and_rewrites_byte_identical() {
     let dir = common::tempdir("ckcompat-stored");
     let path = dir.path().join("snr_0000.json");
     std::fs::write(&path, STORED_CHECKPOINT).unwrap();
-    let loaded = CheckpointReader::new(dir.path(), config_hash(&cfg(1, 40, 13)))
-        .load(0)
-        .unwrap()
-        .unwrap();
+    let loaded = CheckpointReader::new(
+        dir.path(),
+        config_hash(&cfg(1, 40, 13)),
+        common::synthetic_link(),
+    )
+    .load(0)
+    .unwrap()
+    .unwrap();
     assert_eq!(loaded.frames_completed, 13);
-    CheckpointWriter::new(dir.path())
+    CheckpointWriter::new(dir.path(), common::synthetic_link())
         .unwrap()
         .write(&loaded)
         .unwrap();

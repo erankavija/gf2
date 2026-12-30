@@ -209,15 +209,19 @@ pub enum BuildError {
         /// What the file's content violates.
         source: serde_json::Error,
     },
+    /// A pipeline built from a caller's own stages states no link, so it has no
+    /// checkpoints. [`Chain::with_link`](crate::graph::Chain::with_link) states
+    /// one.
+    MissingLink,
     /// A loaded checkpoint records another code, channel or decoder than the
-    /// live run, or one of the two names none; the resume aborts.
+    /// live run, or none; the resume aborts.
     LinkMismatch {
         /// The checkpoint file.
         path: PathBuf,
-        /// The link recorded in the loaded checkpoint.
+        /// The link recorded in the loaded checkpoint, if any.
         loaded: Option<Box<LinkIdentity>>,
         /// The link of the live run.
-        expected: Option<Box<LinkIdentity>>,
+        expected: Box<LinkIdentity>,
     },
     /// A loaded checkpoint's `config_hash` does not match the identity of the
     /// live run ([`pipeline_config_hash`](crate::snr_checkpoint::pipeline_config_hash)
@@ -240,6 +244,10 @@ impl std::fmt::Display for BuildError {
             ),
             Self::Disconnected { stages } => write!(f, "disconnected stages: {stages:?}"),
             Self::UnknownStage { stage } => write!(f, "unknown stage {stage:?}"),
+            Self::MissingLink => f.write_str(
+                "the pipeline names no code, channel and decoder, so a checkpoint could not tell \
+                 whose frames it holds. State them with Chain::with_link",
+            ),
             Self::MissingRunPlan => write!(f, "the pipeline carries no run plan"),
             Self::NoFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has no CPU fallback"),
             Self::InvalidModcod { rate, modulation } => write!(f, "unsupported MODCOD: rate {rate}, {modulation}"),
@@ -256,21 +264,20 @@ impl std::fmt::Display for BuildError {
             ),
             Self::CheckpointUnreadable { path, source } => write!(f, "cannot read checkpoint {}: {source}", path.display()),
             Self::CheckpointInvalid { path, source } => write!(f, "invalid checkpoint {}: {source}", path.display()),
-            Self::LinkMismatch { path, loaded, expected } => {
+            Self::LinkMismatch { path, loaded: Some(loaded), expected } => {
                 write!(f, "checkpoint {} belongs to another simulation.", path.display())?;
-                if let (Some(loaded), Some(expected)) = (loaded, expected) {
-                    loaded.write_differences(expected, f)?;
-                } else {
-                    let text = |link: &Option<Box<LinkIdentity>>| {
-                        link.as_ref().map_or_else(|| "none".to_owned(), ToString::to_string)
-                    };
-                    write!(f, "\n  stored:    {}\n  requested: {}", text(loaded), text(expected))?;
-                }
+                loaded.write_differences(expected, f)?;
                 f.write_str(
                     "\nThe file is unchanged. Resume with the configuration that produced it, or \
                      choose a fresh checkpoint directory.",
                 )
             }
+            Self::LinkMismatch { path, loaded: None, expected } => write!(
+                f,
+                "checkpoint {} records no link, so its code, channel and decoder are unknown.\n  \
+                 requested: {expected}\nThe file is unchanged. Choose a fresh checkpoint directory.",
+                path.display()
+            ),
             Self::ConfigHashMismatch { loaded, expected } => write!(f, "checkpoint configuration hash {loaded} does not match {expected}"),
         }
     }

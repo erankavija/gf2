@@ -396,8 +396,8 @@ fn main() -> ExitCode {
         eprintln!("error: cannot install the SIGINT handler: {e}");
         return ExitCode::FAILURE;
     }
-    let writer = match CheckpointWriter::new(&args.checkpoint_dir) {
-        Ok(w) => w.with_link(args.channel.link()),
+    let writer = match CheckpointWriter::new(&args.checkpoint_dir, args.channel.link()) {
+        Ok(writer) => writer,
         Err(e) => {
             eprintln!("error: cannot open checkpoint dir: {e}");
             return ExitCode::FAILURE;

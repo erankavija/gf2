@@ -10,7 +10,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use common::{
-    assert_point_independent_of_list, dvb_t2_waterfall_sweep, snr_point_to_counters, tempdir,
+    assert_point_independent_of_list, dvb_t2_waterfall_sweep, snr_point_to_counters,
+    synthetic_link, tempdir,
 };
 use gf2_coding::ldpc::nr_5g::NrBaseGraph;
 use gf2_coding::modem::DemapMethod;
@@ -106,7 +107,7 @@ fn stage_graph_point_equals_the_point_of_a_sweep() {
 fn first_words(points: &[EsN0Db]) -> Vec<Vec<u64>> {
     let config = nr_sweep(points, None).config().clone();
     let dir = tempdir("points");
-    let writer = CheckpointWriter::new(dir.path()).unwrap();
+    let writer = CheckpointWriter::new(dir.path(), synthetic_link()).unwrap();
     let words: Vec<_> = points.iter().map(|_| Mutex::new(vec![0; 16])).collect();
     run_sweep_checkpointed(
         &config,

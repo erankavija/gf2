@@ -1,5 +1,7 @@
 //! The [`Pipeline`] — a built, runnable graph of stages.
 
+use gf2_coding::simulation::LinkIdentity;
+
 use crate::config::PipelineConfig;
 use crate::error::StageError;
 use crate::executor::{CheckpointedSweep, RunPlan, Scheduler, SimulationResults};
@@ -22,6 +24,8 @@ pub struct Pipeline {
     /// built directly via the graph API with no run plan attached — such a
     /// pipeline is inspectable (`stages()` / `edges()`) but not [`run`](Pipeline::run)nable.
     run_plan: Option<RunPlan>,
+    /// The link stated through the graph API. A run plan describes its own.
+    link: Option<LinkIdentity>,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -42,12 +46,14 @@ impl Pipeline {
         stages: Vec<Box<dyn AnyStage>>,
         edges: Vec<Edge>,
         config: PipelineConfig,
+        link: Option<LinkIdentity>,
     ) -> Self {
         Self {
             stages,
             edges,
             config,
             run_plan: None,
+            link,
         }
     }
 
@@ -59,6 +65,11 @@ impl Pipeline {
     /// The pipeline's [`RunPlan`], if a preset attached one.
     pub(crate) fn run_plan(&self) -> Option<RunPlan> {
         self.run_plan
+    }
+
+    /// The link given to [`Chain::with_link`](crate::graph::Chain::with_link).
+    pub(crate) fn link(&self) -> Option<&LinkIdentity> {
+        self.link.as_ref()
     }
 
     /// Returns the number of stages in this pipeline.
@@ -110,7 +121,11 @@ impl Pipeline {
         scheduler.run(self)
     }
 
-    /// Runs the SNR sweep with checkpointing and resume.
+    /// Runs the SNR sweep of a preset with checkpointing and resume.
+    ///
+    /// A pipeline of own stages runs through
+    /// [`run_sweep_checkpointed`](crate::snr_checkpoint::run_sweep_checkpointed)
+    /// with its [`pipeline_link`](crate::snr_checkpoint::pipeline_link).
     ///
     /// The error target is checked at the same frame boundaries as in
     /// [`run`](Self::run).
@@ -124,7 +139,7 @@ impl Pipeline {
     /// before every flush. With `resume`, existing checkpoints in
     /// `config.checkpoint_dir` are loaded: completed points contribute their
     /// saved counters and a partial point continues. A checkpoint written
-    /// under another [`Scheduler::checkpoint_hash`] fails before counters
+    /// under another link or [`Scheduler::checkpoint_hash`] fails before counters
     /// are used. Recoverable GPU dispatch errors retry the same batch through
     /// its CPU fallback. Strict GPU mode promotes OOM to a fatal error.
     ///
