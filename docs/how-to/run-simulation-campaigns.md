@@ -162,12 +162,23 @@ cannot resume from <output_dir>/bg2_nms.csv: its results belong to another simul
 The file is unchanged. Resume with the configuration that produced it, or choose a fresh path.
 ```
 
+A product curve with `engine = "gpu_bcjr"` uses one engine for the whole sweep.
+Where the decoder falls back to the CPU before the first point, the sweep
+decodes with `bcjr` and records `bcjr`, so results of one engine never resume on
+the other. If a worker of a `--parallel` sweep falls back later, the runner
+stops with an error that names the point and both engines. The finished points
+stay on disk, the point in progress is not recorded, and the same command
+resumes the sweep once the device is available.
+[Select an acceleration path](select-acceleration.md#gpu-offload) states how
+far the engines agree.
+
 To keep both curves, choose another `output_dir` and `checkpoint_dir` or
 another curve name.
 
 A library sweep describes its code, channel and decoder in
-`SimulationConfig::link`. The library's decoder configurations convert into
-their description, and `LinkIdentity::uncoded` describes an uncoded sweep.
+`SimulationConfig::link`. The library's decoder configurations, and
+`TurboDecoder` in place of its configuration, convert into their description,
+and `LinkIdentity::uncoded` describes an uncoded sweep.
 `SimulationRunner::run_uncoded_ber` supplies its own link. Any other sweep
 without a link runs and writes its CSV.
 It cannot continue a CSV that holds rows, and it cannot use a checkpoint

@@ -193,11 +193,12 @@ fatal ones, and the consumers differ in how they act on it:
   and aborts the run (`@/inv/accelerator-safe-fallback`).
 - The BCH batch syndrome evaluator in `gf2-coding` computes rows on the CPU
   after a recoverable error and returns the fatal ones as `BchError::Device`.
-- The GPU BCJR product decoder uses CPU BCJR when device setup or batch
-  decoding fails recoverably. `TurboDecoder::with_config` and
-  `TurboDecoder::try_decode` return fatal HIP errors as
-  `TurboDecoderError::Device`. `TurboDecoder::decode` and its `SoftDecoder`
-  methods `decode_soft` and `decode_soft_with_result` panic on them.
+- The GPU BCJR product decoder uses CPU BCJR when device setup fails
+  recoverably, and keeps the engine it starts with. `TurboDecoder::with_config`
+  returns other setup failures, and `TurboDecoder::try_decode` every device
+  failure of a decode, as `TurboDecoderError::Device`. `TurboDecoder::decode`
+  and its `SoftDecoder` methods `decode_soft` and `decode_soft_with_result`
+  panic on them.
 - The `gf2_algebra::gpu` batch permanent functions return HIP errors to the
   caller, which chooses whether to retry or use a CPU backend.
 

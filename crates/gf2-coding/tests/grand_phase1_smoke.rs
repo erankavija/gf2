@@ -184,10 +184,12 @@ fn test_fig1_nr5g_ldpc_encode_decode() {
 fn test_csv_output_format() {
     use gf2_coding::simulation::{LinkIdentity, SimulationResults};
 
+    let decoder =
+        TurboDecoder::with_config(ExtendedBchComponent::ebch_16_11(), fig3_turbo_config()).unwrap();
     let link = LinkIdentity::new(
         "product component=ebch_16_11".parse().unwrap(),
         "bpsk awgn".parse().unwrap(),
-        (&fig3_turbo_config()).into(),
+        (&decoder).into(),
     );
     let results = SimulationResults {
         points: vec![gf2_coding::simulation::SimulationResult {

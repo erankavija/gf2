@@ -410,8 +410,23 @@ The consumers handle HIP failures differently
 `GpuGrayQamSoftDemapper::new` returns the `HipError` of a failed allocation or
 upload as `GpuDemapperError::Device`, and a failed demap launch panics. In `gf2-sim`, `strict_gpu` on the
 pipeline configuration, or `--strict-gpu`, makes device memory exhaustion
-fatal. In a build without the `hip` feature, `ComponentEngine::GpuBcjr` decodes
-with the CPU BCJR decoder and logs one `tracing` warning.
+fatal.
+
+`ComponentEngine::GpuBcjr` falls back to `ComponentEngine::Bcjr` only when the
+decoder is built: in a build without the `hip` feature, with one `tracing`
+warning, and after a recoverable HIP failure. `TurboDecoder::engine` names the
+engine that decodes every frame of the decoder. A device failure during a
+decode is an error of `TurboDecoder::try_decode`.
+
+The two engines agree within bounds, and their results can differ. On the
+inputs of the device test, the a posteriori and extrinsic LLRs of a component
+decode differ by less than 0.01 for Hamming (7,4) and 0.2 for dRM (32,21), and
+the turbo decisions on its noisy frames are equal. Other frames can decode
+differently, so error counts depend on the engine
+([contract](../../crates/gf2-coding/src/product/mod.rs) at
+`ComponentEngine::GpuBcjr`). A `sim_runner` sweep therefore uses one engine and
+records it: see
+[run a simulation campaign](run-simulation-campaigns.md).
 
 `gf2_kernels_hip::host::device_mem_info` returns `Ok` when a device is
 visible. Check the device paths against the CPU on the target device:
@@ -419,9 +434,12 @@ visible. Check the device paths against the CPU on the target device:
 ```bash
 cargo nextest run -p gf2-coding --features hip \
     --cargo-profile ci-test --profile ci -E 'test(/::gpu::/)'
+cargo nextest run -p gf2-coding --features hip \
+    --cargo-profile ci-test --profile ci --test gpu_cpu_crosscheck
 cargo run -p gf2-sim --release --features hip --example gpu_hybrid
 ```
 
-The tests compare BCH device decoding with the CPU path; those that need a
-device return early without one. `gpu_hybrid` runs one DVB-T2 SNR point on the CPU and the
+The first command compares BCH device decoding with the CPU path; its tests that
+need a device return early without one. The second compares GPU with CPU BCJR
+and fails without a device. `gpu_hybrid` runs one DVB-T2 SNR point on the CPU and the
 hybrid path and asserts equal `frames`, `errors` and `fer`.
