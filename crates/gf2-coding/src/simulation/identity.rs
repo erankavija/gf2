@@ -33,9 +33,9 @@ use std::str::FromStr;
 pub struct IdentityPart(String);
 
 impl IdentityPart {
-    fn described(text: String) -> Self {
+    pub(super) fn described(text: String) -> Self {
         text.parse()
-            .expect("a decoder configuration prints as a valid identity part")
+            .expect("the library prints valid identity parts")
     }
 }
 
@@ -235,16 +235,19 @@ impl LinkIdentity {
     /// The identity of an uncoded transmission over `channel`.
     ///
     /// ```
-    /// use gf2_coding::simulation::{LinkIdentity, SimulationConfig, SimulationRunner};
+    /// use gf2_coding::simulation::{
+    ///     BpskAwgnChannel, LinkIdentity, SimulationConfig, SimulationRunner,
+    /// };
     ///
     /// let dir = tempfile::tempdir().unwrap();
     /// let config = SimulationConfig {
-    ///     link: Some(LinkIdentity::uncoded("bpsk awgn".parse().unwrap())),
+    ///     link: Some(LinkIdentity::uncoded((&BpskAwgnChannel).into())),
     ///     checkpoint_dir: Some(dir.path().join("uncoded")),
     ///     max_frames: 1000,
     ///     ..SimulationConfig::quick_test()
     /// };
-    /// let points = SimulationRunner::run_uncoded_ber(&config).unwrap();
+    /// let points =
+    ///     SimulationRunner::run_uncoded_ber_with_channel(&BpskAwgnChannel, &config).unwrap();
     /// # assert_eq!(points.len(), config.eb_n0_points_db.len());
     /// ```
     #[must_use]

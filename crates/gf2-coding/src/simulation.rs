@@ -311,6 +311,13 @@ pub trait ChannelModel {
 #[derive(Debug)]
 pub struct BpskAwgnChannel;
 
+impl From<&BpskAwgnChannel> for IdentityPart {
+    fn from(channel: &BpskAwgnChannel) -> Self {
+        let demap = channel.demap_method().name();
+        Self::described(format!("bpsk awgn demap={demap}"))
+    }
+}
+
 /// Process-wide BPSK reference mapper shared by every frame.
 fn bpsk_mapper_f64() -> &'static ReferenceMapper<f64> {
     static MAPPER: OnceLock<ReferenceMapper<f64>> = OnceLock::new();
@@ -389,11 +396,12 @@ pub struct SimulationConfig {
     /// they are given and cannot check it against the encoder, channel and
     /// decoder that run. They add
     /// [`max_decoder_iterations`](Self::max_decoder_iterations). An uncoded
-    /// sweep takes [`LinkIdentity::uncoded`].
+    /// sweep takes [`LinkIdentity::uncoded`], which
+    /// [`SimulationRunner::run_uncoded_ber`] supplies itself.
     ///
-    /// A sweep with `None` runs and writes its output, and resumes nothing:
-    /// the runners return [`SimulationError::MissingIdentity`] for a CSV that
-    /// holds rows and for any [`checkpoint_dir`](Self::checkpoint_dir).
+    /// Any other sweep with `None` runs and writes its output, and resumes
+    /// nothing: the runners return [`SimulationError::MissingIdentity`] for a
+    /// CSV that holds rows and for any [`checkpoint_dir`](Self::checkpoint_dir).
     pub link: Option<LinkIdentity>,
 
     /// Base seed of the sweep. A point's result is fixed by this seed, the
@@ -1150,11 +1158,14 @@ impl SimulationRunner {
     }
 
     /// Simulates uncoded BPSK over AWGN; equals
-    /// [`SimulationRunner::run_uncoded_ber_with_channel`] with [`BpskAwgnChannel`].
+    /// [`SimulationRunner::run_uncoded_ber_with_channel`] with [`BpskAwgnChannel`]
+    /// and, as [`SimulationConfig::link`], [`LinkIdentity::uncoded`] over that
+    /// channel. `config.link` can stay `None`.
     ///
     /// # Errors
     ///
-    /// Returns [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
+    /// Returns [`SimulationError::WrongLink`] if `config.link` names another
+    /// link, [`SimulationError::Interrupted`] on [`SimulationConfig::interrupt`]
     /// or a checkpoint error as described by [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Panics
@@ -1163,7 +1174,20 @@ impl SimulationRunner {
     pub fn run_uncoded_ber(
         config: &SimulationConfig,
     ) -> Result<Vec<SimulationResult>, SimulationError> {
-        Self::run_uncoded_ber_with_channel(&BpskAwgnChannel, config)
+        let given = config.recorded_link();
+        let config = SimulationConfig {
+            link: Some(LinkIdentity::uncoded((&BpskAwgnChannel).into())),
+            ..config.clone()
+        };
+        if let (Some(given), Some(actual)) = (given, config.recorded_link()) {
+            if given != actual {
+                return Err(SimulationError::WrongLink {
+                    given: Box::new(given),
+                    actual: Box::new(actual),
+                });
+            }
+        }
+        Self::run_uncoded_ber_with_channel(&BpskAwgnChannel, &config)
     }
 
     /// Uncoded BER sweep through any [`ChannelModel`].
@@ -3618,6 +3642,38 @@ mod tests {
         assert_eq!(left.ber.to_bits(), right.ber.to_bits());
     }
 
+    /// The entry records the link it simulates, takes it from the caller as
+    /// well, and refuses another before it writes anything.
+    #[test]
+    fn the_uncoded_bpsk_entry_knows_its_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = LinkIdentity::uncoded((&BpskAwgnChannel).into());
+        let mut config = SimulationConfig::quick_test();
+        config.eb_n0_points_db = vec![EbN0Db(2.0)];
+        config.max_frames = 1_000;
+        let recorded = own
+            .clone()
+            .with_max_iterations(config.max_decoder_iterations);
+        for link in [None, Some(own), Some(recorded.clone())] {
+            config.link = link;
+            let points = SimulationRunner::run_uncoded_ber(&config).unwrap();
+            assert_eq!(points[0].link.as_ref(), Some(&recorded));
+        }
+
+        config.link = Some(LinkIdentity::uncoded("qpsk awgn".parse().unwrap()));
+        config.checkpoint_dir = Some(dir.path().join("checkpoints"));
+        let error = SimulationRunner::run_uncoded_ber(&config).unwrap_err();
+        assert!(
+            matches!(&error, SimulationError::WrongLink { actual, .. } if **actual == recorded),
+            "{error}"
+        );
+        let message = error.to_string();
+        for text in ["channel=qpsk awgn", "channel=bpsk awgn"] {
+            assert!(message.contains(text), "{message}");
+        }
+        assert!(!dir.path().join("checkpoints").exists());
+    }
+
     /// Uncoded points stand alone in any list and order, and resumed from
     /// checkpoints of the other points.
     #[test]
@@ -4049,7 +4105,8 @@ mod tests {
             let later = checkpoint_path(dir.path(), 1);
             std::fs::write(&later, "{").unwrap();
             let errors = [
-                SimulationRunner::run_uncoded_ber(&config).unwrap_err(),
+                SimulationRunner::run_uncoded_ber_with_channel(&BpskAwgnChannel, &config)
+                    .unwrap_err(),
                 SimulationRunner::run_points(&config, |_, _, _| unreachable!()).unwrap_err(),
                 SimulationRunner::run_with_decoder(
                     &MockEncoder,

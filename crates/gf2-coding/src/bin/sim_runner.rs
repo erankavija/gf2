@@ -57,20 +57,21 @@ fn identity_part(text: String) -> IdentityPart {
 impl AnyChannel {
     /// The modulation, channel, their parameters and the demapping.
     fn identity(&self) -> IdentityPart {
-        let channel = match self {
-            AnyChannel::Awgn(BpskAwgnChannel) => "bpsk awgn".to_owned(),
+        match self {
+            AnyChannel::Awgn(channel) => channel.into(),
             AnyChannel::Rician(_, config) => {
                 let RicianConfig {
                     k_factor,
                     coherence_block,
                     taps,
                 } = config;
-                format!(
-                    "qpsk rician k_factor={k_factor} coherence_block={coherence_block} taps={taps}"
-                )
+                identity_part(format!(
+                    "qpsk rician k_factor={k_factor} coherence_block={coherence_block} \
+                     taps={taps} demap={}",
+                    self.demap_method().name()
+                ))
             }
-        };
-        identity_part(format!("{channel} demap={}", self.demap_method().name()))
+        }
     }
 
     /// Checks that a codeword of `n` bits fits one frame of the channel.

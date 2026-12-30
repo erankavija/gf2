@@ -288,8 +288,9 @@ fn a_sweep_without_a_link_writes_and_does_not_resume() {
 mod checkpoints {
     use super::*;
 
-    const UNCODED: (&str, Sweep) = ("run_uncoded_ber", |config| {
-        SimulationRunner::run_uncoded_ber(config).map(|points| rows(&points))
+    const UNCODED: (&str, Sweep) = ("run_uncoded_ber_with_channel", |config| {
+        SimulationRunner::run_uncoded_ber_with_channel(&BpskAwgnChannel, config)
+            .map(|points| rows(&points))
     });
 
     fn place(config: &mut SimulationConfig, dir: &Path) {

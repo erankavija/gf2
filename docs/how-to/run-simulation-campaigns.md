@@ -167,8 +167,9 @@ another curve name.
 
 A library sweep describes its code, channel and decoder in
 `SimulationConfig::link`. The library's decoder configurations convert into
-their description, and `LinkIdentity::uncoded` describes an uncoded sweep. A
-sweep without a link runs and writes its CSV.
+their description, and `LinkIdentity::uncoded` describes an uncoded sweep.
+`SimulationRunner::run_uncoded_ber` supplies its own link. Any other sweep
+without a link runs and writes its CSV.
 It cannot continue a CSV that holds rows, and it cannot use a checkpoint
 directory.
 

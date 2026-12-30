@@ -35,6 +35,14 @@ pub enum SimulationError {
         /// CSV with rows, or checkpoint directory.
         path: PathBuf,
     },
+    /// [`SimulationConfig::link`](super::SimulationConfig::link) names another
+    /// link than the one that the entry point simulates.
+    WrongLink {
+        /// Link of the configuration.
+        given: Box<LinkIdentity>,
+        /// Link that the entry point simulates.
+        actual: Box<LinkIdentity>,
+    },
     /// Stored results belong to another code, channel, decoder or iteration
     /// cap, or do not record theirs. The message names each difference.
     IdentityMismatch {
@@ -73,6 +81,11 @@ impl std::fmt::Display for SimulationError {
             Self::InvalidCheckpoint { path, source } => {
                 write!(f, "invalid checkpoint at {}: {source}", path.display())
             }
+            Self::WrongLink { given, actual } => write!(
+                f,
+                "SimulationConfig::link is {given}, and this entry point simulates {actual}. \
+                 Leave the link unset."
+            ),
             Self::MissingIdentity { path } => write!(
                 f,
                 "cannot resume from {}: the configuration does not identify its code, channel \
@@ -123,6 +136,7 @@ impl std::error::Error for SimulationError {
             Self::Interrupted
             | Self::IncompatibleCsv { .. }
             | Self::MissingIdentity { .. }
+            | Self::WrongLink { .. }
             | Self::IdentityMismatch { .. }
             | Self::ConfigHashMismatch { .. } => None,
         }
