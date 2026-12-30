@@ -22,6 +22,7 @@ use crate::field::triangular::{
 use crate::field::vec::{scale_slice, FieldVec};
 use crate::field::{FiniteField, PlePanelLane};
 use crate::reference::{BackSubstitution, Routes};
+#[cfg(not(verify_lean))]
 use crate::tuning;
 
 /// Conservative default for scalar base width: the widest column

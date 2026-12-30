@@ -507,10 +507,13 @@ pub(crate) mod log_products {
     thread_local! {
         pub(crate) static LOG_PACK_STRIPS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     }
+    #[cfg(not(verify_lean))]
     use super::*;
     #[cfg(not(verify_lean))]
+    use crate::field::packed_powers::PackedLanes;
+    use crate::field::packed_powers::PackedPowers;
+    #[cfg(not(verify_lean))]
     use crate::field::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
-    use crate::field::packed_powers::{PackedLanes, PackedPowers};
     use crate::field::resources::PackedTable;
     #[cfg(not(verify_lean))]
     use crate::field::{resources::TablePermit, CoordinateLayout, PresentationCoordinates};

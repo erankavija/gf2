@@ -23,7 +23,9 @@ use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 use crate::field::resources::{Ordinary, ResourceMarker};
 #[cfg(not(verify_lean))]
 use crate::field::resources::{Rebound, ResourcePolicy};
-use crate::field::{ConstField, FiniteField, PlePanelLane};
+#[cfg(not(verify_lean))]
+use crate::field::PlePanelLane;
+use crate::field::{ConstField, FiniteField};
 
 /// Compile-time flag indicating whether `Fp<P>` uses canonical storage
 /// with a specialized reduction instead of Montgomery form.
