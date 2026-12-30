@@ -1,8 +1,17 @@
 //! Sparse bit matrix operations.
 
-use gf2_core::reference::block_csr_matvec_with_prefetch_distance;
+use std::num::NonZeroUsize;
+
+use gf2_core::reference::{BlockCsrPrefetch, Routes};
 use gf2_core::sparse::{block_csr_from_csr, SpBitMatrix, SpBitMatrixDual};
 use gf2_core::{matrix::BitMatrix, BitVec};
+
+fn prefetching(distance: usize) -> Routes {
+    Routes::AUTOMATIC.with_block_csr_prefetch(
+        NonZeroUsize::new(distance)
+            .map_or(BlockCsrPrefetch::Automatic, BlockCsrPrefetch::Lookahead),
+    )
+}
 
 #[test]
 fn test_sparse_zeros_and_identity() {
@@ -135,7 +144,10 @@ fn test_block_csr_matvec_matches_csr_word_boundaries() {
                 "cols={cols} block_rows={block_rows}"
             );
             assert_eq!(
-                block_csr_matvec_with_prefetch_distance(&blocked, &x, 1),
+                Routes::AUTOMATIC
+                    .with_block_csr_prefetch(BlockCsrPrefetch::Lookahead(NonZeroUsize::MIN))
+                    .on(&blocked)
+                    .matvec(&x),
                 expected,
                 "prefetch cols={cols} block_rows={block_rows}"
             );
@@ -157,7 +169,7 @@ fn block_csr_prefetch_stays_within_each_row() {
         let expected = csr.matvec(&x);
         assert_eq!(blocked.matvec(&x), expected);
         for distance in [0, 1, 3, 4, usize::MAX - 1, usize::MAX] {
-            let actual = block_csr_matvec_with_prefetch_distance(&blocked, &x, distance);
+            let actual = prefetching(distance).on(&blocked).matvec(&x);
             assert_eq!(actual.len(), rows);
             assert_eq!(
                 actual.words(),

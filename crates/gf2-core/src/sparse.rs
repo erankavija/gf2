@@ -466,13 +466,21 @@ impl SpBitMatrixBlockCsr {
         self.matvec_with_prefetch_distance(x, DEFAULT_PREFETCH_DISTANCE)
     }
 
-    /// [`Self::matvec`] with a lookahead of `prefetch_distance` entries within
-    /// a row, for [`crate::reference`].
-    pub(crate) fn matvec_with_prefetch_distance(
+    pub(crate) fn matvec_dispatch(
         &self,
+        choice: impl crate::reference::Choices,
         x: &BitVec,
-        prefetch_distance: usize,
     ) -> BitVec {
+        let distance = match choice.routes().block_csr_prefetch {
+            crate::reference::BlockCsrPrefetch::Automatic => DEFAULT_PREFETCH_DISTANCE,
+            crate::reference::BlockCsrPrefetch::Lookahead(distance) => distance.get(),
+        };
+        self.matvec_with_prefetch_distance(x, distance)
+    }
+
+    /// [`Self::matvec`] with a lookahead of `prefetch_distance` entries within
+    /// a row.
+    fn matvec_with_prefetch_distance(&self, x: &BitVec, prefetch_distance: usize) -> BitVec {
         assert_eq!(x.len(), self.cols, "input BitVec length must equal cols");
 
         let x_words = x.words();

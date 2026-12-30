@@ -5,12 +5,13 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::matrix::BitMatrix;
-use gf2_core::reference::block_csr_matvec_with_prefetch_distance;
+use gf2_core::reference::{BlockCsrPrefetch, Routes};
 use gf2_core::sparse::{
     deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture, SpBitMatrix, SpBitMatrixDual,
 };
 use gf2_core::BitVec;
 use rand::SeedableRng;
+use std::num::NonZeroUsize;
 
 /// [SAGE_CMP] `sparse_matrix * vector` over GF(2).
 fn bench_sparse_matvec(c: &mut Criterion) {
@@ -198,18 +199,14 @@ fn bench_ldpc_block_csr_matvec(c: &mut Criterion) {
             |b, (csr, x)| b.iter(|| black_box(csr.matvec(x))),
         );
         if cfg!(target_arch = "x86_64") && (0..rows).any(|r| csr.row_iter(r).count() > DISTANCE) {
-            assert_eq!(
-                block_csr_matvec_with_prefetch_distance(&block, &x, DISTANCE),
-                csr.matvec(&x)
-            );
+            let routes = Routes::AUTOMATIC.with_block_csr_prefetch(BlockCsrPrefetch::Lookahead(
+                NonZeroUsize::new(DISTANCE).unwrap(),
+            ));
+            assert_eq!(routes.on(&block).matvec(&x), csr.matvec(&x));
             group.bench_with_input(
                 BenchmarkId::new("block_csr_prefetch", &case),
                 &(&block, &x),
-                |b, (block, x)| {
-                    b.iter(|| {
-                        black_box(block_csr_matvec_with_prefetch_distance(block, x, DISTANCE))
-                    })
-                },
+                |b, (block, x)| b.iter(|| black_box(routes.on(*block).matvec(x))),
             );
         }
         group.bench_with_input(
