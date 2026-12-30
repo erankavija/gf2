@@ -17,6 +17,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export JIT_DATA_DIR="$TMP/unrelated-data" JIT_WORKTREE_ROOT="$TMP/unrelated-root"
 export JIT_AGENT_ID=agent:outer
 TEST_GIT=$(command -v git)
+REAL_JIT=$(command -v jit) || REAL_JIT=
 TEST_LOCK="$TMP/lock-held"
 TEST_CALLS="$TMP/jit-calls"
 export TEST_GIT TEST_LOCK TEST_CALLS
@@ -339,5 +340,59 @@ snapshot >"$TMP/findings" 2>&1 || rc=$?
 grep -qF 'reference check failed' "$TMP/findings" || fail 'checker crash hidden'
 expect 'checker crash HEAD' "$(git -C "$CODE/.jit" rev-parse HEAD)" "$head"
 cmp -s "$TMP/store-index" "$CODE/.jit/.git/index" || fail 'checker crash changed the store index'
+
+# The installed jit keeps claims, leases and locks in the store. A claim and a
+# gate run leave the code repository's git directory as it was, verdict pins aside.
+git_state() {
+  find "$1/.git" -type f ! -path '*/refs/jit/pinned/*' -exec cksum {} + | sort
+}
+if [ -n "$REAL_JIT" ]; then
+  unset JIT_DATA_DIR JIT_WORKTREE_ROOT
+  ln -sf "$REAL_JIT" "$TMP/bin/jit"
+  CONTROL="$BASE/control"
+  init_repo "$CONTROL"
+  mkdir "$CONTROL/scripts"
+  for name in tracker-env pin-verdict-run.py landing_gates.py; do
+    cp "$ROOT/scripts/$name" "$CONTROL/scripts/"
+  done
+  printf '/.jit/\n__pycache__/\n' >"$CONTROL/.gitignore"
+  git -C "$CONTROL" add .
+  git -C "$CONTROL" commit -qm init
+  init_repo "$CONTROL/.jit"
+  (cd "$CONTROL" && JIT_DATA_DIR="$CONTROL/.jit" JIT_WORKTREE_ROOT="$CONTROL" jit init >/dev/null)
+  cat >>"$CONTROL/.jit/gates.toml" <<'EOF'
+[[gates]]
+version = 1
+key = "ci"
+title = "ci"
+description = "passes"
+stage = "postcheck"
+mode = "auto"
+priority = 100
+
+[gates.checker]
+type = "exec"
+command = "true"
+timeout_seconds = 300
+pass_context = false
+env = {}
+
+[gates.reserved]
+EOF
+  git -C "$CONTROL" worktree add -q -b control-linked "$BASE/control-linked"
+  for checkout in "$CONTROL" "$BASE/control-linked"; do
+    cd "$checkout"
+    issue=$(scripts/tracker-env jit issue create --title control --gate ci --json |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+    git_state "$CONTROL" >"$TMP/before"
+    scripts/tracker-env jit claim acquire "$issue" >/dev/null
+    scripts/tracker-env jit gate evaluate "$issue" ci >/dev/null
+    git_state "$CONTROL" >"$TMP/after"
+    cmp "$TMP/before" "$TMP/after" ||
+      fail "a claim and a gate run from $checkout changed the code repository's git directory"
+  done
+else
+  echo 'tracker control-state test skipped: jit is not on PATH'
+fi
 
 echo 'tracker lifecycle self-test passed'
