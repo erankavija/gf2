@@ -1731,26 +1731,6 @@ pub fn build_gray_table_flat(
     m4rm::build_gray_table_dispatch(routes, b, start, width, buffer);
 }
 
-/// Multiply as in [`BitMatrix::strassen_mul_for_test`] with the chosen
-/// routes for sums and leaf products. Panics unless both operands are
-/// square and of equal order. Each recursive level uses seven products.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub fn strassen_mul(
-    routes: Routes,
-    a: &BitMatrix,
-    b: &BitMatrix,
-    leaf_n: usize,
-    max_depth: usize,
-) -> BitMatrix {
-    crate::alg::strassen::multiply_square_dispatch(
-        routes,
-        a,
-        b,
-        crate::alg::strassen::StrassenConfig { leaf_n, max_depth },
-    )
-}
-
 /// The schedule of a [`BitMatrix`] product when skinny-output admission declines, as
 /// [`m4rm::m4rm_schedule_route`] reports it for an ordinary product.
 #[must_use]

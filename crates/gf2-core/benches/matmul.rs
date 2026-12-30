@@ -76,8 +76,8 @@ fn bench_matmul_square(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_matmul_square_strassen_compare(c: &mut Criterion) {
-    let mut group = c.benchmark_group("matmul_square_strassen_compare");
+fn bench_matmul_square_dispatch(c: &mut Criterion) {
+    let mut group = c.benchmark_group("matmul_square_dispatch");
     group.sample_size(10);
 
     for size in [1024, 2048, 4096, 8192].iter() {
@@ -95,19 +95,6 @@ fn bench_matmul_square_strassen_compare(c: &mut Criterion) {
                 let _result = black_box(&a) * black_box(&b);
             });
         });
-
-        if *size >= 2048 {
-            group.bench_with_input(
-                BenchmarkId::new("strassen_forced_1", size),
-                size,
-                |bench, _| {
-                    bench.iter(|| {
-                        let _result =
-                            black_box(&a).strassen_mul_for_test(black_box(&b), size / 2, 1);
-                    });
-                },
-            );
-        }
     }
 
     group.finish();
@@ -161,7 +148,7 @@ fn bench_row_xor_fallback(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_matmul_square,
-    bench_matmul_square_strassen_compare,
+    bench_matmul_square_dispatch,
     bench_matmul_rectangular,
     bench_row_xor_fallback
 );

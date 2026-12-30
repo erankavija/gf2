@@ -6,8 +6,6 @@ pub mod m4rm;
 pub(crate) mod matmul;
 pub(crate) mod ple;
 pub mod rref;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod strassen;
 
 fn alignment_bytes(width: usize) -> usize {
     if width == 1 {
