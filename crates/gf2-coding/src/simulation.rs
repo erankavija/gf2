@@ -402,6 +402,43 @@ pub struct SimulationConfig {
     /// Any other sweep with `None` runs and writes its output, and resumes
     /// nothing: the runners return [`SimulationError::MissingIdentity`] for a
     /// CSV that holds rows and for any [`checkpoint_dir`](Self::checkpoint_dir).
+    ///
+    /// # Examples
+    ///
+    /// A checkpointed sweep of a 5G NR code with its default decoder:
+    ///
+    /// ```
+    /// use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedDecoder, NrBaseGraph};
+    /// use gf2_coding::ldpc::QuasiCyclicLdpc;
+    /// use gf2_coding::simulation::{
+    ///     BpskAwgnChannel, LinkIdentity, SimulationConfig, SimulationRunner,
+    /// };
+    /// use gf2_coding::EbN0Db;
+    ///
+    /// let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
+    /// let mut decoder = Nr5gRateMatchedDecoder::new(code.clone());
+    ///
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// # let results = dir.path();
+    /// let config = SimulationConfig {
+    ///     eb_n0_points_db: vec![EbN0Db(1.0), EbN0Db(3.0)],
+    ///     max_frames: 5,
+    ///     link: Some(LinkIdentity::new(
+    ///         "nr_5g bg=2 n=256 k=121".parse().unwrap(),
+    ///         (&BpskAwgnChannel).into(),
+    ///         decoder.config().into(),
+    ///     )),
+    ///     checkpoint_dir: Some(results.join("bg2_n256_k121")),
+    ///     ..SimulationConfig::quick_test()
+    /// };
+    /// let mut sweep =
+    ///     || SimulationRunner::run_coded_iterative(&code, &mut decoder, &BpskAwgnChannel, &config);
+    /// let first = sweep().unwrap();
+    ///
+    /// // The same call resumes: it loads finished points and simulates any others.
+    /// let resumed = sweep().unwrap();
+    /// assert_eq!(resumed.to_csv(true), first.to_csv(true));
+    /// ```
     pub link: Option<LinkIdentity>,
 
     /// Base seed of the sweep. A point's result is fixed by this seed, the

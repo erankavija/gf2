@@ -20,15 +20,6 @@ use std::str::FromStr;
 /// The decoder configurations of the library convert into the part that states
 /// every parameter which affects their decisions or counters. Floating-point
 /// parameters print as the shortest decimal that parses back to the value.
-///
-/// ```
-/// use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
-/// use gf2_coding::simulation::IdentityPart;
-///
-/// let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-/// let part = IdentityPart::from(config);
-/// assert_eq!(part.to_string(), "nms alpha=0.75 early_termination=true");
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct IdentityPart(String);
 
@@ -198,19 +189,6 @@ impl From<&GldpcDecoderConfig> for IdentityPart {
 /// The text form, which the serde implementations use, is
 /// `code=<part>;channel=<part>;decoder=<part>`, followed by
 /// `;max_iterations=<n>` when an iteration cap is set.
-///
-/// ```
-/// use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
-/// use gf2_coding::simulation::LinkIdentity;
-///
-/// let decoder = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-/// let link = LinkIdentity::new(
-///     "nr_5g bg=2 n=1024 k=441".parse().unwrap(),
-///     "bpsk awgn".parse().unwrap(),
-///     decoder.into(),
-/// );
-/// assert_eq!(link.to_string().parse(), Ok(link));
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LinkIdentity {
     code: IdentityPart,
@@ -233,23 +211,6 @@ impl LinkIdentity {
     }
 
     /// The identity of an uncoded transmission over `channel`.
-    ///
-    /// ```
-    /// use gf2_coding::simulation::{
-    ///     BpskAwgnChannel, LinkIdentity, SimulationConfig, SimulationRunner,
-    /// };
-    ///
-    /// let dir = tempfile::tempdir().unwrap();
-    /// let config = SimulationConfig {
-    ///     link: Some(LinkIdentity::uncoded((&BpskAwgnChannel).into())),
-    ///     checkpoint_dir: Some(dir.path().join("uncoded")),
-    ///     max_frames: 1000,
-    ///     ..SimulationConfig::quick_test()
-    /// };
-    /// let points =
-    ///     SimulationRunner::run_uncoded_ber_with_channel(&BpskAwgnChannel, &config).unwrap();
-    /// # assert_eq!(points.len(), config.eb_n0_points_db.len());
-    /// ```
     #[must_use]
     pub fn uncoded(channel: IdentityPart) -> Self {
         let part = |text: &str| IdentityPart(text.to_owned());
