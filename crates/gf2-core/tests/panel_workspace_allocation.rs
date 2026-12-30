@@ -72,6 +72,84 @@ fn warm_byte_lane_product_reuses_packed_storage() {
 }
 
 #[test]
+fn integer_panel_belongs_to_its_loan_or_the_prime_store() {
+    use gf2_core::field::panel_gemm::with_prime_gemm_scratch_borrowed;
+    #[cfg(not(feature = "simd"))]
+    use gf2_core::reference::BytePrimeKernel;
+
+    fn check<const P: u64>(choice: Routes) {
+        release_thread_scratch();
+        let (mut first, mut second) = (Default::default(), Default::default());
+        let mut kept = 0;
+        let shapes = [(8, 9, 7), (1, 65, 3), (3, 1, 5), (1, 65, 3)];
+        for (index, (m, k, n)) in shapes.into_iter().enumerate() {
+            let entries = |len, salt| {
+                (0..len)
+                    .map(|i| Fp::<P>::new(P - 1 - (i as u64 * 5 + salt) % P))
+                    .collect::<Vec<_>>()
+            };
+            let (a, b) = (entries(m * k, 1), entries(n * k, 3));
+            let expected: Vec<_> = (0..m * n)
+                .map(|at| {
+                    let sum = (0..k).fold(0u128, |sum, t| {
+                        let x = a[at / n * k + t].value() as u128;
+                        let y = b[at % n * k + t].value() as u128;
+                        (sum + x * y) % P as u128
+                    });
+                    Fp::<P>::new(sum as u64)
+                })
+                .collect();
+            let mut out = vec![Fp::<P>::zero(); m * n];
+            macro_rules! product {
+                ($loan:expr) => {{
+                    out.fill(Fp::<P>::one());
+                    let (ran, counts) = count(|| {
+                        Fp::<P>::try_simd_gemm_classical(choice, &a, &b, m, k, n, &mut out, $loan)
+                    });
+                    assert!(ran);
+                    assert_eq!(out, expected);
+                    counts
+                }};
+            }
+            for part in [&mut first, &mut second] {
+                let first = product!(Some(&mut *part));
+                if index + 1 == shapes.len() {
+                    // The small product before it released the larger panel.
+                    assert!(first.bytes > 0);
+                }
+                assert!(product!(Some(part)).is_zero());
+            }
+            // A held part leaves the thread's store alone.
+            assert_eq!(prime_gemm_scratch_bytes(), kept, "prime {P}, {m}x{k}x{n}");
+            let direct = Fp::<P>::with_gemm_scratch(|part| product!(part));
+            assert!(prime_gemm_scratch_bytes() >= kept.max(k * n.min(4) * size_of::<u64>()));
+            kept = prime_gemm_scratch_bytes();
+            if index + 1 == shapes.len() {
+                assert!(direct.is_zero(), "the store keeps its largest panel");
+            }
+            assert!(Fp::<P>::with_gemm_scratch(|part| product!(part)).is_zero());
+            let nested = with_prime_gemm_scratch_borrowed(|| {
+                Fp::<P>::with_gemm_scratch(|part| product!(part))
+            });
+            for counts in [nested, product!(None)] {
+                assert!(counts.allocations > 0);
+                assert_eq!(counts.allocations, counts.deallocations);
+            }
+        }
+        release_thread_scratch();
+        assert_eq!(prime_gemm_scratch_bytes(), 0);
+    }
+
+    on_serial_worker(|| {
+        check::<4_611_686_018_427_387_847>(Routes::AUTOMATIC);
+        #[cfg(not(feature = "simd"))]
+        check::<7>(
+            Routes::AUTOMATIC.with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock),
+        );
+    });
+}
+
+#[test]
 fn classical_gemm_pack_belongs_to_each_loan() {
     classical_loans(Routes::AUTOMATIC);
 }

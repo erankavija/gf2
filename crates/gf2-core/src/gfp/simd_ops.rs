@@ -1483,7 +1483,7 @@ struct FpScratch<const P: u64, M: ResourceMarker> {
 #[derive(Default)]
 pub(crate) struct PrimeGemmScratch {
     /// Interleaved right panel of the portable integer product.
-    pub(super) block: Vec<u64>,
+    block: Vec<u64>,
     /// Left and right operand floats.
     #[cfg(feature = "simd")]
     f32: [Vec<f32>; 2],
@@ -1584,7 +1584,7 @@ type Loan<'a> = Option<&'a mut crate::field::panel_gemm::WorkspacePart>;
 /// [`FpScratch`]; the part is
 /// drawn only here, after the route's eligibility checks.
 #[inline]
-pub(super) fn with_gemm_buffers<const P: u64, M: ResourceMarker, R>(
+fn with_gemm_buffers<const P: u64, M: ResourceMarker, R>(
     part: Loan<'_>,
     f: impl FnOnce(&mut PrimeGemmScratch) -> R,
 ) -> R {
@@ -1595,6 +1595,32 @@ pub(super) fn with_gemm_buffers<const P: u64, M: ResourceMarker, R>(
     #[cfg(verify_lean)]
     let _ = part;
     f(&mut PrimeGemmScratch::default())
+}
+
+/// Runs `f` on a right panel of `words` words for the portable integer
+/// product, whose packing overwrites every word it reads. A lent workspace
+/// part keeps the panel of its last product. The thread's store keeps its
+/// largest one.
+#[inline]
+pub(super) fn with_integer_panel<const P: u64, M: ResourceMarker, R>(
+    part: Loan<'_>,
+    words: usize,
+    f: impl FnOnce(&mut [u64]) -> R,
+) -> R {
+    #[cfg(not(verify_lean))]
+    let held = part
+        .as_ref()
+        .is_some_and(|part| !part.holds::<PrimeGemmScratch>());
+    #[cfg(verify_lean)]
+    let held = false;
+    with_gemm_buffers::<P, M, _>(part, |buffers| {
+        let panel = &mut buffers.block;
+        if held && panel.capacity() != words {
+            *panel = vec![0; words];
+        }
+        panel.resize(words, 0);
+        f(panel)
+    })
 }
 
 /// The GEMM buffers of a lent part: the thread's prime GEMM store, or the

@@ -149,8 +149,9 @@ pub(crate) fn try_gemm<const P: u64, M: ResourceMarker>(
         simd_ops::record_executed_prime_gemm_route(plan.route());
         return true;
     }
-    simd_ops::with_gemm_buffers::<P, M, _>(scratch, |buffers| {
-        integer_product(a, b_t, m, k, n, out, &mut buffers.block);
+    let words = k * BLOCK_COLS.min(n);
+    simd_ops::with_integer_panel::<P, M, _>(scratch, words, |panel| {
+        integer_product(a, b_t, m, k, n, out, panel);
         #[cfg(test)]
         if P <= 251 {
             crate::field::matrix::record_gemm_observation(|o| o.byte_register_block = Some(true));
@@ -166,9 +167,8 @@ fn integer_product<const P: u64, M: ResourceMarker>(
     k: usize,
     n: usize,
     out: &mut [Fp<P, M>],
-    panel: &mut Vec<u64>,
+    panel: &mut [u64],
 ) {
-    panel.resize(k * BLOCK_COLS.min(n), 0);
     for j0 in (0..n).step_by(BLOCK_COLS) {
         let width = BLOCK_COLS.min(n - j0);
         let panel = &mut panel[..k * width];
@@ -645,7 +645,7 @@ mod tests {
                     k,
                     n,
                     &mut out,
-                    &mut Vec::new(),
+                    &mut vec![0; k * BLOCK_COLS.min(n)],
                 );
                 assert_eq!(out, scalar.as_data_slice());
             }
