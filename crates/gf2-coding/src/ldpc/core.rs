@@ -943,9 +943,9 @@ pub enum DecoderAlgorithm {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DecoderConfig {
     /// The check-node update algorithm
-    algorithm: DecoderAlgorithm,
+    pub(crate) algorithm: DecoderAlgorithm,
     /// Whether to stop early when syndrome check passes before max iterations
-    early_termination: bool,
+    pub(crate) early_termination: bool,
 }
 
 impl DecoderConfig {

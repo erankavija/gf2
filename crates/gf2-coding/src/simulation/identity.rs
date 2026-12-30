@@ -82,12 +82,17 @@ impl From<DecoderAlgorithm> for IdentityPart {
     }
 }
 
+/// The destructuring is exhaustive: a field added to [`DecoderConfig`] does not
+/// compile until it is described here.
 impl From<DecoderConfig> for IdentityPart {
     fn from(config: DecoderConfig) -> Self {
+        let DecoderConfig {
+            algorithm,
+            early_termination,
+        } = config;
         Self::described(format!(
-            "{} early_termination={}",
-            Self::from(config.algorithm()),
-            config.early_termination()
+            "{} early_termination={early_termination}",
+            Self::from(algorithm)
         ))
     }
 }
@@ -392,6 +397,32 @@ mod tests {
             .flat_map(|a| [true, false].map(|stop| DecoderConfig::new(a, stop).into()))
             .collect();
         assert_distinct(&parts);
+    }
+
+    /// The destructuring keeps the identity complete whatever form the
+    /// conversion has: an added field does not compile until a variant shows
+    /// how it changes the part.
+    #[test]
+    fn every_decoder_config_field_changes_the_part() {
+        let base = DecoderConfig::default();
+        let DecoderConfig {
+            algorithm,
+            early_termination,
+        } = base;
+        assert_ne!(algorithm, DecoderAlgorithm::SumProduct);
+        let variants = [
+            DecoderConfig {
+                algorithm: DecoderAlgorithm::SumProduct,
+                ..base
+            },
+            DecoderConfig {
+                early_termination: !early_termination,
+                ..base
+            },
+        ];
+        for variant in variants {
+            assert_ne!(IdentityPart::from(variant), base.into(), "{variant:?}");
+        }
     }
 
     #[test]
