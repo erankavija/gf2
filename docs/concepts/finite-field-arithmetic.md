@@ -178,12 +178,25 @@ times the generic API over `Gf256<Cfg>` beside the byte-region API.
 
 ### Multiplication strategy
 
-A single-word product selects its path in this order:
+Runtime `Gf2mElement_` products in `u64` and `u128` storage use the first
+applicable route in this order:
 
-1. Log/antilog tables, when both inputs carry `Prepare` and $m \le 16$.
-2. With the `simd` feature, `u64` storage and an x86_64 host reporting
-   PCLMULQDQ and SSE4.1: a carry-less product followed by Barrett reduction.
-3. Portable shift-and-reduce multiplication.
+1. Prepared log and antilog tables when the resolved handle uses `Prepare`
+   and $m \le 16$, so the table can store residues in 16 bits.
+2. With `simd` and `u64` storage, the detected fused carry-less product and
+   Barrett kernel, or the split carry-less product and Barrett reduction if
+   only the raw product kernel is available. The monic modulus must fit in
+   one word, so $m < 64$.
+3. With `simd` and `u64` storage, the detected combined multiplication and
+   reduction kernel.
+4. With `u128` storage and $m > 64$, a two-word carry-less product with
+   Barrett reduction.
+5. Portable shift-and-reduce multiplication. It uses a `u64` residue at
+   degrees up to 64 even when storage is `u128`.
+
+The one-word SIMD bundle requires x86-64 with PCLMULQDQ and SSE4.1.
+[`gf2m::field`](../../crates/gf2-core/src/gf2m/field.rs),
+[`gf2m` kernel detection](../../crates/gf2-kernels-simd/src/gf2m.rs)
 
 Batch and region entry points dispatch separately:
 
@@ -250,11 +263,13 @@ the radix-2 NTT behind `FieldPoly::mul_ntt`.
 `QuadraticExt<C>` represents $c_0 + c_1 u$ with $u^2 = \beta$, and
 `CubicExt<C>` represents $c_0 + c_1 v + c_2 v^2$ with $v^3 = \beta$, where
 the `ExtConfig` implementor `C` names the base field and the non-residue
-$\beta$. Towers nest these types. The quadratic product uses the
-three-multiplication Karatsuba form. $\beta$ is declared, not decided, so
-`field::extension::ConstExt` records a `Declared` certificate basis; a
-caller that proves $x^r - \beta$ irreducible with `field::prove_irreducible`
-can supply the stronger certificate.
+$\beta$. Towers nest these types. The Karatsuba products use three
+base-field multiplications in [`QuadraticExt`](../../crates/gf2-core/src/gfpn/quadratic.rs)
+and six in [`CubicExt`](../../crates/gf2-core/src/gfpn/cubic.rs), plus one
+and two multiplications by $\beta$, respectively.
+`field::extension::ConstExt` records a `Declared` certificate basis for
+$\beta$. A caller that proves $x^r - \beta$ irreducible with
+`field::prove_irreducible` can supply the stronger certificate.
 
 `QuotientField` represents $B[x]/(f)$ for any base $B$ implementing
 `FieldIdentity` and any monic $f$. Elements store $\deg f$ coefficients in
@@ -263,7 +278,10 @@ ascending order. `QuotientField::new` decides irreducibility of $f$;
 `from_certificate_unchecked` trusts it. `ConstQuotient<R, C>` presents the
 same field with the modulus as an associated constant, and both forms share
 one `FieldId`, so `convert_element` between them is the identity on
-canonical coordinates.
+canonical coordinates. Runtime element multiplication convolves coefficients
+and folds the high powers by the monic modulus. Runtime multiply-add and
+`ConstQuotient` multiplication interleave the fold with Horner steps.
+[`gfpn::quotient`](../../crates/gf2-core/src/gfpn/quotient.rs)
 
 For the batched case, `gfpn::BatchExtField` stores many extension elements
 in a structure-of-arrays layout, so each extension product reduces to
@@ -386,13 +404,32 @@ columns.
 [`field::charpoly`](../../crates/gf2-core/src/field/charpoly.rs),
 [`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
 
-Sparse matrix-vector and sparse-times-dense products use admitted log tables
-with packed prime-coordinate sums. A sparse-times-dense column block fits
+Sparse matrix-vector and sparse-times-dense products try admitted log tables
+with packed prime-coordinate sums, then bounded two-half convolution, then
+the carrier kernels. A sparse-times-dense column block for the log route fits
 the smaller of the private L1 data cache and the space left beside the table
 in L2, with a minimum of one column for a nonempty right-hand side. When
 `Prepare` admits a table larger than L2, the block uses L1d alone.
 Matrices retain their logs or the packed halves of forward convolution,
 except under `Prohibit`.
+[`field::sparse_matrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
+
+Convolution requires encodable prime-base quotient coordinates and a policy
+that admits retaining the packing. For prime $p$ and degree $d$ between
+four and the word width, each half holds at most $h=\lceil d/2\rceil$
+coefficients in digits of $b=\lfloor 64/h\rfloor$ bits. A nonempty row of
+weight $w$ fits when $4wh(p-1)^2 \le 2^b-1$. The route requires at least one
+such row and uses carrier arithmetic for heavier rows.
+[`field::sparse_matrix::convolution`](../../crates/gf2-core/src/field/sparse_matrix/convolution.rs)
+
+The `ConstQuotient` CSR matrix-vector kernel delays reduction when the base
+field can accumulate at least $d$ unreduced products, enough for one
+extension product at relative degree $d$. Its CSR matrix-matrix kernel
+requires the same budget, $d=2$ and at least two output columns. It reuses
+each sparse entry's folded shift by $x$ across those columns.
+For AXPY, `ConstQuotient` applies a $d \times d$ base-field multiplication
+map when the base's whole-product kernel accepts the batch shape.
+[`gfpn::quotient`](../../crates/gf2-core/src/gfpn/quotient.rs)
 
 With automatic selection, sparse-times-sparse
 products over odd prime-base quotients within the convolution digit and fold
@@ -410,6 +447,9 @@ slots.
 Both packed routes reduce the coefficient sums once per touched column.
 The output traversal scans a bitmap when the row visits at least one pair
 per bitmap word and sorts a list of touched columns for lighter rows.
+Outside the digit or fold bounds, an odd prime-base quotient uses carrier
+arithmetic directly.
+[`field::sparse_matrix::packed_matmul`](../../crates/gf2-core/src/field/sparse_matrix/packed_matmul.rs)
 
 When neither packed route applies, the product can look up decoded generator
 powers for drop-free elements when the policy admits the enlarged table.
@@ -418,8 +458,8 @@ and the $q-1$ decoded powers for field order $q$. `prepare_resources` on a
 matrix, or a field under `Prepare`, removes the logs of that input from the
 count. Logs retained by earlier products leave the selection unchanged. The
 carrier's arithmetic is the fallback when the table route is unavailable.
-Sparse RREF offers the batch scaling hook at absolute degree one and above
-the configured direct-product cutoff. Other degrees use direct field products.
+Automatic sparse RREF offers its batch scaling hook at every absolute degree
+except two, where it uses direct field products.
 [`field::sparse_matrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
 
 [Tune extension-field matrix routes](../how-to/select-acceleration.md#tune-extension-field-matrix-routes)
