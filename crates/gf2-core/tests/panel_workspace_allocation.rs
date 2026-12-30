@@ -5,7 +5,7 @@ use gf2_core::field::panel_gemm::{
     PanelAlgorithm, PanelCarrier, PanelThreshold, PanelWorkspace,
 };
 use gf2_core::field::resources::{Ordinary, Prepare, Prohibit, ResourceMarker, ResourcePolicy};
-use gf2_core::field::{ConstField, FieldPoly, FiniteField};
+use gf2_core::field::{ConstField, FieldIdentity, FieldPoly, FiniteField};
 use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf256, Gf2mElement, Gf2mField, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
@@ -68,6 +68,84 @@ fn warm_byte_lane_product_reuses_packed_storage() {
         for i in 0..m {
             assert!(product.row(i).iter().all(|&x| x == F::new(k as u64)));
         }
+    });
+}
+
+#[test]
+fn integer_panel_belongs_to_its_loan_or_the_prime_store() {
+    use gf2_core::field::panel_gemm::with_prime_gemm_scratch_borrowed;
+    #[cfg(not(feature = "simd"))]
+    use gf2_core::reference::BytePrimeKernel;
+
+    fn check<const P: u64>(choice: Routes) {
+        release_thread_scratch();
+        let (mut first, mut second) = (Default::default(), Default::default());
+        let mut kept = 0;
+        let shapes = [(8, 9, 7), (1, 65, 3), (3, 1, 5), (1, 65, 3)];
+        for (index, (m, k, n)) in shapes.into_iter().enumerate() {
+            let entries = |len, salt| {
+                (0..len)
+                    .map(|i| Fp::<P>::new(P - 1 - (i as u64 * 5 + salt) % P))
+                    .collect::<Vec<_>>()
+            };
+            let (a, b) = (entries(m * k, 1), entries(n * k, 3));
+            let expected: Vec<_> = (0..m * n)
+                .map(|at| {
+                    let sum = (0..k).fold(0u128, |sum, t| {
+                        let x = a[at / n * k + t].value() as u128;
+                        let y = b[at % n * k + t].value() as u128;
+                        (sum + x * y) % P as u128
+                    });
+                    Fp::<P>::new(sum as u64)
+                })
+                .collect();
+            let mut out = vec![Fp::<P>::zero(); m * n];
+            macro_rules! product {
+                ($loan:expr) => {{
+                    out.fill(Fp::<P>::one());
+                    let (ran, counts) = count(|| {
+                        Fp::<P>::try_simd_gemm_classical(choice, &a, &b, m, k, n, &mut out, $loan)
+                    });
+                    assert!(ran);
+                    assert_eq!(out, expected);
+                    counts
+                }};
+            }
+            for part in [&mut first, &mut second] {
+                let first = product!(Some(&mut *part));
+                if index + 1 == shapes.len() {
+                    // The small product before it released the larger panel.
+                    assert!(first.bytes > 0);
+                }
+                assert!(product!(Some(part)).is_zero());
+            }
+            // A held part leaves the thread's store alone.
+            assert_eq!(prime_gemm_scratch_bytes(), kept, "prime {P}, {m}x{k}x{n}");
+            let direct = Fp::<P>::with_gemm_scratch(|part| product!(part));
+            assert!(prime_gemm_scratch_bytes() >= kept.max(k * n.min(4) * size_of::<u64>()));
+            kept = prime_gemm_scratch_bytes();
+            if index + 1 == shapes.len() {
+                assert!(direct.is_zero(), "the store keeps its largest panel");
+            }
+            assert!(Fp::<P>::with_gemm_scratch(|part| product!(part)).is_zero());
+            let nested = with_prime_gemm_scratch_borrowed(|| {
+                Fp::<P>::with_gemm_scratch(|part| product!(part))
+            });
+            for counts in [nested, product!(None)] {
+                assert!(counts.allocations > 0);
+                assert_eq!(counts.allocations, counts.deallocations);
+            }
+        }
+        release_thread_scratch();
+        assert_eq!(prime_gemm_scratch_bytes(), 0);
+    }
+
+    on_serial_worker(|| {
+        check::<4_611_686_018_427_387_847>(Routes::AUTOMATIC);
+        #[cfg(not(feature = "simd"))]
+        check::<7>(
+            Routes::AUTOMATIC.with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock),
+        );
     });
 }
 
@@ -412,6 +490,42 @@ fn binary_quadratic(n: usize, base: Gf2mField) -> FieldMatrix<QuotientElement<Gf
     FieldMatrix::from_row_major(n, n, cells.into())
 }
 
+/// The middle field has $2^{16}$ elements in both towers. Its quadratic
+/// extension has $2^{32}$.
+fn binary_tower(
+    n: usize,
+    d: usize,
+    prime: Gf2mField,
+) -> FieldMatrix<QuotientElement<QuotientElement<Gf2mElement>>> {
+    // The first irreducible x^r + x^(r-1) + ..., with low terms from `low`.
+    fn extension<F: FieldIdentity>(r: usize, low: impl Fn(u64) -> Vec<F>) -> QuotientField<F> {
+        (1..)
+            .find_map(|i| {
+                let mut modulus = low(i);
+                let (zero, one) = (modulus[0].zero_like(), modulus[0].one_like());
+                modulus.truncate(r - 1);
+                modulus.resize(r - 1, zero.clone());
+                modulus.extend([one.clone(), one]);
+                QuotientField::new(zero, FieldPoly::new(modulus)).ok()
+            })
+            .unwrap()
+    }
+    let bits = prime.extension_degree();
+    let digits = |x: u64| -> Vec<_> {
+        (0..d)
+            .map(|i| prime.element(x >> (i * bits) & ((1 << bits) - 1)))
+            .collect()
+    };
+    let middle = extension(d, digits);
+    let element = |x: u64| middle.element(digits(x)).unwrap();
+    let field = extension(2, |i| vec![element(i)]);
+    let cells = (0..(n * n) as u64).map(|i| {
+        let coefficients = vec![element(i * i + 31 * i), element(i * 77 + 5)];
+        field.element(coefficients).unwrap()
+    });
+    FieldMatrix::from_row_major(n, n, cells.collect())
+}
+
 /// $\mathbb{F}_{49}$ over the prime field with resource marker `M`.
 struct Marked<M>(std::marker::PhantomData<M>);
 impl<M: ResourceMarker> ConstQuotientConfig<2> for Marked<M> {
@@ -452,50 +566,51 @@ fn repeated_ordinary_products() {
 fn each_product_replaces_the_last() {
     on_pools(None, || {
         type Case<'a> = (&'a str, &'a dyn Fn());
+        // Prepare the references before releasing scratch. Only the product
+        // under test runs between a transition and the retained-byte check.
         fn product<F: PanelCarrier + ConstField>(
             (m, k, n): (usize, usize, usize),
             entry: impl Fn(u64) -> F,
-        ) {
+        ) -> impl Fn() {
             let (a, b) = (filled(m, k, &entry), filled(k, n, &entry));
-            assert_eq!(
-                gemm(&a, &b),
-                gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
-            );
+            let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+            move || assert_eq!(gemm(&a, &b), expected)
         }
-        // Two routes of one field and shape.
+        fn square<F: PanelCarrier>(a: FieldMatrix<F>, threshold: PanelThreshold) -> impl Fn() {
+            let expected = gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic);
+            move || assert_eq!(gemm_with_panel_threshold(&a, &a, threshold), expected)
+        }
         let forced = |threshold| {
             let cubic = carriers::const_quotient::<3, carriers::Gf343>(|x| Fp::new(x % 7));
-            let a = filled(64, 64, &cubic);
-            assert_eq!(
-                gemm_with_panel_threshold(&a, &a, threshold),
-                gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic)
-            );
+            square(filled(64, 64, &cubic), threshold)
         };
-        // Two kernels of one runtime element type, shape and outer route.
-        let binary = |degree: usize, modulus: u64| {
+        let binary = |degree, modulus| {
             let a = binary_quadratic(64, Gf2mField::new(degree, modulus));
-            assert_eq!(
-                gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba),
-                gemm_with_panel_threshold(&a, &a, PanelThreshold::Generic)
-            );
+            square(a, PanelThreshold::Karatsuba)
         };
-        let cases: [Case<'_>; 10] = [
-            ("(2^8)^2 at 64", &|| binary(8, 0x11b)),
-            ("(2^12)^2 at 64", &|| binary(12, 0x1053)),
-            ("7^3 Karatsuba", &|| forced(PanelThreshold::Karatsuba)),
-            ("7^3 evaluation", &|| {
-                forced(PanelThreshold::EvaluationInterpolation)
-            }),
-            ("7^2 at 128", &|| product((128, 128, 128), small)),
-            ("7^2 at 65", &|| product((65, 64, 63), small)),
-            ("7^2 narrow", &|| product((128, 33, 128), small)),
-            ("M31^2 at 96", &|| product((96, 96, 96), quadratic_m31)),
-            ("251^3 at 64", &|| product((64, 64, 64), cubic251)),
-            ("7^6 at 64", &|| {
-                product((64, 64, 64), |x| {
+        // Two inner fields below one runtime base type, degree and kernel.
+        let tower = |d, prime| square(binary_tower(32, d, prime), PanelThreshold::Karatsuba);
+        let cases: [Case<'_>; 12] = [
+            ("((2^8)^2)^2 at 32", &tower(2, Gf2mField::new(8, 0x11b))),
+            ("((2^4)^4)^2 at 32", &tower(4, Gf2mField::new(4, 0x13))),
+            ("(2^8)^2 at 64", &binary(8, 0x11b)),
+            ("(2^12)^2 at 64", &binary(12, 0x1053)),
+            ("7^3 Karatsuba", &forced(PanelThreshold::Karatsuba)),
+            (
+                "7^3 evaluation",
+                &forced(PanelThreshold::EvaluationInterpolation),
+            ),
+            ("7^2 at 128", &product((128, 128, 128), small)),
+            ("7^2 at 65", &product((65, 64, 63), small)),
+            ("7^2 narrow", &product((128, 33, 128), small)),
+            ("M31^2 at 96", &product((96, 96, 96), quadratic_m31)),
+            ("251^3 at 64", &product((64, 64, 64), cubic251)),
+            (
+                "7^6 at 64",
+                &product((64, 64, 64), |x| {
                     tower_fields::Fq6Small::new(small(x), small(x + 5), small(x + 9))
-                })
-            }),
+                }),
+            ),
         ];
         let fresh = cases.map(|(name, product)| {
             release_every_thread();
@@ -653,6 +768,36 @@ fn prohibited_fields_keep_nothing(retention: Option<usize>) {
             &ordinary,
             &prohibited,
         );
+    });
+}
+
+/// A forced compact product leaves its vectors in the prime store under a
+/// positive bound, and nothing on any thread under `Prohibit`.
+fn prohibited_compact_products_keep_nothing() {
+    fn check<M: ResourceMarker>() {
+        let (a, b) = (
+            filled(65, 64, &marked::<M>),
+            filled(64, 63, &|x| marked::<M>(x + 5)),
+        );
+        let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+        release_every_thread();
+        for _ in 0..2 {
+            let product =
+                gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation);
+            assert_eq!(product, expected);
+            let kept = on_every_thread(prime_gemm_scratch_bytes)
+                .iter()
+                .sum::<usize>();
+            let keeps = M::POLICY != ResourcePolicy::Prohibit;
+            assert_eq!(kept > 0, keeps, "{:?}", M::POLICY);
+            let idle = on_every_thread(retained_thread_scratch_bytes);
+            assert!(idle.iter().all(|&bytes| bytes == 0));
+        }
+        release_every_thread();
+    }
+    on_pools(Some(1), || {
+        check::<Prohibit>();
+        check::<Ordinary>();
     });
 }
 
@@ -1462,6 +1607,10 @@ support::fresh_tuning_test!(
     {
         prohibited_fields_keep_nothing(Some(usize::MAX));
     },
+    prohibited_compact_products_keep_nothing_under_a_bound,
+    {
+        prohibited_compact_products_keep_nothing();
+    },
     prohibited_operations_keep_no_panel_workspace,
     {
         prohibited_operations_keep_no_panels();
@@ -1474,9 +1623,25 @@ support::fresh_tuning_test!(
     {
         warm_dense_ple_cells();
     },
-    nested_tower_keeps_prime_scratch_beyond_the_plane_bound,
+    held_nested_and_flat_products_reuse_compact_scratch_at_one_byte,
     {
-        nested_tower::keeps_prime_scratch();
+        nested_tower::held_products_reuse_compact_scratch();
+    },
+    ordinary_prime_product_reuses_packing_at_one_byte,
+    {
+        nested_tower::ordinary_prime_product_reuses_packing();
+    },
+    ordinary_compact_products_keep_their_scratch_in_the_prime_store,
+    {
+        nested_tower::ordinary_products_keep_compact_scratch();
+    },
+    release_on_every_thread_frees_compact_scratch,
+    {
+        nested_tower::release_frees_compact_scratch();
+    },
+    zero_retention_frees_compact_scratch_within_the_call,
+    {
+        nested_tower::zero_retention_frees_compact_scratch();
     },
     elimination_lends_nested_and_concurrent_prime_products,
     {
@@ -1577,8 +1742,8 @@ mod listed_fields {
     }
 }
 
-/// A lone product over a quadratic-over-cubic tower of `F_31` keeps the prime
-/// base's scratch across calls when the retention bound sheds every panel plane.
+/// Compact evaluation over a quadratic-over-cubic tower of `F_31`, by a holder
+/// of its workspace and in ordinary products.
 mod nested_tower {
     use super::*;
     use gf2_core::field::{FlatPresentation, FlatShape};
@@ -1635,6 +1800,14 @@ mod nested_tower {
         a
     }
 
+    fn tower_matrix<C: ExtConfig<BaseField = CubicExt<Cubic>>>(
+        n: usize,
+    ) -> FieldMatrix<QuadraticExt<C>> {
+        let prime = |x: u64| Fp::<31>::new(x % 31);
+        let cubic = |x: u64| CubicExt::<Cubic>::new(prime(x), prime(x >> 3), prime(x + 5));
+        matrix(n, |x| QuadraticExt::<C>::new(cubic(x), cubic(x + 9)))
+    }
+
     /// Bytes a cold lone product requests beyond its output, and how many of
     /// them a warm one saves.
     fn saved_by_warming<F: ConstField>(a: &FieldMatrix<F>) -> (u64, u64) {
@@ -1645,32 +1818,113 @@ mod nested_tower {
         (cold.bytes - output, cold.bytes - warm.bytes)
     }
 
-    pub(super) fn keeps_prime_scratch() {
-        // A bound of one byte sheds every panel plane at every nesting level.
+    fn prime_product() -> (u64, u64) {
+        saved_by_warming(&matrix(256, |x| Fp::<31>::new(x % 31)))
+    }
+
+    pub(super) fn ordinary_prime_product_reuses_packing() {
+        install_bound(1);
+        on_serial_worker(|| {
+            let (scratch, saved) = prime_product();
+            assert!(scratch > 0 && saved > 0, "{saved} of {scratch}");
+            assert!(prime_gemm_scratch_bytes() > 0);
+        });
+    }
+
+    pub(super) fn held_products_reuse_compact_scratch() {
+        // A bound of one byte sheds every panel plane of an ordinary product.
         install_bound(1);
         on_serial_worker(|| {
             let n = 256;
-            let prime = |x: u64| Fp::<31>::new(x % 31);
-            let (scratch, _) = saved_by_warming(&matrix(n, prime));
+            let (scratch, _) = prime_product();
             assert!(scratch > 0, "the prime base holds scratch at order {n}");
-            let cubic = |x: u64| CubicExt::<Cubic>::new(prime(x), prime(x >> 3), prime(x + 5));
-            let tower = |x: u64| QuadraticExt::<Quadratic>::new(cubic(x), cubic(x + 9));
-            let (_, saved) = saved_by_warming(&matrix(n, tower));
+            release_thread_scratch();
+
+            let nested = tower_matrix::<Quadratic>(n);
+            let mut workspace = PanelWorkspace::new();
+            let mut nested_out = FieldMatrix::zeros(n, n);
+            let cold = held_product(&nested, &mut nested_out, &mut workspace);
+            let warm = held_product(&nested, &mut nested_out, &mut workspace);
+            let saved = cold.bytes.saturating_sub(warm.bytes);
             assert!(
                 saved >= scratch / 4,
                 "nested panel route: {saved} of {scratch}"
             );
-            let flat = |x: u64| QuadraticExt::<FlatQuadratic>::new(cubic(x), cubic(x + 9));
-            let a = matrix(n, flat);
-            let (_, saved) = saved_by_warming(&a);
-            assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
 
+            let flat = tower_matrix::<FlatQuadratic>(n);
+            let mut panel = Default::default();
+            let mut product = || {
+                gf2_core::field::matrix::gemm_flat_with_workspace_for_test(&flat, &flat, &mut panel)
+                    .expect("the flat presentation admits this product")
+            };
+            let (flat_out, cold) = count(&mut product);
+            let (warm_out, warm) = count(&mut product);
+            let saved = cold.bytes.saturating_sub(warm.bytes);
+            assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
+            assert_eq!(warm_out, flat_out);
+
+            // The holder owns every buffer.
+            assert_eq!(kept_bytes(), 0);
+            assert_eq!(nested_out, gemm(&nested, &nested));
+            assert_eq!(flat_out, gemm(&flat, &flat));
+        });
+    }
+
+    fn keeps_compact_scratch<F: ConstField>(a: &FieldMatrix<F>) {
+        release_thread_scratch();
+        let cold = gemm(a, a);
+        let kept = prime_gemm_scratch_bytes();
+        assert!(kept > 0);
+        assert_eq!(retained_thread_scratch_bytes(), 0);
+        let (warm, requests) = count(|| gemm(a, a));
+        assert_eq!(warm, cold);
+        assert_eq!(kept_bytes(), kept);
+        // While the store is in use, a product allocates its own vectors.
+        use gf2_core::field::panel_gemm::with_prime_gemm_scratch_borrowed;
+        let (nested, fresh) = count(|| with_prime_gemm_scratch_borrowed(|| gemm(a, a)));
+        assert_eq!(nested, cold);
+        assert!(
+            fresh.bytes >= requests.bytes + kept as u64,
+            "{fresh:?} beside {requests:?} for {kept} kept bytes"
+        );
+        assert_eq!(kept_bytes(), kept);
+    }
+
+    pub(super) fn ordinary_products_keep_compact_scratch() {
+        install_bound(1);
+        on_serial_worker(|| {
+            keeps_compact_scratch(&tower_matrix::<Quadratic>(256));
+            let a = tower_matrix::<FlatQuadratic>(256);
+            keeps_compact_scratch(&a);
             let (expected, owned) = count(|| gemm(&a, &a));
             let (actual, leaf) = count(|| {
                 gf2_core::field::winograd::gemm_winograd_with_threshold(&a, &a, usize::MAX)
             });
             assert_eq!(actual, expected);
             assert_eq!(leaf, owned);
+        });
+    }
+
+    pub(super) fn release_frees_compact_scratch() {
+        on_pools(Some(1), || {
+            fn check<F: ConstField>(a: &FieldMatrix<F>) {
+                gemm(a, a);
+                assert!(on_every_thread(kept_bytes).iter().any(|&bytes| bytes > 0));
+                release_every_thread();
+            }
+            check(&tower_matrix::<Quadratic>(128));
+            check(&tower_matrix::<FlatQuadratic>(128));
+        });
+    }
+
+    pub(super) fn zero_retention_frees_compact_scratch() {
+        on_pools(Some(0), || {
+            fn check<F: ConstField>(a: &FieldMatrix<F>) {
+                gemm(a, a);
+                assert!(on_every_thread(kept_bytes).iter().all(|&bytes| bytes == 0));
+            }
+            check(&tower_matrix::<Quadratic>(128));
+            check(&tower_matrix::<FlatQuadratic>(128));
         });
     }
 }

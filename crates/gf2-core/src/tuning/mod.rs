@@ -854,8 +854,24 @@ impl GemmSelectors {
     /// matvec buffer and to wide split-product scratch. Outside a pool these
     /// use the per-core share. Zero disables retention for these buffers
     /// and the shared workspace, and an ordinary panel product then also frees
-    /// its packing buffers before it returns. The separate base-prime GEMM
-    /// store is uncapped. See [`crate::field::panel_gemm::release_thread_scratch`].
+    /// its packing buffers before it returns.
+    ///
+    /// The limit governs the panel workspace. The separate base-prime GEMM
+    /// store is uncapped. A product over a prime field keeps its packing
+    /// buffers and integer right panel there under any limit. Under a positive
+    /// limit an ordinary panel product also keeps the packing buffers of its
+    /// base products and its compact evaluation vectors there. For example, on
+    /// fraktaali (Ryzen 9 5900X) with one worker and a limit of one byte, a
+    /// product of order 256 over a degree-six tower of GF(31) leaves 1,135,952
+    /// bytes through nested panels and 2,330,160 bytes through the flat
+    /// permutation (takt 006270, @/issue/7faf5f78).
+    ///
+    /// [`release_thread_scratch`](crate::field::panel_gemm::release_thread_scratch)
+    /// after a product frees all of these buffers on the thread that calls it.
+    /// `rayon::broadcast(|_| release_thread_scratch())` covers a pool. A
+    /// product through a caller's
+    /// [`PanelWorkspace`](crate::field::panel_gemm::PanelWorkspace) keeps
+    /// nothing on the thread, and dropping the workspace frees its buffers.
     #[must_use]
     pub fn with_panel_workspace_retention_bytes(mut self, bytes: Option<usize>) -> Self {
         self.panel_workspace_retention_bytes = bytes;
