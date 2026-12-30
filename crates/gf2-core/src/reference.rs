@@ -1780,7 +1780,18 @@ pub fn mul_row_xor(routes: Routes, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 #[cfg(feature = "parallel")]
 #[must_use]
 pub fn m4rm_multiply_parallel(routes: Routes, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-    m4rm::multiply_with_row_strips(routes, a, b, RowStrips::Rayon)
+    /// A type of its own keeps this call's Rayon arm out of the code that
+    /// ordinary field products share through [`Routes`].
+    #[derive(Clone, Copy)]
+    struct Baseline(Routes);
+    impl Choices for Baseline {
+        #[inline(always)]
+        fn routes(self) -> Routes {
+            self.0
+        }
+    }
+    let choice = Baseline(routes.with_skinny_output(SkinnyOutput::Baseline));
+    m4rm::multiply_with_row_strips(choice, a, b, RowStrips::Rayon)
 }
 
 /// Multiply row-major GF(256) squares with the chosen XOR kernels and

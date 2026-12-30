@@ -243,6 +243,15 @@ fn parallel_m4rm_binds_the_forced_backend_and_schedule() {
                     Observed::Completed(m4rm_schedule(routes, a.cols(), b.cols()))
                 );
                 assert_eq!(m4rm::m4rm_row_strips_observation(), Some(workers));
+                let skinny = routes.with_skinny_output(SkinnyOutput::Force {
+                    tile_cols: Extent::Automatic,
+                    slab_bytes: Extent::Automatic,
+                });
+                assert_eq!(m4rm_multiply_parallel(skinny, &a, &b), product);
+                assert_eq!(
+                    m4rm_effective_schedule_observation(),
+                    Observed::Completed(m4rm_schedule(routes, a.cols(), b.cols()))
+                );
                 product
             });
         });

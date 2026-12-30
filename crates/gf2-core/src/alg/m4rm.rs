@@ -446,15 +446,6 @@ pub(crate) fn multiply_with_row_strips(
     let group = if kernel.is_some() { 4 } else { 1 };
     let params = parity_params(k, group, crate::tuning::host_caches().l1d);
     let options = crate::tuning::skinny_output(choice);
-    #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
-    let options = if matches!(row_strips, RowStrips::Rayon) {
-        crate::tuning::SkinnyOutputGemm {
-            route: crate::tuning::SkinnyOutputRoute::Baseline,
-            ..options
-        }
-    } else {
-        options
-    };
     // The transpose is also the upper bound on interleaved storage. Forced
     // parity skips the cache budget but still needs a representable allocation.
     let transpose_fits = n
