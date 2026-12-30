@@ -20,15 +20,23 @@ def executed_route(run):
     return "+".join(sorted(route + "*" * default for route, default in waves))
 
 
-def errors_of(run, side, counts):
-    """`errors/frames` of a run: gf2's own count, or the bundle's count of an AFF3CT configuration."""
-    counted = run if side == "gf2" else counts.get((configuration(run), run["llrs_sha256"]))
+def errors_of(row, counts):
+    """`errors/frames` of an entry: a gf2 run's own, or its AFF3CT configuration's on the bundle."""
+    if row["side"] == "gf2":
+        counted = row.get("run")
+    else:
+        entry = row.get("run", row)
+        name = row.get("configuration") or configuration(entry)
+        counted = counts.get((name, entry["llrs_sha256"]))
     return f"{counted['frame_errors']}/{counted['quality_frames']}" if counted else "missing"
 
 
-def skipped_line(row):
-    skipped = row["skipped"]
-    return (f"  skipped {row['side']} {row['configuration']}: one-worker upper bound "
+def untimed_line(outcome, row, counts, reason):
+    return f"  {outcome} {row['side']} {row['configuration']} (errors {errors_of(row, counts)}): {reason}"
+
+
+def skip_reason(skipped):
+    return (f"one-worker upper bound "
             f"{skipped['one_worker_upper_frames_per_second']:.1f} frames/s x {skipped['workers']} "
             f"workers x {skipped['factor']} is below the lower bound "
             f"{skipped['incumbent_lower_frames_per_second']:.1f} of {skipped['incumbent']}")
@@ -82,7 +90,7 @@ def render(rows, code):
             lower, upper = bounds(run)
             lower = "-" if lower is None else f"{lower:.1f}"
             lines.append(f"  {side:7} {run['kind'] + ' ' + run['simd']:34} {run['precision']:8} "
-                         f"{run['iteration_cap']:>4} {errors_of(run, side, counts):>9} "
+                         f"{run['iteration_cap']:>4} {errors_of(row, counts):>9} "
                          f"{run['frames_per_second']:10.1f} {lower:>10} {upper:10.1f} "
                          f"{run['info_mbps']:10.2f}  {executed_route(run)}".rstrip())
         ratio("ratio", best.get("gf2"), best.get("aff3ct"))
@@ -91,8 +99,9 @@ def render(rows, code):
         excluded = Counter((row["side"], row["excluded"]) for row in entries if "excluded" in row)
         lines += [f"  excluded {side} {count}: {reason}"
                   for (side, reason), count in excluded.items()]
-        lines += [skipped_line(row) for row in entries if "skipped" in row]
-        lines += [f"  failed {row['side']} {row['configuration']}: {row['failed']}"
+        lines += [untimed_line("skipped", row, counts, skip_reason(row["skipped"]))
+                  for row in entries if "skipped" in row]
+        lines += [untimed_line("failed", row, counts, row["failed"])
                   for row in entries if "failed" in row]
     return "\n".join([*lines, *uncounted])
 

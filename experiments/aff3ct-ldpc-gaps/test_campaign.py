@@ -357,12 +357,14 @@ def test_quick_compare_table_states_routes_ratios_and_every_exclusion():
         run("aff3ct", "legacy-layered:ms:50", 40.0, {}),
         *[{"side": "aff3ct", **cell, "configuration": name, "excluded": "too wide"}
           for name in ("a", "b")],
-        {"side": "aff3ct", **cell, "configuration": "d", "failed": "no memory"},
+        {"side": "aff3ct", **cell, "configuration": "d none f32", "failed": "no memory",
+         "llrs_sha256": "bundle"},
+        count("d", 5),
         {"side": "aff3ct", **cell, "code": "other", "configuration": "e", "excluded": "elsewhere"},
     ]
     table = load("quick-compare-table").render(rows, "c")
     for line in ("  ratio 2.000", "  public default ratio 0.750", "  flooding ratio 1.500",
-                 "  excluded aff3ct 2: too wide", "  failed aff3ct d: no memory"):
+                 "  excluded aff3ct 2: too wide", "  failed aff3ct d none f32 (errors 5/128): no memory"):
         assert line in table.splitlines()
     assert "  Qc(Avx2)*" in table and "  Layered(Avx2)\n" in table
     assert "flooding:ms:50 none i8q0.5 " in " ".join(table.split())
@@ -446,8 +448,11 @@ def test_a_scalar_configuration_is_skipped_only_below_the_qualified_incumbent():
         "incumbent": "fast INTER f32",
         "incumbent_lower_frames_per_second": pytest.approx(96e9 / 499),
         "incumbent_llrs_sha256": "bundle"}
-    line = load("quick-compare-table").render([skipped], "c").splitlines()[-1]
-    for part in ("slow none f32", "8000000.0 frames/s x 12 workers x 2", "fast INTER f32",
+    skipped["llrs_sha256"] = "bundle"
+    render = load("quick-compare-table").render
+    assert "slow none f32 (errors missing): " in render([skipped, count("slow", 9, bundle="another")], "c")
+    line = render([skipped, count("slow", 3)], "c").splitlines()[-1]
+    for part in ("slow none f32 (errors 3/128): ", "8000000.0 frames/s x 12 workers x 2", "fast INTER f32",
                  f"{96e9 / 499:.1f}"):
         assert part in line
 
@@ -478,6 +483,7 @@ case $1 in
     printf '{"code":"%s","kind":"%s","simd":"%s","precision":"%s",' "${@:3:4}"
     printf '"llrs_sha256":"%s","frame_errors":3,"quality_frames":128}\n' "$3"; exit ;;
 esac
+[[ $3 == "${STUB_FAIL:-}" ]] && { echo "no run" >&2; exit 1; }
 printf '{"code":"%s","kind":"%s","simd":"%s","precision":"%s","workers":%s,"batch":%s,' "${@:2:6}"
 printf '"pinning":"%s","iteration_cap":1,"frame_errors":0,"quality_frames":1,' "$9"
 printf '"llrs_sha256":"%s","call_ns":[[%s]],"frames_per_second":1.0,' "$2" "$((1000 * $6))"
@@ -572,6 +578,13 @@ def test_quick_compare_counts_each_configuration_once_outside_the_timed_runs(qui
     assert table.count(" 3/128 ") == cells and "missing" not in table
 
 
+def test_quick_compare_shows_the_count_of_a_configuration_whose_run_failed(quick_compare):
+    _, rows, _, table = quick_compare(STUB_FAIL="a", QUICK_COMPARE_AFF3CT="^a ")
+    failed = [row for row in rows if "failed" in row and row["side"] == "aff3ct"]
+    assert failed and all(row["llrs_sha256"] == row["code"] for row in failed)
+    assert table.count("  failed aff3ct a none f32 (errors 3/128): no run") == len(failed)
+
+
 def test_quick_compare_skips_a_scalar_configuration_the_incumbent_dominates(quick_compare, tmp_path):
     cells = list(orders(quick_compare(QUICK_COMPARE_CELLS="^[0-9]+ 8 ")[1]))
     assert {batch for _, _, batch, _ in cells} == {8}
@@ -588,7 +601,8 @@ def test_quick_compare_skips_a_scalar_configuration_the_incumbent_dominates(quic
         QUICK_COMPARE_QUALIFIED=str(qualified))
     (skipped,) = [row for row in rows if "skipped" in row]
     assert (skipped["code"], skipped["configuration"]) == ("nr-bg1-r12", "a none f32")
-    assert table.count("  skipped aff3ct a none f32: ") == 1
+    assert skipped["llrs_sha256"] == "nr-bg1-r12"
+    assert table.count("  skipped aff3ct a none f32 (errors 3/128): ") == 1
     timed = [call.split()[2:4] for call in calls
              if call.startswith("aff3ct-fast-bench ") and " --" not in call]
     assert sorted(timed) == [["dvb-t2-r12", "a"], ["dvb-t2-r12", "b"], ["nr-bg1-r12", "b"]]

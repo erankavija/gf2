@@ -97,26 +97,26 @@ done
 reason_not_selected="outside QUICK_COMPARE_AFF3CT"
 readings="$here/comparison_readings.py"
 
-# record SIDE CODE WORKERS BATCH PINNING CONFIGURATION excluded|failed REASON
+# record SIDE LLRS_SHA256 CODE WORKERS BATCH PINNING CONFIGURATION excluded|failed REASON
 record() {
     python3 -c 'import json, sys
-side, code, workers, batch, pinning, configuration, outcome, reason = sys.argv[1:]
-print(json.dumps({"side": side, "code": code, "workers": int(workers), "batch": int(batch),
-                  "pinning": pinning, "configuration": configuration, outcome: reason}))' \
+side, llrs, code, workers, batch, pinning, configuration, outcome, reason = sys.argv[1:]
+print(json.dumps({"side": side, "llrs_sha256": llrs, "code": code, "workers": int(workers),
+                  "batch": int(batch), "pinning": pinning, "configuration": configuration, outcome: reason}))' \
         "$@" >> "$raw"
 }
 
 # Counts the bundle's frame errors of every AFF3CT configuration the selected
 # cells may time and no prior file covers.
 count_errors() {
-    local dir=$1 code=$2 batch listed wanted config reason line kind simd precision
+    local dir=$1 llrs=$2 code=$3 batch listed wanted config reason line kind simd precision
     listed=$(for batch in $(printf '%s\n' "${selected[@]}" | cut -d ' ' -f 2 | sort -nu); do
         "$aff3ct_bin" --candidates "$code" "$batch" || exit
     done)
     wanted=$(while IFS=$'\t' read -r config reason; do
         if [[ -z $reason && $config =~ $only ]]; then printf '%s\n' "$config"; fi
     done <<< "$listed" | awk '!seen[$0]++' |
-        python3 "$readings" counts "$raw" "$dir/manifest.json" "$code")
+        python3 "$readings" counts "$raw" "$llrs" "$code")
     [[ -n $wanted ]] || return 0
     while read -r kind simd precision; do
         if line=$("$aff3ct_bin" --errors "$dir" "$code" "$kind" "$simd" "$precision" \
@@ -135,7 +135,7 @@ print(json.dumps({"side": "aff3ct", "code": code, "configuration": configuration
 
 # Times both sides' configurations of one cell in the cell's order.
 run_cell() {
-    local dir=$1 code=$2 workers=$3 batch=$4 pinning=$5
+    local dir=$1 llrs=$2 code=$3 workers=$4 batch=$5 pinning=$6
     local side executable filter listed config reason line kind simd precision order
     local -a runs=()
     for side in gf2 aff3ct; do
@@ -147,12 +147,12 @@ run_cell() {
             if [[ -z $reason ]]; then
                 runs+=("$side $config")
             else
-                record "$side" "$code" "$workers" "$batch" "$pinning" "$config" excluded "$reason"
+                record "$side" "$llrs" "$code" "$workers" "$batch" "$pinning" "$config" excluded "$reason"
             fi
         done <<< "$listed"
     done
     listed=$(printf '%s\n' "${runs[@]}" |
-        python3 "$readings" cell "$raw" "$code" "$workers" "$batch" "$pinning")
+        python3 "$readings" cell "$raw" "$llrs" "$code" "$workers" "$batch" "$pinning")
     mapfile -t runs <<< "$listed"
     for order in "${!runs[@]}"; do
         read -r side kind simd precision <<< "${runs[order]}"
@@ -166,7 +166,8 @@ run_cell() {
         fi
         reason=$(tail -n 1 "$out/$stamp.stderr")
         printf '%s %s: %s\n' "$side" "$kind $simd $precision" "$reason" >&2
-        record "$side" "$code" "$workers" "$batch" "$pinning" "$kind $simd $precision" failed "$reason"
+        record "$side" "$llrs" "$code" "$workers" "$batch" "$pinning" "$kind $simd $precision" \
+            failed "$reason"
     done
 }
 
@@ -182,11 +183,13 @@ run_cell() {
     "$gf2_bin" --digests "$aff3ct_bin"
     arm_codes | while read -r bundle code; do
         dir="$GF2_LDPC_BUNDLES/$bundle"
-        count_errors "$dir" "$code"
+        llrs=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["llrs_sha256"])' \
+            "$dir/manifest.json")
+        count_errors "$dir" "$llrs" "$code"
         [[ -z $count_only ]] || continue
         for cell in "${selected[@]}"; do
             read -r workers batch pinning <<< "$cell"
-            run_cell "$dir" "$code" "$workers" "$batch" "$pinning"
+            run_cell "$dir" "$llrs" "$code" "$workers" "$batch" "$pinning"
         done
         python3 "$here/quick-compare-table.py" "$raw" "$code"
     done

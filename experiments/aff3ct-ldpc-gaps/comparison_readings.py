@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """What quick-compare.sh and its table derive from raw lines.
 
-`comparison_readings.py counts RAW MANIFEST CODE` reads AFF3CT configurations,
-prints those that no earlier count covers on the bundle of MANIFEST, and copies
-the earlier counts of the others to RAW.
+LLRS_SHA256 is the digest of the bundle's LLRs, from its manifest.
 
-`comparison_readings.py cell RAW CODE WORKERS BATCH PINNING` reads
+`comparison_readings.py counts RAW LLRS_SHA256 CODE` reads AFF3CT
+configurations, prints those that no earlier count covers on the bundle, and
+copies the earlier counts of the others to RAW.
+
+`comparison_readings.py cell RAW LLRS_SHA256 CODE WORKERS BATCH PINNING` reads
 `SIDE CONFIGURATION` lines, prints those to time in the order of the cell, and
 writes a skipped entry to RAW for each of the others.
 
@@ -126,15 +128,13 @@ def skipped_entry(cell, config, readings, qualified):
                         "incumbent_llrs_sha256": incumbent["llrs_sha256"]}}
 
 
-def main(command, raw, *arguments):
+def main(command, raw, llrs_sha256, code, *arguments):
     prior = read_rows(filter(None, os.environ.get("QUICK_COMPARE_PRIOR", "").split(":")))
     listed = [line.rstrip("\n") for line in sys.stdin if line.strip()]
     if command == "counts":
-        manifest, code = arguments
-        with open(manifest) as file:
-            kept, rows = split_counts(listed, prior, code, json.load(file)["llrs_sha256"])
+        kept, rows = split_counts(listed, prior, code, llrs_sha256)
     elif command == "cell":
-        code, workers, batch, pinning = arguments
+        workers, batch, pinning = arguments
         cell = code, int(workers), int(batch), pinning
         qualified = set()
         if path := os.environ.get("QUICK_COMPARE_QUALIFIED"):
@@ -145,7 +145,10 @@ def main(command, raw, *arguments):
         for run in sorted(listed, key=lambda run: place(cell, run)):
             side, config = run.split(" ", 1)
             entry = skipped_entry(cell, config, readings, qualified) if side == "aff3ct" else None
-            kept, rows = (kept, [*rows, entry]) if entry else ([*kept, run], rows)
+            if entry:
+                rows.append({**entry, "llrs_sha256": llrs_sha256})
+            else:
+                kept.append(run)
     else:
         sys.exit(f"unknown command {command}")
     with open(raw, "a") as file:
