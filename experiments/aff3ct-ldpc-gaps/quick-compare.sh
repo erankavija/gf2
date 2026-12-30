@@ -6,7 +6,7 @@
 # arm) and GF2_LDPC_BUNDLES the directory holding the bundle directories named
 # in arms.json; a run is refused where a bundle is too small to give every
 # worker frames of its own. QUICK_COMPARE_CALLS sets the timed calls per run
-# (default 100, the fewest a ratio needs).
+# (default 100, the fewest a ratio needs; at batch 1 a run needs two).
 # QUICK_COMPARE_AFF3CT, an extended regular expression, keeps the AFF3CT
 # configurations whose "KIND SIMD PRECISION" it matches (default: all), and
 # QUICK_COMPARE_CELLS the cells whose "WORKERS BATCH PINNING" it matches.

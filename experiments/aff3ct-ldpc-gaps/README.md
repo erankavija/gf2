@@ -130,7 +130,7 @@ routes. The table gives the ratio to the best AFF3CT configuration of the best
 gf2 arm, of the public default and, over flooding decoders only, of the best
 flooding arm. The raw lines name every excluded configuration with its reason,
 and each cell of the table counts them by reason. For an indication, run
-`QUICK_COMPARE_CALLS=1 bash experiments/aff3ct-ldpc-gaps/quick-compare.sh` with
+`QUICK_COMPARE_CALLS=2 bash experiments/aff3ct-ldpc-gaps/quick-compare.sh` with
 the bundle and library paths set. A stated result passes `--window` on a quiet
 host, which the caller arranges.
 

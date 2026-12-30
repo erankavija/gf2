@@ -153,14 +153,15 @@ impl FastCell {
     /// # Errors
     ///
     /// Returns the usage on another argument count, and an error for a
-    /// non-positive count or an unknown pinning.
+    /// non-positive count, an unknown pinning, or a single timed call of a
+    /// single frame, whose iteration count would stand for the whole reading.
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let [bundle, code, kind, simd, precision, workers, batch, calls, pinning] = args else {
             return Err(
                 "usage: BUNDLE CODE KIND SIMD PRECISION WORKERS BATCH CALLS PINNING".to_owned(),
             );
         };
-        Ok(Self {
+        let cell = Self {
             bundle: bundle.clone(),
             code: code.clone(),
             kind: kind.clone(),
@@ -170,7 +171,11 @@ impl FastCell {
             batch: positive(batch, "BATCH")?,
             calls: positive(calls, "CALLS")?,
             pinning: Pinning::parse(pinning)?,
-        })
+        };
+        if cell.batch == 1 && cell.calls == 1 {
+            return Err("batch 1 needs at least 2 timed calls".to_owned());
+        }
+        Ok(cell)
     }
 
     /// Loads the bundle of the cell.
@@ -404,6 +409,25 @@ mod tests {
         );
         assert!(FastCell::parse(&args("cpu0")).is_err());
         assert!(FastCell::parse(&args("pinned")[..8]).is_err());
+    }
+
+    #[test]
+    fn timed_calls_of_single_frames_cover_more_than_one() {
+        let parse = |batch: &str, calls: &str| {
+            let mut args = args("pinned");
+            args[6] = batch.to_owned();
+            args[7] = calls.to_owned();
+            FastCell::parse(&args)
+        };
+        assert!(parse("1", "1").is_err());
+        assert!(parse("2", "1").is_ok());
+        let calls = parse("1", "2").unwrap().calls;
+        // The smallest share a worker can have.
+        let slices = Slices::new(2, 1, 1).unwrap();
+        let timed: std::collections::BTreeSet<_> = (WARM_CALLS..WARM_CALLS + calls)
+            .map(|call| slices.first(0, call))
+            .collect();
+        assert_eq!(timed.len(), 2);
     }
 
     #[test]
