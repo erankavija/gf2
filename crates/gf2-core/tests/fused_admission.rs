@@ -5,7 +5,8 @@ use gf2_core::field::{
     FiniteField,
 };
 use gf2_core::gf2m::{
-    take_last_gf256_gemm_route, Gf256, Gf2mByte, Gf2mField, Gf2mWideConfig, Poly11d,
+    gf256_gemm_strip, take_last_gf256_gemm_route, Gf256, Gf2mByte, Gf2mField, Gf2mWide,
+    Gf2mWideConfig, Poly11d,
 };
 use gf2_core::reference::{self, FusedAdmission, Gf256Product, Routes};
 use std::num::NonZeroUsize;
@@ -105,36 +106,66 @@ impl Gf2mWideConfig<1> for Quartic {
     const MODULUS: [u64; 1] = [3];
 }
 
+struct Quadratic;
+
+impl Gf2mWideConfig<1> for Quadratic {
+    const M: usize = 2;
+    const MODULUS: [u64; 1] = [3];
+}
+
+struct Septic;
+
+impl Gf2mWideConfig<1> for Septic {
+    const M: usize = 7;
+    const MODULUS: [u64; 1] = [3];
+}
+
+fn check_tables<F: FiniteField>(one: F, shape: (usize, usize, usize), pays: bool) {
+    check_schur(Routes::AUTOMATIC, one, shape, true, pays);
+}
+
 #[test]
 fn coefficient_tables_amortize_across_rows() {
-    for (m, pays) in [(2, false), (8, true)] {
-        check_schur(
-            Routes::AUTOMATIC,
-            Gf2mByte::<Quartic>::new(1),
-            (m, 7, 8),
-            true,
-            pays,
-        );
-        check_schur(
-            Routes::AUTOMATIC,
-            Gf2mByte::<Quartic>::new(1),
-            (m, 7, 9),
-            true,
-            pays,
-        );
+    for (m, pays) in [(1, false), (8, true)] {
+        check_tables(Gf2mByte::<Quartic>::new(1), (m, 7, 4), pays);
+        check_tables(Gf2mByte::<Quartic>::new(1), (m, 7, 9), pays);
     }
 }
 
-fn check_triangular_leaf<F: FiniteField>(one: F, widths: &[(usize, bool)]) {
+#[test]
+fn single_columns_pay_for_table_indices() {
+    let one = Gf2mWide::<1, Quadratic>::new([1]);
+    check_tables(one, (64, 64, 1), false);
+    check_tables(one, (64, 64, 8), true);
+}
+
+#[test]
+fn coefficient_tables_replace_reduced_products() {
+    for (shape, pays) in [
+        ((1, 16, 16), false),
+        ((2, 16, 128), false),
+        ((16, 16, 16), true),
+        ((16, 16, 128), true),
+    ] {
+        check_tables(Gf2mWide::<1, Septic>::new([1]), shape, pays);
+        check_tables(Gf2mByte::<Septic>::new(1), shape, pays);
+    }
+}
+
+fn check_triangular_leaf<F: FiniteField>(one: F, order: usize, widths: &[(usize, bool)]) {
     let zero = one.zero_like();
-    let a = FieldMatrix::new(8, 8, one.clone());
+    let a = FieldMatrix::new(order, order, one.clone());
     for &(n, pays) in widths {
-        let b = FieldMatrix::new(8, n, one.clone());
+        let b = FieldMatrix::new(order, n, one.clone());
         for (route, want) in [
             (CLASSICAL, pays),
             (forced(CLASSICAL, 1), true),
             (forced(CLASSICAL, usize::MAX), false),
         ] {
+            // Without a vector strip, automatic solves never reach the leaf.
+            if route == CLASSICAL && gf256_gemm_strip() == 1 {
+                continue;
+            }
             let mut out = b.clone();
             assert_eq!(
                 F::try_triangular_leaf::<false>(
@@ -145,9 +176,9 @@ fn check_triangular_leaf<F: FiniteField>(one: F, widths: &[(usize, bool)]) {
                     UnitDiag::Stored
                 ),
                 want,
-                "8 by {n}, {route:?}"
+                "{order} by {n}, {route:?}"
             );
-            for i in 0..8 {
+            for i in 0..order {
                 let expected = if !want || i == 0 { &one } else { &zero };
                 assert!(out.row(i).iter().all(|v| v == expected));
             }
@@ -159,6 +190,7 @@ fn check_triangular_leaf<F: FiniteField>(one: F, widths: &[(usize, bool)]) {
 fn byte_leaf_pays_for_the_codec() {
     check_triangular_leaf(
         Gf256::<Poly11d>::new(1),
+        8,
         &[(8, false), (48, true), (64, true)],
     );
 }
@@ -167,8 +199,17 @@ fn byte_leaf_pays_for_the_codec() {
 fn quartic_leaf_pays_for_the_codec() {
     check_triangular_leaf(
         Gf2mByte::<Quartic>::new(1),
-        &[(25, false), (26, true), (32, true)],
+        8,
+        &[(8, false), (31, false), (32, true)],
     );
+}
+
+#[test]
+fn packed_substitution_replaces_reduced_products() {
+    let one = Gf2mWide::<1, Quartic>::new([1]);
+    check_triangular_leaf(one, 4, &[(1, false), (32, true)]);
+    check_triangular_leaf(one, 8, &[(1, false), (8, true)]);
+    check_triangular_leaf(one, 64, &[(1, true), (8, true)]);
 }
 
 #[test]
