@@ -14,6 +14,11 @@
 # this host, separated by colons, for their error counts and call bounds.
 # QUICK_COMPARE_QUALIFIED names a file of "CODE KIND SIMD PRECISION" lines, the
 # AFF3CT configurations whose bounds may leave a scalar one untimed.
+# QUICK_COMPARE_SCREEN names a plan of speed_screen.py. The script then times the
+# plan's runs alone and writes their raw lines, without error counts or a table.
+# `--errors` counts the frame errors of the plan's gf2 runs instead.
+# `--verify` checks the digests of the plan's bundles instead, on the indication
+# CPUs. The runs do not check them, so it belongs before and after every window.
 #
 # AFF3CT's frame errors on a bundle are counted once per configuration before
 # the first timed run, unless a prior file has the count. `--errors` makes these
@@ -37,10 +42,11 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo=$(git -C "$here" rev-parse --show-toplevel)
 cd "$repo"
-kind=indicate form=() count_only=
+kind=indicate form=() count_only= verify_only=
 case ${1:-} in
     --window) kind=window form=(--window); shift ;;
     --errors) count_only=1 form=(--errors); shift ;;
+    --verify) verify_only=1 form=(--verify); shift ;;
 esac
 source "$repo/experiments/common/comparison.sh" "$kind"
 : "${GF2_AFF3CT_ROOT:?GF2_AFF3CT_ROOT must name the staged AFF3CT tree}"
@@ -66,12 +72,26 @@ if [[ "${1:-}" != --measure ]]; then
         bash "$here/quick-compare.sh" "${form[@]}" --measure
 fi
 
+screen="${QUICK_COMPARE_SCREEN:-}"
+[[ -z $verify_only || -n $screen ]] || { echo "--verify needs QUICK_COMPARE_SCREEN" >&2; exit 2; }
+if [[ -n $verify_only ]]; then
+    mapfile -t bundles < <(python3 "$here/speed_screen.py" bundles "$screen")
+    exec "$gf2_bin" --verify "${bundles[@]/#/$GF2_LDPC_BUNDLES/}"
+fi
+
 calls="${QUICK_COMPARE_CALLS:-100}"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 out="$repo/target/aff3ct-ldpc-gaps/quick-compare"
 mkdir -p "$out"
 raw="$out/$stamp.jsonl"
 : > "$raw"
+if [[ -n $screen ]]; then
+    command=run
+    [[ -z $count_only ]] || command=count
+    echo "host $(hostname) $mode; speed screen, $command by the plan $screen; raw lines in $raw"
+    "$gf2_bin" --digests "$aff3ct_bin"
+    exec python3 "$here/speed_screen.py" "$command" "$screen" "$raw" "$gf2_bin" "$aff3ct_bin" "$GF2_LDPC_BUNDLES"
+fi
 
 # One "<bundle directory> <code name>" line per arms.json code entry.
 arm_codes() {
@@ -180,6 +200,10 @@ run_cell() {
     echo "a route marked * is the public default's route for the code, batch and worker count"
     echo "AFF3CT configurations: ${only:-all}; cells: ${only_cells:-all}; timed calls: $calls"
     echo "earlier raw files: ${QUICK_COMPARE_PRIOR:-none}; qualified list: ${QUICK_COMPARE_QUALIFIED:-none}"
+    if [[ -n ${QUICK_COMPARE_PRIOR:-} && -n ${QUICK_COMPARE_QUALIFIED:-} ]]; then
+        echo "scalar AFF3CT configurations at a batch above 8 or with several workers may be skipped" \
+            "on their one-worker bound at batch 8, times the workers, times 2"
+    fi
     "$gf2_bin" --digests "$aff3ct_bin"
     arm_codes | while read -r bundle code; do
         dir="$GF2_LDPC_BUNDLES/$bundle"

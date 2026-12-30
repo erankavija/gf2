@@ -7,7 +7,7 @@ use gf2_core::sparse::SpBitMatrixDual;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 /// Schema identifier of [`BundleManifest`].
@@ -136,12 +136,46 @@ pub fn read_llrs(dir: &Path, frames: usize, n: usize) -> io::Result<Vec<f32>> {
             4 * frames * n
         )));
     }
-    Ok(bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&word| f32::from_le_bytes(word))
-        .collect())
+    Ok(decode_llrs(&bytes).collect())
+}
+
+fn decode_llrs(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
+    let words = bytes.as_chunks::<4>().0;
+    words.iter().map(|&word| f32::from_le_bytes(word))
+}
+
+/// Reads the LLRs of the first `frames` frames of a bundle of `manifest`,
+/// without their digest.
+///
+/// # Errors
+///
+/// Returns an error when the bundle holds fewer frames or the file length does
+/// not match the manifest.
+pub fn read_first_llrs(
+    dir: &Path,
+    manifest: &BundleManifest,
+    frames: usize,
+) -> io::Result<Vec<f32>> {
+    if frames > manifest.frames {
+        return Err(io::Error::other(format!(
+            "{frames} frames wanted; the bundle holds {}",
+            manifest.frames
+        )));
+    }
+    let mut file = fs::File::open(dir.join(LLRS_FILE))?;
+    let (held, expected) = (file.metadata()?.len(), 4 * manifest.frames * manifest.n);
+    if held != expected as u64 {
+        return Err(io::Error::other(format!(
+            "{LLRS_FILE} holds {held} bytes, expected {expected}"
+        )));
+    }
+    let mut llrs = Vec::with_capacity(frames * manifest.n);
+    let mut frame = vec![0; 4 * manifest.n];
+    for _ in 0..frames {
+        file.read_exact(&mut frame)?;
+        llrs.extend(decode_llrs(&frame));
+    }
+    Ok(llrs)
 }
 
 /// Reads `frames * n` transmitted bits, one byte per bit.

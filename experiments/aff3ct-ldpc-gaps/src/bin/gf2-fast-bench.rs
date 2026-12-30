@@ -4,8 +4,10 @@
 //! prints one JSON line through [`aff3ct_ldpc_gaps::fast`], and
 //! `gf2-fast-bench --candidates CODE BATCH` lists the routes of a cell. `KIND`
 //! and `SIMD` name a [`Route`]; `PRECISION` is `f32`, the precision of the input
-//! LLRs. The quality pass decodes the bundle's whole batches untimed. After
-//! timing, `settings.workers` reports the route each worker executed for each
+//! LLRs. [`fast::run_cells`] states how one process times a group of cells. The
+//! quality pass decodes the bundle's whole batches untimed. A run with stated
+//! readings has none; `gf2-fast-bench --errors` with the same arguments makes it
+//! alone, on a verified bundle and the frames of that run. After timing, `settings.workers` reports the route each worker executed for each
 //! distinct wave of the batch, beside the route of the public default.
 
 use aff3ct_ldpc_gaps::batch::{
@@ -13,7 +15,8 @@ use aff3ct_ldpc_gaps::batch::{
     standard_corpus_code, wave_routes, ArmPolicy, BatchRoute, BatchWorker, FrameWorker,
     LaneBackend,
 };
-use aff3ct_ldpc_gaps::fast::{self, Candidate, FastCell, Slices, ITERATION_CAP, NORMALIZATION};
+use aff3ct_ldpc_gaps::fast::{self, Candidate, FastCell, ITERATION_CAP, NORMALIZATION};
+use aff3ct_ldpc_gaps::workload::Workload;
 use gf2_coding::ldpc::{DecoderConfig, LayeredDecoder, LdpcBatchDecoder, LdpcCode, QcDecoder};
 use serde::Serialize;
 use std::io::Write;
@@ -319,37 +322,81 @@ fn wave_reports(
         .collect())
 }
 
-fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
+/// Decodes the whole batches of the frames that `cell` uses, and returns their
+/// number of frames and how many of them have an information-bit error.
+fn quality(
+    cell: &FastCell,
+    workload: &Workload,
+    route: Route,
+    code: &LdpcCode,
+) -> Result<(usize, usize), String> {
+    let held = workload.manifest.frames;
+    let used = cell.stated_frames().unwrap_or(held);
+    if used > held {
+        return Err(format!(
+            "the cell uses {used} frames; the bundle holds {held}"
+        ));
+    }
+    let frames = used / cell.batch * cell.batch;
+    let workers = NonZeroUsize::new(cell.workers).expect("a positive worker count");
+    let mut worker = route.build(code, &cell.code, cell.batch)?;
+    let mut decisions = Vec::with_capacity(frames * workload.manifest.k);
+    for first in (0..frames).step_by(cell.batch) {
+        worker.decode(workload.frames(first, cell.batch), workers);
+        decisions.extend_from_slice(worker.decisions());
+    }
+    Ok((frames, fast::erroneous_frames(workload, &decisions).len()))
+}
+
+/// The quality pass of a cell alone, over the frames its timed run uses.
+fn errors(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let cell = FastCell::parse(args)?;
     let route = Route::parse(&cell.kind, &cell.simd)?;
     if cell.precision != "f32" {
         return Err(format!("gf2 decodes f32, not {}", cell.precision));
     }
-    let workload = cell.load()?;
-    let frames = workload.manifest.frames;
-    let slices = Slices::new(frames, cell.workers, cell.batch)?;
-    let raw = raw_corpus_code(&workload)?;
+    let workload = fast::load(&cell.bundle, &cell.code, cell.batch)?;
+    let code = route.code(&raw_corpus_code(&workload)?, &cell.code)?;
+    let (frames, frame_errors) = quality(&cell, &workload, route, &code)?;
+    let line = serde_json::json!({
+        "code": cell.code, "kind": cell.kind, "simd": cell.simd, "precision": cell.precision,
+        "workers": cell.workers, "batch": cell.batch,
+        "llrs_sha256": workload.manifest.llrs_sha256,
+        "quality_frames": frames,
+        "frame_errors": frame_errors,
+    });
+    writeln!(out, "{line}").map_err(|error| error.to_string())
+}
+
+fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
+    if let Some(("--errors", rest)) = args.split_first().map(|(flag, rest)| (flag.as_str(), rest)) {
+        return errors(rest, out);
+    }
+    fast::run_cells(args, &mut std::io::stdin().lock(), out, time)
+}
+
+fn time(cell: &FastCell, workload: &Workload, out: &mut dyn Write) -> Result<(), String> {
+    let route = Route::parse(&cell.kind, &cell.simd)?;
+    if cell.precision != "f32" {
+        return Err(format!("gf2 decodes f32, not {}", cell.precision));
+    }
+    let slices = cell.slices(workload.manifest.frames)?;
+    let raw = raw_corpus_code(workload)?;
     let code = route.code(&raw, &cell.code)?;
     let default = LdpcBatchDecoder::new(standard_corpus_code(&raw, &cell.code)?);
-    let k = workload.manifest.k;
     let workers = NonZeroUsize::new(cell.workers).expect("a positive worker count");
 
-    let quality_frames = workload.manifest.frames / cell.batch * cell.batch;
-    let mut quality = route.build(&code, &cell.code, cell.batch)?;
-    let mut decisions = Vec::with_capacity(quality_frames * k);
-    for first in (0..quality_frames).step_by(cell.batch) {
-        quality.decode(workload.frames(first, cell.batch), workers);
-        decisions.extend_from_slice(quality.decisions());
-    }
-    let frame_errors = fast::erroneous_frames(&workload, &decisions).len();
-    let (algorithm, iteration_cap) = (quality.algorithm(), quality.iteration_cap());
-    drop(quality);
+    let counted = match cell.readings {
+        None => Some(quality(cell, workload, route, &code)?),
+        Some(_) => None,
+    };
 
     let (times, mut timed) = cell.time_calls(
         &slices,
         |_| route.build(&code, &cell.code, cell.batch),
         |worker, first| worker.decode(workload.frames(first, cell.batch), workers),
     )?;
+    let (algorithm, iteration_cap) = (timed[0].algorithm(), timed[0].iteration_cap());
     let reports = timed
         .iter_mut()
         .map(|worker| wave_reports(worker.as_mut(), &default, cell.batch, workers))
@@ -366,7 +413,8 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         &decoder,
         iteration_cap,
         &times,
-        Some((quality_frames, frame_errors)),
+        &slices,
+        counted,
         &settings,
         out,
     )

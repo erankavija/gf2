@@ -51,8 +51,9 @@ SMT sibling) or `unpinned`. It prints one JSON line with every timed call of
 every worker, the median over workers of each worker's median call, and the
 decoder's observed C++ type, wave, factor, offset and quantizer.
 
-Each worker has an equal share of the bundle's frames and cycles through its
-batches from call to call, warm-up calls included. The frames of a call follow
+Each worker has an equal share of the bundle's frames. The two warm-up calls take
+its first two batches, and the timed calls cycle through the others. A share of
+at most two batches serves both. The frames of a call follow
 from the bundle's size, the cell, the worker and the call index, so all decoders
 of a cell decode the same ones. A run is refused where a share holds no whole
 batch, or at batch 1 a single frame. With $P$ physical cores and $T$ logical
@@ -98,7 +99,8 @@ carries none.
 `gf2-fast-bench` takes the same arguments for a gf2 arm, with input precision
 `f32`, and has the same `--candidates` listing. Its line also holds the frame
 errors of the bundle, decoded untimed at the cell's batch and worker count,
-because the library's default route may depend on both. The arms are:
+because the library's default route may depend on both. A run with stated readings
+makes no count. The arms are:
 
 | Arm | Decoder | Code | Settings |
 |---|---|---|---|
@@ -153,31 +155,96 @@ the same host where bounds are read. Skipped and failed
 entries show the count too. A configuration without one shows `missing`, with the
 reason below the table. gf2's counts belong to their cell.
 
-**Bounds.** Each reading has bounds from its ordered call times. For every
-worker the bound takes one ordered call, and the median over workers gives the
-throughput. Below 100 timed calls the upper bound is the fastest call, which for
-ten calls misses the median with probability $2^{-10}$, and there is no lower
-bound. At 100 calls the 23rd and 78th calls give the upper and lower bound, each
-with a probability below $10^{-8}$. More calls use the ranks of the same
-probability. Each bound holds on its own, and the bounds of a table do not hold
-jointly. A ratio appears only where both arms have at least 100 timed calls, the
-default of `QUICK_COMPARE_CALLS`.
+**Bounds.** Each run has bounds from the times of its distinct rounds. A round is
+the n-th timed call of every worker, and its time is the median over the workers.
+With one worker it is a single call. A disturbance of the whole host therefore
+counts once. Rounds on the same batches count once, with the median of their
+times, because the time depends on the frames. `first_frames` in a raw line names
+the batch of every timed call. Rounds repeat once they exceed the batches of a
+worker's share, so the bundle's size limits the bounds. The upper throughput
+bound misses the median with a probability of at most 1/40,000, the lower one of
+at most 1/100,000: with 100 rounds they take the 30th and the 29th time from
+their end. With fewer than 16 rounds the upper bound is the fastest round, which
+for thirteen rounds misses with probability $2^{-13}$. A lower bound needs 17
+rounds and 100 timed calls per worker. The bounds assume independent rounds with
+a common median. The timed calls start together and then run freely, so
+neighbouring rounds can overlap. The table states the mean correlation of
+neighbouring rounds per cell and side, and over all cells of a code. Independent
+rounds give about $-1/n$ for $n$ rounds. Each bound holds on its own, and the
+bounds of a table do not hold jointly. A ratio appears only where both arms have
+at least 100 timed calls, the default of `QUICK_COMPARE_CALLS`.
 
-**Skipped cells.** A scalar AFF3CT configuration may stay untimed in a cell of
-several workers. Its upper bound at one worker and the same batch, times the
+**Throughput.** `frames/s` is the rate of the median call and ranks the arms.
+`total` is the number of frames over the total timed time. Where the two name
+different leaders of a side, a line below the cell says so.
+
+**Skipped cells.** A scalar AFF3CT configuration takes the frames of a call one
+by one. It may stay untimed in a cell of several workers or of a batch above 8.
+Its upper bound at one worker, at batch 8 or the cell's smaller batch, times the
 number of workers and a factor 2, must then be below the lower bound of the
-cell's incumbent. The factor assumes that no worker runs more than twice as fast
-beside others as alone. The incumbent is the qualified AFF3CT configuration with
-the highest lower bound in that cell. Both bounds come from the files in
-`QUICK_COMPARE_PRIOR`, and `QUICK_COMPARE_QUALIFIED` lists the configurations that
-passed their error-rate qualification, one `CODE KIND SIMD PRECISION` per line.
-A skipped configuration has a raw line and a line in the table with its bound,
-the workers, the factor and the incumbent with its bound. Without a one-worker
-reading or an incumbent of at least 100 calls the configuration is timed. No cell
-of several workers has batch 1, so no skip rests on a one-worker reading at
-batch 1.
-`QUICK_COMPARE_CELLS` selects cells by `WORKERS BATCH PINNING`, for example `^1 `
+cell's incumbent. The factor assumes that a worker decodes a frame at most twice
+as fast in a larger batch or beside others. The incumbent is the qualified AFF3CT
+configuration with the highest lower bound in that cell. Both bounds come from
+the files in `QUICK_COMPARE_PRIOR`, and `QUICK_COMPARE_QUALIFIED` lists the
+configurations that passed their error-rate qualification, one
+`CODE KIND SIMD PRECISION` per line. A skipped configuration has a raw line and a
+line in the table with its bound, the workers, the factor and the incumbent with
+its bound. Without a one-worker reading or an incumbent of at least 100 calls the
+configuration is timed, so a run without both variables skips nothing. A run with
+both states the rule below its host line.
+`QUICK_COMPARE_CELLS` selects cells by `WORKERS BATCH PINNING`, for example `^1 8 `
 for the one-worker readings that such a decision needs.
+
+### Speed screen
+
+[speed_screen.py](speed_screen.py) plans, runs and judges the three timing windows
+of the AFF3CT comparison. Its head describes the commands and the state file,
+which names the leader candidates and, per configuration, the bundle at its frozen
+Eb/N0, the bundle at the limit of its calibration, or the reason of its failure.
+
+| Window | Runs | Different readings and passes |
+|---|---|---|
+| 1 | Leader candidates at their frozen Eb/N0 | As window 3 |
+| 1 | First screen of all others, and portable gf2 arms | 13, once |
+| 2 | Second reading at one worker and batch 1, for a code that needs it | 13, once |
+| 2 | Second screen of open configurations at their limit | One worker: 384, 100, 100, 51 at batch 1, 8, 16, 32. Several workers: 16. Once |
+| 3 | Open configurations and gf2 arms at their frozen Eb/N0 | One worker: 384, 100, 100 once, 51 twice. Several workers: 17 six times |
+
+A configuration leaves a cell when its upper bound times 1.25 is below the highest
+lower bound of the cell's qualified candidates, a scalar one also by the rule for
+skipped cells. A cell without a qualified candidate keeps every configuration.
+`plan` also refuses a window while an earlier reading, a calibration or a qualification
+is missing, and names it. A decoder that cannot run gets a `failed` reason in the
+state, with the width of its wave. `judge` states the outcome of every configuration and cell with its bounds,
+and `audit` names later readings that contradict a bound. A scalar configuration's
+readings at larger batches and with several workers are compared with its
+one-worker bound at batch 8. The audit cannot see an error on an eliminated
+configuration, one at equal Eb/N0, or one caused by a slower leader alone.
+`result` prints the tables of window 3. Below them stand the limit on waves whose
+frames fail together, the number of decoders that failed calibration or
+qualification by library and wave width, and every unqualified decoder that no
+bound had shown to be slower than the leader, with its cells. It refuses while a
+reading of window 3 is missing.
+
+**Clearance.** After window 1 the campaign stops for its price check. The field
+`clearance` at the top level of the state file records the decision to go on. It
+holds one string, the date and the reference of the steward's decision, for example
+`"clearance": "2027-01-15, @/issue/c51ecca9"`. Only the steward's decision goes
+there. A missing field, an empty or blank string or any other type means no
+clearance, and `plan` then refuses windows 2 and 3. The field is the only record of
+the clearance, and every tool that must stop at the price check reads it.
+
+`QUICK_COMPARE_SCREEN=PLAN quick-compare.sh --window` times a plan. In windows 1
+and 2 a process takes all runs of one side, code and bundle through
+`--group BUNDLE CODE`, loads the bundle's frames once, and moves the order of the
+configurations on by one place from cell to cell. Window 3 runs cell by cell in
+the order above, one process per run. `READINGSxPASSES` in place of `CALLS` states
+the different batches of each worker and the passes over them. Such a run reads
+$(\text{readings}+2) \cdot \text{workers} \cdot \text{batch}$ frames, counts no
+errors and checks no digest. `quick-compare.sh --errors` with the same plan counts
+the errors of its gf2 runs on the frames they use, as a job outside the window.
+`quick-compare.sh --verify` with the same plan checks
+the digests of its bundles and belongs before and after each window.
 
 The full AFF3CT inventory holds hundreds of configurations per cell.
 `QUICK_COMPARE_AFF3CT` restricts it, for example to `:nms-` for normalized

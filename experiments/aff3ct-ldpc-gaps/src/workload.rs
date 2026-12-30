@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::io::Write;
 use std::path::PathBuf;
 
-/// A digest-verified recorded bundle held in memory.
+/// A recorded bundle held in memory.
 pub struct Workload {
     pub manifest: BundleManifest,
     pub dir: PathBuf,
@@ -43,6 +43,30 @@ impl Workload {
             dir,
             llrs,
             codewords,
+        })
+    }
+
+    /// Loads the LLRs of the first `frames` frames of the bundle in `dir` for
+    /// timing alone. It verifies no digest and leaves `codewords` empty, so the
+    /// caller verifies the bundle beside the runs and counts no errors here.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the bundle is unreadable, holds another code than
+    /// `code` or fewer frames.
+    pub fn load_first_unchecked(dir: &str, code: &str, frames: usize) -> Result<Self, String> {
+        let dir = PathBuf::from(dir);
+        let manifest = crate::bundle::load_manifest(&dir).map_err(|e| e.to_string())?;
+        if manifest.code != code {
+            return Err(format!("bundle holds {} but not {code}", manifest.code));
+        }
+        let llrs =
+            crate::bundle::read_first_llrs(&dir, &manifest, frames).map_err(|e| e.to_string())?;
+        Ok(Self {
+            manifest,
+            dir,
+            llrs,
+            codewords: Vec::new(),
         })
     }
 

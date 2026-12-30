@@ -6,7 +6,7 @@ use crate::arm::DecoderCase;
 use crate::bundle::BundleManifest;
 use crate::pool::{physical_first_cpus, pin_current_thread};
 use crate::workload::{median_u64, Workload};
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::time::Instant;
 
 /// Iteration cap of the gf2 flooding routes with explicit settings.
@@ -51,12 +51,14 @@ impl Pinning {
 
 /// The frames each call of each worker decodes. They depend on the bundle's
 /// size, the cell, the worker and the call index alone, so every decoder of a
-/// cell decodes the same ones.
+/// cell decodes the same ones. The warm-up calls take a worker's first batches,
+/// and its timed calls cycle through the others. A share of at most
+/// [`WARM_CALLS`] batches serves both kinds of call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slices {
     /// First frames of neighbouring workers lie this far apart.
     stride: usize,
-    /// Batches a worker cycles through.
+    /// Whole batches in a worker's share.
     batches: usize,
     batch: usize,
 }
@@ -87,7 +89,14 @@ impl Slices {
     /// First frame of call `call` of worker `worker`, warm-up calls included.
     #[must_use]
     pub fn first(&self, worker: usize, call: usize) -> usize {
-        worker * self.stride + call % self.batches * self.batch
+        let nth = if self.batches <= WARM_CALLS {
+            call % self.batches
+        } else if call < WARM_CALLS {
+            call
+        } else {
+            WARM_CALLS + (call - WARM_CALLS) % (self.batches - WARM_CALLS)
+        };
+        worker * self.stride + nth * self.batch
     }
 }
 
@@ -126,7 +135,10 @@ pub fn write_candidates(candidates: &[Candidate], out: &mut dyn Write) -> Result
     Ok(())
 }
 
-/// `BUNDLE CODE KIND SIMD PRECISION WORKERS BATCH CALLS PINNING`.
+/// `BUNDLE CODE KIND SIMD PRECISION WORKERS BATCH CALLS PINNING`. `CALLS` is a
+/// number, or `READINGSxPASSES` for that many passes of each worker over
+/// `READINGS` batches of its own.
+#[derive(Debug)]
 pub struct FastCell {
     pub bundle: String,
     pub code: String,
@@ -136,7 +148,11 @@ pub struct FastCell {
     pub precision: String,
     pub workers: usize,
     pub batch: usize,
+    /// Timed calls of each worker.
     pub calls: usize,
+    /// Different batches among them where `CALLS` states it. The run then times
+    /// alone, on the first frames of the bundle and without their digest.
+    pub readings: Option<usize>,
     pub pinning: Pinning,
 }
 
@@ -161,6 +177,13 @@ impl FastCell {
                 "usage: BUNDLE CODE KIND SIMD PRECISION WORKERS BATCH CALLS PINNING".to_owned(),
             );
         };
+        let (calls, readings) = match calls.split_once('x') {
+            Some((readings, passes)) => {
+                let readings = positive(readings, "READINGS")?;
+                (readings * positive(passes, "PASSES")?, Some(readings))
+            }
+            None => (positive(calls, "CALLS")?, None),
+        };
         let cell = Self {
             bundle: bundle.clone(),
             code: code.clone(),
@@ -169,22 +192,43 @@ impl FastCell {
             precision: precision.clone(),
             workers: positive(workers, "WORKERS")?,
             batch: positive(batch, "BATCH")?,
-            calls: positive(calls, "CALLS")?,
+            calls,
+            readings,
             pinning: Pinning::parse(pinning)?,
         };
-        if cell.batch == 1 && cell.calls == 1 {
-            return Err("batch 1 needs at least 2 timed calls".to_owned());
+        if cell.batch == 1 && readings.unwrap_or(calls) == 1 {
+            return Err("batch 1 needs at least 2 different timed calls".to_owned());
         }
         Ok(cell)
     }
 
-    /// Loads the bundle of the cell.
+    /// The frames a run with stated readings uses, warm-up calls included.
+    #[must_use]
+    pub fn stated_frames(&self) -> Option<usize> {
+        let readings = self.readings?;
+        Some((WARM_CALLS + readings) * self.batch * self.workers)
+    }
+
+    /// Loads the bundle of the cell, or the frames it uses of it.
     ///
     /// # Errors
     ///
-    /// As [`load`].
+    /// As [`load`] and [`Workload::load_first_unchecked`].
     pub fn load(&self) -> Result<Workload, String> {
-        load(&self.bundle, &self.code, self.batch)
+        match self.stated_frames() {
+            Some(frames) => Workload::load_first_unchecked(&self.bundle, &self.code, frames),
+            None => load(&self.bundle, &self.code, self.batch),
+        }
+    }
+
+    /// The frames of each call within a bundle of `frames` frames.
+    ///
+    /// # Errors
+    ///
+    /// As [`Slices::new`].
+    pub fn slices(&self, frames: usize) -> Result<Slices, String> {
+        let used = self.stated_frames().unwrap_or(frames);
+        Slices::new(used, self.workers, self.batch)
     }
 
     /// Runs `init` and then [`WARM_CALLS`] and `calls` calls of `call` on
@@ -271,7 +315,8 @@ impl FastCell {
     /// untimed quality pass over the bundle of `manifest` and how many of them
     /// decode with an information-bit error; a run without the pass writes
     /// both as null. `settings` holds what the decoder reports of itself. The
-    /// line keeps every timed call, by worker and in call order.
+    /// line keeps every timed call, by worker and in call order, and the first
+    /// frame that `slices` gave it.
     ///
     /// # Errors
     ///
@@ -283,11 +328,20 @@ impl FastCell {
         decoder: &str,
         iteration_cap: usize,
         times: &CallTimes,
+        slices: &Slices,
         counted: Option<(usize, usize)>,
         settings: &serde_json::Value,
         out: &mut dyn Write,
     ) -> Result<(), String> {
         let median_call_ns = times.median();
+        let first_frames: Vec<Vec<usize>> = (0..)
+            .zip(&times.0)
+            .map(|(worker, calls)| {
+                (0..calls.len())
+                    .map(|nth| slices.first(worker, WARM_CALLS + nth))
+                    .collect()
+            })
+            .collect();
         let frames_per_second = (self.workers * self.batch) as f64 / (median_call_ns as f64 * 1e-9);
         writeln!(
             out,
@@ -304,6 +358,7 @@ impl FastCell {
                 "calls": self.calls,
                 "pinning": self.pinning.as_str(),
                 "call_ns": times.0,
+                "first_frames": first_frames,
                 "median_call_ns": median_call_ns,
                 "frames_per_second": frames_per_second,
                 "info_mbps": frames_per_second * manifest.k as f64 / 1e6,
@@ -315,6 +370,68 @@ impl FastCell {
         )
         .map_err(|error| error.to_string())
     }
+}
+
+/// Runs `time` on the cell of `args` and its bundle. `--group BUNDLE CODE` runs
+/// it on every line `KIND SIMD PRECISION WORKERS BATCH READINGSxPASSES PINNING`
+/// of `input` instead and loads the bundle once. A group writes one line per
+/// cell in the order of `input`; that of a failed cell holds its `failed` reason.
+///
+/// # Errors
+///
+/// Returns an error when an argument is malformed, when loading or writing
+/// fails, or, outside a group, when `time` fails.
+pub fn run_cells(
+    args: &[String],
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    time: impl Fn(&FastCell, &Workload, &mut dyn Write) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(("--group", group)) = args.split_first().map(|(flag, rest)| (flag.as_str(), rest))
+    else {
+        let cell = FastCell::parse(args)?;
+        return time(&cell, &cell.load()?, out);
+    };
+    let [bundle, code] = group else {
+        return Err("usage: --group BUNDLE CODE".to_owned());
+    };
+    let mut cells = Vec::new();
+    let mut frames = 0;
+    for line in input.lines() {
+        let line = line.map_err(|error| error.to_string())?;
+        let mut words = vec![bundle.clone(), code.clone()];
+        words.extend(line.split_whitespace().map(str::to_owned));
+        let cell = FastCell::parse(&words)?;
+        let used = cell.stated_frames();
+        frames = frames.max(used.ok_or("a group needs CALLS as READINGSxPASSES")?);
+        cells.push(cell);
+    }
+    let workload = Workload::load_first_unchecked(bundle, code, frames)?;
+    for cell in &cells {
+        let mut line = Vec::new();
+        if let Err(reason) = time(cell, &workload, &mut line) {
+            line = format!("{}\n", serde_json::json!({ "failed": reason })).into_bytes();
+        }
+        out.write_all(&line)
+            .and_then(|()| out.flush())
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// Verifies every recorded digest of the bundles in `dirs` and writes the
+/// digest of each one's LLRs beside its path.
+fn verify(dirs: &[String], out: &mut dyn Write) -> Result<(), String> {
+    for dir in dirs {
+        let path = std::path::Path::new(dir);
+        crate::bundle::load_manifest(path)
+            .and_then(|manifest| {
+                crate::bundle::verify_digests(path, &manifest)?;
+                writeln!(out, "{}  {dir}", manifest.llrs_sha256)
+            })
+            .map_err(|error| format!("{dir}: {error}"))?;
+    }
+    Ok(())
 }
 
 /// Loads a bundle of `code` with at least `batch` frames. The case's decoder
@@ -356,8 +473,9 @@ pub fn erroneous_frames(workload: &Workload, decisions: &[u8]) -> Vec<usize> {
 /// Runs `run` on the process arguments and `out`, and maps an error to a
 /// failing exit status and a line on `err` with the program name.
 /// `--digests <path>...` writes the SHA-256 of the executable and of each path
-/// to `out` instead, and `--candidates CODE BATCH` the lines of
-/// [`write_candidates`] for `candidates(CODE, BATCH)`.
+/// to `out` instead, `--candidates CODE BATCH` the lines of
+/// [`write_candidates`] for `candidates(CODE, BATCH)`, and `--verify BUNDLE...`
+/// fails unless the files of every bundle have their recorded digests.
 pub fn main_with(
     program: &str,
     mut out: &mut dyn Write,
@@ -374,6 +492,7 @@ pub fn main_with(
         Some((flag, [code, batch])) if flag == "--candidates" => positive(batch, "BATCH")
             .and_then(|batch| candidates(code, batch))
             .and_then(|candidates| write_candidates(&candidates, out)),
+        Some((flag, dirs)) if flag == "--verify" => verify(dirs, out),
         _ => run(&args, out),
     };
     match result {
@@ -388,7 +507,7 @@ pub fn main_with(
 
 #[cfg(test)]
 mod tests {
-    use super::{CallTimes, FastCell, Pinning, Slices, WARM_CALLS};
+    use super::{run_cells, verify, CallTimes, FastCell, Pinning, Slices, WARM_CALLS};
     use crate::bundle::{BundleManifest, CodewordSource};
 
     fn args(pinning: &str) -> Vec<String> {
@@ -428,6 +547,132 @@ mod tests {
             .map(|call| slices.first(0, call))
             .collect();
         assert_eq!(timed.len(), 2);
+    }
+
+    #[test]
+    fn stated_readings_bound_the_frames_and_repeat_in_passes() {
+        let parse = |batch: &str, calls: &str| {
+            let mut args = args("pinned");
+            args[6] = batch.to_owned();
+            args[7] = calls.to_owned();
+            FastCell::parse(&args)
+        };
+        let cell = parse("16", "3x2").unwrap();
+        assert_eq!((cell.calls, cell.readings), (6, Some(3)));
+        assert_eq!(cell.stated_frames(), Some(160));
+        // A larger bundle changes no call.
+        let slices = cell.slices(7296).unwrap();
+        assert_eq!(slices, cell.slices(160).unwrap());
+        let calls: Vec<_> = (0..WARM_CALLS + cell.calls)
+            .map(|call| slices.first(1, call))
+            .collect();
+        assert_eq!(calls, [80, 96, 112, 128, 144, 112, 128, 144]);
+
+        let whole = parse("16", "6").unwrap();
+        assert_eq!((whole.calls, whole.stated_frames()), (6, None));
+        assert_eq!(whole.slices(128), Slices::new(128, 2, 16));
+        assert!(parse("1", "1x5").is_err(), "one frame for every call");
+        for calls in ["0x2", "3x0", "3x", "x3", "3x2x1"] {
+            assert!(parse("16", calls).is_err(), "{calls}");
+        }
+    }
+
+    /// An empty directory of this process for the test `name`.
+    fn bundle_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fast-bench-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Writes a bundle of eight frames whose LLRs count upwards.
+    fn write_bundle(dir: &std::path::Path) -> BundleManifest {
+        use crate::bundle::{sha256_hex, ALIST_FILE, BUNDLE_SCHEMA, CODEWORDS_FILE};
+        use crate::bundle::{LLRS_FILE, MANIFEST_FILE};
+        let (n, frames) = (4, 8);
+        let llrs: Vec<u8> = (0..n * frames)
+            .flat_map(|value| (value as f32).to_le_bytes())
+            .collect();
+        let codewords = vec![0; n * frames];
+        let manifest = BundleManifest {
+            schema: BUNDLE_SCHEMA.to_owned(),
+            code: "code".to_owned(),
+            n,
+            k: 2,
+            m: 2,
+            nnz: 4,
+            h_sha256: sha256_hex(b"h"),
+            codewords_sha256: sha256_hex(&codewords),
+            llrs_sha256: sha256_hex(&llrs),
+            frames,
+            seed: 0,
+            esn0_db: 0.0,
+            sigma: 1.0,
+            codeword_source: CodewordSource::AllZero,
+            punctured_prefix: 0,
+        };
+        std::fs::write(dir.join(ALIST_FILE), b"h").unwrap();
+        std::fs::write(dir.join(CODEWORDS_FILE), codewords).unwrap();
+        std::fs::write(dir.join(LLRS_FILE), llrs).unwrap();
+        let text = serde_json::to_vec(&manifest).unwrap();
+        std::fs::write(dir.join(MANIFEST_FILE), text).unwrap();
+        manifest
+    }
+
+    #[test]
+    fn a_group_loads_the_frames_of_its_largest_cell_and_reports_every_cell() {
+        let dir = bundle_dir("group");
+        write_bundle(&dir);
+        let path = dir.to_str().unwrap().to_owned();
+        let group = |code: &str, lines: &str| {
+            let args = ["--group".to_owned(), path.clone(), code.to_owned()];
+            let mut out = Vec::new();
+            run_cells(
+                &args,
+                &mut lines.as_bytes(),
+                &mut out,
+                |cell, bundle, out| {
+                    if cell.kind == "bad" {
+                        return Err("no decoder".to_owned());
+                    }
+                    assert_eq!(bundle.llrs, (0..24u8).map(f32::from).collect::<Vec<_>>());
+                    writeln!(out, "{}", cell.kind).map_err(|e| e.to_string())
+                },
+            )
+            .map(|()| String::from_utf8(out).unwrap())
+        };
+        let lines = "a none f32 1 1 2x3 pinned\nbad none f32 1 1 2x1 pinned\n\
+                     b none f32 1 2 1x4 pinned\n";
+        assert_eq!(
+            group("code", lines).unwrap(),
+            "a\n{\"failed\":\"no decoder\"}\nb\n"
+        );
+        assert!(group("another", lines).is_err());
+        assert!(group("code", "a none f32 1 1 2 pinned\n").is_err());
+        assert!(
+            group("code", "a none f32 1 4 1x1 pinned\n").is_err(),
+            "twelve frames of eight"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn verification_names_a_bundle_with_a_changed_file() {
+        let dir = bundle_dir("verify");
+        let manifest = write_bundle(&dir);
+        let dirs = [dir.to_str().unwrap().to_owned()];
+        let mut out = Vec::new();
+        verify(&dirs, &mut out).unwrap();
+        let line = String::from_utf8(out).unwrap();
+        assert_eq!(line, format!("{}  {}\n", manifest.llrs_sha256, dirs[0]));
+        let codewords = dir.join(crate::bundle::CODEWORDS_FILE);
+        std::fs::write(codewords, [1u8; 32]).unwrap();
+        let error = verify(&dirs, &mut Vec::new()).unwrap_err();
+        assert!(
+            error.contains(&dirs[0]) && error.contains("codewords"),
+            "{error}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -475,15 +720,23 @@ mod tests {
     }
 
     #[test]
-    fn single_frame_batches_cycle_through_a_workers_whole_share() {
-        let slices = Slices::new(8, 2, 1).unwrap();
-        let first = |worker| {
-            (0..5)
+    fn timed_calls_cycle_through_the_batches_no_warm_up_call_decodes() {
+        let first = |slices: Slices, worker| {
+            (0..6)
                 .map(|call| slices.first(worker, call))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(first(0), [0, 1, 2, 3, 0]);
-        assert_eq!(first(1), [4, 5, 6, 7, 4]);
+        let slices = Slices::new(8, 2, 1).unwrap();
+        assert_eq!(first(slices, 0), [0, 1, 2, 3, 2, 3]);
+        assert_eq!(first(slices, 1), [4, 5, 6, 7, 6, 7]);
+        // One batch more than the warm-up calls take is the only timed one.
+        let slices = Slices::new(48, 1, 16).unwrap();
+        assert_eq!(first(slices, 0), [0, 16, 32, 32, 32, 32]);
+        // Smaller shares have no batch to spare.
+        let slices = Slices::new(64, 2, 16).unwrap();
+        assert_eq!(first(slices, 1), [32, 48, 32, 48, 32, 48]);
+        let slices = Slices::new(32, 2, 16).unwrap();
+        assert_eq!(first(slices, 1), [16; 6]);
     }
 
     #[test]
@@ -510,6 +763,8 @@ mod tests {
             assert_eq!(*seen, expected);
         }
 
+        // Shares of 64 frames hold four batches; the two warm-up calls take the
+        // first two, and the third timed call returns to the third batch.
         let times = CallTimes(vec![vec![9, 1, 5], vec![2, 8, 4], vec![7, 3, 6]]);
         assert_eq!(times.median(), 5);
         let mut line = Vec::new();
@@ -535,6 +790,7 @@ mod tests {
             "d",
             50,
             &times,
+            &slices,
             None,
             &serde_json::json!({}),
             &mut line,
@@ -542,6 +798,10 @@ mod tests {
         .unwrap();
         let line: serde_json::Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(line["call_ns"], serde_json::json!(times.0));
+        assert_eq!(
+            line["first_frames"],
+            serde_json::json!([[32, 48, 32], [96, 112, 96], [160, 176, 160]])
+        );
         assert_eq!(line["median_call_ns"], 5);
         assert_eq!(line["llrs_sha256"], "digest");
         assert!(line["frame_errors"].is_null() && line["quality_frames"].is_null());
