@@ -800,6 +800,13 @@ impl Nr5gRateMatchedDecoder {
         Self { rm_code, inner }
     }
 
+    /// The configuration the mother-code decoder runs with, which a sweep's
+    /// [`LinkIdentity`](crate::simulation::LinkIdentity) takes as its decoder.
+    #[must_use]
+    pub fn config(&self) -> DecoderConfig {
+        self.inner.config()
+    }
+
     /// Returns the target codeword length.
     pub fn n(&self) -> usize {
         self.rm_code.n()
@@ -864,6 +871,36 @@ impl IterativeSoftDecoder for Nr5gRateMatchedDecoder {
 mod tests {
     use super::*;
     use crate::ldpc::LdpcCode;
+
+    /// The default decoder leaves the beliefs of the factor it reports, and
+    /// the next representable factor leaves others.
+    #[test]
+    fn the_default_decoder_reports_the_factor_it_uses() {
+        let code = QuasiCyclicLdpc::nr_5g_rate_matched(NrBaseGraph::Bg2, 256, 121).unwrap();
+        let llrs: Vec<Llr> = (0..code.n())
+            .map(|i| Llr::new(((i * 37 % 23) as f32 - 8.0) * 0.3))
+            .collect();
+        let beliefs = |mut decoder: Nr5gRateMatchedDecoder| {
+            decoder.decode_iterative(&llrs, 3);
+            let posterior = decoder.inner.posterior_llrs().iter();
+            posterior
+                .map(|llr| llr.value().to_bits())
+                .collect::<Vec<_>>()
+        };
+        let default = Nr5gRateMatchedDecoder::new(code.clone());
+        let reported = default.config();
+        let DecoderAlgorithm::NormalizedMinSum(alpha) = reported.algorithm() else {
+            panic!("{reported:?}");
+        };
+        let with_factor = |alpha| {
+            let algorithm = DecoderAlgorithm::NormalizedMinSum(alpha);
+            let config = DecoderConfig::new(algorithm, reported.early_termination());
+            beliefs(Nr5gRateMatchedDecoder::with_config(code.clone(), config))
+        };
+        let used = beliefs(default);
+        assert_eq!(used, with_factor(alpha));
+        assert_ne!(used, with_factor(alpha.next_up()));
+    }
 
     #[test]
     fn test_nr_5g_bg2_z2_dimensions() {

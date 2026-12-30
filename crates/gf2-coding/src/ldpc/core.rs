@@ -1124,6 +1124,13 @@ impl LdpcDecoder {
         }
     }
 
+    /// The configuration this decoder runs with, which a sweep's
+    /// [`LinkIdentity`](crate::simulation::LinkIdentity) takes as its decoder.
+    #[must_use]
+    pub fn config(&self) -> DecoderConfig {
+        self.config
+    }
+
     /// The canonical edge indexing this decoder passes messages over.
     #[inline]
     #[must_use]

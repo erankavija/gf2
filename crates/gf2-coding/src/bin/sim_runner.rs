@@ -615,9 +615,10 @@ fn run_curve(
             let rm_code =
                 QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).map_err(|e| e.to_string())?;
             let decoder_config = DecoderConfig::new(algorithm, true);
+            let mut decoder = Nr5gRateMatchedDecoder::with_config(rm_code.clone(), decoder_config);
             config.link = link(
                 format!("nr_5g bg={} n={n} k={k}", bg.number()),
-                decoder_config.into(),
+                decoder.config().into(),
             );
 
             if parallel {
@@ -629,8 +630,6 @@ fn run_curve(
                     &config,
                 )
             } else {
-                let mut decoder =
-                    Nr5gRateMatchedDecoder::with_config(rm_code.clone(), decoder_config);
                 SimulationRunner::run_coded_iterative(&rm_code, &mut decoder, &channel, &config)
             }
             .map_err(|e| e.to_string())?
