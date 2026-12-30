@@ -244,6 +244,27 @@ def run_cases(h):
     expect_status("unknown run status", result, 2,
                   "unknown gate run status 'mystery-status'", absent=(SUCCESS,))
 
+    ci = DEFINITIONS["ci"]
+    for label, definition, message in (
+        ("unknown gate mode", {**ci, "mode": "mystery-mode"},
+         "unknown gate mode 'mystery-mode'"),
+        ("unknown checker type", {**ci, "checker": {**ci["checker"], "type": "mystery-checker"}},
+         "unknown checker type 'mystery-checker'"),
+    ):
+        h.write_gates(gates_toml({**DEFINITIONS, "ci": definition}))
+        result = h.check(fixture(all_kinds), short, base)
+        expect_status(label, result, 2, message, absent=(SUCCESS,))
+    h.write_gates(gates_toml(DEFINITIONS))
+
+    unknown_derivation = fixture(all_kinds)
+    ci_run = executed("ci", base, 1)
+    unknown_derivation[f"gate status {ISSUE} ci --json"] = latest(
+        {**ci_run, "origin": {**ci_run["origin"], "derivation": "mystery-derivation"}}
+    )
+    result = h.check(unknown_derivation, short, base)
+    expect_status("unknown run derivation", result, 2,
+                  "unknown run derivation 'mystery-derivation'", absent=(SUCCESS,))
+
     # Usage and revision errors.
     expect_status("no arguments", h.check({}), 64, "usage", absent=(SUCCESS,))
     expect_status("bad revision", h.check(fixture(all_kinds), short, "no-such-rev"),
