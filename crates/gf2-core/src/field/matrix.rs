@@ -340,37 +340,42 @@ impl<F: FiniteField> FieldMatrix<F> {
         Self::from_raw_parts(0, 0, FieldVec::new())
     }
 
-    /// Reuses the backing allocation for cells drawn from the current input field.
+    /// Shapes the cells for a writer that overwrites the existing ones, at most
+    /// `rows * cols`, and appends the rest.
     pub(super) fn scratch_cells(&mut self, rows: usize, cols: usize) -> &mut Vec<F> {
         self.rows = rows;
         self.cols = cols;
         let data = self.data.vec_mut().backing_mut();
-        data.clear();
+        data.truncate(rows * cols);
         #[cfg(test)]
         if data.capacity() < rows * cols {
             FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
-        data.reserve_exact(rows * cols);
+        data.reserve_exact(rows * cols - data.len());
         data
     }
 
     pub(super) fn refill(&mut self, rows: usize, cols: usize, fill: F) {
-        if self.shape() == (rows, cols) {
+        let len = rows * cols;
+        if self.as_data_slice().len() == len {
+            (self.rows, self.cols) = (rows, cols);
             self.as_data_mut_slice().fill(fill);
-        } else if self.data.vec_mut().backing_mut().capacity() < rows * cols {
+        } else if self.data.vec_mut().backing_mut().capacity() < len {
             // A fresh collected zero fill compiles to `calloc`, whose large
             // pages arrive zeroed and are first touched by the consumer,
             // possibly a pool worker, instead of by a serial fill here.
             self.data = F::Cells::from_vec(FieldVec::new());
             *self = Self::new(rows, cols, fill);
         } else {
-            self.scratch_cells(rows, cols).resize(rows * cols, fill);
+            let data = self.scratch_cells(rows, cols);
+            data.clear();
+            data.resize(len, fill);
         }
     }
 
     pub(super) fn copy_from_matrix(&mut self, source: &Self) {
-        self.scratch_cells(source.rows, source.cols)
-            .extend_from_slice(source.as_data_slice());
+        let cells = self.scratch_cells(source.rows, source.cols);
+        source.as_data_slice().clone_into(cells);
     }
 
     pub(super) fn transpose_from<M: MatrixLike<F> + ?Sized>(&mut self, choice: Routes, source: &M) {
@@ -413,6 +418,23 @@ impl<F: FiniteField> FieldMatrix<F> {
             data.resize(len, filler());
         }
         data
+    }
+
+    /// A nonempty `rows × cols` view for a full overwrite. The matrix keeps the
+    /// cells beyond it, so views of varying size build each cell once.
+    pub(super) fn scratch_view(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        filler: impl FnOnce() -> F,
+    ) -> MatViewMut<'_, F> {
+        let len = rows * cols;
+        #[cfg(test)]
+        if self.data.vec_mut().backing_mut().capacity() < len {
+            FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
+        }
+        let kept = self.data.vec().len().max(len);
+        MatViewMut::from_rows(&mut self.overwrite_cells(1, kept, filler)[..len], cols)
     }
 
     #[cfg(not(verify_lean))]
@@ -3578,6 +3600,15 @@ fn gemm_axpy_into_view_threshold_tiled<F, O: ObservationPolicy>(
     );
 }
 
+/// Overwrites every cell with `value`. [`slice::fill`] also clones and drops a
+/// field handle on each call.
+#[inline]
+pub(super) fn assign_all<F: FiniteField>(cells: &mut [F], value: &F) {
+    for cell in cells {
+        cell.clone_from(value);
+    }
+}
+
 /// Gather logical entries, including the implicit zeros of a triangular block.
 fn gather_rows<F: FiniteField>(a: &(impl MatrixLike<F> + ?Sized), dst: &mut Vec<F>) {
     dst.clear();
@@ -4193,6 +4224,63 @@ pub(crate) mod tests {
                 sibling,
             );
         });
+    }
+
+    #[test]
+    fn reused_scratch_holds_only_the_new_cells_and_handles() {
+        let stale = Gf2mField::new(4, 0x13).element(7);
+        let field = Gf2mField::gf256();
+        let of = |rows, cols| {
+            let cells = (0..rows * cols).map(|i| field.element(i as u64 % 251));
+            FieldMatrix::from_row_major(rows, cols, cells.collect())
+        };
+        let orders = [0usize, 1, 63, 64, 65];
+        for (before, n) in orders.into_iter().flat_map(|m| orders.map(|n| (m, n))) {
+            let source = of(n, n);
+            let owned = |m: &FieldMatrix<Gf2mElement>| {
+                let mut cells = m.as_data_slice().iter();
+                cells.all(|cell| cell.shares_handle(&field.zero()))
+            };
+            let scratch = FieldMatrix::new(before, before, stale.clone());
+
+            let mut copy = scratch.clone();
+            copy.copy_from_matrix(&source);
+            assert_eq!(copy, source, "{before} to {n}");
+            assert!(owned(&copy), "{before} to {n}");
+
+            // Spare capacity separates the reusing refill from a fresh one.
+            for spare in [0, 65 * 65] {
+                let mut filled = scratch.clone();
+                filled.data.vec_mut().backing_mut().reserve(spare);
+                filled.refill(n, n, field.element(3));
+                assert_eq!(filled, FieldMatrix::new(n, n, field.element(3)));
+                assert!(owned(&filled), "{before} to {n}");
+            }
+
+            if n > 0 {
+                let mut viewed = scratch.clone();
+                let mut view = viewed.scratch_view(n, n, || field.zero());
+                view.assign(&source);
+                assert_eq!(view.to_owned(), source, "{before} to {n}");
+                assert!(owned(&view.to_owned()), "{before} to {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn scratch_keeps_the_cells_a_writer_overwrites() {
+        let zero = Gf2mField::gf256().zero();
+        let orders = [0usize, 1, 63, 64, 65];
+        for (before, n) in orders.into_iter().flat_map(|m| orders.map(|n| (m, n))) {
+            let scratch = FieldMatrix::new(before, before, zero.clone());
+            let (held, len) = (before * before, n * n);
+            assert_eq!(scratch.clone().scratch_cells(n, n).len(), held.min(len));
+            if n > 0 {
+                let mut viewed = scratch;
+                viewed.scratch_view(n, n, || zero.clone());
+                assert_eq!(viewed.data.vec().len(), held.max(len));
+            }
+        }
     }
 
     #[test]

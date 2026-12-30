@@ -441,6 +441,8 @@ fn try_columns<F: FiniteField>(
     }
     super::ple::EliminationWorkspace::<F>::with(|w, _| {
         let x = w.block.scratch_cells(n, m);
+        // The workspace releases cells that own a handle after every call.
+        x.clear();
         let view = b.as_view();
         if unit_lower {
             let one = view.row_slice(1)[0].one_like();
