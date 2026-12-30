@@ -172,8 +172,11 @@ fn bench_dual_matvec_transpose(c: &mut Criterion) {
 }
 
 /// `block_csr_no_prefetch` sets the prefetch distance to 0, isolating the
-/// prefetch hint from the block-CSR layout.
+/// prefetch hint from the block-CSR layout. `block_csr_prefetch` runs only
+/// where that distance issues a hint: on x86_64, for a matrix with a longer row.
 fn bench_ldpc_block_csr_matvec(c: &mut Criterion) {
+    const DISTANCE: usize = 16;
+
     let mut group = c.benchmark_group("sparse_matvec_ldpc_block_csr");
     group.sample_size(10);
     group.measurement_time(std::time::Duration::from_secs(3));
@@ -193,11 +196,19 @@ fn bench_ldpc_block_csr_matvec(c: &mut Criterion) {
             &(&csr, &x),
             |b, (csr, x)| b.iter(|| black_box(csr.matvec(x))),
         );
-        group.bench_with_input(
-            BenchmarkId::new("block_csr_prefetch", &case),
-            &(&block, &x),
-            |b, (block, x)| b.iter(|| black_box(block.matvec_with_prefetch_distance(x, 16))),
-        );
+        if cfg!(target_arch = "x86_64") && (0..rows).any(|r| csr.row_iter(r).count() > DISTANCE) {
+            assert_eq!(
+                block.matvec_with_prefetch_distance(&x, DISTANCE),
+                csr.matvec(&x)
+            );
+            group.bench_with_input(
+                BenchmarkId::new("block_csr_prefetch", &case),
+                &(&block, &x),
+                |b, (block, x)| {
+                    b.iter(|| black_box(block.matvec_with_prefetch_distance(x, DISTANCE)))
+                },
+            );
+        }
         group.bench_with_input(
             BenchmarkId::new("block_csr_no_prefetch", &case),
             &(&block, &x),

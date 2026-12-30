@@ -1,6 +1,7 @@
 //! Fixed-iteration sparse matvec harness for `perf stat`: each mode runs
 //! exactly the requested number of LDPC-sized matvecs, where Criterion would
-//! adapt the iteration count.
+//! adapt the iteration count. `block_csr_prefetch` mode requires a distance and
+//! a matrix that issue at least one prefetch hint.
 
 use gf2_core::sparse::{deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture};
 use std::env;
@@ -23,7 +24,7 @@ fn main() {
         .unwrap_or("csr");
     let rows = parse_arg(&args, "--rows").unwrap_or(8192);
     let cols = parse_arg(&args, "--cols").unwrap_or(16384);
-    let row_weight = parse_arg(&args, "--row-weight").unwrap_or(6);
+    let row_weight = parse_arg(&args, "--row-weight").unwrap_or(32);
     let prefetch_distance = parse_arg(&args, "--prefetch-distance").unwrap_or(16);
     let iters = parse_arg(&args, "--iters").unwrap_or(100_000);
 
@@ -34,8 +35,25 @@ fn main() {
     };
     let block_rows = block.block_rows();
     let x = deterministic_sparse_bitvec_fixture(cols);
+    let distance = if mode == "block_csr_prefetch" {
+        prefetch_distance
+    } else {
+        0
+    };
+    // One hint per entry with another `distance` places later in its row.
+    let hints: usize = if cfg!(target_arch = "x86_64") && distance > 0 {
+        (0..rows)
+            .map(|r| csr.row_iter(r).count().saturating_sub(distance))
+            .sum()
+    } else {
+        0
+    };
+    assert!(
+        mode != "block_csr_prefetch" || hints > 0,
+        "distance {prefetch_distance} issues no prefetch hint on this matrix and target"
+    );
     assert_eq!(
-        block.matvec_with_prefetch_distance(&x, 0),
+        block.matvec_with_prefetch_distance(&x, distance),
         csr.matvec(&x),
         "block-CSR harness must match CSR before timing"
     );
@@ -46,9 +64,7 @@ fn main() {
         let y = match mode {
             "csr" => csr.matvec(black_box(&x)),
             "block_csr_no_prefetch" => block.matvec_with_prefetch_distance(black_box(&x), 0),
-            "block_csr_prefetch" => {
-                block.matvec_with_prefetch_distance(black_box(&x), prefetch_distance)
-            }
+            "block_csr_prefetch" => block.matvec_with_prefetch_distance(black_box(&x), distance),
             other => panic!(
                 "unknown --mode {other}; expected csr, block_csr_no_prefetch, or block_csr_prefetch"
             ),
@@ -62,6 +78,6 @@ fn main() {
     let elapsed = start.elapsed();
     println!(
         "mode={mode} rows={rows} cols={cols} row_weight={row_weight} block_rows={block_rows} \
-         prefetch_distance={prefetch_distance} iters={iters} elapsed={elapsed:?} checksum={checksum}"
+         prefetch_distance={distance} hints_per_product={hints} iters={iters} elapsed={elapsed:?} checksum={checksum}"
     );
 }
