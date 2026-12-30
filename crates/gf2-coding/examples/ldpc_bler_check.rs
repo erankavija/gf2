@@ -22,6 +22,7 @@ fn main() -> Result<(), gf2_coding::simulation::SimulationError> {
         min_errors: 50,
         max_frames: 50_000,
         max_decoder_iterations: 50,
+        link: None,
         rng_seed: Some(42),
         output_path: None,
         checkpoint_dir: None,

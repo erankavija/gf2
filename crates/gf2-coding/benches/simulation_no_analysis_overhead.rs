@@ -27,6 +27,7 @@ fn bench_config() -> SimulationConfig {
         min_errors: usize::MAX,
         max_frames: BENCH_FRAMES,
         max_decoder_iterations: 1,
+        link: None,
         rng_seed: Some(BENCH_SEED),
         output_path: None,
         checkpoint_dir: None,

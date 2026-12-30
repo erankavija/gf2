@@ -25,7 +25,7 @@ use gf2_sim::batch::{LlrBatch, SymbolBatch};
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::parallel::{worker_index_partition, FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
-    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV4, CheckpointWriter,
+    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV5, CheckpointWriter,
     CheckpointedRun,
 };
 use gf2_sim::stage::Stage;
@@ -33,7 +33,7 @@ use gf2_sim::stages::batch_decode::{BatchDecode, BatchDecodeScratch};
 use gf2_sim::test_support::AwgnLlrSource;
 use gf2_sim::{ConfigHash, PipelineConfig};
 
-fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV4> {
+fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV5> {
     let envelope: serde_json::Value = serde_json::from_slice(bytes)?;
     serde_json::from_value(envelope["payload"].clone())
 }
@@ -341,7 +341,7 @@ fn run_batch_campaign(
     batch: usize,
     config: &PipelineConfig,
     dir: &Path,
-    resume: Option<CheckpointV4>,
+    resume: Option<CheckpointV5>,
     on_heartbeat_flush: impl FnMut(usize, u64),
 ) -> (CheckpointedRun, Vec<Vec<usize>>) {
     let code = batch_code();
@@ -544,15 +544,15 @@ fn test_snr_checkpoint_uses_generic_envelope() {
         serde_json::from_slice(&std::fs::read(dir.path().join("snr_0000.json")).unwrap()).unwrap();
     assert_eq!(
         stored["payload_identity"],
-        serde_json::json!("gf2-sim/snr-checkpoint-v4")
+        serde_json::json!("gf2-sim/snr-checkpoint-v5")
     );
     assert!(stored["payload"].is_object());
 }
 
 /// Zeroes the volatile `drain_committed_since_epoch_us` so two runs compare
 /// equal.
-fn load_all_normalized(dir: &Path) -> Vec<gf2_sim::snr_checkpoint::CheckpointV4> {
-    let mut v: Vec<gf2_sim::snr_checkpoint::CheckpointV4> = std::fs::read_dir(dir)
+fn load_all_normalized(dir: &Path) -> Vec<gf2_sim::snr_checkpoint::CheckpointV5> {
+    let mut v: Vec<gf2_sim::snr_checkpoint::CheckpointV5> = std::fs::read_dir(dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
@@ -562,7 +562,7 @@ fn load_all_normalized(dir: &Path) -> Vec<gf2_sim::snr_checkpoint::CheckpointV4>
                 .is_some_and(|n| n.starts_with("snr_") && n.ends_with(".json"))
         })
         .map(|p| {
-            let mut c: gf2_sim::snr_checkpoint::CheckpointV4 =
+            let mut c: gf2_sim::snr_checkpoint::CheckpointV5 =
                 checkpoint_payload(&std::fs::read(&p).unwrap()).unwrap();
             c.drain_committed_since_epoch_us = 0;
             c
@@ -906,11 +906,13 @@ fn test_sweep_resume_rejects_checkpoints_of_another_channel() {
 
             let ctx = format!("{written} checkpoints resumed as {resumed}");
             assert!(!out.status.success(), "{ctx}: resume must fail");
-            assert!(
-                String::from_utf8_lossy(&out.stderr).contains("checkpoint configuration hash"),
-                "{ctx}: stderr must report the mismatch, got {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            for named in [
+                format!("stored:    {written}"),
+                format!("requested: {resumed}"),
+            ] {
+                assert!(stderr.contains(&named), "{ctx}: no {named:?} in {stderr}");
+            }
             assert!(
                 !String::from_utf8_lossy(&out.stdout).contains("FLUSHED"),
                 "{ctx}: no point may be completed or reused"
@@ -1012,14 +1014,15 @@ fn test_checkpoint_identities_are_stable() {
 
 /// A checkpoint file as a sweep of `cfg(1, 40, 13)` writes it.
 const STORED_CHECKPOINT: &str = r#"{
-  "schema_version": 4,
-  "payload_identity": "gf2-sim/snr-checkpoint-v4",
+  "schema_version": 5,
+  "payload_identity": "gf2-sim/snr-checkpoint-v5",
   "config_hash": "blake3:55d129589bcf5ae087aadc98ebaba6c7b88469706591de3c48de4a8d9115030c",
   "payload": {
-    "schema_version": 4,
+    "schema_version": 5,
     "snr_index": 0,
     "es_n0_db": 6.25,
     "config_hash": "blake3:55d129589bcf5ae087aadc98ebaba6c7b88469706591de3c48de4a8d9115030c",
+    "link": null,
     "frames_target": 40,
     "errors_target": 0,
     "max_frames": 40,

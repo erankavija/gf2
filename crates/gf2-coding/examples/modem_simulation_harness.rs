@@ -14,6 +14,7 @@ fn run() -> Result<(), String> {
         min_errors: 1,
         max_frames: 4_000,
         max_decoder_iterations: 0,
+        link: None,
         rng_seed: Some(0xA5A5_A5A5),
         output_path: None,
         checkpoint_dir: None,

@@ -127,6 +127,17 @@ pub enum DemapMethod {
     MaxLog,
 }
 
+impl DemapMethod {
+    /// The name in snake case, as simulation identities state it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ExactLogMap => "exact_log_map",
+            Self::MaxLog => "max_log",
+        }
+    }
+}
+
 /// Per-bit-channel analytic metadata consumed by downstream analysis.
 ///
 /// Advertised by [`ModemCapabilities::analysis`] with one entry per bit

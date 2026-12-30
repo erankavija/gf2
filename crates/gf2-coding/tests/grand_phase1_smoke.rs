@@ -22,12 +22,8 @@ fn test_fig3_ebch_product_code_construction() {
     assert_eq!(product.k(), 121);
 }
 
-#[test]
-fn test_fig3_ebch_product_encode_decode() {
-    let component = ExtendedBchComponent::ebch_16_11();
-    let product = ProductCode::new(component.clone());
-
-    let turbo_config = TurboDecoderConfig {
+fn fig3_turbo_config() -> TurboDecoderConfig {
+    TurboDecoderConfig {
         max_iterations: 5,
         alpha: 0.5,
         engine: ComponentEngine::Sogrand,
@@ -38,8 +34,15 @@ fn test_fig3_ebch_product_encode_decode() {
         extrinsic_clamp: None,
         no_early_termination: false,
         pyndiah_extrinsic: false,
-    };
-    let turbo = TurboDecoder::with_config(component, turbo_config).unwrap();
+    }
+}
+
+#[test]
+fn test_fig3_ebch_product_encode_decode() {
+    let component = ExtendedBchComponent::ebch_16_11();
+    let product = ProductCode::new(component.clone());
+
+    let turbo = TurboDecoder::with_config(component, fig3_turbo_config()).unwrap();
 
     let channel = BpskAwgnChannel;
     let mut rng = StdRng::seed_from_u64(12345);
@@ -118,6 +121,7 @@ fn test_fig3_ldpc_simulation_runner() {
         min_errors: 1,
         max_frames: 5,
         max_decoder_iterations: 50,
+        link: None,
         rng_seed: Some(99),
         output_path: None,
         checkpoint_dir: None,
@@ -178,8 +182,13 @@ fn test_fig1_nr5g_ldpc_encode_decode() {
 
 #[test]
 fn test_csv_output_format() {
-    use gf2_coding::simulation::SimulationResults;
+    use gf2_coding::simulation::{LinkIdentity, SimulationResults};
 
+    let link = LinkIdentity::new(
+        "product component=ebch_16_11".parse().unwrap(),
+        "bpsk awgn".parse().unwrap(),
+        (&fig3_turbo_config()).into(),
+    );
     let results = SimulationResults {
         points: vec![gf2_coding::simulation::SimulationResult {
             eb_n0_db: EbN0Db(2.5),
@@ -192,6 +201,7 @@ fn test_csv_output_format() {
             num_frames: 50,
             num_frame_errors: 3,
             rng_seed: Some(42),
+            link: Some(link.clone()),
         }],
     };
 
@@ -199,6 +209,7 @@ fn test_csv_output_format() {
     assert!(csv.contains("eb_n0_db"));
     assert!(csv.contains("2.5"));
     assert!(csv.contains("0.01"));
+    assert!(csv.trim_end().ends_with(&link.to_string()), "{csv}");
 }
 
 use gf2_coding::simulation::count_bit_errors;

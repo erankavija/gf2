@@ -614,9 +614,9 @@ pub enum ComponentEngine {
     /// BCJR on an AMD GPU through HIP/ROCm, one kernel launch for all rows or
     /// all columns.
     ///
-    /// The CPU BCJR decoder, which decodes to the same output, takes over in a
-    /// build without the `hip` feature, with one `tracing` warning per process
-    /// under `sim-observability`, and after a recoverable HIP failure.
+    /// The CPU BCJR decoder takes over in a build without the `hip` feature,
+    /// with one `tracing` warning per process under `sim-observability`, and
+    /// after a recoverable HIP failure.
     /// [`TurboDecoder::with_config`] and [`TurboDecoder::try_decode`] return
     /// the other HIP failures.
     GpuBcjr,
@@ -960,7 +960,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     /// a GPU BCJR batch as a value.
     ///
     /// A batch whose device decode fails recoverably is decoded on the CPU
-    /// BCJR decoder, which yields the same output.
+    /// BCJR decoder.
     ///
     /// # Errors
     ///

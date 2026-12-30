@@ -23,8 +23,8 @@ use crate::executor::{RunPlan, Scheduler};
 use crate::frame_sim::DvbT2BicmFrameSim;
 use crate::pipeline::Pipeline;
 use crate::snr_checkpoint::{
-    pipeline_hash_for_route, run_snr_point_checkpointed, CheckpointReader, CheckpointV4,
-    CheckpointWriter, CheckpointedRun, SweepError,
+    pipeline_hash_for_route, pipeline_link, run_snr_point_checkpointed, CheckpointReader,
+    CheckpointV5, CheckpointWriter, CheckpointedRun, SweepError,
 };
 
 /// Per-stream "in-flight GPU batches" tally.
@@ -224,8 +224,8 @@ impl Scheduler {
     ///
     /// With `resume`, each point's `<checkpoint_dir>/snr_<NNNN>.json` is loaded
     /// first and rejected unless it carries this pipeline's
-    /// [`Scheduler::checkpoint_hash`]: completed points fold their saved counters
-    /// and are skipped; a partial point resumes — on the hybrid path by
+    /// [`pipeline_link`] and [`Scheduler::checkpoint_hash`]: completed points
+    /// fold their saved counters and are skipped; a partial point resumes — on the hybrid path by
     /// restoring each worker's
     /// strided-partition progress from `worker_states[].frames_in_worker`
     /// (worker `w` of `W` continues at global frame `w + frames_in_worker·W`).
@@ -288,8 +288,11 @@ impl Scheduler {
             ))
         })?;
         let expected_hash = self.checkpoint_hash(pipeline);
-        let writer = CheckpointWriter::new(&dir).map_err(SweepError::Io)?;
-        let reader = CheckpointReader::new(dir, expected_hash);
+        let link = pipeline_link(pipeline);
+        let writer = CheckpointWriter::new(&dir)
+            .map_err(SweepError::Io)?
+            .with_link(link.clone());
+        let reader = CheckpointReader::new(dir, expected_hash).with_link(link);
 
         let mut per_point = Vec::with_capacity(config.es_n0_points_db.len());
         let mut interrupted = false;
@@ -400,7 +403,7 @@ impl Scheduler {
         es_n0_db: EsN0Db,
         writer: &CheckpointWriter,
         expected_hash: ConfigHash,
-        resume: Option<CheckpointV4>,
+        resume: Option<CheckpointV5>,
         frame_observer: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<CheckpointedRun, SweepError> {
         #[cfg(feature = "hip")]
@@ -514,7 +517,7 @@ mod hybrid_checkpoint {
             es_n0_db: EsN0Db,
             writer: &CheckpointWriter,
             expected_hash: ConfigHash,
-            resume: Option<CheckpointV4>,
+            resume: Option<CheckpointV5>,
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<CheckpointedRun, SweepError> {
             let num_workers = self.parallelism().get();

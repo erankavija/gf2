@@ -4,7 +4,9 @@
 //! uninterrupted one byte for byte.
 #![cfg(feature = "sim-observability")]
 
-use gf2_coding::simulation::{ChannelModel, SimulationConfig, SimulationError, SimulationRunner};
+use gf2_coding::simulation::{
+    ChannelModel, LinkIdentity, SimulationConfig, SimulationError, SimulationRunner,
+};
 use gf2_coding::{EbN0Db, Llr};
 use std::fs;
 use std::path::Path;
@@ -102,8 +104,10 @@ fn set_token_admits_no_uncoded_point() {
 #[test]
 fn uncoded_interrupt_saves_the_last_point() {
     let dir = tempfile::tempdir().unwrap();
+    let link = LinkIdentity::uncoded("all-zero llrs".parse().unwrap());
     let mut config = SimulationConfig {
         checkpoint_dir: Some(dir.path().to_owned()),
+        link: Some(link),
         eb_n0_points_db: vec![EbN0Db(0.0)],
         max_frames: 5,
         ..SimulationConfig::quick_test()

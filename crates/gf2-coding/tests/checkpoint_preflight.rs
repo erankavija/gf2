@@ -3,13 +3,26 @@
 
 use gf2_coding::checkpoint::{ConfigHash, HashAlgorithm};
 use gf2_coding::simulation::{
-    SimulationConfig, SimulationError, SimulationResult, SimulationRunner,
+    LinkIdentity, SimulationConfig, SimulationError, SimulationResult, SimulationRunner,
 };
 use gf2_coding::EbN0Db;
 use std::fs;
 use std::path::Path;
 
-const HASH: &str = "blake3:40bf75111e0ac70f1dfe85f0cdc281583011c517c0202fef4c57217570c9509e";
+const HASH: &str = "blake3:e5c74b40ee0601f43681844c5dafd7e7f9bae4eef6a707223146783fcb27dc63";
+
+fn link() -> LinkIdentity {
+    LinkIdentity::new(
+        "synthetic".parse().unwrap(),
+        "bpsk awgn".parse().unwrap(),
+        "synthetic".parse().unwrap(),
+    )
+}
+
+/// The content of `config_hash.txt` for [`config`].
+fn marker_text() -> String {
+    format!("{HASH}\n{}\n", link().with_max_iterations(7))
+}
 
 fn config(dir: &Path) -> SimulationConfig {
     SimulationConfig {
@@ -18,6 +31,7 @@ fn config(dir: &Path) -> SimulationConfig {
         min_errors: 3,
         max_frames: 50,
         max_decoder_iterations: 7,
+        link: Some(link()),
         rng_seed: Some(42),
         ..SimulationConfig::quick_test()
     }
@@ -80,8 +94,10 @@ fn point_file() -> String {
   "frames_target": 50,
   "errors_target": 3,
   "completed": true,
-  "config_hash": "{HASH}"
-}}"#
+  "config_hash": "{HASH}",
+  "link": "{}"
+}}"#,
+        link().with_max_iterations(7)
     )
 }
 
@@ -92,7 +108,7 @@ fn existing_bytes_resume_and_only_a_missing_point_runs() {
     let marker = dir.path().join("config_hash.txt");
     let first = dir.path().join("snr_0000.json");
     let checkpoint = point_file();
-    fs::write(&marker, HASH).unwrap();
+    fs::write(&marker, marker_text()).unwrap();
     fs::write(&first, &checkpoint).unwrap();
     let mut ran = Vec::new();
     SimulationRunner::run_points(&cfg, |i, db, _| {
@@ -110,7 +126,7 @@ fn existing_bytes_resume_and_only_a_missing_point_runs() {
     })
     .unwrap();
     assert_eq!(ran, [0]);
-    assert_eq!(fs::read_to_string(marker).unwrap(), HASH);
+    assert_eq!(fs::read_to_string(marker).unwrap(), marker_text());
     assert_eq!(fs::read_to_string(first).unwrap(), checkpoint);
 }
 
@@ -121,7 +137,7 @@ fn unreadable_point_is_not_missing() {
     let later = dir.path().join("snr_0001.json");
     // A directory cannot be read as a checkpoint, even by privileged test runners.
     fs::create_dir(&later).unwrap();
-    fs::write(dir.path().join("config_hash.txt"), HASH).unwrap();
+    fs::write(dir.path().join("config_hash.txt"), marker_text()).unwrap();
     let mut ran = Vec::new();
     let error = SimulationRunner::run_points(&cfg, |i, db, _| {
         ran.push(i);
@@ -214,7 +230,7 @@ fn legacy_query_totals_are_refused_before_resume() {
         }
         let bytes = serde_json::to_vec_pretty(&old).unwrap();
         fs::write(&later, &bytes).unwrap();
-        fs::write(&marker, HASH).unwrap();
+        fs::write(&marker, marker_text()).unwrap();
         let error = SimulationRunner::run_points(&cfg, |_, _, _| unreachable!()).unwrap_err();
         assert!(
             matches!(error, SimulationError::InvalidCheckpoint { ref path, .. } if path == &later)
@@ -222,7 +238,7 @@ fn legacy_query_totals_are_refused_before_resume() {
         assert!(error.to_string().contains("decoder_queries"));
         assert!(!first.exists());
         assert_eq!(fs::read(&later).unwrap(), bytes);
-        assert_eq!(fs::read_to_string(&marker).unwrap(), HASH);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), marker_text());
     }
 }
 

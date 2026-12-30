@@ -24,8 +24,8 @@ use gf2_coding::simulation::campaign::{
     ChannelKind, ComponentCode, CurveType, GldpcVariant, LdpcAlgorithm,
 };
 use gf2_coding::simulation::{
-    BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationResult, SimulationResults,
-    SimulationRunner,
+    BpskAwgnChannel, ChannelModel, IdentityPart, LinkIdentity, SimulationConfig, SimulationResult,
+    SimulationResults, SimulationRunner,
 };
 use gf2_coding::traits::block::BlockCode;
 
@@ -48,7 +48,32 @@ enum AnyChannel {
     Rician(QpskRicianChannelModel, RicianConfig),
 }
 
+/// The identity part that `text` spells.
+fn identity_part(text: String) -> IdentityPart {
+    text.parse()
+        .expect("the runner's descriptions are valid identity parts")
+}
+
 impl AnyChannel {
+    /// The modulation, channel, their parameters and the demapping.
+    fn identity(&self) -> IdentityPart {
+        match self {
+            AnyChannel::Awgn(channel) => channel.into(),
+            AnyChannel::Rician(_, config) => {
+                let RicianConfig {
+                    k_factor,
+                    coherence_block,
+                    taps,
+                } = config;
+                identity_part(format!(
+                    "qpsk rician k_factor={k_factor} coherence_block={coherence_block} \
+                     taps={taps} demap={}",
+                    self.demap_method().name()
+                ))
+            }
+        }
+    }
+
     /// Checks that a codeword of `n` bits fits one frame of the channel.
     fn check_codeword(&self, n: usize) -> Result<(), String> {
         let AnyChannel::Rician(_, config) = self else {
@@ -312,6 +337,14 @@ impl TurboConfig {
         Some(config)
     }
 
+    /// The decoder that [`product_decoder`] builds.
+    fn identity(&self) -> IdentityPart {
+        match self.chase_config() {
+            Some(config) => IdentityPart::from(&config),
+            None => IdentityPart::from(&build_turbo_decoder_config(self)),
+        }
+    }
+
     fn requests_gpu(&self) -> bool {
         self.chase_pyndiah.is_none() && self.engine == ComponentEngine::GpuBcjr
     }
@@ -516,6 +549,8 @@ impl CurveConfig {
     }
 }
 
+/// The sweep of `curve` without its link, which [`run_curve`] adds once it has
+/// resolved the code and the decoder.
 fn build_sim_config(
     curve: &CurveConfig,
     output_dir: &str,
@@ -529,6 +564,7 @@ fn build_sim_config(
         min_errors: curve.min_errors,
         max_frames: curve.max_frames,
         max_decoder_iterations,
+        link: None,
         rng_seed: Some(seed),
         output_path: Some(PathBuf::from(output_csv)),
         checkpoint_dir: curve.checkpoint_dir.as_ref().map(|root| root.join(&stem)),
@@ -549,11 +585,18 @@ fn run_curve(
     if curve.checkpoint_dir.is_some() {
         return Err("checkpoint_dir requires sim-observability".into());
     }
-    let config = SimulationConfig {
+    let mut config = SimulationConfig {
         interrupt: Arc::clone(interrupt),
         ..build_sim_config(curve, output_dir, seed)?
     };
     let channel = build_channel(curve.channel.as_ref())?;
+    let link = |code: String, decoder: IdentityPart| {
+        Some(LinkIdentity::new(
+            identity_part(code),
+            channel.identity(),
+            decoder,
+        ))
+    };
 
     let results = match curve.curve_type {
         CurveType::Ldpc => {
@@ -571,25 +614,22 @@ fn run_curve(
             channel.check_codeword(n)?;
             let rm_code =
                 QuasiCyclicLdpc::nr_5g_rate_matched(bg, n, k).map_err(|e| e.to_string())?;
+            let decoder_config = DecoderConfig::new(algorithm, true);
+            let mut decoder = Nr5gRateMatchedDecoder::with_config(rm_code.clone(), decoder_config);
+            config.link = link(
+                format!("nr_5g bg={} n={n} k={k}", bg.number()),
+                decoder.config().into(),
+            );
 
             if parallel {
                 let rm_f = rm_code.clone();
                 SimulationRunner::run_coded_iterative_parallel(
                     &rm_code,
-                    move || {
-                        Nr5gRateMatchedDecoder::with_config(
-                            rm_f.clone(),
-                            DecoderConfig::new(algorithm, true),
-                        )
-                    },
+                    move || Nr5gRateMatchedDecoder::with_config(rm_f.clone(), decoder_config),
                     &channel,
                     &config,
                 )
             } else {
-                let mut decoder = Nr5gRateMatchedDecoder::with_config(
-                    rm_code.clone(),
-                    DecoderConfig::new(algorithm, true),
-                );
                 SimulationRunner::run_coded_iterative(&rm_code, &mut decoder, &channel, &config)
             }
             .map_err(|e| e.to_string())?
@@ -602,6 +642,10 @@ fn run_curve(
                 .turbo
                 .as_ref()
                 .ok_or("product curve requires `turbo` config")?;
+            config.link = link(
+                format!("product component={}", component.name()),
+                turbo_cfg.identity(),
+            );
 
             let notice = turbo_cfg.requests_gpu().then(|| {
                 let name = curve.name.clone();
@@ -701,6 +745,10 @@ fn run_curve(
                     alpha: sc.alpha,
                     llr_saturation: sc.llr_saturation,
                 },
+            );
+            config.link = link(
+                format!("gldpc variant={}", variant.name()),
+                (&decoder_config).into(),
             );
             let decoder_code = code.clone();
             let make_decoder =
@@ -1963,6 +2011,7 @@ taps = 4
             min_errors: 5,
             max_frames: 4000,
             max_decoder_iterations: 4,
+            link: None,
             rng_seed: Some(7),
             output_path: None,
             checkpoint_dir: None,
@@ -2000,6 +2049,7 @@ taps = 4
             min_errors: 1,
             max_frames: 1,
             max_decoder_iterations: 1,
+            link: None,
             rng_seed: Some(1),
             output_path: None,
             checkpoint_dir: None,

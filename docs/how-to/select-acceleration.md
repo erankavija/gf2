@@ -411,7 +411,7 @@ The consumers handle HIP failures differently
 upload as `GpuDemapperError::Device`, and a failed demap launch panics. In `gf2-sim`, `strict_gpu` on the
 pipeline configuration, or `--strict-gpu`, makes device memory exhaustion
 fatal. In a build without the `hip` feature, `ComponentEngine::GpuBcjr` decodes
-with the CPU BCJR decoder to the same output and logs one `tracing` warning.
+with the CPU BCJR decoder and logs one `tracing` warning.
 
 `gf2_kernels_hip::host::device_mem_info` returns `Ok` when a device is
 visible. Check the device paths against the CPU on the target device:

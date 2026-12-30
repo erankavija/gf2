@@ -9,8 +9,8 @@ use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedCode, Nr5gRateMatchedDecoder};
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
 use gf2_coding::simulation::{
-    BpskAwgnChannel, SimulationConfig, SimulationError, SimulationResult, SimulationResults,
-    SimulationRunner,
+    BpskAwgnChannel, LinkIdentity, SimulationConfig, SimulationError, SimulationResult,
+    SimulationResults, SimulationRunner,
 };
 use gf2_coding::EbN0Db;
 use rand::Rng;
@@ -82,6 +82,13 @@ fn config(points: &[f64]) -> SimulationConfig {
     config.min_errors = 2;
     config.max_frames = 3;
     config.max_decoder_iterations = 1;
+    // Every sweep of this file writes to a directory of its own.
+    let part = |text: &str| text.parse().unwrap();
+    config.link = Some(LinkIdentity::new(
+        part("test code"),
+        part("bpsk awgn"),
+        part("test decoder"),
+    ));
     config
 }
 
@@ -246,11 +253,16 @@ fn a_csv_without_one_recorded_seed_is_refused() {
     for (name, sweep) in resumable() {
         let (_, stored) = full_and_prefix(sweep, 42, 2);
         // The layout without the seed column, and an empty seed field.
-        let cut = |line: &str| line.rsplit_once(',').unwrap().0.to_owned();
+        let with_seed = |line: &str, seed: &str| {
+            let mut fields: Vec<_> = line.split(',').collect();
+            fields[9] = seed;
+            fields.join(",") + "\n"
+        };
+        let cut = |line: &str| line.rsplitn(3, ',').last().unwrap().to_owned();
         let old: String = stored.lines().map(|l| cut(l) + "\n").collect();
         let mut lines = stored.lines();
         let mut blank = format!("{}\n", lines.next().unwrap());
-        blank.extend(lines.map(|l| cut(l) + ",\n"));
+        blank.extend(lines.map(|l| with_seed(l, "")));
         for file in [&old, &blank] {
             for seed in [Some(42), None] {
                 let refusal = resume(sweep, file, seed).unwrap_err();

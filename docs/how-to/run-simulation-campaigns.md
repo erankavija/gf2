@@ -112,9 +112,8 @@ that runs them handles SIGINT by setting that token, or the
 `PipelineConfig::interrupt` token of a gf2-sim campaign.
 
 The CSV is the default resume record. Rerunning the same command reuses
-rows whose frame-error count reached `min_errors`. Parallel product curves
-also reuse rows that reached `max_frames`. Other missing or incomplete
-points start from their first frame.
+rows whose counts reached `min_errors` frame errors or `max_frames` frames.
+Other missing or incomplete points start from their first frame.
 
 For per-point JSON checkpoints, set `checkpoint_dir = "checkpoints"` in a
 `[[curve]]` table. Like `output_dir`, this path resolves against the working
@@ -147,11 +146,38 @@ field records an unavailable count. A missing field or an incompatible header
 leaves the query units ambiguous. Choose fresh output and checkpoint
 directories in that case.
 
-The CSV does not record the code, the decoder, the channel or the stopping
-rule. Use fresh output and checkpoint directories after changing one of them.
-A checkpoint directory records a hash of the seed, the points, the stopping
-rule and the stream scheme, and the runner refuses one whose hash differs. A
-CSV and a checkpoint directory used together have the same seed.
+CSV rows, in the column `link`, and checkpoints record what the frames were
+simulated with: the code, the channel with its modulation and demapping, the
+decoder with every parameter, and the iteration cap. `sim_runner` writes the
+values that the decoder runs with, including those the campaign file leaves to
+the library's defaults. The runner refuses to resume results of another link,
+or results that record none, names each difference and leaves the files
+unchanged:
+
+```text
+cannot resume from <output_dir>/bg2_nms.csv: its results belong to another simulation.
+  decoder:
+    stored:    nms alpha=0.75 early_termination=true
+    requested: nms alpha=0.5 early_termination=true
+The file is unchanged. Resume with the configuration that produced it, or choose a fresh path.
+```
+
+To keep both curves, choose another `output_dir` and `checkpoint_dir` or
+another curve name.
+
+A library sweep describes its code, channel and decoder in
+`SimulationConfig::link`. The library's decoder configurations convert into
+their description, and `LinkIdentity::uncoded` describes an uncoded sweep.
+`SimulationRunner::run_uncoded_ber` supplies its own link. Any other sweep
+without a link runs and writes its CSV.
+It cannot continue a CSV that holds rows, and it cannot use a checkpoint
+directory.
+
+The CSV does not record the stopping rule: a stored row counts as finished when
+it reaches the current `min_errors` or `max_frames`. A checkpoint directory
+also records a hash of the link, the seed, the points, the stopping rule and
+the stream scheme, and the runner refuses one whose hash differs. A CSV and a
+checkpoint directory used together have the same seed and link.
 
 The [runner](../../crates/gf2-coding/src/bin/sim_runner.rs) delegates point
 completion to the [simulation library](../../crates/gf2-coding/src/simulation.rs).
@@ -175,7 +201,8 @@ in-flight work reach a checkpoint boundary before the sweep stops. SIGTERM
 ends the process without requesting a flush. Repeat the same command with
 `--resume` to continue from the last checkpoint on disk. The checkpoint identity covers the run configuration, link and
 effective CPU or hybrid decode route, including the injected fallback schedule.
-A mismatch on resume leaves the saved checkpoint intact. A checkpoint of
+A mismatch on resume names the differing part of the link, or both hashes when
+the links agree, and leaves the saved checkpoint intact. A checkpoint of
 another schema version is refused, because its frames may come from other
 random streams: run the sweep from the start in a new output directory. The
 output directory can be relocated. Starting a run without

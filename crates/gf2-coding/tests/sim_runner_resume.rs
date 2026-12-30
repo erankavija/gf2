@@ -6,9 +6,9 @@ use gf2_coding::simulation::{count_bit_errors, BpskAwgnChannel, ChannelModel, Si
 use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, SeedableRng};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
@@ -354,7 +354,7 @@ fn a_csv_of_another_seed_is_refused() {
         let csv = dir.path().join("results/sample.csv");
         let _ = fs::remove_file(&csv);
         let stored = complete(dir.path(), parallel);
-        assert!(stored.lines().skip(1).all(|row| row.ends_with(",42")));
+        assert!(stored.lines().skip(1).all(|row| row.contains(",42,")));
         let refused = command(dir.path(), parallel)
             .args(["--seed", "7"])
             .output()
@@ -363,6 +363,144 @@ fn a_csv_of_another_seed_is_refused() {
         assert!(!refused.status.success());
         assert!(stderr.contains("Result CSV seed mismatch"), "{stderr}");
         assert_eq!(fs::read_to_string(&csv).unwrap(), stored);
+    }
+}
+
+/// Every file below `dir` with its bytes.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// Stores a sweep at `scale = 0.75` without its last point, then resumes it at
+/// `scale = 0.5`. The sweep is refused with both factors named, and every file
+/// stays as it was.
+fn assert_another_factor_is_refused(checkpoint: bool) {
+    for parallel in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let at_scale = |scale: &str| {
+            let curve = format!("{LDPC}scale = {scale}\n");
+            campaign(path, &curve, checkpoint, SWEEP, 1, 2);
+        };
+        at_scale("0.75");
+        let full = complete(path, parallel);
+        let csv = path.join("results/sample.csv");
+        if checkpoint {
+            fs::remove_file(&csv).unwrap();
+            fs::remove_file(path.join("checkpoints/sample/snr_0004.json")).unwrap();
+        } else {
+            let kept: String = full.lines().take(5).map(|l| format!("{l}\n")).collect();
+            fs::write(&csv, kept).unwrap();
+        }
+
+        at_scale("0.5");
+        let stored = snapshot(path);
+        let output = command(path, parallel).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "parallel={parallel}: the sweep at 0.5 resumed points decoded at 0.75\n{stderr}"
+        );
+        for factor in ["alpha=0.75", "alpha=0.5"] {
+            assert!(stderr.contains(factor), "{factor}: {stderr}");
+        }
+        assert!(
+            snapshot(path) == stored,
+            "parallel={parallel}: files changed"
+        );
+    }
+}
+
+#[test]
+fn a_checkpoint_of_another_factor_is_refused() {
+    assert_another_factor_is_refused(true);
+}
+
+#[test]
+fn a_csv_of_another_factor_is_refused() {
+    assert_another_factor_is_refused(false);
+}
+
+/// The link in the last column of a CSV row.
+fn stored_link(csv: &str) -> &str {
+    csv.lines().last().unwrap().rsplit_once(',').unwrap().1
+}
+
+/// The CSV names the values that the curve runs with, defaults included, and
+/// a change to any of them is refused.
+#[test]
+fn a_csv_names_the_resolved_link_and_refuses_another() {
+    let rician = "channel = { kind = 'rician', k_factor = 5.0, coherence_block = 512, taps = 1 }\n";
+    let offset = LDPC.replace("nms", "offset_ms") + "scale = 0.75\n";
+    let with_rician = format!("{LDPC}{rician}");
+    let cases: [(&str, String, &[&str]); 10] = [
+        (LDPC, LDPC.replace("k = 8", "k = 10"), &["k=8", "k=10"]),
+        (
+            LDPC,
+            LDPC.replace("graph = 2", "graph = 1"),
+            &["bg=2", "bg=1"],
+        ),
+        (LDPC, with_rician.clone(), &["bpsk awgn", "qpsk rician"]),
+        (
+            &with_rician,
+            with_rician.replace("5.0", "4.0"),
+            &["k_factor=5", "k_factor=4"],
+        ),
+        (LDPC, offset, &["nms alpha=", "offset_ms beta=0.75"]),
+        (LDPC, format!("{LDPC}scale = 0.5\n"), &["nms alpha=0.5"]),
+        (
+            PRODUCT,
+            PRODUCT.replace("ebch_16_11", "ebch_16_7"),
+            &["ebch_16_11", "ebch_16_7"],
+        ),
+        (
+            PRODUCT,
+            PRODUCT.replace("alpha = 0.5", "alpha = 0.25"),
+            &["sogrand", "alpha=0.5", "alpha=0.25"],
+        ),
+        (
+            PRODUCT,
+            PRODUCT.replace("alpha", "engine = 'bcjr', alpha"),
+            &["turbo sogrand", "turbo bcjr"],
+        ),
+        (
+            GLDPC,
+            GLDPC.replace("list_size = 1", "alpha = 0.5, list_size = 1"),
+            &["alpha=0.7", "alpha=0.5"],
+        ),
+    ];
+    for (stored, requested, named) in cases {
+        for parallel in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path();
+            let snr = "start = 0.0, stop = 0.0, step = 1.0";
+            campaign(path, stored, false, snr, 1, 1);
+            let csv = complete(path, parallel);
+            assert!(stored_link(&csv).starts_with("code="), "{csv}");
+            assert_eq!(complete(path, parallel), csv, "{stored}");
+
+            campaign(path, &requested, false, snr, 1, 1);
+            let files = snapshot(path);
+            let output = command(path, parallel).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{requested}: {stderr}");
+            for text in named {
+                assert!(stderr.contains(text), "{text}: {stderr}");
+            }
+            assert!(snapshot(path) == files, "{requested}: files changed");
+        }
     }
 }
 

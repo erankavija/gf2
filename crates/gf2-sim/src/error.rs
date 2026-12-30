@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::checkpoint::ConfigHash;
 use crate::graph::StageId;
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
+use gf2_coding::simulation::LinkIdentity;
 #[cfg(feature = "hip")]
 use gf2_kernels_hip::host::DeviceId;
 
@@ -208,6 +209,16 @@ pub enum BuildError {
         /// What the file's content violates.
         source: serde_json::Error,
     },
+    /// A loaded checkpoint records another code, channel or decoder than the
+    /// live run, or one of the two names none; the resume aborts.
+    LinkMismatch {
+        /// The checkpoint file.
+        path: PathBuf,
+        /// The link recorded in the loaded checkpoint.
+        loaded: Option<Box<LinkIdentity>>,
+        /// The link of the live run.
+        expected: Option<Box<LinkIdentity>>,
+    },
     /// A loaded checkpoint's `config_hash` does not match the identity of the
     /// live run ([`pipeline_config_hash`](crate::snr_checkpoint::pipeline_config_hash)
     /// for a [`Pipeline`](crate::Pipeline) sweep); the resume aborts.
@@ -245,6 +256,21 @@ impl std::fmt::Display for BuildError {
             ),
             Self::CheckpointUnreadable { path, source } => write!(f, "cannot read checkpoint {}: {source}", path.display()),
             Self::CheckpointInvalid { path, source } => write!(f, "invalid checkpoint {}: {source}", path.display()),
+            Self::LinkMismatch { path, loaded, expected } => {
+                write!(f, "checkpoint {} belongs to another simulation.", path.display())?;
+                if let (Some(loaded), Some(expected)) = (loaded, expected) {
+                    loaded.write_differences(expected, f)?;
+                } else {
+                    let text = |link: &Option<Box<LinkIdentity>>| {
+                        link.as_ref().map_or_else(|| "none".to_owned(), ToString::to_string)
+                    };
+                    write!(f, "\n  stored:    {}\n  requested: {}", text(loaded), text(expected))?;
+                }
+                f.write_str(
+                    "\nThe file is unchanged. Resume with the configuration that produced it, or \
+                     choose a fresh checkpoint directory.",
+                )
+            }
             Self::ConfigHashMismatch { loaded, expected } => write!(f, "checkpoint configuration hash {loaded} does not match {expected}"),
         }
     }
