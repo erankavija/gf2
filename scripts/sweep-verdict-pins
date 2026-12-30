@@ -5,7 +5,7 @@ Run through scripts/tracker-env from a linked worktree.
 """
 
 import sys
-# Bare stream name until @/issue/d1eba151 classifies extensionless scripts.
+# Bare stream name: the reference checker reads an extensionless file as prose.
 from sys import stderr
 
 from landing_gates import GitError, JitError, JitUnavailable, sweep_verdict_pins
