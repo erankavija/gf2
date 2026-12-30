@@ -308,8 +308,44 @@ fn calibration_and_qualification_require_clearance_for_other_decoders() {
     let words = ["horizontal-ms", "none", "f32"].map(str::to_owned);
     let other = ["vertical-ms", "none", "f32"].map(str::to_owned);
     let mut record = serde_json::json!({
-        "codes": {"dvb-t2-r12": {"candidates": {"1": ["horizontal-ms none f32"]}}}
+        "cells": [[1, 1, "compact"]],
+        "codes": {"dvb-t2-r12": {
+            "candidates": {"1": ["horizontal-ms none f32"]},
+            "gf2": {"vertical-ms none f32": {"frozen": "qualified"}}
+        }}
     });
+    let timing = || {
+        let output = std::process::Command::new("python3")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "-B",
+                "-c",
+                r#"
+import json, sys
+from speed_screen import Screen
+with open(sys.argv[1]) as source:
+    state = json.load(source)
+inventory = {"aff3ct": lambda *_: [], "gf2": lambda *_: ["vertical-ms none f32"]}
+screen = Screen(state, inventory, [])
+try:
+    runs = screen.plan(3)
+except ValueError as error:
+    if "no recorded clearance" not in str(error):
+        raise
+    runs = []
+print(json.dumps([run["configuration"] for run in runs]))
+"#,
+            ])
+            .arg(&state)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Vec<String>>(&output.stdout).unwrap()
+    };
     for clearance in [
         None,
         Some(serde_json::json!(" \t")),
@@ -320,6 +356,7 @@ fn calibration_and_qualification_require_clearance_for_other_decoders() {
             record["clearance"] = clearance;
         }
         fs::write(&state, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(timing().is_empty());
         for stage in [Stage::Calibration, Stage::Qualification] {
             let check = |side, words| check_clearance(&state, stage, side, "dvb-t2-r12", words);
             assert!(check(Side::Aff3ct, &words).is_ok());
@@ -329,6 +366,7 @@ fn calibration_and_qualification_require_clearance_for_other_decoders() {
     }
     record["clearance"] = serde_json::json!("decision recorded");
     fs::write(&state, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert_eq!(timing(), [other.join(" ")]);
     assert!(check_clearance(
         &state,
         Stage::Qualification,
