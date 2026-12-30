@@ -14,6 +14,7 @@ QUICK_COMPARE_QUALIFIED names a file of `CODE KIND SIMD PRECISION` lines, the
 AFF3CT configurations that passed their error-rate qualification.
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -21,8 +22,8 @@ import sys
 
 # Timed calls an arm needs for a lower bound and for a ratio.
 RATIO_CALLS = 100
-# Probability of one bound of such a reading missing the median call time.
-MISS = 1e-8
+# One bound of such a reading misses the median call time at most once in this many.
+MISS_ODDS = 10**8
 # How much faster a worker is assumed to run at most beside others than alone.
 WORKER_FACTOR = 2
 
@@ -35,12 +36,17 @@ def timed_calls(run):
     return min(map(len, run["call_ns"]))
 
 
+@functools.cache
 def bound_rank(calls):
-    """The largest rank whose ordered call time exceeds the median with probability MISS at most."""
-    rank, term, missed = 0, 0.5 ** calls, 0.5 ** calls
-    while missed <= MISS:
+    """The largest rank whose ordered call time exceeds the median at most once in MISS_ODDS.
+
+    Integers count the outcomes out of 2**calls; that probability is no float
+    from 1,075 calls on.
+    """
+    rank, term, missed = 0, 1, 1
+    while missed * MISS_ODDS <= 2**calls:
         rank += 1
-        term *= (calls - rank + 1) / rank
+        term = term * (calls - rank + 1) // rank
         missed += term
     return max(rank, 1)
 

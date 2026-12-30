@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import shutil
 from pathlib import Path
@@ -382,6 +383,21 @@ def test_bounds_come_from_the_ordered_calls_of_every_worker():
     slower = [[time + offset for time in hundred] for offset in (0, 1000, 200)]
     assert bounds(reading("gf2", "a", slower)["run"]) == \
         (frames_per_second(3, 278), frames_per_second(3, 223))
+
+
+@pytest.mark.parametrize("calls", [100, 101, 1_074, 1_075, 1_100, 20_000])
+def test_a_bound_takes_the_largest_rank_of_its_probability(calls):
+    from comparison_readings import bound_rank
+
+    rank = bound_rank(calls)
+    # Of 2**calls equally likely outcomes, those with fewer than `rank` calls
+    # below the median miss it.
+    term = missed = 1
+    for below in range(1, rank):
+        term = term * (calls - below + 1) // below
+        missed += term
+    assert missed * 10**8 <= 2**calls < (missed + math.comb(calls, rank)) * 10**8
+    assert calls != 100 or rank == 23
 
 
 def test_a_ratio_needs_a_hundred_calls_of_both_arms():
