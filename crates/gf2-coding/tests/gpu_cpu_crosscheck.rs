@@ -1,14 +1,70 @@
-//! Cross-validation: GPU BCJR vs CPU BCJR.
+//! GPU BCJR against CPU BCJR: the agreement that `ComponentEngine::GpuBcjr`
+//! declares for a posteriori LLRs, extrinsic LLRs and turbo decisions.
 
 #![cfg(feature = "hip")]
 
 use gf2_coding::bcjr::BcjrDecoder;
 use gf2_coding::drm::DrmCode;
 use gf2_coding::llr::Llr;
+use gf2_coding::product::{
+    ComponentEngine, ExtendedBchComponent, ProductCode, ProductComponent, TurboDecoder,
+    TurboDecoderConfig,
+};
+use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::traits::block::{BlockEncoder, ParityCheckMatrixAccess};
+use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use gf2_kernels_hip::host::DeviceId;
 use gf2_kernels_hip::{extract_h_cols, GpuBcjrBatch};
+use proptest::prelude::*;
+use rand::{rngs::StdRng, SeedableRng};
+
+/// Bounds on the LLR difference for the input magnitudes of these tests, up to
+/// 10 for Hamming (7,4) and 8 for dRM (32,21).
+const HAMMING_BOUND: f32 = 0.01;
+const DRM_BOUND: f32 = 0.2;
+
+/// Compares the `(app, extrinsic)` rows of the device with the CPU decoder. A
+/// hard decision can then differ only where the magnitude is below `bound`.
+fn assert_agree(
+    label: &str,
+    cpu: &BcjrDecoder,
+    inputs: &[Vec<f32>],
+    (app, extrinsic): &(Vec<Vec<f32>>, Vec<Vec<f32>>),
+    bound: f32,
+) {
+    assert_eq!((app.len(), extrinsic.len()), (inputs.len(), inputs.len()));
+    let largest = |gpu: &[f32], cpu: &[Llr]| {
+        assert_eq!(gpu.len(), cpu.len());
+        gpu.iter()
+            .zip(cpu)
+            .map(|(gpu, cpu)| (gpu - cpu.value()).abs())
+            .fold(0.0, |a: f32, b| {
+                // `f32::max` drops a NaN operand; keep it so the bound check fails.
+                if a.is_nan() || b.is_nan() {
+                    f32::NAN
+                } else {
+                    a.max(b)
+                }
+            })
+    };
+    let (mut app_gap, mut extrinsic_gap) = (0.0f32, 0.0f32);
+    for (frame, input) in inputs.iter().enumerate() {
+        let llrs: Vec<Llr> = input.iter().map(|&v| Llr::new(v)).collect();
+        let expected = cpu.decode_siso(&llrs);
+        let gaps = [
+            largest(&app[frame], &expected.app_llrs),
+            largest(&extrinsic[frame], &expected.extrinsic_llrs),
+        ];
+        assert!(
+            gaps.iter().all(|gap| *gap < bound),
+            "{label}, frame {frame}: a posteriori and extrinsic differ by {gaps:?}"
+        );
+        app_gap = app_gap.max(gaps[0]);
+        extrinsic_gap = extrinsic_gap.max(gaps[1]);
+    }
+    eprintln!("{label}: a posteriori within {app_gap:e}, extrinsic within {extrinsic_gap:e}");
+}
 
 #[test]
 fn test_gpu_cpu_hamming74_crosscheck() {
@@ -49,29 +105,9 @@ fn test_gpu_cpu_hamming74_crosscheck() {
         vec![3.0, 3.0, 3.0, -3.0, -3.0, -3.0, 0.0],
     ];
 
-    let (gpu_app, _gpu_ext) = gpu.decode_batch(&test_vectors).unwrap();
+    let output = gpu.decode_batch(&test_vectors).unwrap();
 
-    for (idx, llrs) in test_vectors.iter().enumerate() {
-        let cpu_input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
-        let cpu_result = cpu.decode_siso(&cpu_input);
-
-        for (j, (gpu_val, cpu_llr)) in gpu_app[idx]
-            .iter()
-            .zip(cpu_result.app_llrs.iter())
-            .enumerate()
-        {
-            let diff = (gpu_val - cpu_llr.value()).abs();
-            assert!(
-                diff < 0.01,
-                "Hamming(7,4) vector {}, bit {}: GPU={:.4}, CPU={:.4}, diff={:.4}",
-                idx,
-                j,
-                gpu_val,
-                cpu_llr.value(),
-                diff
-            );
-        }
-    }
+    assert_agree("Hamming (7,4)", &cpu, &test_vectors, &output, HAMMING_BOUND);
 }
 
 #[test]
@@ -95,37 +131,9 @@ fn test_gpu_cpu_drm32_noiseless_crosscheck() {
         inputs.push(llrs);
     }
 
-    let (gpu_app, _) = gpu.decode_batch(&inputs).unwrap();
+    let output = gpu.decode_batch(&inputs).unwrap();
 
-    for (idx, llrs) in inputs.iter().enumerate() {
-        let cpu_input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
-        let cpu_result = cpu.decode_siso(&cpu_input);
-
-        for (j, (gpu_val, cpu_llr)) in gpu_app[idx]
-            .iter()
-            .zip(cpu_result.app_llrs.iter())
-            .enumerate()
-        {
-            let diff = (gpu_val - cpu_llr.value()).abs();
-            assert!(
-                diff < 0.2,
-                "dRM(32,21) vector {}, bit {}: GPU={:.4}, CPU={:.4}, diff={:.4}",
-                idx,
-                j,
-                gpu_val,
-                cpu_llr.value(),
-                diff
-            );
-
-            let gpu_hard = *gpu_val < 0.0;
-            let cpu_hard = cpu_llr.hard_decision();
-            assert_eq!(
-                gpu_hard, cpu_hard,
-                "dRM(32,21) vector {}, bit {}: hard decision mismatch",
-                idx, j
-            );
-        }
-    }
+    assert_agree("noiseless dRM (32,21)", &cpu, &inputs, &output, DRM_BOUND);
 }
 
 #[test]
@@ -157,29 +165,9 @@ fn test_gpu_cpu_drm32_noisy_crosscheck() {
         (0..32).map(|j| 3.0 * ((j as f32) * 0.2).sin()).collect(),
     ];
 
-    let (gpu_app, _) = gpu.decode_batch(&test_vectors).unwrap();
+    let output = gpu.decode_batch(&test_vectors).unwrap();
 
-    for (idx, llrs) in test_vectors.iter().enumerate() {
-        let cpu_input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
-        let cpu_result = cpu.decode_siso(&cpu_input);
-
-        for (j, (gpu_val, cpu_llr)) in gpu_app[idx]
-            .iter()
-            .zip(cpu_result.app_llrs.iter())
-            .enumerate()
-        {
-            let diff = (gpu_val - cpu_llr.value()).abs();
-            assert!(
-                diff < 0.2,
-                "noisy dRM vector {}, bit {}: GPU={:.4}, CPU={:.4}, diff={:.4}",
-                idx,
-                j,
-                gpu_val,
-                cpu_llr.value(),
-                diff
-            );
-        }
-    }
+    assert_agree("noisy dRM (32,21)", &cpu, &test_vectors, &output, DRM_BOUND);
 }
 
 #[test]
@@ -201,37 +189,13 @@ fn test_gpu_batch64_matches_serial_cpu() {
         })
         .collect();
 
-    let (gpu_app, _) = gpu.decode_batch(&inputs).unwrap();
+    let output = gpu.decode_batch(&inputs).unwrap();
 
-    for (idx, llrs) in inputs.iter().enumerate() {
-        let cpu_input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
-        let cpu_result = cpu.decode_siso(&cpu_input);
-
-        for (j, (gpu_val, cpu_llr)) in gpu_app[idx]
-            .iter()
-            .zip(cpu_result.app_llrs.iter())
-            .enumerate()
-        {
-            let diff = (gpu_val - cpu_llr.value()).abs();
-            assert!(
-                diff < 0.2,
-                "batch64 idx {}, bit {}: GPU={:.4}, CPU={:.4}, diff={:.4}",
-                idx,
-                j,
-                gpu_val,
-                cpu_llr.value(),
-                diff
-            );
-        }
-    }
+    assert_agree("batch of 64", &cpu, &inputs, &output, DRM_BOUND);
 }
 
 #[test]
 fn test_gpu_turbo_ebch16_convergence() {
-    use gf2_coding::product::{
-        ComponentEngine, ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig,
-    };
-
     let component = ExtendedBchComponent::ebch_16_11();
     let product = ProductCode::new(component.clone());
     let config = TurboDecoderConfig {
@@ -257,8 +221,6 @@ fn test_gpu_turbo_ebch16_convergence() {
     );
 }
 
-use proptest::prelude::*;
-
 proptest! {
     #[test]
     fn prop_gpu_cpu_hamming74_equivalence(
@@ -273,25 +235,9 @@ proptest! {
         let cpu = BcjrDecoder::new(&h).unwrap();
         let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 4, DeviceId::default()).unwrap();
 
-        let cpu_input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
-        let cpu_result = cpu.decode_siso(&cpu_input);
-        let (gpu_app, _) = gpu.decode_batch(&[llrs]).unwrap();
-
-        for (j, (gpu_val, cpu_llr)) in gpu_app[0]
-            .iter()
-            .zip(cpu_result.app_llrs.iter())
-            .enumerate()
-        {
-            let diff = (gpu_val - cpu_llr.value()).abs();
-            prop_assert!(
-                diff < 0.01,
-                "bit {}: GPU={:.4}, CPU={:.4}, diff={:.4}",
-                j,
-                gpu_val,
-                cpu_llr.value(),
-                diff
-            );
-        }
+        let inputs = [llrs];
+        let output = gpu.decode_batch(&inputs).unwrap();
+        assert_agree("random Hamming (7,4)", &cpu, &inputs, &output, HAMMING_BOUND);
     }
 }
 
@@ -309,18 +255,64 @@ fn gpu_batches_match_serial_cpu() {
                     .collect()
             })
             .collect();
-        let (gpu_app, _) = gpu.decode_batch(&inputs).unwrap();
-        assert_eq!(gpu_app.len(), batch_size);
-        for (frame, (gpu_app, input)) in gpu_app.iter().zip(&inputs).enumerate() {
-            let input: Vec<Llr> = input.iter().map(|&v| Llr::new(v)).collect();
-            let expected = cpu.decode_siso(&input).app_llrs;
-            for (j, (gpu, cpu)) in gpu_app.iter().zip(&expected).enumerate() {
-                let difference = (gpu - cpu.value()).abs();
-                assert!(
-                    difference < 0.2,
-                    "batch {batch_size}, frame {frame}, bit {j}"
-                );
-            }
-        }
+        let output = gpu.decode_batch(&inputs).unwrap();
+        assert_agree(
+            &format!("batch of {batch_size}"),
+            &cpu,
+            &inputs,
+            &output,
+            DRM_BOUND,
+        );
     }
+}
+
+/// Decodes noisy frames of the product of `component` at `eb_n0_db` with both
+/// engines and compares the decisions and the iteration counts.
+fn assert_turbo_agrees<C>(component: C, eb_n0_db: f64, frames: u64)
+where
+    C: ProductComponent + Clone,
+{
+    let product = ProductCode::new(component.clone());
+    let decoder = |engine| {
+        let config = TurboDecoderConfig {
+            max_iterations: 6,
+            engine,
+            ..TurboDecoderConfig::default()
+        };
+        let decoder = TurboDecoder::with_config(component.clone(), config).unwrap();
+        assert_eq!(decoder.engine(), engine);
+        decoder
+    };
+    let (gpu, cpu) = (
+        decoder(ComponentEngine::GpuBcjr),
+        decoder(ComponentEngine::Bcjr),
+    );
+    let mut longest = 0;
+    for seed in 0..frames {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let message = BitVec::random(product.k(), &mut rng);
+        let codeword = product.encode(&message).unwrap();
+        let llrs = BpskAwgnChannel.transmit_and_demodulate(
+            &codeword,
+            EbN0Db(eb_n0_db),
+            product.rate(),
+            &mut rng,
+        );
+        let (gpu, cpu) = (gpu.decode(&llrs), cpu.decode(&llrs));
+        assert_eq!(gpu.decoded_bits, cpu.decoded_bits, "frame {seed}: message");
+        assert_eq!(gpu.iterations, cpu.iterations, "frame {seed}: iterations");
+        assert_eq!(gpu.converged, cpu.converged, "frame {seed}: converged");
+        longest = longest.max(cpu.iterations);
+    }
+    assert!(longest > 1, "no frame feeds extrinsic LLRs back twice");
+}
+
+#[test]
+fn turbo_decisions_agree_on_noisy_ebch16_frames() {
+    assert_turbo_agrees(ExtendedBchComponent::ebch_16_11(), 2.5, 32);
+}
+
+#[test]
+fn turbo_decisions_agree_on_noisy_drm32_frames() {
+    assert_turbo_agrees(DrmCode::drm_32_21(), 2.5, 4);
 }

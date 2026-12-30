@@ -4,7 +4,9 @@ use super::campaign::LdpcAlgorithm;
 use crate::gldpc::GldpcDecoderConfig;
 use crate::grand::{OneLineIntercept, OrbGrandConfig};
 use crate::ldpc::{DecoderAlgorithm, DecoderConfig};
-use crate::product::{ChasePyndiahConfig, ComponentEngine, TurboDecoderConfig};
+use crate::product::{
+    ChasePyndiahConfig, ComponentEngine, ProductComponent, TurboDecoder, TurboDecoderConfig,
+};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -17,9 +19,10 @@ use std::str::FromStr;
 /// space and holds no comma, semicolon, double quote or backslash, so it is
 /// stored unescaped in a CSV field and a JSON string.
 ///
-/// The decoder configurations of the library convert into the part that states
-/// every parameter which affects their decisions or counters. Floating-point
-/// parameters print as the shortest decimal that parses back to the value.
+/// The decoder configurations of the library, and [`TurboDecoder`] in place of
+/// its configuration, convert into the part that states every parameter which
+/// affects their decisions or counters. Floating-point parameters print as the
+/// shortest decimal that parses back to the value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct IdentityPart(String);
 
@@ -98,15 +101,23 @@ fn schedule(values: &[f32]) -> String {
     format!("[{}]", values.join(" "))
 }
 
-/// The part names the configured engine, also where [`ComponentEngine::Bcjr`]
-/// takes over for [`ComponentEngine::GpuBcjr`]. The SOGRAND parameters are
-/// stated for the engine that reads them.
-impl From<&TurboDecoderConfig> for IdentityPart {
-    fn from(config: &TurboDecoderConfig) -> Self {
+/// The part names [`TurboDecoder::engine`], the engine that decodes, which is
+/// [`ComponentEngine::Bcjr`] where it replaced [`ComponentEngine::GpuBcjr`].
+/// The SOGRAND parameters are stated for the engine that reads them.
+impl<C: ProductComponent + Clone> From<&TurboDecoder<C>> for IdentityPart {
+    fn from(decoder: &TurboDecoder<C>) -> Self {
+        Self::turbo(decoder.config(), decoder.engine())
+    }
+}
+
+impl IdentityPart {
+    /// The turbo decoder of `config` with `engine` in place of the configured
+    /// one.
+    fn turbo(config: &TurboDecoderConfig, engine: ComponentEngine) -> Self {
         let TurboDecoderConfig {
             max_iterations,
             alpha,
-            engine,
+            engine: _,
             list_size,
             max_queries,
             list_bler_threshold,
@@ -425,13 +436,16 @@ mod tests {
                 ..base()
             },
         ];
-        let mut parts: Vec<_> = sogrand.iter().map(IdentityPart::from).collect();
+        let mut parts: Vec<_> = sogrand
+            .iter()
+            .map(|config| IdentityPart::turbo(config, ComponentEngine::Sogrand))
+            .collect();
         let bcjr = |engine, list_size| {
-            IdentityPart::from(&TurboDecoderConfig {
-                engine,
+            let config = TurboDecoderConfig {
                 list_size,
                 ..base()
-            })
+            };
+            IdentityPart::turbo(&config, engine)
         };
         parts.push(bcjr(ComponentEngine::GpuBcjr, 4));
         parts.push(bcjr(ComponentEngine::Bcjr, 4));

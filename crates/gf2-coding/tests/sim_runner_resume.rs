@@ -504,6 +504,51 @@ fn a_csv_names_the_resolved_link_and_refuses_another() {
     }
 }
 
+/// A `gpu_bcjr` curve that the CPU decodes is a `bcjr` curve: its CSV and
+/// checkpoints name `bcjr`, resume a `bcjr` curve and refuse GPU results.
+#[cfg(not(feature = "hip"))]
+#[test]
+fn a_gpu_bcjr_curve_without_a_device_is_stored_and_resumed_as_bcjr() {
+    let snr = "start = 0.0, stop = 0.0, step = 1.0";
+    let engine = |name| PRODUCT.replace("alpha", &format!("engine = '{name}', alpha"));
+    for parallel in [false, true] {
+        for checkpoint in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path();
+            campaign(path, &engine("gpu_bcjr"), checkpoint, snr, 1, 1);
+            let output = command(path, parallel).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stderr}");
+            let notices = stderr.lines().filter(|l| l.contains("gpu_bcjr")).count();
+            assert_eq!(notices, 1, "{stderr}");
+            let csv_path = path.join("results/sample.csv");
+            let csv = fs::read_to_string(&csv_path).unwrap();
+            assert!(stored_link(&csv).contains("decoder=turbo bcjr"), "{csv}");
+
+            campaign(path, &engine("bcjr"), checkpoint, snr, 1, 1);
+            assert_eq!(complete(path, parallel), csv);
+
+            campaign(path, &engine("gpu_bcjr"), checkpoint, snr, 1, 1);
+            let stored = if checkpoint {
+                fs::remove_file(&csv_path).unwrap();
+                path.join("checkpoints/sample/config_hash.txt")
+            } else {
+                csv_path
+            };
+            let text = fs::read_to_string(&stored).unwrap();
+            fs::write(&stored, text.replace("turbo bcjr", "turbo gpu_bcjr")).unwrap();
+            let files = snapshot(path);
+            let output = command(path, parallel).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{stderr}");
+            for text in ["stored:    turbo gpu_bcjr", "requested: turbo bcjr"] {
+                assert!(stderr.contains(text), "{text}: {stderr}");
+            }
+            assert!(snapshot(path) == files, "files changed");
+        }
+    }
+}
+
 /// The counts equal those of the frames drawn and decoded here one by one,
 /// last point and last frame first, each on a decoder of its own. The key is
 /// written out, so the test pins the documented stream of a frame.

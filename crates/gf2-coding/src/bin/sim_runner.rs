@@ -337,14 +337,7 @@ impl TurboConfig {
         Some(config)
     }
 
-    /// The decoder that [`product_decoder`] builds.
-    fn identity(&self) -> IdentityPart {
-        match self.chase_config() {
-            Some(config) => IdentityPart::from(&config),
-            None => IdentityPart::from(&build_turbo_decoder_config(self)),
-        }
-    }
-
+    #[cfg(not(feature = "hip"))]
     fn requests_gpu(&self) -> bool {
         self.chase_pyndiah.is_none() && self.engine == ComponentEngine::GpuBcjr
     }
@@ -642,83 +635,30 @@ fn run_curve(
                 .turbo
                 .as_ref()
                 .ok_or("product curve requires `turbo` config")?;
-            config.link = link(
-                format!("product component={}", component.name()),
-                turbo_cfg.identity(),
-            );
-
-            let notice = turbo_cfg.requests_gpu().then(|| {
-                let name = curve.name.clone();
-                once_per_curve(move || {
-                    eprintln!("Curve {name} requested gpu_bcjr and is falling back to CPU BCJR.");
-                })
-            });
-
-            // One component instance goes to the encoder, one to the decoder.
+            let product = ProductCurve {
+                name: &curve.name,
+                turbo: turbo_cfg,
+                link: &|decoder| link(format!("product component={}", component.name()), decoder),
+                channel: &channel,
+                config,
+                parallel,
+            };
             match component {
-                ComponentCode::Ebch16x11 => run_product(
-                    ExtendedBchComponent::ebch_16_11(),
-                    ExtendedBchComponent::ebch_16_11(),
-                    turbo_cfg,
-                    notice.as_ref(),
-                    &channel,
-                    &config,
-                    parallel,
-                ),
-                ComponentCode::Ebch16x7 => run_product(
-                    ExtendedBchComponent::ebch_16_7(),
-                    ExtendedBchComponent::ebch_16_7(),
-                    turbo_cfg,
-                    notice.as_ref(),
-                    &channel,
-                    &config,
-                    parallel,
-                ),
-                ComponentCode::Ebch32x26 => run_product(
-                    ExtendedBchComponent::ebch_32_26(),
-                    ExtendedBchComponent::ebch_32_26(),
-                    turbo_cfg,
-                    notice.as_ref(),
-                    &channel,
-                    &config,
-                    parallel,
-                ),
-                ComponentCode::Ebch64x57 => run_product(
-                    ExtendedBchComponent::ebch_64_57(),
-                    ExtendedBchComponent::ebch_64_57(),
-                    turbo_cfg,
-                    notice.as_ref(),
-                    &channel,
-                    &config,
-                    parallel,
-                ),
-                ComponentCode::Crc25x15 => run_product(
-                    CrcCode::crc_25_15(),
-                    CrcCode::crc_25_15(),
-                    turbo_cfg,
-                    notice.as_ref(),
-                    &channel,
-                    &config,
-                    parallel,
-                ),
-                ComponentCode::Drm32x21 => run_product(
-                    DrmCode::drm_32_21(),
-                    DrmCode::drm_32_21(),
-                    turbo_cfg,
-                    notice.as_ref(),
-                    &channel,
-                    &config,
-                    parallel,
-                ),
-                ComponentCode::Drm32x21Dynamic => run_product(
-                    DrmCode::drm_32_21_dynamic(),
-                    DrmCode::drm_32_21_dynamic(),
-                    turbo_cfg,
-                    notice.as_ref(),
-                    &channel,
-                    &config,
-                    parallel,
-                ),
+                ComponentCode::Ebch16x11 => {
+                    run_product(ExtendedBchComponent::ebch_16_11(), product)
+                }
+                ComponentCode::Ebch16x7 => run_product(ExtendedBchComponent::ebch_16_7(), product),
+                ComponentCode::Ebch32x26 => {
+                    run_product(ExtendedBchComponent::ebch_32_26(), product)
+                }
+                ComponentCode::Ebch64x57 => {
+                    run_product(ExtendedBchComponent::ebch_64_57(), product)
+                }
+                ComponentCode::Crc25x15 => run_product(CrcCode::crc_25_15(), product),
+                ComponentCode::Drm32x21 => run_product(DrmCode::drm_32_21(), product),
+                ComponentCode::Drm32x21Dynamic => {
+                    run_product(DrmCode::drm_32_21_dynamic(), product)
+                }
             }?
         }
         CurveType::Gldpc => {
@@ -787,62 +727,91 @@ fn build_turbo_decoder_config(turbo_cfg: &TurboConfig) -> TurboDecoderConfig {
     }
 }
 
-type GpuNotice = Arc<dyn Fn() + Send + Sync + std::panic::RefUnwindSafe>;
-
-// Parallel workers can construct a decoder more than once for the same curve.
-fn once_per_curve(
-    report: impl Fn() + Send + Sync + std::panic::RefUnwindSafe + 'static,
-) -> GpuNotice {
-    let once = std::sync::Once::new();
-    Arc::new(move || once.call_once(&report))
+/// A product-code curve before its decoder is built.
+struct ProductCurve<'a> {
+    name: &'a str,
+    turbo: &'a TurboConfig,
+    /// The link of the curve with a decoder.
+    link: &'a dyn Fn(IdentityPart) -> Option<LinkIdentity>,
+    channel: &'a AnyChannel,
+    config: SimulationConfig,
+    parallel: bool,
 }
 
-fn run_product<C>(
-    encoder_component: C,
-    decoder_component: C,
-    turbo_cfg: &TurboConfig,
-    notice: Option<&GpuNotice>,
-    channel: &AnyChannel,
-    config: &SimulationConfig,
-    parallel: bool,
-) -> Result<SimulationResults, String>
+/// Runs `curve` on the engine that its first decoder resolves to, which the
+/// results record.
+fn run_product<C>(component: C, curve: ProductCurve<'_>) -> Result<SimulationResults, String>
 where
     C: gf2_coding::product::ProductComponent + Clone + Send + Sync + 'static,
 {
-    let product = ProductCode::new(encoder_component);
+    let ProductCurve {
+        name,
+        turbo,
+        link,
+        channel,
+        mut config,
+        parallel,
+    } = curve;
+    let product = ProductCode::new(component.clone());
     channel.check_codeword(product.n())?;
 
-    if parallel {
-        return run_product_frame_parallel(
-            product,
-            decoder_component,
-            turbo_cfg,
-            notice,
-            channel,
-            config,
+    let mut decoder = product_decoder(component.clone(), turbo, turbo.engine)?;
+    let engine = decoder.engine;
+    if engine != turbo.engine {
+        eprintln!(
+            "Curve {name} requested {} and is falling back to {}, which its results record.",
+            turbo.engine.name(),
+            engine.name()
         );
     }
+    config.link = link(decoder.identity);
 
-    let mut decode = product_decoder(decoder_component, turbo_cfg, notice)?;
-    SimulationRunner::run_with_decoder(&product, &mut decode, channel, config)
-        .map_err(|e| e.to_string())
+    if parallel {
+        // The workers build their own and need its device memory.
+        drop(decoder.decode);
+        run_product_frame_parallel(
+            product,
+            || product_decoder(component.clone(), turbo, engine),
+            engine,
+            turbo.frames_per_worker_chunk,
+            channel,
+            &config,
+        )
+    } else {
+        SimulationRunner::run_with_decoder(&product, &mut decoder.decode, channel, &config)
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Boxed decode closure used by per-thread decoder instances.
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
 
-/// Builds the decoder `turbo_cfg` selects for the product code of `component`.
+struct ProductDecoder {
+    decode: ProductDecodeFn,
+    /// The engine that decodes. Chase-Pyndiah reads none and keeps the
+    /// requested one.
+    engine: ComponentEngine,
+    identity: IdentityPart,
+}
+
+/// Builds the decoder `turbo_cfg` selects for the product code of `component`,
+/// with `engine` in place of the configured one.
 fn product_decoder<C>(
     component: C,
     turbo_cfg: &TurboConfig,
-    notice: Option<&GpuNotice>,
-) -> Result<ProductDecodeFn, String>
+    engine: ComponentEngine,
+) -> Result<ProductDecoder, String>
 where
     C: gf2_coding::product::ProductComponent + Clone + 'static,
 {
     if let Some(cp) = turbo_cfg.chase_config() {
+        let identity = (&cp).into();
         let decoder = ChasePyndiahDecoder::with_config(component, cp).map_err(|e| e.to_string())?;
-        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+        Ok(ProductDecoder {
+            decode: Box::new(move |llrs| decoder.decode(llrs).into()),
+            engine,
+            identity,
+        })
     } else {
         check_factor("alpha", turbo_cfg.alpha)?;
         if let Some(alpha_final) = turbo_cfg.alpha_final {
@@ -851,17 +820,19 @@ where
         if let Some(clamp) = turbo_cfg.extrinsic_clamp {
             check_bound("extrinsic_clamp", clamp)?;
         }
-        if turbo_cfg.engine == ComponentEngine::Sogrand {
+        if engine == ComponentEngine::Sogrand {
             check_list_size(turbo_cfg.list_size)?;
         }
-        let mut decoder =
-            TurboDecoder::with_config(component, build_turbo_decoder_config(turbo_cfg))
-                .map_err(|e| e.to_string())?;
-        if let Some(notice) = notice {
-            let notify = Arc::clone(notice);
-            decoder = decoder.on_gpu_fallback(move || notify());
-        }
-        Ok(Box::new(move |llrs| decoder.decode(llrs).into()))
+        let config = TurboDecoderConfig {
+            engine,
+            ..build_turbo_decoder_config(turbo_cfg)
+        };
+        let decoder = TurboDecoder::with_config(component, config).map_err(|e| e.to_string())?;
+        Ok(ProductDecoder {
+            engine: decoder.engine(),
+            identity: (&decoder).into(),
+            decode: Box::new(move |llrs| decoder.decode(llrs).into()),
+        })
     }
 }
 
@@ -879,12 +850,16 @@ struct FrameOutcome {
 /// frame errors are collected, so a point's counts are those of the
 /// sequential sweep for every worker count, chunk size and schedule.
 ///
-/// A decoder the configuration cannot build is an error before the first point.
+/// # Panics
+///
+/// Panics if `build_decoder` fails or resolves to another engine than `engine`,
+/// the one that `config.link` names. The point in progress is not recorded, and
+/// the finished points stay on disk for a resume.
 fn run_product_frame_parallel<C, CH>(
     product: ProductCode<C>,
-    decoder_component: C,
-    turbo_cfg: &TurboConfig,
-    notice: Option<&GpuNotice>,
+    build_decoder: impl Fn() -> Result<ProductDecoder, String> + Sync,
+    engine: ComponentEngine,
+    frames_per_worker_chunk: Option<NonZeroUsize>,
     channel: &CH,
     config: &SimulationConfig,
 ) -> Result<SimulationResults, String>
@@ -898,8 +873,6 @@ where
 
     let k = product.k();
     let rate = product.rate();
-
-    drop(product_decoder(decoder_component.clone(), turbo_cfg, None)?);
 
     SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
         let point_start = std::time::Instant::now();
@@ -915,8 +888,22 @@ where
         #[cfg(not(feature = "parallel"))]
         let workers = 1usize;
         let make_decoder = || {
-            product_decoder(decoder_component.clone(), turbo_cfg, notice)
-                .expect("this configuration built a decoder before the sweep")
+            let resume = format!(
+                "The finished points are on disk. The same command resumes the sweep at this \
+                 point once its decoder resolves to {}.",
+                engine.name()
+            );
+            let decoder = build_decoder().unwrap_or_else(|error| {
+                panic!("stopped at Eb/N0 = {eb_n0_db} dB: {error}. {resume}")
+            });
+            assert!(
+                decoder.engine == engine,
+                "stopped at Eb/N0 = {eb_n0_db} dB: the sweep requested {} and a worker's decoder \
+                 resolved to {}. {resume}",
+                engine.name(),
+                decoder.engine.name()
+            );
+            decoder.decode
         };
         let simulate_frame = |decode_fn: &mut ProductDecodeFn, frame_idx: usize| {
             let mut rng = stream.frame_rng(frame_idx);
@@ -933,7 +920,7 @@ where
 
         let mut next_frame = 0usize;
         'point: while next_frame < config.max_frames && frame_errors < config.min_errors {
-            let frames_per_worker = turbo_cfg.frames_per_worker_chunk.map_or_else(
+            let frames_per_worker = frames_per_worker_chunk.map_or_else(
                 || {
                     config
                         .min_errors
@@ -1387,46 +1374,115 @@ max_frames = 1000
         }
     }
 
-    #[cfg(not(feature = "hip"))]
+    /// A worker's decoder that resolves to another engine stops the sweep. The
+    /// finished point stays and the point in progress leaves nothing. A resume
+    /// on the other engine is refused, and one on the first engine equals an
+    /// uninterrupted sweep.
+    #[cfg(feature = "sim-observability")]
     #[test]
-    fn gpu_notice_is_shared_only_by_fallback_decoders_of_one_curve() {
+    fn an_engine_change_stops_the_sweep_and_leaves_it_resumable() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let count = Arc::new(AtomicUsize::new(0));
-        for expected in [1, 2] {
-            let count_copy = Arc::clone(&count);
-            let notice = once_per_curve(move || {
-                count_copy.fetch_add(1, Ordering::Relaxed);
-            });
-            let mut turbo = toml::from_str::<CampaignConfig>(SAMPLE_TOML)
-                .unwrap()
-                .curve
-                .into_iter()
-                .find_map(|curve| curve.turbo)
-                .unwrap();
-            let component = ExtendedBchComponent::ebch_16_11;
-            for engine in [ComponentEngine::Bcjr, ComponentEngine::Sogrand] {
-                turbo.engine = engine;
-                drop(product_decoder(component(), &turbo, Some(&notice)).unwrap());
-            }
-            turbo.engine = ComponentEngine::GpuBcjr;
-            drop(product_decoder(component(), &turbo, None).unwrap());
-            turbo.chase_pyndiah = Some(ChasePyndiahToml {
-                p: Some(3),
-                max_iterations: None,
-            });
-            drop(product_decoder(component(), &turbo, Some(&notice)).unwrap());
-            assert_eq!(count.load(Ordering::Relaxed), expected - 1);
+        let turbo: TurboConfig = toml::from_str(
+            "max_iterations = 2\nalpha = 0.5\nlist_size = 1\nmax_queries = 1\nengine = 'bcjr'",
+        )
+        .unwrap();
+        let component = ExtendedBchComponent::ebch_16_11;
+        let decoder = product_decoder(component(), &turbo, turbo.engine).unwrap();
+        let identity = decoder.identity.to_string();
+        let [cpu, gpu] = [ComponentEngine::Bcjr, ComponentEngine::GpuBcjr];
+        // One frame per point, so each point builds one decoder. `bcjr` stands
+        // in for the GPU: every decoder reports `engine`, except that decoder
+        // `failing` reports the other one.
+        let sweep = |dir: &Path, engine: ComponentEngine, failing: usize| {
+            let config = SimulationConfig {
+                eb_n0_points_db: vec![EbN0Db(0.0), EbN0Db(1.0), EbN0Db(2.0)],
+                min_errors: 1,
+                max_frames: 1,
+                link: Some(LinkIdentity::new(
+                    identity_part("product".into()),
+                    (&BpskAwgnChannel).into(),
+                    identity_part(identity.replace(cpu.name(), engine.name())),
+                )),
+                rng_seed: Some(3),
+                output_path: Some(dir.join("sweep.csv")),
+                checkpoint_dir: Some(dir.join("checkpoints")),
+                ..SimulationConfig::quick_test()
+            };
+            let built = AtomicUsize::new(0);
+            run_product_frame_parallel(
+                ProductCode::new(component()),
+                || {
+                    let mut decoder = product_decoder(component(), &turbo, turbo.engine)?;
+                    let fails = built.fetch_add(1, Ordering::Relaxed) == failing;
+                    decoder.engine = if fails == (engine == cpu) { gpu } else { cpu };
+                    Ok(decoder)
+                },
+                engine,
+                NonZeroUsize::new(1),
+                &BpskAwgnChannel,
+                &config,
+            )
+        };
+        let csv = |dir: &Path| std::fs::read_to_string(dir.join("sweep.csv")).unwrap();
+        let files = |dir: &Path| -> Vec<_> {
+            [
+                "sweep.csv",
+                "checkpoints/config_hash.txt",
+                "checkpoints/snr_0000.json",
+            ]
+            .map(|file| std::fs::read(dir.join(file)).ok())
+            .into()
+        };
+        let checkpoint_names = |dir: &Path| -> Vec<_> {
+            let entries = std::fs::read_dir(dir.join("checkpoints")).unwrap();
+            let mut names: Vec<_> = entries
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
 
-            turbo.chase_pyndiah = None;
-            std::thread::scope(|scope| {
-                for _ in 0..3 {
-                    scope.spawn(|| {
-                        drop(product_decoder(component(), &turbo, Some(&notice)).unwrap())
-                    });
+        for (engine, other) in [(gpu, cpu), (cpu, gpu)] {
+            let whole = scratch("gf2-engine-whole");
+            sweep(whole.path(), engine, usize::MAX).unwrap();
+            let whole = csv(whole.path());
+            for kept in ["both", "csv", "checkpoints"] {
+                let dir = scratch("gf2-engine-stop");
+                let path = dir.path();
+                let stopped = std::panic::catch_unwind(|| sweep(path, engine, 1));
+                let stopped = stopped.err().unwrap();
+                let message = stopped.downcast_ref::<String>().unwrap();
+                let (engine_name, other_name) = (engine.name(), other.name());
+                for text in [
+                    "1 dB".to_owned(),
+                    format!("requested {engine_name} "),
+                    format!("resolved to {other_name}. The finished points are on disk"),
+                ] {
+                    assert!(message.contains(&text), "{text}: {message}");
                 }
-            });
-            assert_eq!(count.load(Ordering::Relaxed), expected);
+                let rows: Vec<_> = whole.lines().take(2).collect();
+                assert_eq!(csv(path).lines().collect::<Vec<_>>(), rows);
+                assert_eq!(checkpoint_names(path), ["config_hash.txt", "snr_0000.json"]);
+
+                match kept {
+                    "csv" => std::fs::remove_dir_all(path.join("checkpoints")).unwrap(),
+                    "checkpoints" => std::fs::remove_file(path.join("sweep.csv")).unwrap(),
+                    _ => {}
+                }
+                let stored = files(path);
+                let refused = sweep(path, other, usize::MAX).err().unwrap();
+                for text in [
+                    format!("decoder:\n    stored:    turbo {engine_name} "),
+                    format!("requested: turbo {other_name} "),
+                ] {
+                    assert!(refused.contains(&text), "{kept}, {text}: {refused}");
+                }
+                assert!(files(path) == stored, "{kept}: files changed");
+
+                sweep(path, engine, usize::MAX).unwrap();
+                assert_eq!(csv(path), whole, "{kept}");
+            }
         }
     }
 
@@ -1491,12 +1547,12 @@ max_frames = 1000
         ) {
             assert_eq!(turbo.engine, ComponentEngine::Sogrand);
             assert_eq!(turbo.chase_pyndiah.as_ref().unwrap().p, Some(p));
-            drop(product_decoder(component.clone(), &turbo, None).unwrap());
+            drop(product_decoder(component.clone(), &turbo, turbo.engine).unwrap());
             // Only SOGRAND requires a list. Removing the override must restore that check.
             turbo.list_size = 0;
-            drop(product_decoder(component.clone(), &turbo, None).unwrap());
+            drop(product_decoder(component.clone(), &turbo, turbo.engine).unwrap());
             turbo.chase_pyndiah = None;
-            assert!(product_decoder(component, &turbo, None)
+            assert!(product_decoder(component, &turbo, turbo.engine)
                 .err()
                 .unwrap()
                 .contains("list_size"));
@@ -2002,10 +2058,9 @@ taps = 4
         threads: usize,
         frames_per_worker_chunk: Option<NonZeroUsize>,
     ) -> SimulationResults {
-        let mut turbo_cfg: TurboConfig =
+        let turbo_cfg: TurboConfig =
             toml::from_str("max_iterations = 4\nalpha = 0.5\nlist_size = 4\nmax_queries = 1000")
                 .unwrap();
-        turbo_cfg.frames_per_worker_chunk = frames_per_worker_chunk;
         let config = SimulationConfig {
             eb_n0_points_db: vec![EbN0Db(0.0), EbN0Db(1.0)],
             min_errors: 5,
@@ -2026,9 +2081,15 @@ taps = 4
         pool.install(|| {
             run_product_frame_parallel(
                 ProductCode::new(ExtendedBchComponent::ebch_16_11()),
-                ExtendedBchComponent::ebch_16_11(),
-                &turbo_cfg,
-                None,
+                || {
+                    product_decoder(
+                        ExtendedBchComponent::ebch_16_11(),
+                        &turbo_cfg,
+                        turbo_cfg.engine,
+                    )
+                },
+                turbo_cfg.engine,
+                frames_per_worker_chunk,
                 &BpskAwgnChannel,
                 &config,
             )
@@ -2060,12 +2121,14 @@ taps = 4
         for parallel in [false, true] {
             let result = run_product(
                 component.clone(),
-                component.clone(),
-                &turbo_cfg,
-                None,
-                &AnyChannel::Awgn(BpskAwgnChannel),
-                &config,
-                parallel,
+                ProductCurve {
+                    name: "wide",
+                    turbo: &turbo_cfg,
+                    link: &|_| None,
+                    channel: &AnyChannel::Awgn(BpskAwgnChannel),
+                    config: config.clone(),
+                    parallel,
+                },
             );
             assert!(result.err().unwrap().contains("22"), "parallel: {parallel}");
         }
@@ -2100,8 +2163,14 @@ taps = 4
             config.tracing_log_path = trace;
             run_product_frame_parallel(
                 ProductCode::new(ExtendedBchComponent::ebch_16_11()),
-                ExtendedBchComponent::ebch_16_11(),
-                &turbo_cfg,
+                || {
+                    product_decoder(
+                        ExtendedBchComponent::ebch_16_11(),
+                        &turbo_cfg,
+                        turbo_cfg.engine,
+                    )
+                },
+                turbo_cfg.engine,
                 None,
                 &channel,
                 &config,
