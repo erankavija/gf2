@@ -4,7 +4,7 @@
 
 use crate::compute::{HostCaches, L2Geometry};
 use crate::field::resources::TablePermit;
-use crate::reference::{Choices, Gf256Padding};
+use crate::reference::{Choices, Gf256Padding, Gf256Product};
 use gf2_kernels_simd::gf256_region::{GemmBlock, Gf256RegionFns, SplitTable};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -12,39 +12,23 @@ use std::sync::OnceLock;
 /// The split table of every constant under one reduction polynomial.
 pub(crate) type Gf256SplitTables = [SplitTable; 256];
 
-#[cfg(feature = "test-support")]
-std::thread_local! {
-    static CLASSICAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Runs a GF(2^8) comparison on the current thread with classical GEMM
-/// eligibility set to `enabled` for eligible operands.
-#[cfg(feature = "test-support")]
-pub fn with_gf256_classical_for_test<R>(enabled: bool, run: impl FnOnce() -> R) -> R {
-    struct Restore(Option<bool>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            CLASSICAL.set(self.0);
-        }
-    }
-    let _restore = Restore(CLASSICAL.replace(Some(enabled)));
-    run()
-}
-
-pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::GemmCapability {
+pub(super) fn classical_capability(
+    product: Gf256Product,
+    eligible: bool,
+) -> crate::field::panel_gemm::GemmCapability {
     use crate::field::panel_gemm::GemmCapability;
-    let automatic = || crate::gf256_region(false).gemm_strip > 1;
-    #[cfg(feature = "test-support")]
-    let (enabled, forced) = match CLASSICAL.get() {
-        Some(enabled) => (enabled, true),
-        None => (automatic(), false),
+    let (classical, overwrite_transposed) = match product {
+        Gf256Product::Automatic => {
+            let enabled = crate::gf256_region(false).gemm_strip > 1;
+            // The portable table product also serves unscaled overwrites.
+            (enabled, !enabled)
+        }
+        Gf256Product::Classical => (true, false),
+        Gf256Product::PerCell => (false, false),
     };
-    #[cfg(not(feature = "test-support"))]
-    let (enabled, forced) = (automatic(), false);
     GemmCapability {
-        classical: eligible && enabled,
-        // The portable table product also serves unscaled overwrites.
-        overwrite_transposed: eligible && !enabled && !forced,
+        classical: eligible && classical,
+        overwrite_transposed: eligible && overwrite_transposed,
         ..GemmCapability::PER_CELL
     }
 }

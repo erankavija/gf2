@@ -254,12 +254,16 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
     type Wide = Self;
 
     #[cfg(not(verify_lean))]
-    fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
-        super::elimination::panel_lane::<Self>()
+    fn simd_ple_panel_lane(
+        product: crate::reference::Gf256Product,
+        _sample: Option<&Self>,
+    ) -> Option<crate::field::PlePanelLane> {
+        super::elimination::panel_lane::<Self>(product)
     }
 
     #[cfg(not(verify_lean))]
     fn try_simd_ple_panel_base(
+        product: crate::reference::Gf256Product,
         matrix: &mut [Self],
         parent_cols: usize,
         m: usize,
@@ -269,7 +273,7 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         pivot_cols: &mut Vec<usize>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
-        Self::simd_ple_panel_lane(None)?;
+        Self::simd_ple_panel_lane(product, None)?;
         assert_eq!(perm.len(), m);
         super::elimination::with_scratch(scratch, (), |(), s| {
             super::elimination::ple_panel(
@@ -307,8 +311,15 @@ impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> FiniteField for Gf2mByte<Cfg, R>
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
         super::elimination::with_scratch(scratch, (), |(), s| {
-            super::elimination::triangular::<_, UPPER>(choice.fused_admission, a, b, s, diagonal)
-                .is_some()
+            super::elimination::triangular::<_, UPPER>(
+                choice.gf256_product,
+                choice.fused_admission,
+                a,
+                b,
+                s,
+                diagonal,
+            )
+            .is_some()
         })
     }
 

@@ -10,7 +10,7 @@ use gf2_core::field::ple::{
 use gf2_core::field::test_random_matrix::random_fp;
 use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{self, BytePanelLane, Extent, PleShape, Routes};
+use gf2_core::reference::{self, BytePanelLane, Extent, Gf256Product, PleShape, Routes};
 use gf2_core::tuning;
 
 fn panel_base() -> usize {
@@ -23,7 +23,7 @@ fn check_byte_walk(routes: Routes, width: usize) {
     let a = random_fp::<251>(n, n, 0xB703);
     let (p, l, e) = routes.on(&a).ple().into_factors();
     assert_eq!(p.apply(&gemm(&l, &e)), a);
-    let lane = Fp::<251>::simd_ple_panel_lane(None);
+    let lane = Fp::<251>::simd_ple_panel_lane(Gf256Product::Automatic, None);
     assert_eq!(max_effective_panel_dispatch_cols(), lane.map(|_| width));
 }
 
@@ -72,7 +72,7 @@ support::fresh_tuning_test!(
 
         // `Fp<251>` registers the byte lane on a host with the `simd` feature and
         // AVX2, and no lane otherwise; the expectation follows that gate.
-        let lane = <Fp<251> as FiniteField>::simd_ple_panel_lane(None);
+        let lane = <Fp<251> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None);
         assert!(lane.is_none() || lane == Some(PlePanelLane::Byte));
         assert_eq!(
             ple_panel_route(lane, byte / 2),

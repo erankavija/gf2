@@ -5,7 +5,7 @@ use gf2_core::field::ple::PlePanelRoute;
 use gf2_core::field::test_random_matrix::random_fp;
 use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{self, Extent, PleShape, Routes};
+use gf2_core::reference::{self, Extent, Gf256Product, PleShape, Routes};
 
 #[test]
 fn narrowed_u16_lane_bounds_the_panel_window() {
@@ -50,7 +50,7 @@ fn narrowed_u16_lane_bounds_the_panel_window() {
 
     // `Fp<65521>` registers the u16 lane on a host with the `simd` feature and
     // AVX2, and no lane otherwise; the expectation follows that gate.
-    let lane = <Fp<65521> as FiniteField>::simd_ple_panel_lane(None);
+    let lane = <Fp<65521> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None);
     assert!(lane.is_none() || lane == Some(PlePanelLane::U16));
     assert_eq!(
         ple_panel_route(lane, u16_width / 2),

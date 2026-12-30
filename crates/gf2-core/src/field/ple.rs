@@ -21,7 +21,7 @@ use crate::field::triangular::{
 };
 use crate::field::vec::{scale_slice, FieldVec};
 use crate::field::{FiniteField, PlePanelLane};
-use crate::reference::{BackSubstitution, Routes};
+use crate::reference::{BackSubstitution, Gf256Product, Routes};
 #[cfg(not(verify_lean))]
 use crate::tuning;
 
@@ -442,8 +442,15 @@ fn try_tall_byte_panel<F: FiniteField, O: ObservationPolicy>(
         head.row_slice_mut(i)
             .clone_from_slice(&a.as_view().row_slice(i)[cols.clone()]);
     }
-    let rank =
-        try_panel_base_dispatch::<F, O>(&mut head, 0, n, order, pivots, work.updates.fields)?;
+    let rank = try_panel_base_dispatch::<F, O>(
+        choice.gf256_product,
+        &mut head,
+        0,
+        n,
+        order,
+        pivots,
+        work.updates.fields,
+    )?;
     if rank != n {
         pivots.truncate(start);
         return None;
@@ -504,6 +511,9 @@ fn try_panel_leaf<F: FiniteField, O: ObservationPolicy>(
     work: &mut PleUpdate<'_, '_, F>,
     packed_byte: bool,
 ) -> Option<usize> {
+    // Read before the call below: a later use of `choice` would make the
+    // compiler copy all of it to keep it across that call.
+    let product = choice.gf256_product;
     if packed_byte {
         if let Some(rank) =
             try_tall_byte_panel::<F, O>(choice, a, col_lo..col_hi, perm, pivot_cols, work)
@@ -511,13 +521,22 @@ fn try_panel_leaf<F: FiniteField, O: ObservationPolicy>(
             return Some(rank);
         }
     }
-    try_panel_base_dispatch::<F, O>(a, col_lo, col_hi, perm, pivot_cols, work.updates.fields)
+    try_panel_base_dispatch::<F, O>(
+        product,
+        a,
+        col_lo,
+        col_hi,
+        perm,
+        pivot_cols,
+        work.updates.fields,
+    )
 }
 
 /// Runs the field's `try_simd_ple_panel_base` hook on the column window
 /// `[col_lo, col_hi)` of the view's rows, lending it the elimination's field
 /// part; `None` when the kernel declines.
 fn try_panel_base_dispatch<F: FiniteField, O: ObservationPolicy>(
+    product: Gf256Product,
     a: &mut MatViewMut<'_, F>,
     col_lo: usize,
     col_hi: usize,
@@ -535,6 +554,7 @@ fn try_panel_base_dispatch<F: FiniteField, O: ObservationPolicy>(
     let row_end = row_start + rows * parent_cols;
     let sub = &mut data[row_start..row_end];
     let result = F::try_simd_ple_panel_base(
+        product,
         sub,
         parent_cols,
         rows,
@@ -674,7 +694,7 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     if let Some(sample) = first {
         updates.buffers.bind_powers(choice, sample);
     }
-    let lane = F::simd_ple_panel_lane(first);
+    let lane = F::simd_ple_panel_lane(choice.gf256_product, first);
     // Binary extensions share the byte lane but update with split tables.
     let packed_byte = lane == Some(PlePanelLane::Byte)
         && crate::simd::maybe_fp_small_f32().is_some()
@@ -732,7 +752,7 @@ fn try_whole_panel<F: FiniteField, O: ObservationPolicy>(
     product: SchurProduct,
 ) -> Option<usize> {
     let (m, n) = working.shape();
-    let lane = F::simd_ple_panel_lane(working.as_data_slice().first())?;
+    let lane = F::simd_ple_panel_lane(choice.gf256_product, working.as_data_slice().first())?;
     let widths = PleWidths::for_lane(choice, product, Some(lane), false);
     if !widths.panel_base(n) {
         return None;
@@ -742,7 +762,15 @@ fn try_whole_panel<F: FiniteField, O: ObservationPolicy>(
     pivots.clear();
     pivots.reserve(m.min(n));
     let mut view = working.submat_mut(.., ..);
-    let rank = try_panel_base_dispatch::<F, O>(&mut view, 0, n, perm, pivots, fields)?;
+    let rank = try_panel_base_dispatch::<F, O>(
+        choice.gf256_product,
+        &mut view,
+        0,
+        n,
+        perm,
+        pivots,
+        fields,
+    )?;
     widths.observe::<O>(n);
     Some(rank)
 }
@@ -2126,7 +2154,8 @@ fn back_sub_route_resolved<F: FiniteField>(
     } else {
         let packing = (size_of::<usize>() / size_of::<F>().max(1)).max(1);
         let inverse = if size_of::<F>() == 1
-            && F::simd_ple_panel_lane(Some(sample)) == Some(PlePanelLane::Byte)
+            && F::simd_ple_panel_lane(choice.gf256_product, Some(sample))
+                == Some(PlePanelLane::Byte)
         {
             1
         } else {
@@ -3368,39 +3397,48 @@ mod tests {
         {
             if std::arch::is_x86_feature_detected!("avx2") {
                 assert_eq!(
-                    <Fp<7> as FiniteField>::simd_ple_panel_lane(None),
+                    <Fp<7> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<31> as FiniteField>::simd_ple_panel_lane(None),
+                    <Fp<31> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<127> as FiniteField>::simd_ple_panel_lane(None),
+                    <Fp<127> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<241> as FiniteField>::simd_ple_panel_lane(None),
+                    <Fp<241> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<251> as FiniteField>::simd_ple_panel_lane(None),
+                    <Fp<251> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<65521> as FiniteField>::simd_ple_panel_lane(None),
+                    <Fp<65521> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
                     Some(PlePanelLane::U16)
                 );
             }
         }
         #[cfg(not(feature = "simd"))]
         {
-            assert_eq!(<Fp<7> as FiniteField>::simd_ple_panel_lane(None), None);
-            assert_eq!(<Fp<251> as FiniteField>::simd_ple_panel_lane(None), None);
-            assert_eq!(<Fp<65521> as FiniteField>::simd_ple_panel_lane(None), None);
+            assert_eq!(
+                <Fp<7> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
+                None
+            );
+            assert_eq!(
+                <Fp<251> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
+                None
+            );
+            assert_eq!(
+                <Fp<65521> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
+                None
+            );
         }
         assert_eq!(
-            <Fp<MERSENNE_31> as FiniteField>::simd_ple_panel_lane(None),
+            <Fp<MERSENNE_31> as FiniteField>::simd_ple_panel_lane(Gf256Product::Automatic, None),
             None
         );
     }
@@ -3922,7 +3960,7 @@ mod tests {
         if n > 0 {
             let l_full = pad_l_to_full(&l, m, a);
             crate::field::triangular::trsm_lower_base(
-                crate::reference::Routes::AUTOMATIC,
+                Routes::AUTOMATIC,
                 &l_full.submat(.., ..),
                 &mut x.submat_mut(.., ..),
                 None,
@@ -5054,7 +5092,8 @@ mod tests {
         assert_eq!(oracle_tuple(a.clone().ple()), ple_scalar_oracle(&a));
         assert_eq!(
             max_effective_panel_dispatch_cols(),
-            Gf2m8::simd_ple_panel_lane(None).map(|_| PLE_PANEL_RECURSIVE_BASE)
+            Gf2m8::simd_ple_panel_lane(Gf256Product::Automatic, None)
+                .map(|_| PLE_PANEL_RECURSIVE_BASE)
         );
     }
 
@@ -5077,7 +5116,7 @@ mod tests {
             }
             reset_last_effective_triangular_route();
             let factors = a.clone().ple();
-            if Fp::<251>::simd_ple_panel_lane(None).is_some()
+            if Fp::<251>::simd_ple_panel_lane(Gf256Product::Automatic, None).is_some()
                 && crate::simd::maybe_fp_small_f32().is_some()
             {
                 assert_eq!(last_effective_triangular_route().is_some(), full);
@@ -5097,7 +5136,7 @@ mod tests {
         a.swap_rows(0, 1);
         reset_max_effective_panel_dispatch_cols();
         assert_eq!(oracle_tuple(a.clone().ple()), ple_scalar_oracle(&a));
-        if Fp::<251>::simd_ple_panel_lane(None).is_some()
+        if Fp::<251>::simd_ple_panel_lane(Gf256Product::Automatic, None).is_some()
             && crate::simd::maybe_fp_small_f32().is_some()
         {
             use gf2_kernels_simd::{
@@ -5215,6 +5254,7 @@ mod tests {
             let mut perm: Vec<usize> = (0..m).collect();
             let mut pivots = Vec::new();
             let rank = F::try_simd_ple_panel_base(
+                Gf256Product::Automatic,
                 got.as_data_mut_slice(),
                 n,
                 m,
@@ -5224,7 +5264,10 @@ mod tests {
                 &mut pivots,
                 lent.then_some(&mut part),
             );
-            assert_eq!(rank.is_some(), F::simd_ple_panel_lane(None).is_some());
+            assert_eq!(
+                rank.is_some(),
+                F::simd_ple_panel_lane(Gf256Product::Automatic, None).is_some()
+            );
             let Some(rank) = rank else { return };
             let shape = (m, n, col_lo, col_hi, lent);
             assert_eq!(rank, expected_rank, "rank at {shape:?}");
@@ -5631,6 +5674,7 @@ mod tests {
                 let mut perm: Vec<_> = (0..m).collect();
                 let mut pivots = Vec::new();
                 let rank = Gf2mElement::try_simd_ple_panel_base(
+                    Gf256Product::Automatic,
                     &mut data,
                     stride,
                     m,

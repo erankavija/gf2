@@ -159,7 +159,7 @@ fn check_padding() {
     });
 
     // The updates of a packed triangle.
-    if Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some() {
+    if Gf2mElement::simd_ple_panel_lane(Gf256Product::Automatic, Some(&field.one())).is_some() {
         const LEAF: NonZeroUsize = NonZeroUsize::new(8).unwrap();
         let mut a = random(32, 32, 197, |x| field.element(x & 255));
         for i in 0..32 {

@@ -15,7 +15,7 @@ use gf2_core::gf2m::{
     take_last_gf256_gemm_route, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig,
 };
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{self, Routes, TriangularLeaf, TriangularPanel};
+use gf2_core::reference::{self, Gf256Product, Routes, TriangularLeaf, TriangularPanel};
 use std::num::NonZeroUsize;
 
 const LEAVES: [usize; 3] = [2, 5, 16];
@@ -136,7 +136,7 @@ fn quartic_solves_widen_only_the_automatic_leaf() {
     let a = FieldMatrix::<F>::identity(9);
     let mut b = a.clone();
     let (leaf, route) = observed(|| trsm_upper(a.submat(.., ..), b.submat_mut(.., ..))).unwrap();
-    if F::simd_ple_panel_lane(None) == Some(PlePanelLane::Byte) {
+    if F::simd_ple_panel_lane(Gf256Product::Automatic, None) == Some(PlePanelLane::Byte) {
         assert!(leaf >= 9);
         assert_eq!(route, TriangularRoute::BaseCase);
     } else {
@@ -151,7 +151,8 @@ fn quartic_solves_widen_only_the_automatic_leaf() {
 }
 
 fn packs_bytes() -> bool {
-    Gf2mElement::simd_ple_panel_lane(Some(&Gf2mField::gf256().one())).is_some()
+    Gf2mElement::simd_ple_panel_lane(Gf256Product::Automatic, Some(&Gf2mField::gf256().one()))
+        .is_some()
 }
 
 fn bytes(rows: usize, cols: usize) -> FieldMatrix<Gf2mElement> {

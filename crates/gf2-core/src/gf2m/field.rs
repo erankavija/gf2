@@ -1652,11 +1652,14 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     type Wide = Self;
 
     #[cfg(not(verify_lean))]
-    fn simd_ple_panel_lane(sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
+    fn simd_ple_panel_lane(
+        product: crate::reference::Gf256Product,
+        sample: Option<&Self>,
+    ) -> Option<crate::field::PlePanelLane> {
         if !sample?.byte_admitted() {
             return None;
         }
-        super::elimination::panel_lane::<Self>()
+        super::elimination::panel_lane::<Self>(product)
     }
 
     /// Declines, before writing, unless every element of rows `0..m` ×
@@ -1665,6 +1668,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// degree and polynomial), so separately constructed equal fields stay packed.
     #[cfg(not(verify_lean))]
     fn try_simd_ple_panel_base(
+        product: crate::reference::Gf256Product,
         matrix: &mut [Self],
         parent_cols: usize,
         m: usize,
@@ -1680,7 +1684,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return None;
         }
         let sample = matrix.get(col_lo)?;
-        Self::simd_ple_panel_lane(Some(sample))?;
+        Self::simd_ple_panel_lane(product, Some(sample))?;
         assert_eq!(perm.len(), m);
         // The sample borrows `matrix`, which the panel then borrows mutably.
         let witness = sample.clone();
@@ -1892,7 +1896,10 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                     self.params.m,
                     &super::byte_table::GemmShape { m, k, n },
                 ),
-            ..super::byte_table::classical_capability(self.params.byte_permit().is_some())
+            ..super::byte_table::classical_capability(
+                routes.gf256_product,
+                self.params.byte_permit().is_some(),
+            )
         }
     }
 

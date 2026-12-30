@@ -134,6 +134,7 @@ fn check<F: FiniteField + FieldIdentity + std::fmt::Debug>(zero: F) {
                 let mut perm: Vec<usize> = (0..n).collect();
                 let mut pivots = vec![];
                 let rank = F::try_simd_ple_panel_base(
+                    gf2_core::reference::Gf256Product::Automatic,
                     data.as_mut_slice(),
                     n,
                     n,

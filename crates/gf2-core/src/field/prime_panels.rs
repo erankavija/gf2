@@ -272,7 +272,7 @@ pub(super) fn factor<F: FiniteField>(
     if codec.layout() != super::CoordinateLayout::Prime || !exact_order(p, order) {
         return None;
     }
-    let lane = F::simd_ple_panel_lane(Some(witness));
+    let lane = F::simd_ple_panel_lane(choice.gf256_product, Some(witness));
     // A byte prime keeps word elimination unless the call disables its
     // byte panel lane.
     if p <= u64::from(u8::MAX)

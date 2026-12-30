@@ -18,12 +18,14 @@ use gf2_core::field::sparse_matrix::SpFieldMatrix;
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
 use gf2_core::field::{FieldVec, FiniteField, PlePanelLane};
 use gf2_core::gf2m::{
-    take_last_gf256_gemm_route, with_gf256_classical_for_test, DvbT2Degree16, Gf256,
-    Gf256GemmRoute, Gf2mByte, Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide,
-    Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
+    take_last_gf256_gemm_route, DvbT2Degree16, Gf256, Gf256GemmRoute, Gf2mByte, Gf2mElement,
+    Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
+    ScalarDispatch,
 };
 use gf2_core::gf2m::{take_last_word_dot_lane, WordDotLane};
-use gf2_core::reference::{self, Extent, FusedAdmission, Routes, SkinnyOutput, SlicedProduct};
+use gf2_core::reference::{
+    self, Extent, FusedAdmission, Gf256Product, Routes, SkinnyOutput, SlicedProduct,
+};
 use proptest::prelude::*;
 use std::num::NonZeroUsize;
 
@@ -35,6 +37,9 @@ const SLICED: Routes =
     Routes::AUTOMATIC.with_sliced_product(SlicedProduct::FromOrder(NonZeroUsize::MIN));
 
 const MIN_VOLUME: FusedAdmission = FusedAdmission::MinVolume(NonZeroUsize::MIN);
+/// The byte product forced and declined, on every worker.
+const CLASSICAL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::Classical);
+const PER_CELL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::PerCell);
 const FORCE_FUSED: Routes = Routes::AUTOMATIC.with_fused_admission(MIN_VOLUME);
 
 struct BinaryModulus<const DEGREE: usize, const LOW: u64>;
@@ -663,11 +668,14 @@ fn scalar_dispatch_keeps_the_runtime_field_off_the_vector_kernels() {
 
 #[test]
 fn runtime_degree_eight_dispatches_packed_elimination() {
-    with_gf256_classical_for_test(true, || {
+    {
         let field = Gf2mField::gf256();
-        assert_eq!(Gf2mElement::simd_ple_panel_lane(None), None);
         assert_eq!(
-            Gf2mElement::simd_ple_panel_lane(Some(&field.element(0))),
+            Gf2mElement::simd_ple_panel_lane(Gf256Product::Classical, None),
+            None
+        );
+        assert_eq!(
+            Gf2mElement::simd_ple_panel_lane(Gf256Product::Classical, Some(&field.element(0))),
             Some(PlePanelLane::Byte)
         );
         let mut panel = [
@@ -680,6 +688,7 @@ fn runtime_degree_eight_dispatches_packed_elimination() {
         let mut pivots = vec![0];
         assert_eq!(
             Gf2mElement::try_simd_ple_panel_base(
+                Gf256Product::Classical,
                 &mut panel,
                 2,
                 2,
@@ -697,6 +706,7 @@ fn runtime_degree_eight_dispatches_packed_elimination() {
         let mut zero_panel = [field.element(0), field.element(0)];
         assert_eq!(
             Gf2mElement::try_simd_ple_panel_base(
+                Gf256Product::Classical,
                 &mut zero_panel,
                 1,
                 2,
@@ -715,34 +725,58 @@ fn runtime_degree_eight_dispatches_packed_elimination() {
             field.clone(),
             Gf2mField::new(8, 0x100 | Poly11b::MODULUS[0]),
         ] {
-            check_runtime_schur(Routes::AUTOMATIC, &field, true);
+            check_runtime_schur(CLASSICAL, &field, true);
         }
         check_runtime_declines(
             Routes::AUTOMATIC,
+            Gf256Product::Classical,
             field.with_scalar_dispatch(true).element(5),
         );
-        check_runtime_declines(Routes::AUTOMATIC, Gf2mField::new(4, 0x13).element(5));
-        check_runtime_declines(Routes::AUTOMATIC, Gf2mField::gf65536().element(5));
-        check_runtime_declines(Routes::AUTOMATIC, scalar_field::<Poly11d>().element(5));
-    });
+        check_runtime_declines(
+            Routes::AUTOMATIC,
+            Gf256Product::Classical,
+            Gf2mField::new(4, 0x13).element(5),
+        );
+        check_runtime_declines(
+            Routes::AUTOMATIC,
+            Gf256Product::Classical,
+            Gf2mField::gf65536().element(5),
+        );
+        check_runtime_declines(
+            Routes::AUTOMATIC,
+            Gf256Product::Classical,
+            scalar_field::<Poly11d>().element(5),
+        );
+    }
 
-    with_gf256_classical_for_test(false, || {
+    {
         let field = Gf2mField::gf256();
-        check_runtime_declines(Routes::AUTOMATIC, field.element(5));
-        check_runtime_schur(Routes::AUTOMATIC, &field, false);
+        check_runtime_declines(Routes::AUTOMATIC, Gf256Product::PerCell, field.element(5));
+        check_runtime_schur(PER_CELL, &field, false);
         reset_max_effective_panel_dispatch_cols();
-        check_runtime_elimination::<Poly11d>(Routes::AUTOMATIC, false);
-    });
+        check_runtime_elimination::<Poly11d>(PER_CELL, false);
+    }
 }
 
-fn check_runtime_declines<F: FiniteField>(routes: Routes, sample: F) {
-    assert_eq!(F::simd_ple_panel_lane(Some(&sample)), None);
+fn check_runtime_declines<F: FiniteField>(routes: Routes, product: Gf256Product, sample: F) {
+    let routes = routes.with_gf256_product(product);
+    assert_eq!(F::simd_ple_panel_lane(product, Some(&sample)), None);
     let panel = [sample.zero_like(), sample.clone()];
     let mut actual = panel.clone();
     let mut perm = [0, 1];
     let mut pivots = vec![9];
     assert_eq!(
-        F::try_simd_ple_panel_base(&mut actual, 1, 2, 0, 1, &mut perm, &mut pivots, None),
+        F::try_simd_ple_panel_base(
+            product,
+            &mut actual,
+            1,
+            2,
+            0,
+            1,
+            &mut perm,
+            &mut pivots,
+            None
+        ),
         None
     );
     assert_eq!(actual, panel);
@@ -763,8 +797,8 @@ fn check_runtime_declines<F: FiniteField>(routes: Routes, sample: F) {
         assert_eq!(out, a);
     }
     for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
-        assert!(!leaf::<F, true>(&a, &mut out, diagonal));
-        assert!(!leaf::<F, false>(&a, &mut out, diagonal));
+        assert!(!leaf::<F, true>(routes, &a, &mut out, diagonal));
+        assert!(!leaf::<F, false>(routes, &a, &mut out, diagonal));
     }
     assert_eq!(out, a);
 }
@@ -777,12 +811,13 @@ fn bytes<F: FiniteField>(m: &FieldMatrix<F>, byte: impl Fn(&F) -> u8) -> Vec<u8>
 
 /// Offers `a · x = b` to the triangular leaf hook, which solves in place of `b`.
 fn leaf<F: FiniteField, const UPPER: bool>(
+    routes: Routes,
     a: &FieldMatrix<F>,
     b: &mut FieldMatrix<F>,
     diagonal: UnitDiag,
 ) -> bool {
     F::try_triangular_leaf::<UPPER>(
-        FORCE_FUSED,
+        routes.with_fused_admission(MIN_VOLUME),
         &a.submat(.., ..),
         &mut b.submat_mut(.., ..),
         None,
@@ -818,14 +853,14 @@ fn check_runtime_leaf<const UPPER: bool>(
     let solve = |a: FieldMatrix<Gf2mElement>, b: FieldMatrix<Gf2mElement>| {
         std::panic::catch_unwind(move || {
             let mut x = b;
-            let used = leaf::<_, UPPER>(&a, &mut x, diagonal);
+            let used = leaf::<_, UPPER>(CLASSICAL, &a, &mut x, diagonal);
             (used, bytes(&x, |v| v.value() as u8))
         })
         .map_err(|_| ())
     };
     let constant = std::panic::catch_unwind(|| {
         let mut x = b.clone();
-        let used = leaf::<_, UPPER>(a, &mut x, diagonal);
+        let used = leaf::<_, UPPER>(CLASSICAL, a, &mut x, diagonal);
         (used, bytes(&x, |v| v.value()))
     })
     .map_err(|_| ());
@@ -858,19 +893,17 @@ fn check_runtime_leaf<const UPPER: bool>(
 
 #[test]
 fn runtime_degree_eight_takes_packed_triangular_leaf() {
-    with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::gf256();
-        for n in [0usize, 1, 63, 64, 65] {
-            let b = field_matrix_from_seed(&Gf256::<Poly11d>::zero(), n, n + 2, 0x31);
-            for singular in [false, true] {
-                let a = triangular_fixture(n, singular);
-                for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
-                    check_runtime_leaf::<true>(&field, &a, &b, diagonal);
-                    check_runtime_leaf::<false>(&field, &a, &b, diagonal);
-                }
+    let field = Gf2mField::gf256();
+    for n in [0usize, 1, 63, 64, 65] {
+        let b = field_matrix_from_seed(&Gf256::<Poly11d>::zero(), n, n + 2, 0x31);
+        for singular in [false, true] {
+            let a = triangular_fixture(n, singular);
+            for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
+                check_runtime_leaf::<true>(&field, &a, &b, diagonal);
+                check_runtime_leaf::<false>(&field, &a, &b, diagonal);
             }
         }
-    });
+    }
 }
 
 /// Writes `cell` at `(row, col)` of the triangle an `UPPER` solve reads.
@@ -904,7 +937,7 @@ fn check_runtime_leaf_contexts<const UPPER: bool>() {
     let in_b = [(n / 2, n / 2), (0, n + 1), (n - 1, 0)];
     let run = |a: &FieldMatrix<Gf2mElement>, b: &FieldMatrix<Gf2mElement>| {
         let mut x = b.clone();
-        (leaf::<_, UPPER>(a, &mut x, UnitDiag::Stored), x)
+        (leaf::<_, UPPER>(CLASSICAL, a, &mut x, UnitDiag::Stored), x)
     };
     let expected = run(&a, &b);
     assert!(expected.0);
@@ -943,10 +976,8 @@ fn check_runtime_leaf_contexts<const UPPER: bool>() {
 
 #[test]
 fn runtime_triangular_leaf_declines_interior_foreign_context() {
-    with_gf256_classical_for_test(true, || {
-        check_runtime_leaf_contexts::<true>();
-        check_runtime_leaf_contexts::<false>();
-    });
+    check_runtime_leaf_contexts::<true>();
+    check_runtime_leaf_contexts::<false>();
 }
 
 fn check_runtime_schur(routes: Routes, field: &Gf2mField, accepted: bool) {
@@ -1026,144 +1057,139 @@ fn foreign(field: &Gf2mField) -> Gf2mElement {
 
 #[test]
 fn runtime_schur_declines_interior_foreign_context() {
-    with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::gf256();
-        let n = 65;
-        let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
-        let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
-        let out = FieldMatrix::new(n, n, field.element(5));
-        for operand in 0..3 {
-            for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
-                let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
-                [&mut a, &mut b, &mut out][operand].set(row, col, foreign(&field));
-                let expected = out.clone();
-                assert!(
-                    !Gf2mElement::try_simd_schur_update(
-                        FORCE_FUSED,
-                        &a.submat(.., ..),
-                        &b.submat(.., ..),
-                        &mut out.submat_mut(.., ..),
-                        None,
-                    ),
-                    "operand {operand} at ({row}, {col})"
-                );
-                assert_eq!(out, expected);
-            }
+    let field = Gf2mField::gf256();
+    let n = 65;
+    let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
+    let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
+    let out = FieldMatrix::new(n, n, field.element(5));
+    for operand in 0..3 {
+        for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
+            let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
+            [&mut a, &mut b, &mut out][operand].set(row, col, foreign(&field));
+            let expected = out.clone();
+            assert!(
+                !Gf2mElement::try_simd_schur_update(
+                    CLASSICAL.with_fused_admission(MIN_VOLUME),
+                    &a.submat(.., ..),
+                    &b.submat(.., ..),
+                    &mut out.submat_mut(.., ..),
+                    None,
+                ),
+                "operand {operand} at ({row}, {col})"
+            );
+            assert_eq!(out, expected);
         }
-    });
+    }
 }
 
 #[test]
 fn runtime_panel_declines_interior_foreign_context() {
-    with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::gf256();
-        let (m, cols) = (4, 5);
-        let panel: Vec<_> = (0..m * cols).map(|i| field.element(1 + i as u64)).collect();
-        for (row, col) in [(1, 2), (3, 1), (0, 3)] {
-            let mut actual = panel.clone();
-            actual[row * cols + col] = foreign(&field);
-            let before = actual.clone();
-            let mut perm = [0, 1, 2, 3];
-            let mut pivots = vec![];
-            assert_eq!(
-                Gf2mElement::try_simd_ple_panel_base(
-                    &mut actual,
-                    cols,
-                    m,
-                    0,
-                    cols,
-                    &mut perm,
-                    &mut pivots,
-                    None
-                ),
-                None,
-                "foreign element at ({row}, {col})"
-            );
-            assert_eq!(actual, before);
-            assert_eq!(perm, [0, 1, 2, 3]);
-            assert!(pivots.is_empty());
-        }
-    });
+    let field = Gf2mField::gf256();
+    let (m, cols) = (4, 5);
+    let panel: Vec<_> = (0..m * cols).map(|i| field.element(1 + i as u64)).collect();
+    for (row, col) in [(1, 2), (3, 1), (0, 3)] {
+        let mut actual = panel.clone();
+        actual[row * cols + col] = foreign(&field);
+        let before = actual.clone();
+        let mut perm = [0, 1, 2, 3];
+        let mut pivots = vec![];
+        assert_eq!(
+            Gf2mElement::try_simd_ple_panel_base(
+                Gf256Product::Classical,
+                &mut actual,
+                cols,
+                m,
+                0,
+                cols,
+                &mut perm,
+                &mut pivots,
+                None
+            ),
+            None,
+            "foreign element at ({row}, {col})"
+        );
+        assert_eq!(actual, before);
+        assert_eq!(perm, [0, 1, 2, 3]);
+        assert!(pivots.is_empty());
+    }
 }
 
 /// Elimination over a matrix holding an element of another field fails as the
 /// scalar path does, wherever the element sits.
 #[test]
 fn runtime_elimination_with_foreign_element_matches_scalar_path() {
-    with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::gf256();
-        let scalar = field.clone().with_scalar_dispatch(true);
-        let n = 65;
-        let base = field_matrix_with_rank_from_seed(&Gf256::<Poly11d>::zero(), n, n, n, 0x13);
-        for (row, col) in [(n / 2, n / 2), (n - 1, n - 2)] {
-            for op in 0..3 {
-                let outcome = |field: &Gf2mField| {
-                    let mut m =
-                        map_matrix(&base, field.element(0), |x| field.element(x.value().into()));
-                    m.set(row, col, foreign(field));
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match op {
-                        0 => format!("{:?}", m.clone().ple().into_factors().1),
-                        1 => format!("{:?}", m.rref_with_metadata()),
-                        _ => format!("{:?}", m.inv()),
-                    }))
-                    .map_err(|_| ())
-                };
-                assert_eq!(
-                    outcome(&field),
-                    outcome(&scalar),
-                    "op {op}, foreign element at ({row}, {col})"
-                );
-            }
+    let field = Gf2mField::gf256();
+    let scalar = field.clone().with_scalar_dispatch(true);
+    let n = 65;
+    let base = field_matrix_with_rank_from_seed(&Gf256::<Poly11d>::zero(), n, n, n, 0x13);
+    for (row, col) in [(n / 2, n / 2), (n - 1, n - 2)] {
+        for op in 0..3 {
+            let outcome = |field: &Gf2mField| {
+                let mut m =
+                    map_matrix(&base, field.element(0), |x| field.element(x.value().into()));
+                m.set(row, col, foreign(field));
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match op {
+                    0 => format!("{:?}", CLASSICAL.on(&m).ple().into_factors().1),
+                    1 => format!("{:?}", CLASSICAL.on(&m).rref_with_metadata()),
+                    _ => format!("{:?}", CLASSICAL.on(&m).inv()),
+                }))
+                .map_err(|_| ())
+            };
+            assert_eq!(
+                outcome(&field),
+                outcome(&scalar),
+                "op {op}, foreign element at ({row}, {col})"
+            );
         }
-    });
+    }
 }
 
 #[test]
 fn runtime_panel_of_equal_separate_fields_matches_const_type() {
-    with_gf256_classical_for_test(true, || {
-        let field = Gf2mField::gf256();
-        let separate = Gf2mField::gf256();
-        let (m, cols) = (4, 5);
-        let bytes: Vec<u8> = (0..m * cols).map(|i| (37 * i + 1) as u8).collect();
-        let mut runtime: Vec<_> = bytes
-            .iter()
-            .enumerate()
-            .map(|(i, &b)| [&field, &separate][usize::from(i == 7)].element(b.into()))
-            .collect();
-        let mut constant: Vec<_> = bytes.iter().map(|&b| Gf256::<Poly11d>::new(b)).collect();
-        let (mut runtime_perm, mut const_perm) = ([0, 1, 2, 3], [0, 1, 2, 3]);
-        let (mut runtime_pivots, mut const_pivots) = (vec![], vec![]);
-        let rank = Gf2mElement::try_simd_ple_panel_base(
-            &mut runtime,
+    let field = Gf2mField::gf256();
+    let separate = Gf2mField::gf256();
+    let (m, cols) = (4, 5);
+    let bytes: Vec<u8> = (0..m * cols).map(|i| (37 * i + 1) as u8).collect();
+    let mut runtime: Vec<_> = bytes
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| [&field, &separate][usize::from(i == 7)].element(b.into()))
+        .collect();
+    let mut constant: Vec<_> = bytes.iter().map(|&b| Gf256::<Poly11d>::new(b)).collect();
+    let (mut runtime_perm, mut const_perm) = ([0, 1, 2, 3], [0, 1, 2, 3]);
+    let (mut runtime_pivots, mut const_pivots) = (vec![], vec![]);
+    let rank = Gf2mElement::try_simd_ple_panel_base(
+        Gf256Product::Classical,
+        &mut runtime,
+        cols,
+        m,
+        0,
+        cols,
+        &mut runtime_perm,
+        &mut runtime_pivots,
+        None,
+    );
+    assert!(rank.is_some());
+    assert_eq!(
+        rank,
+        Gf256::<Poly11d>::try_simd_ple_panel_base(
+            Gf256Product::Classical,
+            &mut constant,
             cols,
             m,
             0,
             cols,
-            &mut runtime_perm,
-            &mut runtime_pivots,
+            &mut const_perm,
+            &mut const_pivots,
             None,
-        );
-        assert!(rank.is_some());
-        assert_eq!(
-            rank,
-            Gf256::<Poly11d>::try_simd_ple_panel_base(
-                &mut constant,
-                cols,
-                m,
-                0,
-                cols,
-                &mut const_perm,
-                &mut const_pivots,
-                None,
-            )
-        );
-        assert_eq!((runtime_perm, runtime_pivots), (const_perm, const_pivots));
-        let values = |v: &[Gf2mElement]| v.iter().map(|x| x.value() as u8).collect::<Vec<_>>();
-        assert_eq!(
-            values(&runtime),
-            constant.iter().map(|x| x.value()).collect::<Vec<_>>()
-        );
-    });
+        )
+    );
+    assert_eq!((runtime_perm, runtime_pivots), (const_perm, const_pivots));
+    let values = |v: &[Gf2mElement]| v.iter().map(|x| x.value() as u8).collect::<Vec<_>>();
+    assert_eq!(
+        values(&runtime),
+        constant.iter().map(|x| x.value()).collect::<Vec<_>>()
+    );
 }
 
 fn check_runtime_elimination<C: Gf2mWideConfig<1>>(routes: Routes, classical: bool) {
@@ -1215,11 +1241,9 @@ fn check_runtime_elimination<C: Gf2mWideConfig<1>>(routes: Routes, classical: bo
 
 #[test]
 fn runtime_elimination_matches_const_on_identical_fixtures() {
-    with_gf256_classical_for_test(true, || {
-        check_runtime_elimination::<Poly11d>(Routes::AUTOMATIC, true);
-        check_runtime_elimination::<Poly12b>(Routes::AUTOMATIC, true);
-        check_runtime_elimination::<Poly11b>(Routes::AUTOMATIC, true);
-    });
+    check_runtime_elimination::<Poly11d>(CLASSICAL, true);
+    check_runtime_elimination::<Poly12b>(CLASSICAL, true);
+    check_runtime_elimination::<Poly11b>(CLASSICAL, true);
 }
 
 mod forced_skinny {
@@ -1227,14 +1251,18 @@ mod forced_skinny {
 
     #[test]
     fn runtime_forced_skinny_elimination() {
-        with_gf256_classical_for_test(false, || {
-            let field = Gf2mField::new(8, 0x12b);
-            check_runtime_schur(FORCED, &field, true);
-            check_runtime_declines(FORCED, field.with_scalar_dispatch(true).element(5));
-            check_runtime_elimination::<Poly11d>(FORCED, false);
-            check_runtime_elimination::<Poly12b>(FORCED, false);
-        });
-        with_gf256_classical_for_test(true, check_forced_solves);
+        let forced = FORCED.with_gf256_product(Gf256Product::PerCell);
+        let field = Gf2mField::new(8, 0x12b);
+        check_runtime_schur(forced, &field, true);
+        check_runtime_declines(
+            FORCED,
+            Gf256Product::PerCell,
+            field.with_scalar_dispatch(true).element(5),
+        );
+        check_runtime_elimination::<Poly11d>(forced, false);
+        check_runtime_elimination::<Poly12b>(forced, false);
+
+        check_forced_solves();
     }
 
     /// The forced route replaces the byte product in the updates of a solve.
@@ -1254,7 +1282,11 @@ mod forced_skinny {
             }
             let mut x = b.clone();
             take_last_gf256_gemm_route();
-            solve(FORCED, a.submat(.., ..), x.submat_mut(.., ..));
+            solve(
+                FORCED.with_gf256_product(Gf256Product::Classical),
+                a.submat(.., ..),
+                x.submat_mut(.., ..),
+            );
             assert_eq!(take_last_gf256_gemm_route(), None, "upper {upper}");
             assert_eq!(gemm(&a, &x), b, "upper {upper}");
         }
@@ -1266,46 +1298,45 @@ mod forced_skinny_foreign {
 
     #[test]
     fn runtime_forced_skinny_schur_declines_interior_foreign_context() {
-        with_gf256_classical_for_test(false, || {
-            let field = Gf2mField::new(8, 0x12b);
-            // The AXPY threshold is independent of Schur admission.
-            assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
-            assert_eq!(gemm_axpy_route(15, 15, 15), GemmAxpyRoute::PerCell);
-            for n in [65, 16, 15] {
-                let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
-                let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
-                let out = FieldMatrix::new(n, n, field.element(5));
-                for (in_a, in_b, in_out) in [
-                    (true, false, false),
-                    (false, true, false),
-                    (true, true, false),
-                    (false, false, true),
-                ] {
-                    for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
-                        let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
-                        for (hit, matrix) in [(in_a, &mut a), (in_b, &mut b), (in_out, &mut out)] {
-                            if hit {
-                                matrix.set(row, col, foreign(&field));
-                            }
+        let forced = FORCED.with_gf256_product(Gf256Product::PerCell);
+        let field = Gf2mField::new(8, 0x12b);
+        // The AXPY threshold is independent of Schur admission.
+        assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
+        assert_eq!(gemm_axpy_route(15, 15, 15), GemmAxpyRoute::PerCell);
+        for n in [65, 16, 15] {
+            let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
+            let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
+            let out = FieldMatrix::new(n, n, field.element(5));
+            for (in_a, in_b, in_out) in [
+                (true, false, false),
+                (false, true, false),
+                (true, true, false),
+                (false, false, true),
+            ] {
+                for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
+                    let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
+                    for (hit, matrix) in [(in_a, &mut a), (in_b, &mut b), (in_out, &mut out)] {
+                        if hit {
+                            matrix.set(row, col, foreign(&field));
                         }
-                        let expected = out.clone();
-                        for routes in [FORCED, FORCED.with_fused_admission(MIN_VOLUME)] {
-                            assert!(
-                                !Gf2mElement::try_simd_schur_update(
-                                    routes,
-                                    &a.submat(.., ..),
-                                    &b.submat(.., ..),
-                                    &mut out.submat_mut(.., ..),
-                                    None,
-                                ),
-                                "order {n}, a {in_a}, b {in_b}, out {in_out} at ({row}, {col})"
-                            );
-                            assert_eq!(out, expected);
-                        }
+                    }
+                    let expected = out.clone();
+                    for routes in [forced, forced.with_fused_admission(MIN_VOLUME)] {
+                        assert!(
+                            !Gf2mElement::try_simd_schur_update(
+                                routes,
+                                &a.submat(.., ..),
+                                &b.submat(.., ..),
+                                &mut out.submat_mut(.., ..),
+                                None,
+                            ),
+                            "order {n}, a {in_a}, b {in_b}, out {in_out} at ({row}, {col})"
+                        );
+                        assert_eq!(out, expected);
                     }
                 }
             }
-        });
+        }
     }
 }
 
@@ -1342,8 +1373,8 @@ fn check_byte_matrices<C: Gf2mWideConfig<1>>() {
     let narrow =
         |a: &FieldMatrix<Gf2mWide<1, C>>| map_matrix(a, Gf2mByte::zero(), |x| Gf2mByte::from(*x));
     assert_eq!(
-        Gf2mByte::<C>::simd_ple_panel_lane(None),
-        Gf2mWide::<1, C>::simd_ple_panel_lane(None)
+        Gf2mByte::<C>::simd_ple_panel_lane(Gf256Product::Automatic, None),
+        Gf2mWide::<1, C>::simd_ple_panel_lane(Gf256Product::Automatic, None)
     );
     for n in [0usize, 1, 15, 16, 17, 63, 64, 65] {
         let w = gf2m_wide_1_matrix_from_seed::<C>(n, n, 0x13);
@@ -1419,9 +1450,19 @@ fn scalar_byte_hooks_decline() {
             ));
             assert_eq!(out, a);
         }
-        assert!(F::simd_ple_panel_lane(None).is_none());
+        assert!(F::simd_ple_panel_lane(Gf256Product::Automatic, None).is_none());
         assert_eq!(
-            F::try_simd_ple_panel_base(out.row_mut(0), n, 1, 0, n, &mut [0], &mut vec![], None),
+            F::try_simd_ple_panel_base(
+                Gf256Product::Automatic,
+                out.row_mut(0),
+                n,
+                1,
+                0,
+                n,
+                &mut [0],
+                &mut vec![],
+                None
+            ),
             None
         );
         let view = a.submat(.., ..);

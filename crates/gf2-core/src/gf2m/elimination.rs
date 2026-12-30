@@ -10,7 +10,7 @@ use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, 
 use crate::field::resources::Resolution;
 use crate::field::triangular::{TriangularBlocks, TriangularOp};
 use crate::field::FiniteField;
-use crate::reference::{FusedAdmission, Routes};
+use crate::reference::{FusedAdmission, Gf256Product, Routes};
 use gf2_kernels_simd::gf256_region::{Gf256RegionFns, SplitTable};
 
 /// Byte conversion is valid after the carrier admits its degree and width.
@@ -102,8 +102,11 @@ impl<Cfg: super::Gf2mWideConfig<1>, R: crate::field::resources::ResourceMarker> 
     }
 }
 
-pub(super) fn panel_lane<F: ByteCarrier>() -> Option<crate::field::PlePanelLane> {
-    ((F::ELIGIBLE || F::QUARTIC_REDUCTION.is_some()) && classical_capability(true).classical)
+pub(super) fn panel_lane<F: ByteCarrier>(
+    product: Gf256Product,
+) -> Option<crate::field::PlePanelLane> {
+    ((F::ELIGIBLE || F::QUARTIC_REDUCTION.is_some())
+        && classical_capability(product, true).classical)
         .then_some(crate::field::PlePanelLane::Byte)
 }
 
@@ -217,7 +220,7 @@ pub(super) fn schur<F: ByteCarrier>(
 ) -> bool {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if !F::ELIGIBLE
-        || panel_lane::<F>().is_none()
+        || panel_lane::<F>(choice.gf256_product).is_none()
         || !choice.fused_admission.admits((m, k, n), || {
             // Compare field multiply/add pairs with packed strip updates.
             // A scalar tail still visits every byte. Charge packing both
@@ -376,6 +379,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
 /// Solves an admitted triangular leaf with one pack of its right-hand sides.
 /// The polynomial-basis codec supplies the same byte numbering as the panels.
 pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
+    product: Gf256Product,
     admission: FusedAdmission,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
@@ -387,7 +391,7 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     let (m, n) = (a.rows(), b.cols());
     let degree = F::cardinality_log2_hint()? as usize;
     if !matches!(degree, 4 | 8)
-        || F::simd_ple_panel_lane(None) != Some(PlePanelLane::Byte)
+        || F::simd_ple_panel_lane(product, None) != Some(PlePanelLane::Byte)
         || !admission.admits((m, m, n), || {
             // Dense strict triangle. Price each encoded coefficient and
             // strip update, both RHS passes and a cold decode buffer.
@@ -736,7 +740,9 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     blocks: TriangularBlocks,
 ) -> bool {
     let (m, n) = (a.rows(), b.cols());
-    if !F::ELIGIBLE || panel_lane::<F>().is_none() || !admits_triangle(choice.fused_admission, m, n)
+    if !F::ELIGIBLE
+        || panel_lane::<F>(choice.gf256_product).is_none()
+        || !admits_triangle(choice.fused_admission, m, n)
     {
         return false;
     }

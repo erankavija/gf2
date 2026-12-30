@@ -2,7 +2,7 @@
 
 #[cfg(not(verify_lean))]
 use super::{FlatPresentation, FlatShape};
-use crate::reference::Routes;
+use crate::reference::{Gf256Product, Routes};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Range, Sub, SubAssign};
@@ -949,6 +949,7 @@ pub trait FiniteField:
     #[inline]
     #[allow(clippy::too_many_arguments)]
     fn try_simd_ple_panel_base(
+        product: Gf256Product,
         matrix: &mut [Self],
         parent_cols: usize,
         m: usize,
@@ -959,6 +960,7 @@ pub trait FiniteField:
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
         let _ = (
+            product,
             matrix,
             parent_cols,
             m,
@@ -977,7 +979,7 @@ pub trait FiniteField:
     /// to identify its field.
     #[doc(hidden)]
     #[inline]
-    fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<PlePanelLane> {
+    fn simd_ple_panel_lane(_product: Gf256Product, _sample: Option<&Self>) -> Option<PlePanelLane> {
         None
     }
 

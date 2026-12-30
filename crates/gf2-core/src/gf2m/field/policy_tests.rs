@@ -1351,6 +1351,7 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
             let mut perm: Vec<_> = (0..rows).collect();
             let cells = out.as_data_mut_slice();
             Gf2mElement::try_simd_ple_panel_base(
+                crate::reference::Gf256Product::Automatic,
                 cells,
                 cols,
                 rows,
@@ -1366,7 +1367,11 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
     for policy in [Ordinary, Prepare] {
         let make = |modulus, policy| Gf2mField::new(8, modulus).with_resources(policy);
         let field = make(crate::gf2m::POLY_11D, policy);
-        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
+        let lane = Gf2mElement::simd_ple_panel_lane(
+            crate::reference::Gf256Product::Automatic,
+            Some(&field.one()),
+        )
+        .is_some();
         let forced = field.clone().with_scalar_dispatch(true);
         let mut others = vec![
             (make(crate::gf2m::POLY_11B, policy), false),

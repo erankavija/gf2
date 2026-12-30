@@ -237,7 +237,8 @@ fn updates_take_the_forced_skinny_kernel() {
     let n = 96;
     let field = Gf2mField::gf256();
     let element = |x: u64| field.element(x & 255);
-    let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
+    let lane =
+        Gf2mElement::simd_ple_panel_lane(Gf256Product::Automatic, Some(&field.one())).is_some();
     let mut a = random(n, n, 109, element);
     for i in 0..n {
         a.set(i, i, field.element(1));

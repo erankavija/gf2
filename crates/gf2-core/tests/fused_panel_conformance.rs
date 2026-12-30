@@ -19,6 +19,7 @@ use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
 };
+use gf2_core::reference::{panel_gemm_into_view, Gf256Product, Routes};
 
 struct Beta3;
 impl ExtConfig for Beta3 {
@@ -901,9 +902,12 @@ fn panel_gather_reads_operands_once_and_skips_implicit_diagonal_storage() {
     }
 }
 
+const CLASSICAL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::Classical);
+const PER_CELL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::PerCell);
+
 // A single scalar oracle covers contiguous rows inside strided parents,
 // including runtime destinations whose previous field must be ignored.
-fn check_overwrite<F: FiniteField>(element: impl Fn(u64) -> F, sentinel: F) {
+fn check_overwrite<F: FiniteField>(routes: Routes, element: impl Fn(u64) -> F, sentinel: F) {
     for (m, k, n) in [
         (0, 3, 5),
         (3, 0, 5),
@@ -938,7 +942,8 @@ fn check_overwrite<F: FiniteField>(element: impl Fn(u64) -> F, sentinel: F) {
                 expected.set(i + 2, j + 3, value);
             }
         }
-        gemm_into_view_with_panel_threshold(
+        panel_gemm_into_view(
+            routes,
             &a,
             &b,
             out.submat_mut(2..2 + m, 3..3 + n),
@@ -950,18 +955,24 @@ fn check_overwrite<F: FiniteField>(element: impl Fn(u64) -> F, sentinel: F) {
 
 #[test]
 fn view_overwrite_preserves_strides_tails_and_runtime_fields() {
-    use gf2_core::gf2m::{with_gf256_classical_for_test, Gf256, Gf2mField, Poly11d};
-    check_overwrite(Fp::<7>::new, Fp::one());
-    check_overwrite(Fp::<65521>::new, Fp::one());
-    check_overwrite(Fp::<2147483647>::new, Fp::one());
-    check_overwrite(Fp::<{ (1u64 << 61) - 1 }>::new, Fp::one());
-    check_overwrite(|s| Gf256::<Poly11d>::new(s as u8), Gf256::one());
+    use gf2_core::gf2m::{Gf256, Gf2mField, Poly11d};
+    check_overwrite(Routes::AUTOMATIC, Fp::<7>::new, Fp::one());
+    check_overwrite(Routes::AUTOMATIC, Fp::<65521>::new, Fp::one());
+    check_overwrite(Routes::AUTOMATIC, Fp::<2147483647>::new, Fp::one());
+    check_overwrite(
+        Routes::AUTOMATIC,
+        Fp::<{ (1u64 << 61) - 1 }>::new,
+        Fp::one(),
+    );
+    check_overwrite(
+        Routes::AUTOMATIC,
+        |s| Gf256::<Poly11d>::new(s as u8),
+        Gf256::one(),
+    );
     let field = Gf2mField::gf256();
     let foreign = Gf2mField::gf65536().one();
-    for enabled in [false, true] {
-        with_gf256_classical_for_test(enabled, || {
-            check_overwrite(|s| field.element(s & 255), foreign.clone());
-        });
+    for routes in [PER_CELL, CLASSICAL] {
+        check_overwrite(routes, |s| field.element(s & 255), foreign.clone());
     }
 }
 
@@ -1190,54 +1201,59 @@ fn fused_integer_montgomery() {
     wide_fused_products(gf2_core::reference::MontgomeryKernel::Integer);
 }
 
-fn check_view_hook<F: ConstField>(expected: GemmAxpyRoute) {
+fn check_view_hook<F: ConstField>(routes: Routes, expected: GemmAxpyRoute) {
     let a = FieldMatrix::<F>::identity(16);
     let mut out = FieldMatrix::new(16, 16, F::one());
     reset_last_gemm_axpy_dispatch_route();
-    gemm_into_view_with_panel_threshold(&a, &a, out.submat_mut(.., ..), PanelThreshold::Structural);
+    panel_gemm_into_view(
+        routes,
+        &a,
+        &a,
+        out.submat_mut(.., ..),
+        PanelThreshold::Structural,
+    );
     assert_eq!(out, a);
     assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
 }
 
 #[test]
 fn view_hook_portable_prime() {
-    check_view_hook::<Fp<65521>>(GemmAxpyRoute::WholeGemm);
+    check_view_hook::<Fp<65521>>(Routes::AUTOMATIC, GemmAxpyRoute::WholeGemm);
 }
 
 #[test]
 fn view_hook_portable_binary() {
     use gf2_core::gf2m::{DvbT2Degree16, Gf2mWide};
-    check_view_hook::<Gf2mWide<1, DvbT2Degree16>>(GemmAxpyRoute::WholeGemm);
+    check_view_hook::<Gf2mWide<1, DvbT2Degree16>>(Routes::AUTOMATIC, GemmAxpyRoute::WholeGemm);
 }
 
 #[test]
 fn view_hook_declined_padding_respects_classical_override() {
-    use gf2_core::gf2m::{with_gf256_classical_for_test, Gf2mWide, Poly11d};
-    for (enabled, expected) in [
-        (false, GemmAxpyRoute::PerCell),
-        (true, GemmAxpyRoute::WholeGemm),
+    use gf2_core::gf2m::{Gf2mWide, Poly11d};
+    for (routes, expected) in [
+        (PER_CELL, GemmAxpyRoute::PerCell),
+        (CLASSICAL, GemmAxpyRoute::WholeGemm),
     ] {
-        with_gf256_classical_for_test(enabled, || {
-            check_view_hook::<Gf2mWide<1, Poly11d>>(expected)
-        });
+        check_view_hook::<Gf2mWide<1, Poly11d>>(routes, expected);
     }
 }
 
 #[test]
 fn view_hook_default_byte_tables() {
     use gf2_core::gf2m::{Gf2mWide, Poly11d};
-    check_view_hook::<Gf2mWide<1, Poly11d>>(GemmAxpyRoute::WholeGemm);
+    check_view_hook::<Gf2mWide<1, Poly11d>>(Routes::AUTOMATIC, GemmAxpyRoute::WholeGemm);
 }
 
 #[test]
 fn view_hook_runtime_byte_tables() {
-    use gf2_core::gf2m::{with_gf256_classical_for_test, Gf2mField};
+    use gf2_core::gf2m::Gf2mField;
     let field = Gf2mField::gf256();
     let a = FieldMatrix::new(16, 16, field.one());
     let mut out = FieldMatrix::new(16, 16, field.one());
-    let mut check = |expected| {
+    let mut check = |routes, expected| {
         reset_last_gemm_axpy_dispatch_route();
-        gemm_into_view_with_panel_threshold(
+        panel_gemm_into_view(
+            routes,
             &a,
             &a,
             out.submat_mut(.., ..),
@@ -1246,20 +1262,20 @@ fn view_hook_runtime_byte_tables() {
         assert_eq!(out, FieldMatrix::new(16, 16, field.zero()));
         assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
     };
-    with_gf256_classical_for_test(false, || check(GemmAxpyRoute::PerCell));
-    with_gf256_classical_for_test(true, || check(GemmAxpyRoute::WholeGemm));
-    check(GemmAxpyRoute::WholeGemm);
+    check(PER_CELL, GemmAxpyRoute::PerCell);
+    check(CLASSICAL, GemmAxpyRoute::WholeGemm);
+    check(Routes::AUTOMATIC, GemmAxpyRoute::WholeGemm);
 }
 
 #[test]
 fn contiguous_overwrite_replaces_the_old_field_and_preserves_neighbors() {
-    use gf2_core::gf2m::{with_gf256_classical_for_test, Gf2mField};
+    use gf2_core::gf2m::Gf2mField;
     let f = Gf2mField::gf256();
     let other = Gf2mField::gf65536();
     for (m, k, n, pad) in [(16, 16, 16, 0), (1, 65, 64, 3), (16, 0, 16, 0)] {
         let a = FieldMatrix::new(m, k, f.one());
         let b = FieldMatrix::new(k, n, f.one());
-        for enabled in [true, false] {
+        for routes in [CLASSICAL, PER_CELL] {
             let mut out = FieldMatrix::new(m + 4, n + 2 * pad, other.one());
             let mut expected = out.clone();
             for i in 2..m + 2 {
@@ -1275,15 +1291,16 @@ fn contiguous_overwrite_replaces_the_old_field_and_preserves_neighbors() {
                     );
                 }
             }
-            with_gf256_classical_for_test(enabled, || {
+            {
                 let mut outer = out.submat_mut(1..m + 3, ..);
-                gemm_into_view_with_panel_threshold(
+                panel_gemm_into_view(
+                    routes,
                     &a,
                     &b,
                     outer.submat_mut(1..m + 1, pad..pad + n),
                     PanelThreshold::Structural,
                 );
-            });
+            }
             assert_eq!(out, expected);
         }
     }
@@ -1291,7 +1308,7 @@ fn contiguous_overwrite_replaces_the_old_field_and_preserves_neighbors() {
 
 #[test]
 fn contiguous_overwrite_recomputes_all_cells_after_a_decline() {
-    use gf2_core::gf2m::{with_gf256_classical_for_test, Gf2mField};
+    use gf2_core::gf2m::Gf2mField;
     let f = Gf2mField::gf256();
     let equal = Gf2mField::gf256();
     assert!(!f.one().shares_handle(&equal.one()));
@@ -1299,14 +1316,14 @@ fn contiguous_overwrite_recomputes_all_cells_after_a_decline() {
     let b = FieldMatrix::new(17, 16, equal.one());
     let mut out = FieldMatrix::new(16, 16, Gf2mField::gf65536().one());
     reset_last_gemm_axpy_dispatch_route();
-    with_gf256_classical_for_test(true, || {
-        gemm_into_view_with_panel_threshold(
-            &a,
-            &b,
-            out.submat_mut(.., ..),
-            PanelThreshold::Structural,
-        );
-    });
+    panel_gemm_into_view(
+        CLASSICAL,
+        &a,
+        &b,
+        out.submat_mut(.., ..),
+        PanelThreshold::Structural,
+    );
+
     assert_eq!(
         last_gemm_axpy_dispatch_route(),
         Some(GemmAxpyRoute::PerCell)

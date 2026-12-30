@@ -28,20 +28,21 @@ use super::{
 use crate::field::axiom_tests::{gf2m_wide_strategy, test_const_field_axioms};
 use crate::field::matrix::FieldMatrix;
 use crate::field::panel_gemm::release_thread_scratch;
-use crate::field::triangular::trsm_upper;
 use crate::field::{convert_element, FieldIdentity, FieldPoly, FiniteField};
 use crate::gf2m::wide_config::WordConfig;
 use crate::gf2m::{
     elimination::retained_byte_decode_bytes, gf256_gemm_strip, take_last_gf256_gemm_route,
-    with_gf256_classical_for_test, Gf256GemmRoute, Gf2mByte, Gf2mField_, Gf2mWide, Gf2mWideConfig,
-    Poly11b, Poly11d, ScalarDispatch,
+    Gf256GemmRoute, Gf2mByte, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
+    ScalarDispatch,
 };
-use crate::reference::Routes;
+use crate::reference::{trsm_upper, Gf256Product, Routes};
 use crate::{carrier_families, core_tuning as support};
 use operations::{Check, Family, Operations};
 use proptest::strategy::Strategy;
 use rayon::ThreadPoolBuilder;
 use TableKind::{ByteBinding, ByteDecode, ByteRegistry, QuarticSplit};
+
+const CLASSICAL: Routes = Routes::AUTOMATIC.with_gf256_product(Gf256Product::Classical);
 
 type Wide<C, R = Ordinary> = Gf2mWide<1, C, R>;
 
@@ -156,11 +157,11 @@ fn laws<C: Gf2mWideConfig<1>, R: ResourceMarker>() {
     }
 }
 
-fn triangular<F: FiniteField>(x: F) {
+fn triangular<F: FiniteField>(routes: Routes, x: F) {
     // Eight rows fit the triangular leaf, 64 columns reach whole-GEMM volume.
     let a = carrier_families::diagonal(8, &x.zero_like(), |_| x.clone());
     let mut rhs = FieldMatrix::new(8, 64, x.clone());
-    trsm_upper(a.submat(.., ..), rhs.submat_mut(.., ..));
+    trsm_upper(routes, a.submat(.., ..), rhs.submat_mut(.., ..));
     assert_eq!(rhs, FieldMatrix::new(8, 64, x.one_like()));
 }
 
@@ -188,7 +189,7 @@ fn degree_eight_products<F: FiniteField>(v: fn(u64) -> F, allowed: bool, byte: b
     let mut out = vec![v(1); m];
     take_last_gf256_gemm_route();
     let used = F::try_simd_gemm_row_major(
-        Routes::AUTOMATIC,
+        CLASSICAL,
         a.as_slice(),
         &vec![v(3); m],
         m,
@@ -213,7 +214,7 @@ fn degree_eight_products<F: FiniteField>(v: fn(u64) -> F, allowed: bool, byte: b
     let b = FieldMatrix::new(64, 64, v(3));
     let mut out = FieldMatrix::new(64, 64, v(1));
     let used = F::try_simd_schur_update(
-        Routes::AUTOMATIC,
+        CLASSICAL,
         &a.submat(.., ..),
         &b.submat(.., ..),
         &mut out.submat_mut(.., ..),
@@ -231,63 +232,61 @@ fn matrix_tables<F: FiniteField>(v: fn(u64) -> F, byte: bool) {
     let degree = v(0).extension_degree();
     let allowed = v(0).resource_policy() != ResourcePolicy::Prohibit;
     take_table_observations();
-    with_gf256_classical_for_test(true, || {
-        let mut out = [v(0)];
-        let used = F::try_simd_gemm_classical(
-            Routes::AUTOMATIC,
-            &[v(2)],
-            &[v(3)],
-            1,
-            1,
-            1,
-            &mut out,
-            None,
-        );
-        assert_eq!(used, allowed || (!byte && degree == 8));
-        assert_eq!(out[0], if used { v(2) * v(3) } else { v(0) });
-        assert_registry_access(allowed);
-        let mut y = [v(1)];
-        let axpy = F::try_simd_axpy(Routes::AUTOMATIC, &mut y, &v(2), &[v(3)]);
-        assert_eq!(axpy, (byte || degree == 8) && allowed);
-        assert_eq!(y[0], if axpy { v(1) + v(2) * v(3) } else { v(1) });
-        assert_registry_access(axpy);
-        if degree == 8 {
-            degree_eight_products(v, allowed, byte);
-        }
-        if !matches!(degree, 4 | 8) {
-            return;
-        }
-        let mut panel = [v(2), v(1)];
-        let rank =
-            F::try_simd_ple_panel_base(&mut panel, 1, 2, 0, 1, &mut [0, 1], &mut Vec::new(), None);
+    let mut out = [v(0)];
+    let used = F::try_simd_gemm_classical(CLASSICAL, &[v(2)], &[v(3)], 1, 1, 1, &mut out, None);
+    assert_eq!(used, allowed || (!byte && degree == 8));
+    assert_eq!(out[0], if used { v(2) * v(3) } else { v(0) });
+    assert_registry_access(allowed);
+    let mut y = [v(1)];
+    let axpy = F::try_simd_axpy(CLASSICAL, &mut y, &v(2), &[v(3)]);
+    assert_eq!(axpy, (byte || degree == 8) && allowed);
+    assert_eq!(y[0], if axpy { v(1) + v(2) * v(3) } else { v(1) });
+    assert_registry_access(axpy);
+    if degree == 8 {
+        degree_eight_products(v, allowed, byte);
+    }
+    if !matches!(degree, 4 | 8) {
+        return;
+    }
+    let mut panel = [v(2), v(1)];
+    let rank = F::try_simd_ple_panel_base(
+        Gf256Product::Classical,
+        &mut panel,
+        1,
+        2,
+        0,
+        1,
+        &mut [0, 1],
+        &mut Vec::new(),
+        None,
+    );
+    let counts = take_table_observations();
+    if allowed {
+        assert_eq!(rank, Some(1));
+        assert_eq!(panel[1].clone() * v(2), v(1));
+        assert_eq!(counts[QuarticSplit].build, usize::from(degree == 4));
+        assert_eq!(counts[ByteRegistry].published, usize::from(degree == 8));
+    } else {
+        assert_eq!(rank, None);
+        assert_eq!(panel, [v(2), v(1)]);
+        assert_eq!(counts, TableObservations::default());
+    }
+    let bytes = 256 * size_of::<F>();
+    for cold in [true, false] {
+        triangular(CLASSICAL, v(2));
         let counts = take_table_observations();
+        let retained = retained_byte_decode_bytes::<F>();
         if allowed {
-            assert_eq!(rank, Some(1));
-            assert_eq!(panel[1].clone() * v(2), v(1));
             assert_eq!(counts[QuarticSplit].build, usize::from(degree == 4));
             assert_eq!(counts[ByteRegistry].published, usize::from(degree == 8));
+            assert_eq!(counts[ByteDecode].local, 1);
+            assert_eq!(counts[ByteDecode].build, usize::from(cold));
+            assert_eq!(retained, bytes);
         } else {
-            assert_eq!(rank, None);
-            assert_eq!(panel, [v(2), v(1)]);
             assert_eq!(counts, TableObservations::default());
+            assert_eq!(retained, 0);
         }
-        let bytes = 256 * size_of::<F>();
-        for cold in [true, false] {
-            triangular(v(2));
-            let counts = take_table_observations();
-            let retained = retained_byte_decode_bytes::<F>();
-            if allowed {
-                assert_eq!(counts[QuarticSplit].build, usize::from(degree == 4));
-                assert_eq!(counts[ByteRegistry].published, usize::from(degree == 8));
-                assert_eq!(counts[ByteDecode].local, 1);
-                assert_eq!(counts[ByteDecode].build, usize::from(cold));
-                assert_eq!(retained, bytes);
-            } else {
-                assert_eq!(counts, TableObservations::default());
-                assert_eq!(retained, 0);
-            }
-        }
-    });
+    }
 }
 
 fn basis_and_polynomial<C: Gf2mWideConfig<1>, R: ResourceMarker>() {

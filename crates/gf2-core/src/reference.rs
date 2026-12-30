@@ -815,6 +815,24 @@ impl FusedAdmission {
     }
 }
 
+/// Classical matrix products over split tables of GF(2^8) elements. For tests
+/// and comparisons, bypass automatic selection with the same result.
+///
+/// The choice covers fused updates, eliminations and triangular operations,
+/// including the packed panels and leaves of GF(2^4). Whole-matrix products of
+/// the byte carrier [`Gf2mByte`](crate::gf2m::Gf2mByte) ignore it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gf256Product {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Take the byte product for eligible operands on every backend, the
+    /// portable one included.
+    Classical,
+    /// Decline the byte product and the packed kernels that depend on it.
+    PerCell,
+}
+
 /// Per-call algorithm choices for tests and comparisons.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -843,6 +861,7 @@ pub struct Routes {
     pub(crate) panel_schedule: PanelSchedule,
     pub(crate) montgomery: MontgomeryProduct,
     pub(crate) byte_panels: Extent,
+    pub(crate) gf256_product: Gf256Product,
     pub(crate) gf256_padding: Gf256Padding,
     pub(crate) transpose_tile: Extent,
     pub(crate) ple: PleShape,
@@ -881,6 +900,7 @@ impl Routes {
         panel_schedule: PanelSchedule::AUTOMATIC,
         montgomery: MontgomeryProduct::AUTOMATIC,
         byte_panels: Extent::Automatic,
+        gf256_product: Gf256Product::Automatic,
         gf256_padding: Gf256Padding::Automatic,
         transpose_tile: Extent::Automatic,
         ple: PleShape::AUTOMATIC,
@@ -1063,6 +1083,14 @@ impl Routes {
     #[must_use]
     pub const fn with_byte_panels(mut self, cols: Extent) -> Self {
         self.byte_panels = cols;
+        self
+    }
+
+    /// Select the classical product of GF(2^8), including nested updates on
+    /// every worker.
+    #[must_use]
+    pub const fn with_gf256_product(mut self, product: Gf256Product) -> Self {
+        self.gf256_product = product;
         self
     }
 

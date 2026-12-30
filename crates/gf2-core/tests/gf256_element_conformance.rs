@@ -330,7 +330,7 @@ fn row_major_storage_must_match_the_shape() {
 fn nonleading_pivots_and_panel_row_swaps_preserve_the_factors() {
     fn check<F: gf2_core::field::FieldIdentity>(zero: F) {
         use gf2_core::bench_seed::field_matrix_with_rank_from_seed;
-        use gf2_core::gf2m::with_gf256_classical_for_test;
+        use gf2_core::reference::{Gf256Product, Routes};
 
         let mut a = field_matrix_with_rank_from_seed(&zero, 131, 131, 131, 12648430);
         for i in 0..a.rows() {
@@ -340,10 +340,14 @@ fn nonleading_pivots_and_panel_row_swaps_preserve_the_factors() {
         a.row_mut(0).fill(zero.clone());
         a.swap_rows(1, 130);
         a.swap_rows(2, 129);
-        let run = || (a.clone().ple().into_factors(), a.rref(), a.inv());
-        let generic = with_gf256_classical_for_test(false, run);
+        let run = |product| {
+            let routes = Routes::AUTOMATIC.with_gf256_product(product);
+            let a = routes.on(&a);
+            (a.ple().into_factors(), a.rref(), a.inv())
+        };
+        let generic = run(Gf256Product::PerCell);
         assert!(generic.2.is_none());
-        assert_eq!(with_gf256_classical_for_test(true, run), generic);
+        assert_eq!(run(Gf256Product::Classical), generic);
     }
     check(Gf256::<Poly11b>::zero());
     check(Gf256::<Poly11d>::zero());
@@ -354,8 +358,7 @@ fn nonleading_pivots_and_panel_row_swaps_preserve_the_factors() {
 #[test]
 fn triangular_leaves_preserve_strided_rhs_padding() {
     use gf2_core::bench_seed::field_matrix_from_seed;
-    use gf2_core::field::triangular::{trsm_lower, trsm_upper};
-    use gf2_core::gf2m::with_gf256_classical_for_test;
+    use gf2_core::reference::{trsm_lower, trsm_upper, Gf256Product, Routes};
 
     fn check<F: gf2_core::field::FieldIdentity>(nonunit: F) {
         let mut a = field_matrix_from_seed(&nonunit, 11, 12, 123);
@@ -372,15 +375,16 @@ fn triangular_leaves_preserve_strided_rhs_padding() {
         }
         let rhs = field_matrix_from_seed(&nonunit, 10, 136, 456);
         for solve in [trsm_lower::<F>, trsm_upper::<F>] {
-            let run = || {
+            let run = |product| {
                 let mut out = rhs.clone();
-                solve(a.submat(1..9, 2..10), out.submat_mut(1..9, 3..132));
+                solve(
+                    Routes::AUTOMATIC.with_gf256_product(product),
+                    a.submat(1..9, 2..10),
+                    out.submat_mut(1..9, 3..132),
+                );
                 out
             };
-            assert_eq!(
-                with_gf256_classical_for_test(true, run),
-                with_gf256_classical_for_test(false, run)
-            );
+            assert_eq!(run(Gf256Product::Classical), run(Gf256Product::PerCell));
         }
     }
     check(Gf256::<Poly11b>::new(57));

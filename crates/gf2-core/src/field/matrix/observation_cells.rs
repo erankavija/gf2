@@ -201,7 +201,6 @@ mod tests {
     const EXEMPT_CELLS: &[&str] = &[
         "ARRAY_BYTE_LIMIT",        // Test input limit for sparse I/O.
         "CHECKOUTS",               // Monotone tally of workspace part checkouts.
-        "CLASSICAL",               // Scoped GF(256) eligibility override.
         "FIELD",                   // Shared field fixture for polynomial tests.
         "FIELDMATRIX_NEW_COUNT",   // Worker-wide allocation tally across its tasks.
         "FORCE_SCALAR",            // Test forces the scalar block GEMM route.

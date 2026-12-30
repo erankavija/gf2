@@ -11,7 +11,8 @@ use gf2_core::field::triangular::{
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf2mElement, Gf2mField};
 use gf2_core::reference::{
-    trmm_lower, trmm_upper, trsm_lower, trsm_upper, Extent, FusedAdmission, Routes, SkinnyOutput,
+    trmm_lower, trmm_upper, trsm_lower, trsm_upper, Extent, FusedAdmission, Gf256Product, Routes,
+    SkinnyOutput,
 };
 use gf2_core::tuning;
 use std::num::NonZeroUsize;
@@ -63,7 +64,8 @@ fn runs_under(
 }
 
 fn packs_bytes() -> bool {
-    Gf2mElement::simd_ple_panel_lane(Some(&Gf2mField::gf256().one())).is_some()
+    Gf2mElement::simd_ple_panel_lane(Gf256Product::Automatic, Some(&Gf2mField::gf256().one()))
+        .is_some()
 }
 
 fn check_overrides(body: &str, axpy: GemmAxpyRoute) {
