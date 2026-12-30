@@ -61,6 +61,34 @@ thread_local! {
     pub(crate) static ROW_TABLE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Cost of the direct field arithmetic a fused update replaces. Admission
+/// counts one for every arithmetic operation, load and store of either route.
+pub(super) struct DirectCost {
+    /// One term of an inner product.
+    pub(super) term: u128,
+    /// Closing an inner product and scaling both summands by a unit.
+    pub(super) cell: u128,
+    /// One reduced product added to a stored element.
+    pub(super) update: u128,
+}
+
+impl DirectCost {
+    /// Unreduced carry-less products. A cell joins two accumulators (3),
+    /// reduces (15), forms two unit products (6 each) and adds. An update
+    /// takes three products, two shifts, two reduction XORs and a mask.
+    const CARRYLESS: Self = Self {
+        term: 4,
+        cell: 31,
+        update: 12,
+    };
+    /// Split-table products: table address, mask, shift, two lookups, XOR.
+    const SPLIT_TABLE: Self = Self {
+        term: 9,
+        cell: 13,
+        update: 10,
+    };
+}
+
 /// Residues occupying a single packed lane of a Newton–John table.
 pub(super) trait PackedResidue: FiniteField {
     /// Identifies the field. A [`TypeWitness`] keeps the degree and modulus
@@ -68,6 +96,7 @@ pub(super) trait PackedResidue: FiniteField {
     type Witness<'a>: Copy
     where
         Self: 'a;
+    const DIRECT: DirectCost = DirectCost::CARRYLESS;
     fn degree(w: Self::Witness<'_>) -> usize;
     fn modulus_low(w: Self::Witness<'_>) -> u64;
     fn residue(&self) -> u64;
@@ -139,6 +168,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: crate::field::resources::Resourc
 
 impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> PackedResidue for Gf2mByte<Cfg, R> {
     type Witness<'a> = TypeWitness<Self>;
+    const DIRECT: DirectCost = DirectCost::SPLIT_TABLE;
     #[inline]
     fn degree(_: TypeWitness<Self>) -> usize {
         Cfg::M
@@ -866,16 +896,28 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if options.route == SkinnyOutputRoute::Baseline
         || !routes.fused_admission.admits((m, k, n), || {
-            // Each packed right word builds the coefficient table once
-            // for all rows. Narrow quartics index the left operand in place.
+            // Each inner index builds one table and reads it once per row,
+            // a vector of words at a time.
             let degree = F::degree(w);
-            let words = n.div_ceil(slots_per_word(degree)) as u128;
+            let lanes = (crate::gf256_region(false).gemm_strip / WORD_BYTES).max(1);
+            let vectors = n.div_ceil(slots_per_word(degree)).div_ceil(lanes) as u128;
             let narrow = degree == 4 && n <= u32::BITS as usize / degree;
             let (m, k, n) = (m as u128, k as u128, n as u128);
-            let build = (1_u128 << degree) + degree as u128;
-            let left = if narrow { 0 } else { m * k };
+            // Zero and one, then a shifted and reduced entry per basis
+            // element, then XORs of two entries.
+            let basis = degree as u128 - 1;
+            let build = 2 + 8 * basis + 4 * ((1 << degree) - 2 - basis);
+            // Every coefficient is copied, then masked, scaled and offset
+            // to its table entry. Narrow quartics index the left operand in
+            // place and convert each table of sixteen words.
+            let left = if narrow {
+                32 * k + 3 * m * k
+            } else {
+                6 * m * k
+            };
+            let packed = k * vectors * (build + 2 * m) + left + 3 * k * n + 5 * m * n;
             options.route == SkinnyOutputRoute::ForceSkinny
-                || m * k * n > k * words * (build + m) + left + k * n + m * n
+                || m * n * (F::DIRECT.term * k + F::DIRECT.cell) > packed
         })
     {
         return false;
