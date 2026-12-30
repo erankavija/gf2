@@ -33,10 +33,11 @@ use crate::kernels::ops;
 use crate::matrix::BitMatrix;
 #[cfg(not(verify_lean))]
 use crate::matrix_like::MatrixLike;
-use crate::sparse::SpBitMatrix;
+use crate::sparse::{SpBitMatrix, SpBitMatrixBlockCsr};
 #[cfg(feature = "simd")]
 use crate::tuning::MontgomeryGemm;
 use crate::tuning::{ExactTile, SkinnyOutputGemm, SkinnyOutputRoute};
+use crate::BitVec;
 #[cfg(feature = "simd")]
 use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
@@ -158,6 +159,18 @@ pub enum SparseForward {
     /// This preserves any packed-power route. A one-byte
     /// [table budget](Routes::with_table_budget) also excludes packed powers.
     Native,
+}
+
+/// Software prefetch in [`SpBitMatrixBlockCsr::matvec`]. The result is
+/// independent of the choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlockCsrPrefetch {
+    /// Follow the ordinary schedule, which issues no hint.
+    #[default]
+    Automatic,
+    /// On x86_64, hint the input word of the entry this many places later in
+    /// the same row. Rows of at most this many entries issue no hint.
+    Lookahead(NonZeroUsize),
 }
 
 /// How sparse RREF scales pivot rows. The result is independent of the product route.
@@ -812,6 +825,7 @@ pub struct Routes {
     pub(crate) byte_prime_batch: BytePrimeBatch,
     pub(crate) sparse_product: SparseProduct,
     pub(crate) sparse_forward: SparseForward,
+    pub(crate) block_csr_prefetch: BlockCsrPrefetch,
     /// Zero selects structural admission.
     pub(crate) table_budget: usize,
     pub(crate) pivot_products: PivotProducts,
@@ -850,6 +864,7 @@ impl Routes {
         byte_prime_batch: BytePrimeBatch::Automatic,
         sparse_product: SparseProduct::Automatic,
         sparse_forward: SparseForward::Automatic,
+        block_csr_prefetch: BlockCsrPrefetch::Automatic,
         table_budget: 0,
         pivot_products: PivotProducts::Automatic,
         pivot_window: PivotWindow::Automatic,
@@ -925,6 +940,14 @@ impl Routes {
     #[must_use]
     pub const fn with_sparse_forward(mut self, route: SparseForward) -> Self {
         self.sparse_forward = route;
+        self
+    }
+
+    /// Select the prefetch of block-CSR matvec. Other operations ignore this
+    /// choice.
+    #[must_use]
+    pub const fn with_block_csr_prefetch(mut self, route: BlockCsrPrefetch) -> Self {
+        self.block_csr_prefetch = route;
         self
     }
 
@@ -1820,6 +1843,15 @@ impl Reference<'_, Ple<BitMatrix>> {
     /// Invert in O(n² · ⌈n/64⌉) word operations.
     pub fn inv(&self) -> Option<BitMatrix> {
         self.matrix.inv_dispatch(self.routes)
+    }
+}
+
+/// Block-CSR products for tests and comparisons.
+impl Reference<'_, SpBitMatrixBlockCsr> {
+    /// [`SpBitMatrixBlockCsr::matvec`] under the chosen [`BlockCsrPrefetch`],
+    /// with the same result and panics, in O(rows + nnz).
+    pub fn matvec(&self, x: &BitVec) -> BitVec {
+        self.matrix.matvec_dispatch(self.routes, x)
     }
 }
 

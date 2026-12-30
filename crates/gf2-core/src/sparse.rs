@@ -460,26 +460,27 @@ impl SpBitMatrixBlockCsr {
     ///
     /// # Complexity
     ///
-    /// O(rows + nnz). The default schedule issues no software prefetch; see
-    /// [`matvec_with_prefetch_distance`](Self::matvec_with_prefetch_distance).
+    /// O(rows + nnz). The default schedule issues no software prefetch.
     #[inline]
     pub fn matvec(&self, x: &BitVec) -> BitVec {
         self.matvec_with_prefetch_distance(x, DEFAULT_PREFETCH_DISTANCE)
     }
 
-    /// Matrix-vector product y = A · x with an explicit prefetch lookahead.
-    ///
-    /// `prefetch_distance` is counted in nonzero entries within a row. A distance
-    /// of zero disables software prefetch while retaining the block-CSR layout.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `x.len() != self.cols()`.
-    ///
-    /// # Complexity
-    ///
-    /// O(rows + nnz) time and O(rows) output storage.
-    pub fn matvec_with_prefetch_distance(&self, x: &BitVec, prefetch_distance: usize) -> BitVec {
+    pub(crate) fn matvec_dispatch(
+        &self,
+        choice: impl crate::reference::Choices,
+        x: &BitVec,
+    ) -> BitVec {
+        let distance = match choice.routes().block_csr_prefetch {
+            crate::reference::BlockCsrPrefetch::Automatic => DEFAULT_PREFETCH_DISTANCE,
+            crate::reference::BlockCsrPrefetch::Lookahead(distance) => distance.get(),
+        };
+        self.matvec_with_prefetch_distance(x, distance)
+    }
+
+    /// [`Self::matvec`] with a lookahead of `prefetch_distance` entries within
+    /// a row.
+    fn matvec_with_prefetch_distance(&self, x: &BitVec, prefetch_distance: usize) -> BitVec {
         assert_eq!(x.len(), self.cols, "input BitVec length must equal cols");
 
         let x_words = x.words();

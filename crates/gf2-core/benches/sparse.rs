@@ -5,11 +5,13 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::matrix::BitMatrix;
+use gf2_core::reference::{BlockCsrPrefetch, Routes};
 use gf2_core::sparse::{
     deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture, SpBitMatrix, SpBitMatrixDual,
 };
 use gf2_core::BitVec;
 use rand::SeedableRng;
+use std::num::NonZeroUsize;
 
 /// [SAGE_CMP] `sparse_matrix * vector` over GF(2).
 fn bench_sparse_matvec(c: &mut Criterion) {
@@ -171,9 +173,12 @@ fn bench_dual_matvec_transpose(c: &mut Criterion) {
     group.finish();
 }
 
-/// `block_csr_no_prefetch` sets the prefetch distance to 0, isolating the
-/// prefetch hint from the block-CSR layout.
+/// `block_csr_no_prefetch` is the ordinary block-CSR `matvec`, which issues no
+/// hint. `block_csr_prefetch` runs only
+/// where that distance issues a hint: on x86_64, for a matrix with a longer row.
 fn bench_ldpc_block_csr_matvec(c: &mut Criterion) {
+    const DISTANCE: usize = 16;
+
     let mut group = c.benchmark_group("sparse_matvec_ldpc_block_csr");
     group.sample_size(10);
     group.measurement_time(std::time::Duration::from_secs(3));
@@ -193,15 +198,21 @@ fn bench_ldpc_block_csr_matvec(c: &mut Criterion) {
             &(&csr, &x),
             |b, (csr, x)| b.iter(|| black_box(csr.matvec(x))),
         );
-        group.bench_with_input(
-            BenchmarkId::new("block_csr_prefetch", &case),
-            &(&block, &x),
-            |b, (block, x)| b.iter(|| black_box(block.matvec_with_prefetch_distance(x, 16))),
-        );
+        if cfg!(target_arch = "x86_64") && (0..rows).any(|r| csr.row_iter(r).count() > DISTANCE) {
+            let routes = Routes::AUTOMATIC.with_block_csr_prefetch(BlockCsrPrefetch::Lookahead(
+                NonZeroUsize::new(DISTANCE).unwrap(),
+            ));
+            assert_eq!(routes.on(&block).matvec(&x), csr.matvec(&x));
+            group.bench_with_input(
+                BenchmarkId::new("block_csr_prefetch", &case),
+                &(&block, &x),
+                |b, (block, x)| b.iter(|| black_box(routes.on(*block).matvec(x))),
+            );
+        }
         group.bench_with_input(
             BenchmarkId::new("block_csr_no_prefetch", &case),
             &(&block, &x),
-            |b, (block, x)| b.iter(|| black_box(block.matvec_with_prefetch_distance(x, 0))),
+            |b, (block, x)| b.iter(|| black_box(block.matvec(x))),
         );
     }
 
