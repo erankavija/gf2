@@ -448,9 +448,9 @@ outside the checkout.
 
 ```sh
 target/release/gf2-error-count run "$COUNT_ROOT/nr-default" \
-  nr-bg1-r12 default auto f32 1 8 7 128 0.01 0.001 development 0 2.0 64
+  nr-bg1-r12 default auto f32 1 8 7 128 0.1 0.02 development 0 2.0 64
 target/release/gf2-error-count run "$COUNT_ROOT/nr-default" \
-  nr-bg1-r12 default auto f32 1 8 7 128 0.01 0.001 development 0 2.0 64
+  nr-bg1-r12 default auto f32 1 8 7 128 0.1 0.02 development 0 2.0 64
 target/release/gf2-error-count summary "$COUNT_ROOT/nr-default" 0.95
 ```
 
