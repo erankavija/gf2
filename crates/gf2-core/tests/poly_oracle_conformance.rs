@@ -644,7 +644,11 @@ mod field_carriers {
                 let (q, r) = a.div_rem(b);
                 assert!(r.len() < b.len(), "{ctx}");
                 assert_eq!(convolution(&q, b, &zero) + &r, a, "{ctx}");
-                assert_eq!(product.div_rem(b), (a.clone(), &a - &a), "{ctx}");
+                assert_eq!(
+                    product.div_rem(b),
+                    (a.clone(), FieldPoly::zero_like(&zero)),
+                    "{ctx}"
+                );
 
                 let g = a.gcd(b);
                 assert!(g.leading_coeff().is_some_and(F::is_one), "{ctx}");
@@ -709,7 +713,7 @@ mod field_carriers {
     #[test]
     fn prime() {
         check("Fp<7>", |v| Fp::<7>::new(v % 7));
-        check("Fp<2^61 - 1>", |v| Fp::<{ (1 << 61) - 1 }>::new(v));
+        check("Fp<2^61 - 1>", Fp::<{ (1 << 61) - 1 }>::new);
     }
 
     #[test]
