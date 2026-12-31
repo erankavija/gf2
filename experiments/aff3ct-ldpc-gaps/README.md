@@ -493,8 +493,12 @@ Use a host where one second covers the following response allowances.
 These are admission assumptions. Host stalls can exceed them. The supervisor
 discards late results. For an accepted batch the charge is `WORKERS` times
 elapsed time through the synced result, including setup, plus the 100 ms
-receipt allowance per worker. An observed reserve or receipt overrun records
-the actual charge and invalidates the directory for both resume and summary.
+receipt allowance per worker. A stop charges preflight and its receipt,
+limited to the remaining budget. An observed budget or receipt overrun
+records the actual elapsed charge and invalidates the directory for both
+resume and summary. A surviving receipt after a crash relies on the host
+meeting its funded allowance. A supervisor killed during the sync cannot
+record a simultaneous host stall.
 
 Without an acceptance receipt the full reservation stays charged, including
 frames that no worker claimed. Allow for those losses in the frame and

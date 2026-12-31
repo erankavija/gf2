@@ -568,7 +568,7 @@ fn insufficient_reserves_and_expired_setup_never_start_work() {
     .unwrap();
     assert_eq!(count.stop, Some(Stop::Setup));
     assert_eq!(count.charged_frames, 0);
-    assert_eq!(count.charged_seconds, 4.0);
+    assert_eq!(count.charged_seconds, 4.2);
     assert!(!ExecutionLog::read::<Event>(&dir.path().join(LOG))
         .unwrap()
         .iter()
@@ -770,4 +770,73 @@ fn simultaneous_claims_share_one_drain_deadline() {
     let report = &summary(dir.path(), 0.95).unwrap()[0];
     assert_eq!(report.frames, 0);
     assert_eq!(report.core_hours, m.settings.batch_core_hours);
+}
+
+#[test]
+fn setup_or_stop_costs_above_the_remaining_budget_are_terminal() {
+    // Preflight itself exceeds the directory or batch, or the stop receipt runs late.
+    for (ceiling, ready, finished) in [(1.0, 2, 2), (20.0, 11, 11), (2.0, 1, 3)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = manifest(1, 1);
+        m.settings.core_hour_ceiling = ceiling / 3600.0;
+        m.record.identity.configuration_sha256 = m.settings.digest().unwrap();
+        let clock = std::cell::RefCell::new([ready, finished].into_iter());
+        let result = run(
+            dir.path(),
+            &m,
+            point(1),
+            Duration::ZERO,
+            || Duration::from_secs(clock.borrow_mut().next().unwrap()),
+            |_, _| panic!("worker started without a reserve"),
+        );
+        assert!(result.is_err());
+        let events = ExecutionLog::read::<Event>(&dir.path().join(LOG)).unwrap();
+        assert!(
+            matches!(events.last(), Some(Event::Overrun { core_seconds }) if *core_seconds == finished as f64)
+        );
+        assert!(!events.iter().any(|e| matches!(e, Event::Begin { .. })));
+        assert!(run_script(dir.path(), &m, point(1), &Script::new(|_| 0, |_| false)).is_err());
+        assert!(summary(dir.path(), 0.95).is_err());
+    }
+}
+
+#[test]
+fn an_interruption_can_leave_no_allowance_for_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = manifest(1, 1);
+    m.settings.core_hour_ceiling = m.settings.batch_core_hours;
+    m.record.identity.configuration_sha256 = m.settings.digest().unwrap();
+    assert!(run(
+        dir.path(),
+        &m,
+        point(1),
+        Duration::ZERO,
+        || Duration::ZERO,
+        |_, _| Err(io::Error::other("interrupted"))
+    )
+    .is_err());
+    let charged = summary(dir.path(), 0.95).unwrap();
+    assert_eq!(charged[0].core_hours, m.settings.core_hour_ceiling);
+    let restart = run(
+        dir.path(),
+        &m,
+        point(1),
+        Duration::ZERO,
+        || Duration::from_secs(1),
+        |_, _| panic!("worker started without a reserve"),
+    );
+    assert!(restart.is_err());
+    let events = ExecutionLog::read::<Event>(&dir.path().join(LOG)).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Begin { .. }))
+            .count(),
+        1
+    );
+    assert!(matches!(
+        events.last(),
+        Some(Event::Overrun { core_seconds: 1.0 })
+    ));
+    assert!(summary(dir.path(), 0.95).is_err());
 }

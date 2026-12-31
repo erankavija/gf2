@@ -311,7 +311,7 @@ impl Count {
     }
 
     fn apply(&mut self, event: Event, settings: &Settings) -> io::Result<()> {
-        if self.stop.is_some() {
+        if self.stop.is_some() && !matches!(event, Event::Overrun { .. }) {
             return Err(invalid("event after ceiling stop"));
         }
         match event {
@@ -374,7 +374,7 @@ impl Count {
             }
             Event::Overrun { core_seconds } => {
                 return Err(invalid(format!(
-                    "batch exceeded its reserve or receipt allowance at {core_seconds} core-seconds; count invalid"
+                    "counter exceeded its budget or receipt allowance at {core_seconds} core-seconds; count invalid"
                 )));
             }
             Event::End { core_seconds } => {
@@ -406,6 +406,8 @@ impl Count {
                 let calls = self.next_calls(settings, left);
                 if left == 0
                     || !nonnegative(overhead_seconds)
+                    || overhead_seconds > settings.reserve()
+                    || self.charged_seconds + overhead_seconds > settings.core_hour_ceiling * 3600.0
                     || self.ceiling(settings, calls).unwrap_or(Stop::Setup) != reason
                 {
                     return Err(invalid("invalid ceiling stop"));
@@ -574,14 +576,31 @@ fn run(
             .ceiling(settings, calls)
             .or_else(|| (!batch.accepting(ready)).then_some(Stop::Setup))
         {
-            write(
-                &mut count,
-                Event::Stop {
-                    point,
-                    reason,
-                    overhead_seconds: core_seconds(ready),
-                },
-            )?;
+            let remaining = settings.core_hour_ceiling * 3600.0 - count.charged_seconds;
+            let charge = core_seconds(ready + supervisor::RECEIPT)
+                .min(settings.reserve())
+                .min(remaining);
+            let elapsed = if core_seconds(ready) > charge {
+                core_seconds(ready)
+            } else {
+                write(
+                    &mut count,
+                    Event::Stop {
+                        point,
+                        reason,
+                        overhead_seconds: charge,
+                    },
+                )?;
+                core_seconds(clock())
+            };
+            if elapsed > charge {
+                write(
+                    &mut count,
+                    Event::Overrun {
+                        core_seconds: elapsed,
+                    },
+                )?;
+            }
             break;
         }
         // The same absolute deadline covers preflight, this sync, exec, all
