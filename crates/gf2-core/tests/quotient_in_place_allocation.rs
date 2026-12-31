@@ -153,6 +153,23 @@ const DEGREE_THREE: &[u64] = &[1, 1, 0, 1];
 const DEGREE_EIGHT: &[u64] = &[1, 1, 0, 1, 1, 0, 0, 0, 1];
 
 #[test]
+fn inversion_stops_at_the_first_nonzero_constant_remainder() {
+    let field = field::<7>(DEGREE_TWO);
+    let element = |a, b| field.element(vec![Fp::new(a), Fp::new(b)]).unwrap();
+    // In GF(7)[x]/(x² + 1), (a + bx)⁻¹ = (a - bx)/(a² + b²).
+    let requests = |value: QuotientElement<Fp<7>>, expected| {
+        let (inverse, counts) = count(|| value.inv());
+        assert_eq!(inverse, Some(expected));
+        counts.allocations + counts.reallocations
+    };
+    let constant = requests(element(3, 0), element(5, 0));
+    let linear = requests(element(1, 2), element(3, 1));
+    // Input, two remainders, initial unit, reduced result and output.
+    // One division adds quotient, remainder, product and difference.
+    assert!(constant <= 6 && linear <= 6 + 4, "{constant}, {linear}");
+}
+
+#[test]
 fn quotient_operations_reuse_the_coefficient_buffer() {
     check_elements(&field::<7>(DEGREE_TWO));
     check_elements(&field::<5>(DEGREE_THREE));

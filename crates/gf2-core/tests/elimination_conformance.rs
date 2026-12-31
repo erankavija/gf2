@@ -498,6 +498,20 @@ conformance!(
     FieldFixture(Quotient::zero())
 );
 
+#[test]
+fn held_ple_recovers_the_solution_over_both_quotient_carriers() {
+    fn check<F: FieldIdentity>(fixture: FieldFixture<F>) {
+        let a = fixture.random_dense(64, 64, 768);
+        let x = fixture.random_vector(64, 301);
+        let b = a.matvec(&x);
+        assert_eq!(a.ple().solve(&b), Some(x));
+    }
+    check(FieldFixture(Quotient::zero()));
+    check(FieldFixture(
+        Quotient::runtime_field().unwrap().indeterminate(),
+    ));
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 fn extension_ple_matches_scalar() {
