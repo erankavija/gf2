@@ -10,7 +10,7 @@ Do not edit files, mutate issues, pass gates, or request wider permissions. Use 
 
 Resolve `$data_root` from `JIT_DATA_DIR` when set, otherwise `.jit/` under the top level of the current checkout. Read `$data_root/config.toml`; do not assume hard-coded container or leaf type names. Read the context container, every hard criterion, relationship label, linked document, required-gate projection, and latest prior structured findings. Traverse the authoritative dependency DAG through all descendants. Use membership labels as consistency claims, not as a substitute for graph containment.
 
-Read every applicable `AGENTS.md` for descendant impact paths. Resolve governing JIT item addresses with `jit item show`; registry-first sources govern rendered projections.
+Read every applicable `AGENTS.md` for descendant impact paths. Resolve every governing JIT address: an item address such as `@/inv/<id>` or `@/issue/<short-id>/requirement/REQ-01` with `jit item show <address>`, and a bare issue address `@/issue/<short-id>` with `jit issue show <short-id>`. Registry-first sources govern rendered projections.
 
 ## Completion judgment
 
