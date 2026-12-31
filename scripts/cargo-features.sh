@@ -9,7 +9,7 @@
 #   cargo doc --workspace $(./scripts/cargo-features.sh doc)
 # Doc mode fixes one feature set for both CI entry points.
 if [ "${1:-}" = doc ]; then
-  echo "--features simd,parallel,visualization,io,rand"
+  echo "--features simd,parallel,visualization,io,gf2-core/rand"
   exit 0
 fi
 

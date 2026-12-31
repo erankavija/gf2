@@ -35,7 +35,7 @@ check 'directory in place of hipcc' '--features simd,parallel,visualization' \
   env PATH="$scratch/empty" ROCM_PATH="$scratch/invalid" "$features"
 check 'no ROCm' '--features simd,parallel,visualization' \
   env PATH="$scratch/empty" ROCM_PATH="$scratch/missing" "$features"
-check 'documentation features with ROCm' '--features simd,parallel,visualization,io,rand' \
+check 'documentation features with ROCm' '--features simd,parallel,visualization,io,gf2-core/rand' \
   env PATH="$scratch/path install/bin" ROCM_PATH="$scratch/custom install" "$features" doc
 check 'explicit non-HIP features' '--features parallel' \
   env PATH="$scratch/empty" ROCM_PATH="$scratch/missing" "$features" parallel
