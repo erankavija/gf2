@@ -308,7 +308,7 @@ impl<F: FiniteField> FieldPoly<F> {
         if c.is_zero() {
             return Self::zero_like(c);
         }
-        Self::new(self.iter().map(|a| a.clone() * c.clone()).collect())
+        Self::new(self.iter().map(|a| a.clone() * c).collect())
     }
 
     /// Multiplies this polynomial in place by a scalar, checking the same
