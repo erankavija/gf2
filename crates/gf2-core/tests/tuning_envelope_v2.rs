@@ -819,19 +819,26 @@ fn core_codec_rejects_removed_product_caps() {
 }
 
 #[test]
-fn optional_workspace_retention_round_trips() {
-    for (json, retention) in [
-        (r#"{"gemm":{}}"#, None),
-        (r#"{"gemm":{"panel_workspace_retention_bytes":0}}"#, Some(0)),
+fn optional_workspace_limits_round_trip() {
+    for (json, retention, stack) in [
+        (r#"{"gemm":{}}"#, None, None),
         (
-            r#"{"gemm":{"panel_workspace_retention_bytes":32}}"#,
+            r#"{"gemm":{"panel_workspace_retention_bytes":0}}"#,
+            Some(0),
+            None,
+        ),
+        (r#"{"gemm":{"word_matvec_stack_bytes":0}}"#, None, Some(0)),
+        (
+            r#"{"gemm":{"panel_workspace_retention_bytes":32,"word_matvec_stack_bytes":512}}"#,
             Some(32),
+            Some(512),
         ),
     ] {
         let body: CanonicalValue = serde_json::from_str(json).unwrap();
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
         let gemm = section.gemm();
         assert_eq!(gemm.panel_workspace_retention_bytes(), retention);
+        assert_eq!(gemm.word_matvec_stack_bytes(), stack);
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
 
         let mut selectors = CoreSelectors::CONSERVATIVE;
@@ -979,6 +986,7 @@ fn core_codec_rejects_diagnostic_routes_as_profile_keys() {
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"gemm":{"panel_workspace_retention_bytes":null}}"#,
+        r#"{"gemm":{"word_matvec_stack_bytes":null}}"#,
         r#"{"bit_matrix":null}"#,
         r#"{"bit_matrix":{"transpose_macro_tile_blocks":null}}"#,
     ] {

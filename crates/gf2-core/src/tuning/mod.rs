@@ -829,6 +829,7 @@ fn skinny_output_admission_checks_shape_budget_and_overflow() {
 pub struct GemmSelectors {
     axpy_fast_path_min_volume: usize,
     panel_workspace_retention_bytes: Option<usize>,
+    word_matvec_stack_bytes: Option<usize>,
 }
 
 impl GemmSelectors {
@@ -850,8 +851,9 @@ impl GemmSelectors {
     /// For elimination and field buffers, `None` divides the last-level cache
     /// by the pool width, or by the global pool width outside a pool (the
     /// per-core share without `parallel`). Unknown cache budgets use private L2.
-    /// The same limit applies separately to each small- and word-prime
-    /// matvec buffer and to wide split-product scratch. Outside a pool these
+    /// The same limit applies separately to each small-prime matvec buffer,
+    /// to each plane and residue buffer a packed word-prime matrix owns, and
+    /// to wide split-product scratch. Outside a pool these
     /// use the per-core share. Zero disables retention for these buffers
     /// and the shared workspace, and an ordinary panel product then also frees
     /// its packing buffers before it returns.
@@ -867,7 +869,8 @@ impl GemmSelectors {
     /// permutation (takt 006270, @/issue/7faf5f78).
     ///
     /// [`release_thread_scratch`](crate::field::panel_gemm::release_thread_scratch)
-    /// after a product frees all of these buffers on the thread that calls it.
+    /// after a product frees all of these buffers on the thread that calls it,
+    /// except those of a packed word-prime matrix, which its drop frees.
     /// `rayon::broadcast(|_| release_thread_scratch())` covers a pool. A
     /// product through a caller's
     /// [`PanelWorkspace`](crate::field::panel_gemm::PanelWorkspace) keeps
@@ -881,6 +884,29 @@ impl GemmSelectors {
     /// Returns the caller's override of the shared per-thread workspace limit.
     pub fn panel_workspace_retention_bytes(&self) -> Option<usize> {
         self.panel_workspace_retention_bytes
+    }
+
+    /// Sets the stack byte budget for the input planes and output sums of a
+    /// packed word-prime matrix-vector product. `None` uses half the L1 data
+    /// cache. Ordinary products with a single column scale it directly without
+    /// either buffer. Zero sends all products that need buffers to the pack's
+    /// own storage. Its idle capacity follows
+    /// [`Self::with_panel_workspace_retention_bytes`].
+    ///
+    /// Packing resolves the budget once. Each call uses the smallest compiled
+    /// array size fitting its inputs and sums if that size fits the budget.
+    /// Larger products allocate buffers on first use and reuse them within
+    /// the retention limit. The budget excludes ordinary call frames and the
+    /// fused kernel's separate accumulator and returned vector.
+    #[must_use]
+    pub fn with_word_matvec_stack_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.word_matvec_stack_bytes = bytes;
+        self
+    }
+
+    /// Returns the caller's stack budget override for packed word-prime products.
+    pub fn word_matvec_stack_bytes(&self) -> Option<usize> {
+        self.word_matvec_stack_bytes
     }
 
     #[cfg(not(verify_lean))]
@@ -1006,6 +1032,7 @@ impl CoreSelectors {
         gemm: GemmSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
             panel_workspace_retention_bytes: None,
+            word_matvec_stack_bytes: None,
         },
         polynomial: PolynomialSelectors {
             karatsuba_min_degree: crate::field::poly::KARATSUBA_THRESHOLD,
@@ -1141,6 +1168,7 @@ struct CorePresence {
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
     const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
+    const WORD_MATVEC_STACK_BYTES: u128 = 1 << 62;
     const TRANSPOSE_MACRO_TILE_BLOCKS: u128 = 1 << 3;
     const CONSERVATIVE: Self = Self {
         families: (1 << 1) | (1 << 2) | (1 << 7) | (1 << 10) | (1 << 11),
@@ -1162,6 +1190,9 @@ impl CorePresence {
         }
         if gemm.panel_workspace_retention_bytes.is_some() {
             presence.fields |= Self::PANEL_WORKSPACE_RETENTION_BYTES;
+        }
+        if gemm.word_matvec_stack_bytes.is_some() {
+            presence.fields |= Self::WORD_MATVEC_STACK_BYTES;
         }
         presence
     }
@@ -1288,7 +1319,8 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         )
         .with_panel_workspace_retention_bytes(section_optional(
             gemm.panel_workspace_retention_bytes,
-        )?);
+        )?)
+        .with_word_matvec_stack_bytes(section_optional(gemm.word_matvec_stack_bytes)?);
         let polynomial = PolynomialSelectors::new(
             section_optional(polynomial.karatsuba_min_degree)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -1415,6 +1447,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         [
             axpy_fast_path_min_volume => 1 << 25,
             panel_workspace_retention_bytes => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES,
+            word_matvec_stack_bytes => CorePresence::WORD_MATVEC_STACK_BYTES,
         ]
     );
     family!(
@@ -1479,6 +1512,7 @@ fn encode_core_body(
         [
             "axpy_fast_path_min_volume" => 1 << 25 => selectors.gemm.axpy_fast_path_min_volume,
             "panel_workspace_retention_bytes" => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES => selectors.gemm.panel_workspace_retention_bytes.expect("declared retention limit"),
+            "word_matvec_stack_bytes" => CorePresence::WORD_MATVEC_STACK_BYTES => selectors.gemm.word_matvec_stack_bytes.expect("declared stack budget"),
         ]
     );
     family!(
@@ -1656,6 +1690,7 @@ struct JsonSoaBatch {
 struct JsonGemm {
     axpy_fast_path_min_volume: Present<usize>,
     panel_workspace_retention_bytes: Present<usize>,
+    word_matvec_stack_bytes: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
