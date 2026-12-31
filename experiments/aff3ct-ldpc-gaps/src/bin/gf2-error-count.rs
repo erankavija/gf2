@@ -1,6 +1,6 @@
 //! Counts information-frame errors for a gf2 comparison arm.
 
-use aff3ct_ldpc_gaps::error_count::{cli, run, Decoder, FrameCalls, Side};
+use aff3ct_ldpc_gaps::error_count::{cli, Decoder, FrameCalls, Side};
 use aff3ct_ldpc_gaps::gf2_route::{indexed_edges, Route, Worker};
 use std::io;
 use std::num::NonZeroUsize;
@@ -20,7 +20,7 @@ impl Decoder for Gf2Decoder {
 }
 
 fn main() -> ExitCode {
-    cli::main_with("gf2-error-count", Side::Gf2, |mut request, clock| {
+    cli::main_with("gf2-error-count", Side::Gf2, |request, admitted| {
         let [kind, simd, precision] = &request.settings.words;
         let route = Route::parse(kind, simd).map_err(io::Error::other)?;
         if precision != "f32" {
@@ -34,24 +34,22 @@ fn main() -> ExitCode {
         let workers = NonZeroUsize::new(request.settings.workers).expect("positive worker count");
         let build = || route.build(&code, corpus, batch).map_err(io::Error::other);
         let prototype = build()?;
-        request.settings.wave = route.count_wave(batch);
-        request.settings.observed = serde_json::json!({
+        let observed = serde_json::json!({
             "algorithm": prototype.algorithm(),
             "code": route.provenance(),
             "frame_backend": prototype.frame_backend().map(|backend| format!("{backend:?}")),
             "iteration_cap": prototype.iteration_cap(),
             "is_default_configuration": route == Route::Default,
         });
-        let manifest = request.manifest()?;
         let mut prototype = Some(prototype);
-        run(&request.directory, &manifest, request.point, clock, || {
+        admitted.decode(&request, observed, || {
             let worker = match prototype.take() {
                 Some(worker) => worker,
                 None => build()?,
             };
             Ok(FrameCalls {
                 source: &source,
-                settings: &manifest.settings,
+                settings: &request.settings,
                 decoder: Gf2Decoder { worker, workers },
             })
         })

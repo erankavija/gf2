@@ -19,13 +19,13 @@ rand.workspace = true
 rand_chacha.workspace = true
 rayon.workspace = true
 rand_core.workspace = true
-rustix = { version = "1.1", features = ["process", "thread"] }
+rustix = { version = "1.1", features = ["process", "thread", "time"] }
 serde.workspace = true
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
+tempfile = "3"
 
 [dev-dependencies]
-tempfile = "3"
 gf2-coding = { path = "../../crates/gf2-coding", features = ["test-support"] }
 # Per-thread counting allocator of the timed-call allocation test.
 thread-allocations.workspace = true

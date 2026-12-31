@@ -2,12 +2,12 @@
 
 use aff3ct_ldpc_arm::{Aff3ctWorker, Handle, Selection, LINKED_AFF3CT};
 use aff3ct_ldpc_gaps::bundle::{write_alist, ALIST_FILE};
-use aff3ct_ldpc_gaps::error_count::{cli, run, FrameCalls, Side};
+use aff3ct_ldpc_gaps::error_count::{cli, FrameCalls, Side};
 use std::io;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    cli::main_with("aff3ct-error-count", Side::Aff3ct, |mut request, clock| {
+    cli::main_with("aff3ct-error-count", Side::Aff3ct, |request, admitted| {
         let [kind, simd, precision] = &request.settings.words;
         let selection = Selection::parse(kind, simd, precision).map_err(io::Error::other)?;
         selection.validate().map_err(io::Error::other)?;
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
                 "AFF3CT requires the native batch of {wave} frames"
             )));
         }
-        request.settings.observed = serde_json::json!({
+        let observed = serde_json::json!({
             "decoder": prototype.observed().map_err(io::Error::other)?,
             "specialization": prototype.specialization(),
             "linked": LINKED_AFF3CT,
@@ -33,12 +33,11 @@ fn main() -> ExitCode {
             "offset": selection.offset(),
             "quantizer": selection.format.quantizer(),
         });
-        let manifest = request.manifest()?;
-        run(&request.directory, &manifest, request.point, clock, || {
+        admitted.decode(&request, observed, || {
             let decoder = Aff3ctWorker::new(&prototype, wave, k).map_err(io::Error::other)?;
             Ok(FrameCalls {
                 source: &source,
-                settings: &manifest.settings,
+                settings: &request.settings,
                 decoder,
             })
         })

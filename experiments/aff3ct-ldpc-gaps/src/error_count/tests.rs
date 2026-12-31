@@ -8,7 +8,6 @@ fn manifest(workers: usize, wave: usize) -> Manifest {
         side: Side::Aff3ct,
         code: Code::DvbT2NormalR12,
         words: ["horizontal-ms", "inter", "f32"].map(str::to_owned),
-        observed: serde_json::Value::Null,
         workers,
         call_batch: wave,
         wave,
@@ -74,9 +73,7 @@ impl Script {
             error,
         }
     }
-}
 
-impl Clock for Script {
     fn elapsed(&self) -> Duration {
         Duration::from_secs(self.seconds.load(Ordering::SeqCst))
     }
@@ -103,9 +100,22 @@ fn run_script(
     point: PointSpec,
     script: &Script,
 ) -> io::Result<Count> {
-    run(dir, manifest, point, script, || {
-        Ok((script, manifest.settings.wave))
-    })
+    run(
+        dir,
+        manifest,
+        point,
+        Duration::ZERO,
+        || script.elapsed(),
+        |batch, _| {
+            batch.score(
+                &manifest.settings,
+                point,
+                serde_json::json!({"backend":"script"}),
+                || Ok((script, manifest.settings.wave)),
+                || script.elapsed(),
+            )
+        },
+    )
 }
 
 #[test]
@@ -160,7 +170,7 @@ fn cut_depends_on_clock_and_completed_samples_keep_every_frame() {
             .unwrap()
             .into_iter()
             .filter_map(|event| match event {
-                Event::End { masks, .. } => Some(masks.len()),
+                Event::Result(batch) => Some(batch.masks.len()),
                 _ => None,
             })
             .collect();
@@ -177,7 +187,7 @@ fn cut_depends_on_clock_and_completed_samples_keep_every_frame() {
 #[test]
 fn every_event_prefix_resumes_to_the_same_ordered_sample() {
     let script = || Script::new(|_| 0, |i| i % 7 == 0);
-    let spec = point(376);
+    let spec = point(MAX_BATCH_FRAMES + 8);
     let expected: Vec<_> = (0..spec.frames)
         .step_by(8)
         .map(|first| {
@@ -209,13 +219,24 @@ fn every_event_prefix_resumes_to_the_same_ordered_sample() {
                 .unwrap();
             let resumed = run_script(dir.path(), &manifest, spec, &script()).unwrap();
             assert_eq!(resumed.points[0].masks, uninterrupted.points[0].masks);
-            let lost = match end.checked_sub(1).map(|i| &events[i]) {
-                Some(Event::Begin { calls, .. }) => calls * 8,
-                _ => 0,
-            };
+            let lost = events[..end]
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::Begin { calls, .. } => Some(calls * 8),
+                    Event::End { .. } => Some(0),
+                    _ => None,
+                })
+                .unwrap_or(0);
             assert_eq!(resumed.charged_frames, spec.frames + lost);
             if lost > 0 {
-                assert_eq!(resumed.charged_seconds, manifest.settings.reserve());
+                assert!(
+                    (resumed.charged_seconds
+                        - uninterrupted.charged_seconds
+                        - manifest.settings.reserve())
+                    .abs()
+                        < 1e-10
+                );
             }
         }
         let mut changed = spec;
@@ -261,7 +282,7 @@ fn restart_refuses_a_changed_identity() {
         let identity = &mut changed.record.identity;
         match change {
             0 => identity.executable_sha256 = Sha256Digest::of(b"other executable"),
-            1 => changed.settings.observed = serde_json::json!({"backend": "other"}),
+            1 => changed.settings.words[0].push_str("-other"),
             2 => changed.settings.seed = 2,
             _ => identity.host.cpu.model.push_str(" other host"),
         }
@@ -284,18 +305,17 @@ fn replay_rejects_bits_outside_the_wave() {
                 point: spec,
                 first: 0,
                 calls: 1,
-                overhead_seconds: 0.0,
             },
             settings,
         )
         .unwrap();
     assert!(count
         .apply(
-            Event::End {
+            Event::Result(DecodedBatch {
                 masks: vec![0x100],
                 routes: vec![],
-                core_seconds: 0.0
-            },
+                observed: serde_json::Value::Null,
+            }),
             settings
         )
         .is_err());
@@ -441,16 +461,15 @@ fn all_points_and_lost_batches_share_the_directory_ceiling() {
             point: second,
             first: 0,
             calls: 4,
-            overhead_seconds: 0.0,
         })
         .unwrap();
     }
     let count = run_script(dir.path(), &manifest, second, &script).unwrap();
-    assert_eq!(count.charged_frames, 8);
+    assert_eq!(count.charged_frames, 11);
     assert_eq!(count.stop, Some(Stop::FrameCeiling));
     let reports = summary(dir.path(), 0.95).unwrap();
     assert!(reports[0].complete);
-    assert_eq!(reports[1].frames, 0);
+    assert_eq!(reports[1].frames, 3);
     assert_eq!(reports[1].interval, None);
 }
 
@@ -505,4 +524,250 @@ fn frame_calls_forward_llrs_and_score_information_bytes_in_wave_order() {
         }
         assert_eq!(result.masks, expected);
     }
+}
+
+#[test]
+fn an_overrun_never_qualifies_a_point_even_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manifest = manifest(1, 1);
+    manifest.settings.core_hour_ceiling = manifest.settings.batch_core_hours;
+    manifest.record.identity.configuration_sha256 = manifest.settings.digest().unwrap();
+    let overrun = Script::new(|_| 11, |_| false);
+    assert!(run_script(dir.path(), &manifest, point(1), &overrun).is_err());
+    let restart = Script::new(|_| 0, |_| false);
+    assert!(run_script(dir.path(), &manifest, point(1), &restart).is_err());
+    assert!(summary(dir.path(), 0.95).is_err());
+}
+
+#[test]
+fn insufficient_reserves_and_expired_setup_never_start_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = manifest(2, 1);
+    m.settings.batch_core_hours = 2.0 / 3600.0;
+    m.record.identity.configuration_sha256 = m.settings.digest().unwrap();
+    let result = run(
+        dir.path(),
+        &m,
+        point(1),
+        Duration::ZERO,
+        || Duration::ZERO,
+        |_, _| panic!("unfunded worker"),
+    );
+    assert!(result.is_err());
+    assert!(!dir.path().join(LOG).exists());
+
+    let m = manifest(2, 1);
+    let count = run(
+        dir.path(),
+        &m,
+        point(1),
+        Duration::ZERO,
+        || Duration::from_secs(2),
+        |_, _| panic!("late worker"),
+    )
+    .unwrap();
+    assert_eq!(count.stop, Some(Stop::Setup));
+    assert_eq!(count.charged_frames, 0);
+    assert_eq!(count.charged_seconds, 4.0);
+    assert!(!ExecutionLog::read::<Event>(&dir.path().join(LOG))
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, Event::Begin { .. })));
+}
+
+#[test]
+fn the_begin_sync_cannot_reset_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest(2, 1);
+    let clock = std::cell::RefCell::new([0, 2, 2].into_iter());
+    let result = run(
+        dir.path(),
+        &m,
+        point(1),
+        Duration::ZERO,
+        || Duration::from_secs(clock.borrow_mut().next().unwrap()),
+        |_, _| panic!("worker started after intake closed"),
+    );
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+    let events = ExecutionLog::read::<Event>(&dir.path().join(LOG)).unwrap();
+    assert!(matches!(events.last(), Some(Event::Begin { .. })));
+}
+
+fn single_result(observed: &str) -> DecodedBatch {
+    DecodedBatch {
+        masks: vec![0],
+        routes: vec![],
+        observed: serde_json::json!({"backend": observed}),
+    }
+}
+
+#[test]
+fn late_completion_or_worker_failure_keeps_the_entire_reservation() {
+    for late in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manifest(2, 1);
+        let now = std::cell::Cell::new(Duration::ZERO);
+        let result = run(
+            dir.path(),
+            &m,
+            point(2),
+            Duration::ZERO,
+            || now.get(),
+            |_, _| {
+                let events = ExecutionLog::read::<Event>(&dir.path().join(LOG))?;
+                assert!(matches!(events.last(), Some(Event::Begin { .. })));
+                if late {
+                    now.set(Duration::from_secs(4));
+                    Ok(single_result("script"))
+                } else {
+                    Err(io::Error::other("decoder failed"))
+                }
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(summary(dir.path(), 0.95).unwrap()[0].frames, 0);
+        let count = run_script(dir.path(), &m, point(2), &Script::new(|_| 0, |_| false)).unwrap();
+        assert_eq!(count.charged_frames, 4);
+        assert!((count.charged_seconds - 10.2).abs() < 1e-10);
+        assert_eq!(count.points[0].masks, [0, 0]);
+    }
+}
+
+#[test]
+fn setup_and_concurrent_drain_use_one_shared_worker_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest(2, 1);
+    let now = std::cell::Cell::new(Duration::from_secs(1));
+    let result = run(
+        dir.path(),
+        &m,
+        point(1),
+        Duration::ZERO,
+        || now.get(),
+        |_, _| {
+            now.set(Duration::from_secs(6));
+            Err(io::Error::other("late decoder failure"))
+        },
+    );
+    assert!(result.is_err());
+    let events = ExecutionLog::read::<Event>(&dir.path().join(LOG)).unwrap();
+    assert!(matches!(
+        events.last(),
+        Some(Event::Overrun { core_seconds: 12.0 })
+    ));
+    assert!(summary(dir.path(), 0.95).is_err());
+    assert!(run_script(dir.path(), &m, point(1), &Script::new(|_| 0, |_| false)).is_err());
+}
+
+#[test]
+fn result_sync_and_receipt_overruns_stop_replay() {
+    for times in [[0, 0, 1, 11, 11], [0, 0, 1, 1, 11], [0, 0, 1, 1, 2]] {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manifest(1, 1);
+        let clock = std::cell::RefCell::new(times.into_iter());
+        let result = run(
+            dir.path(),
+            &m,
+            point(1),
+            Duration::ZERO,
+            || Duration::from_secs(clock.borrow_mut().next().unwrap()),
+            |_, _| Ok(single_result("script")),
+        );
+        assert!(result.is_err());
+        let events = ExecutionLog::read::<Event>(&dir.path().join(LOG)).unwrap();
+        assert!(matches!(
+            events.last(),
+            Some(Event::Overrun { core_seconds }) if *core_seconds == times[4] as f64
+        ));
+        assert!(summary(dir.path(), 0.95).is_err());
+    }
+}
+
+#[test]
+fn observed_decoder_settings_stay_fixed_across_points() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest(1, 1);
+    run_script(dir.path(), &m, point(1), &Script::new(|_| 0, |_| false)).unwrap();
+    let other = PointSpec {
+        point: 1,
+        ..point(1)
+    };
+    let result = run(
+        dir.path(),
+        &m,
+        other,
+        Duration::ZERO,
+        || Duration::ZERO,
+        |_, _| Ok(single_result("changed")),
+    );
+    assert!(result
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("changed decoder"));
+    assert!(summary(dir.path(), 0.95).is_err());
+}
+
+#[test]
+fn setup_and_receipts_are_charged_once_across_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest(2, 1);
+    // Each batch includes preflight, Begin, child completion, result sync and receipt.
+    let times = [500, 600, 700, 800, 850, 900, 950, 1000, 1050, 1100];
+    let clock = std::cell::RefCell::new(times.into_iter());
+    let count = run(
+        dir.path(),
+        &m,
+        point(2),
+        Duration::ZERO,
+        || Duration::from_millis(clock.borrow_mut().next().unwrap()),
+        |_, _| Ok(single_result("script")),
+    )
+    .unwrap();
+    // Two workers times (800 + 100) ms and (200 + 100) ms.
+    assert!((count.charged_seconds - 2.4).abs() < 1e-10);
+    assert_eq!(count.charged_frames, 2);
+}
+
+#[test]
+fn simultaneous_claims_share_one_drain_deadline() {
+    struct Simultaneous<'a> {
+        both: &'a std::sync::Barrier,
+        now: &'a AtomicU64,
+    }
+    impl Calls for Simultaneous<'_> {
+        fn call(&mut self, _: PointSpec, first: u64) -> io::Result<CallResult> {
+            assert!(first < 2);
+            self.both.wait();
+            self.now.store(4, Ordering::SeqCst);
+            Ok(CallResult {
+                masks: vec![1],
+                routes: vec![],
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest(2, 1);
+    let point = point(3);
+    let both = std::sync::Barrier::new(2);
+    let now = AtomicU64::new(0);
+    let clock = || Duration::from_secs(now.load(Ordering::SeqCst));
+    let result = run(dir.path(), &m, point, Duration::ZERO, clock, |batch, _| {
+        batch.score(
+            &m.settings,
+            point,
+            serde_json::Value::Null,
+            || {
+                Ok(Simultaneous {
+                    both: &both,
+                    now: &now,
+                })
+            },
+            clock,
+        )
+    });
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+    let report = &summary(dir.path(), 0.95).unwrap()[0];
+    assert_eq!(report.frames, 0);
+    assert_eq!(report.core_hours, m.settings.batch_core_hours);
 }

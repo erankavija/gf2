@@ -1,7 +1,8 @@
 //! Shared argument handling for the two error counters.
 
 use super::{
-    check_clearance, invalid, summary, CodeFrames, Manifest, PointSpec, Settings, Side, Stage,
+    check_clearance, invalid, summary, supervisor, Batch, CodeFrames, DecodedBatch, Manifest,
+    PointSpec, Settings, Side, Stage,
 };
 use crate::comparison_code::ComparisonCode;
 use experiments_common::RepositoryRoot;
@@ -11,7 +12,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
-use std::time::Instant;
 
 const USAGE: &str = "usage: run DIR CODE KIND SIMD PRECISION WORKERS BATCH SEED FRAME_CEILING CORE_HOUR_CEILING BATCH_CORE_HOURS STAGE POINT EBN0_DB FRAMES [STATE] | summary DIR LEVEL";
 
@@ -55,10 +55,14 @@ impl Request {
             side,
             code: code.stream_code(),
             words,
-            observed: serde_json::Value::Null,
             workers: number(workers, "WORKERS")?,
             call_batch,
-            wave: if side == Side::Aff3ct { call_batch } else { 1 },
+            wave: match side {
+                Side::Aff3ct => call_batch,
+                Side::Gf2 => crate::gf2_route::Route::parse(kind, simd)
+                    .map_err(invalid)?
+                    .count_wave(call_batch),
+            },
             seed: number(seed, "SEED")?,
             frame_ceiling: number(frames_limit, "FRAME_CEILING")?,
             core_hour_ceiling: number(hours_limit, "CORE_HOUR_CEILING")?,
@@ -104,15 +108,25 @@ fn number<T: FromStr>(text: &str, name: &str) -> io::Result<T> {
 pub fn main_with(
     name: &str,
     side: Side,
-    count: impl FnOnce(Request, &Instant) -> io::Result<super::Count>,
+    decode: impl FnOnce(Request, Batch) -> io::Result<DecodedBatch>,
 ) -> ExitCode {
+    let started = supervisor::now();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
+        [command, ..] if !cfg!(target_os = "linux") && command != "summary" => {
+            Err(invalid("supervised counts require Linux with procfs"))
+        }
         [command, rest @ ..] if command == "run" => {
-            let clock = Instant::now();
             Request::parse(side, rest).and_then(|request| {
                 let key = request.point.key();
-                let result = count(request, &clock)?;
+                let result = super::run(
+                    &request.directory,
+                    &request.manifest()?,
+                    request.point,
+                    started,
+                    supervisor::now,
+                    |batch, lock| supervisor::supervise(batch, lock, rest),
+                )?;
                 let progress = serde_json::json!({
                     "complete": result.points.iter().find(|p| p.spec.key() == key)
                         .is_some_and(|p| p.frames(result.wave) == p.spec.frames),
@@ -123,6 +137,15 @@ pub fn main_with(
                 writeln!(io::stdout().lock(), "{progress}")
             })
         }
+        [command, encoded, rest @ ..] if command == "--admitted-batch" => (|| {
+            let batch: Batch = serde_json::from_str(encoded)?;
+            batch.arm()?;
+            let request = Request::parse(side, rest)?;
+            supervisor::check_fence(&request.directory)?;
+            let result = decode(request, batch)?;
+            serde_json::to_writer(io::stdout().lock(), &result)?;
+            Ok(())
+        })(),
         [command, directory, level] if command == "summary" => {
             number(level, "LEVEL").and_then(|level| {
                 let mut out = io::stdout().lock();

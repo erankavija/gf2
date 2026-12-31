@@ -459,13 +459,48 @@ records the route it executed. Its frame decoders report single-frame waves
 and its batch decoders group full calls into waves of up to eight frames.
 Every point's frame count must be a whole number of calls.
 
-The manifest fixes the executable digest, decoder settings, host, seed and
-ceilings. A later command can add a point under that manifest. Repeating a
-stage and point requires the original Eb/N0 and frame count. A batch that
-begins without a result keeps its frame and core-hour charges. Resume
-redraws its frames and scores them once. In-flight calls finish after intake
-closes at half the reserve, and the next batch resumes at the first unscored
-frame. A ceiling stop ends the count directory.
+The manifest fixes the executable digest, requested decoder settings, host,
+seed and ceilings. Each staged result records the observed decoder settings,
+which must agree across the directory. A later command can add a point under
+that manifest. Repeating a stage and point requires the original Eb/N0 and
+frame count.
+
+The counter reserves up to 65,536 frames per batch, limited by the point and
+the remaining whole calls under the frame ceiling. This caps the wave masks
+at 256 KiB. It also reserves `BATCH_CORE_HOURS` against the directory's
+core-hour ceiling. A ceiling stop ends the count directory.
+
+For Linux with local storage, let $D$ be the batch reserve in seconds divided
+by `WORKERS`. It must exceed one second. A single monotonic deadline runs
+from command startup for the first batch and from the preceding receipt for
+each later batch. The supervisor syncs the reservation before starting the
+child that builds the frame source, decoder and worker pool. Intake closes
+at $(D-1)/2$ seconds. The supervisor and an independent watchdog in the child
+terminate unfinished work at $D-1$ seconds. The child inherits the directory
+lock, so even after supervisor failure replay waits for the child to exit
+and a concurrent attempt is refused.
+
+Use a host where one second covers the following response allowances.
+
+- 250 ms for the supervisor or watchdog to run, including the supervisor's
+  1 ms polling interval.
+- 500 ms to kill and reap one local process with all its workers. The
+  decoders run on the CPU and have no external worker processes.
+- 150 ms for local result handling and a synced log append, then 100 ms for
+  the small acceptance receipt. Keep the log and temporary files on responsive
+  local storage.
+
+These are admission assumptions. Host stalls can exceed them. The supervisor
+discards late results. For an accepted batch the charge is `WORKERS` times
+elapsed time through the synced result, including setup, plus the 100 ms
+receipt allowance per worker. An observed reserve or receipt overrun records
+the actual charge and invalidates the directory for both resume and summary.
+
+Without an acceptance receipt the full reservation stays charged, including
+frames that no worker claimed. Allow for those losses in the frame and
+core-hour ceilings. Resume starts at the first unscored frame and accepts
+each frame once. A timely partial batch returns unused frame and time
+reservations and the next batch continues the point.
 
 The summary writes one JSON line per point with the frame error rate, the
 unbiased variance across wave error fractions, dispersion and core-hours.

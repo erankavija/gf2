@@ -9,7 +9,10 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+mod supervisor;
+pub use supervisor::Batch;
 
 pub mod cli;
 
@@ -18,7 +21,8 @@ mod tests;
 
 const LOG: &str = "execution.jsonl";
 const MANIFEST: &str = "manifest.json";
-const CALLS_PER_WORKER: u64 = 32;
+// Bound staged wave masks to 256 KiB even at width one.
+const MAX_BATCH_FRAMES: u64 = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -42,7 +46,6 @@ pub struct Settings {
     pub side: Side,
     pub code: Code,
     pub words: [String; 3],
-    pub observed: serde_json::Value,
     pub workers: usize,
     pub call_batch: usize,
     pub wave: usize,
@@ -71,6 +74,7 @@ impl Settings {
         {
             return Err(invalid("ceilings and reserve must be finite and positive"));
         }
+        supervisor::work_window(self)?;
         Ok(())
     }
 
@@ -80,10 +84,6 @@ impl Settings {
 
     fn reserve(&self) -> f64 {
         self.batch_core_hours * 3600.0
-    }
-
-    fn max_calls(&self) -> u64 {
-        (self.workers as u64).saturating_mul(CALLS_PER_WORKER)
     }
 
     fn waves_per_call(&self) -> usize {
@@ -167,6 +167,7 @@ impl PointSpec {
 pub enum Stop {
     FrameCeiling,
     CoreHourCeiling,
+    Setup,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -178,11 +179,12 @@ enum Event {
         point: PointSpec,
         first: u64,
         calls: u64,
-        overhead_seconds: f64,
     },
+    Result(DecodedBatch),
     End {
-        masks: Vec<WaveMask>,
-        routes: Vec<Vec<String>>,
+        core_seconds: f64,
+    },
+    Overrun {
         core_seconds: f64,
     },
     Stop {
@@ -262,10 +264,12 @@ pub struct Summary {
 }
 
 #[derive(Default)]
-pub struct Count {
+struct Count {
     wave: usize,
     points: Vec<Point>,
     pending: Option<(usize, u64)>,
+    staged: Option<Vec<WaveMask>>,
+    observed: Option<serde_json::Value>,
     charged_frames: u64,
     charged_seconds: f64,
     stop: Option<Stop>,
@@ -290,12 +294,16 @@ impl Count {
             .ok_or_else(|| invalid("event for an undeclared point"))
     }
 
-    fn ceiling(&self, settings: &Settings, frames: u64, overhead: f64) -> Option<Stop> {
-        if frames > settings.frame_ceiling - self.charged_frames {
+    fn next_calls(&self, settings: &Settings, left: u64) -> u64 {
+        left.min(MAX_BATCH_FRAMES)
+            .min(settings.frame_ceiling - self.charged_frames)
+            / settings.call_batch as u64
+    }
+
+    fn ceiling(&self, settings: &Settings, calls: u64) -> Option<Stop> {
+        if calls == 0 {
             Some(Stop::FrameCeiling)
-        } else if self.charged_seconds + overhead + settings.reserve()
-            > settings.core_hour_ceiling * 3600.0
-        {
+        } else if self.charged_seconds + settings.reserve() > settings.core_hour_ceiling * 3600.0 {
             Some(Stop::CoreHourCeiling)
         } else {
             None
@@ -323,47 +331,61 @@ impl Count {
                 point,
                 first,
                 calls,
-                overhead_seconds,
             } => {
                 let index = self.declared(point)?;
-                let entry = &mut self.points[index];
-                let call_batch = settings.call_batch as u64;
-                if first != entry.frames(settings.wave)
-                    || calls == 0
-                    || calls > (point.frames - first) / call_batch
-                    || calls > settings.max_calls()
-                    || !nonnegative(overhead_seconds)
+                if first != self.points[index].frames(settings.wave)
+                    || calls != self.next_calls(settings, point.frames - first)
                 {
                     return Err(invalid("invalid batch boundary"));
                 }
-                let frames = calls * call_batch;
-                if self.ceiling(settings, frames, overhead_seconds).is_some() {
+                if self.ceiling(settings, calls).is_some() {
                     return Err(invalid("batch exceeds a ceiling"));
                 }
-                let charged = overhead_seconds + settings.reserve();
-                self.charged_frames += frames;
+                let charged = settings.reserve();
+                self.charged_frames += calls * settings.call_batch as u64;
                 self.charged_seconds += charged;
                 self.points[index].core_seconds += charged;
                 // An earlier unmatched begin retains its full charge.
                 self.pending = Some((index, calls));
+                self.staged = None;
             }
-            Event::End {
-                masks,
-                routes: _,
-                core_seconds,
-            } => {
-                let (index, calls) = self
+            Event::Result(DecodedBatch {
+                masks, observed, ..
+            }) => {
+                let (_, calls) = self
                     .pending
-                    .ok_or_else(|| invalid("batch end without begin"))?;
-                if !masks.len().is_multiple_of(settings.waves_per_call())
+                    .ok_or_else(|| invalid("result without begin"))?;
+                if self.staged.is_some()
+                    || masks.is_empty()
+                    || !masks.len().is_multiple_of(settings.waves_per_call())
                     || masks.len() as u64 > calls * settings.waves_per_call() as u64
                     || masks
                         .iter()
                         .any(|&mask| !ldpc::mask_fits(mask, settings.wave))
-                    || !nonnegative(core_seconds)
+                    || self
+                        .observed
+                        .as_ref()
+                        .is_some_and(|pinned| pinned != &observed)
                 {
-                    return Err(invalid("invalid batch result"));
+                    return Err(invalid("invalid batch result or changed decoder settings"));
                 }
+                self.observed = Some(observed);
+                self.staged = Some(masks);
+            }
+            Event::Overrun { core_seconds } => {
+                return Err(invalid(format!(
+                    "batch exceeded its reserve or receipt allowance at {core_seconds} core-seconds; count invalid"
+                )));
+            }
+            Event::End { core_seconds } => {
+                let (index, calls) = self.pending.ok_or_else(|| invalid("end without begin"))?;
+                if !nonnegative(core_seconds) || core_seconds > settings.reserve() {
+                    return Err(invalid("batch charge outside reserve"));
+                }
+                let masks = self
+                    .staged
+                    .take()
+                    .ok_or_else(|| invalid("end without result"))?;
                 self.pending = None;
                 self.charged_frames -=
                     calls * settings.call_batch as u64 - masks.len() as u64 * settings.wave as u64;
@@ -381,11 +403,10 @@ impl Count {
             } => {
                 let index = self.declared(point)?;
                 let left = point.frames - self.points[index].frames(settings.wave);
-                let batch = settings.call_batch as u64;
-                let frames = left.min(settings.max_calls().saturating_mul(batch));
+                let calls = self.next_calls(settings, left);
                 if left == 0
                     || !nonnegative(overhead_seconds)
-                    || self.ceiling(settings, frames, overhead_seconds) != Some(reason)
+                    || self.ceiling(settings, calls).unwrap_or(Stop::Setup) != reason
                 {
                     return Err(invalid("invalid ceiling stop"));
                 }
@@ -416,17 +437,6 @@ impl Count {
     }
 }
 
-/// Monotonic elapsed time of the count session, including setup.
-pub trait Clock: Sync {
-    fn elapsed(&self) -> Duration;
-}
-
-impl Clock for Instant {
-    fn elapsed(&self) -> Duration {
-        Instant::elapsed(self)
-    }
-}
-
 /// The result of one complete decoder call.
 pub struct CallResult {
     pub masks: Vec<WaveMask>,
@@ -438,7 +448,10 @@ pub trait Calls: Send {
     fn call(&mut self, point: PointSpec, first: u64) -> io::Result<CallResult>;
 }
 
-struct DecodedBatch {
+/// Child output held provisionally until the supervisor commits the charge.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DecodedBatch {
+    observed: serde_json::Value,
     masks: Vec<WaveMask>,
     routes: Vec<Vec<String>>,
 }
@@ -494,19 +507,21 @@ impl<D: Decoder> Calls for FrameCalls<'_, D> {
     }
 }
 
-/// Counts one point or resumes it from its durable prefix.
-pub fn run<W: Calls>(
+/// Replay under the orphan fence before admitting any more work.
+fn run(
     directory: &Path,
     manifest: &Manifest,
     point: PointSpec,
-    clock: &dyn Clock,
-    mut worker: impl FnMut() -> io::Result<W>,
+    mut started: Duration,
+    clock: impl Fn() -> Duration,
+    mut execute: impl FnMut(Batch, &fs::File) -> io::Result<DecodedBatch>,
 ) -> io::Result<Count> {
     manifest.validate()?;
     let settings = &manifest.settings;
     point.validate(settings)?;
     let path = directory.join(LOG);
     let mut log = ExecutionLog::open(&path)?;
+    let lock = supervisor::fence(directory)?;
     let frozen = directory.join(MANIFEST);
     let bytes = match fs::read(&frozen) {
         Ok(bytes) => {
@@ -549,60 +564,69 @@ pub fn run<W: Calls>(
             count.points.len() - 1
         }
     };
-    let seconds = || clock.elapsed().as_secs_f64() * settings.workers as f64;
-    let mut last_end = 0.0;
-    let mut pool = Vec::new();
     while count.points[index].frames(settings.wave) < point.frames {
         let first = count.points[index].frames(settings.wave);
-        let batch = settings.call_batch as u64;
-        let calls = ((point.frames - first) / batch).min(settings.max_calls());
-        let started = seconds();
-        let overhead_seconds = started - last_end;
-        if let Some(reason) = count.ceiling(settings, calls * batch, overhead_seconds) {
+        let calls = count.next_calls(settings, point.frames - first);
+        let batch = Batch::new(settings, started, first, calls)?;
+        let core_seconds = |end: Duration| (end - started).as_secs_f64() * settings.workers as f64;
+        let ready = clock();
+        if let Some(reason) = count
+            .ceiling(settings, calls)
+            .or_else(|| (!batch.accepting(ready)).then_some(Stop::Setup))
+        {
             write(
                 &mut count,
                 Event::Stop {
                     point,
                     reason,
-                    overhead_seconds,
+                    overhead_seconds: core_seconds(ready),
                 },
             )?;
             break;
         }
-        write(
-            &mut count,
-            Event::Begin {
-                point,
-                first,
-                calls,
-                overhead_seconds,
-            },
-        )?;
-        if pool.is_empty() {
-            pool = std::iter::repeat_with(&mut worker)
-                .take(settings.workers)
-                .collect::<io::Result<_>>()?;
+        // The same absolute deadline covers preflight, this sync, exec, all
+        // decoder construction, call claims, concurrent drain and collection.
+        let result = (|| {
+            write(
+                &mut count,
+                Event::Begin {
+                    point,
+                    first,
+                    calls,
+                },
+            )?;
+            if !batch.accepting(clock()) {
+                return Err(supervisor::expired());
+            }
+            let decoded = execute(batch, &lock)?;
+            if !batch.timely(clock()) || decoded.masks.is_empty() {
+                return Err(supervisor::expired());
+            }
+            write(&mut count, Event::Result(decoded))?;
+            let charge = core_seconds(clock() + supervisor::RECEIPT);
+            if charge > settings.reserve() {
+                return Err(supervisor::expired());
+            }
+            write(
+                &mut count,
+                Event::End {
+                    core_seconds: charge,
+                },
+            )?;
+            Ok(charge)
+        })();
+        let finished = clock();
+        let elapsed = core_seconds(finished);
+        if elapsed > settings.reserve() || result.as_ref().is_ok_and(|charge| elapsed > *charge) {
+            write(
+                &mut count,
+                Event::Overrun {
+                    core_seconds: elapsed,
+                },
+            )?;
         }
-        let intake_end = started + settings.reserve() / 2.0;
-        let DecodedBatch { masks, routes } =
-            decode(&mut pool, point, first, calls, settings, || {
-                seconds() < intake_end
-            })?;
-        let empty = masks.is_empty();
-        last_end = seconds();
-        write(
-            &mut count,
-            Event::End {
-                masks,
-                routes,
-                core_seconds: last_end - started,
-            },
-        )?;
-        if empty {
-            return Err(io::Error::other(
-                "batch reserve admits no calls; the logged point is incomplete",
-            ));
-        }
+        result?;
+        started = finished;
     }
     Ok(count)
 }
@@ -613,16 +637,18 @@ fn decode<W: Calls>(
     first: u64,
     calls: u64,
     settings: &Settings,
+    observed: serde_json::Value,
     open: impl Fn() -> bool + Sync,
 ) -> io::Result<DecodedBatch> {
     let next = Mutex::new(0);
-    let mut done = std::thread::scope(|scope| {
+    let (mut done, routes) = std::thread::scope(|scope| {
         let handles: Vec<_> = pool
             .iter_mut()
             .map(|worker| {
                 let (next, open) = (&next, &open);
                 scope.spawn(move || {
                     let mut done = Vec::new();
+                    let mut routes = BTreeSet::new();
                     loop {
                         let call = {
                             let mut next = next.lock().expect("call claims do not panic");
@@ -643,33 +669,37 @@ fn decode<W: Calls>(
                         {
                             return Err(invalid("decoder returned invalid wave masks"));
                         }
-                        done.push((call, result));
+                        done.push((call, result.masks));
+                        routes.insert(result.routes);
                     }
-                    Ok::<_, io::Error>(done)
+                    Ok::<_, io::Error>((done, routes))
                 })
             })
             .collect();
         let mut done = Vec::new();
+        let mut routes = BTreeSet::new();
         let mut failure = None;
         for handle in handles {
             match handle.join() {
-                Ok(Ok(results)) => done.extend(results),
+                Ok(Ok((results, executed))) => {
+                    done.extend(results);
+                    routes.extend(executed);
+                }
                 Ok(Err(error)) => failure = Some(error),
                 Err(_) => failure = Some(io::Error::other("a count worker panicked")),
             }
         }
-        failure.map_or(Ok(done), Err)
+        failure.map_or(Ok((done, routes)), Err)
     })?;
     done.sort_unstable_by_key(|(index, _)| *index);
     let mut masks = Vec::with_capacity(done.len() * settings.waves_per_call());
-    let mut routes = BTreeSet::new();
     for (_, result) in done {
-        masks.extend(result.masks);
-        routes.insert(result.routes);
+        masks.extend(result);
     }
     Ok(DecodedBatch {
         masks,
         routes: routes.into_iter().collect(),
+        observed,
     })
 }
 
@@ -678,6 +708,7 @@ pub fn summary(directory: &Path, level: f64) -> io::Result<Vec<Summary>> {
     if !(0.0 < level && level < 1.0) {
         return Err(invalid("interval level must be between zero and one"));
     }
+    let _lock = supervisor::fence(directory)?;
     let bytes = fs::read(directory.join(MANIFEST))?;
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
     manifest.validate()?;
