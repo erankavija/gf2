@@ -365,7 +365,7 @@ mod tests {
         INV_COUNT.with(|c| c.set(c.get().wrapping_add(1)));
     }
 
-    /// Second member of a counter: `()` for a plain value, `Vec<()>` for one with drop glue.
+    /// Marks operands or gives a counter drop glue without changing the arithmetic.
     pub(in crate::field) trait Payload:
         Clone + Default + Eq + std::hash::Hash + std::fmt::Debug + Send + Sync + 'static
     {
@@ -596,6 +596,29 @@ mod tests {
         batch_inverse_in_place(&mut xs).unwrap();
         assert_eq!(inv_count(), 1);
         assert_eq!(mul_count(), 3 * 9);
+    }
+
+    #[test]
+    fn mul_scalar_borrows_the_factor() {
+        use crate::field::FieldPoly;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static CLONES: AtomicUsize = AtomicUsize::new(0);
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct Factor;
+        impl Clone for Factor {
+            fn clone(&self) -> Self {
+                CLONES.fetch_add(1, Ordering::Relaxed);
+                Self
+            }
+        }
+        impl Payload for Option<Factor> {}
+
+        let coeff = |v| OpCount(Fp::new(v), None);
+        let p = FieldPoly::new(vec![coeff(1), coeff(0), coeff(3)]);
+        let q = p.mul_scalar(&OpCount(Fp::new(2), Some(Factor)));
+        assert_eq!(q, FieldPoly::new(vec![coeff(2), coeff(0), coeff(6)]));
+        assert_eq!(CLONES.load(Ordering::Relaxed), 0);
     }
 
     #[test]
