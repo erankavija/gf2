@@ -923,3 +923,62 @@ def test_output_under_a_linked_target_is_accepted(tmp_path, monkeypatch):
     for outside in (tmp_path / "outside", repository / "target" / "escape" / "outside"):
         with pytest.raises(ValueError):
             campaign.output_path(outside)
+
+
+def test_late_audit_withdraws_related_removals_and_replay_requires_recovery():
+    from speed_screen import Screen, result
+
+    peer = "horizontal-layered:ms:25 INTER i16q64"
+    witness = "horizontal-layered:nms-0.75:50 INTER f32"
+    other = "vertical-layered:ms:25 INTER i16q64"
+    cell = ("c", 1, 16, "pinned")
+    config = {"cells": [[1, 16, "pinned"]], "clearance": "decision", "codes": {"c": {
+        "candidates": {"16": [FAST]}, "aff3ct": {
+            FAST: {"frozen": "leader"}, witness: {"frozen": "witness"}}}}}
+    arms = [FAST, witness, peer, other]
+    inventory = {"gf2": lambda *_: [], "aff3ct": lambda *_: arms}
+
+    def replay():
+        return Screen(config, inventory, rows)
+
+    def at(use, arm, ns):
+        return screened(use, arm, 16 * ns, batch=16, calls=13 if use == "first" else 100)
+
+    rows = [at("leader", FAST, 1000), at("first", witness, 1200),
+            at("first", peer, 1400), at("first", other, 1400), at("final", FAST, 1000)]
+    prior = replay()
+    assert prior.judge(cell, peer)[0] == "left"
+    rows.append(at("final", witness, 900))
+    with pytest.raises(ValueError, match="qualification"):
+        result(prior, rows)
+    restored = replay()
+    assert restored.judge(cell, peer)[0] == "open"
+    assert restored.judge(cell, other)[0] == "left"
+    config["codes"]["c"]["aff3ct"][peer] = {"frozen": "recovered"}
+    assert [run["configuration"] for run in replay().plan(3)] == [peer]
+    with pytest.raises(ValueError, match="unread"):
+        result(replay(), rows)
+    rows.append(at("final", peer, 1400))
+    assert "horizontal-layered:ms:25" in result(replay(), rows)
+    assert list(replay().audit()) == list(restored.audit())
+
+
+def test_one_worker_contradiction_reopens_the_dependent_scalar_cells():
+    rows = window_one(1500, 3000)
+    rows.append(screened("final", SCALAR, 8 * 500, workers=12, calls=102))
+    recovered = states(screen_of(rows))
+    assert recovered[(1, 16), SCALAR] == recovered[(12, 8), SCALAR] == "open"
+    assert recovered[(1, 8), SCALAR] == "left"
+    assert recovered[(12, 8), SLOW] == "left"
+
+
+def test_second_screen_contradiction_retains_the_other_cells_through_qualification():
+    rows = window_one(1200, 3000)
+    rows += [screened("second", SLOW, 8 * 1300, calls=100),
+             screened("second", SLOW, 16 * 1200, batch=16, calls=100)]
+    assert states(screen_of(rows))[(1, 8), SLOW] == "left"
+    rows.append(screened("final", SLOW, 16 * 800, batch=16, calls=100))
+    screen = screen_of(rows)
+    assert states(screen)[(1, 8), SLOW] == "open"
+    assert screen.judge(("c", 1, 8, "pinned"), SLOW)[1]["withdrawn"]["use"] == "second"
+    assert states(screen)[(1, 16), SCALAR] == "left"

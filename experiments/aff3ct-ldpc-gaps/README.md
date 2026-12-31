@@ -220,6 +220,15 @@ and `audit` names later readings that contradict a bound. A scalar configuration
 readings at larger batches and with several workers are compared with its
 one-worker bound at batch 8. The audit cannot see an error on an eliminated
 configuration, one at equal Eb/N0, or one caused by a slower leader alone.
+
+Replay all windows together after each reading. A contradiction withdraws
+removals by that bound for the same schedule and execution across codes, rules,
+precisions and cells. A contradicted first reading also invalidates dependent
+scalar skips and NR removals requiring two readings. `judge` reports the
+withdrawn bound. Report the cost of the restored decoders before spending it.
+Take them through qualification, then pass the full history to `plan 3` for the
+remaining readings. The original measurements and contradictions stay in the log.
+
 `result` prints the tables of window 3. Below them stand the limit on waves whose
 frames fail together, the number of decoders that failed calibration or
 qualification by library and wave width, and every unqualified decoder that no

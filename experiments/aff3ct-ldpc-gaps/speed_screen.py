@@ -68,17 +68,32 @@ def schedule(use, workers, batch):
     return "51x1" if use == SECOND else "51x2"
 
 
+def family(config):
+    """A timing assumption covers the schedule and execution across rules and precisions."""
+    kind, execution, _ = config.split()
+    return kind.split(":")[0], execution
+
+
+def final_key(side, entry, config):
+    return side, *(entry[name] for name in ("code", "workers", "batch", "pinning")), config
+
+
 class Screen:
     """The state of every AFF3CT configuration, from STATE and the timed runs."""
 
     def __init__(self, state, inventory, rows):
         """`inventory[side](code, batch)` gives the configurations a cell of the batch may run."""
+        self.state = state
         self.codes = state["codes"]
         self.clearance = state.get("clearance")
         self.cells = [(code, *cell) for code in self.codes for cell in state["cells"]]
         self.inventory = inventory
         self.runs = {}
+        self.ended = set()
         for row in rows:
+            if row.get("use") == FINAL and ("run" in row or "failed" in row):
+                self.ended.add(final_key(row["side"], row.get("run", row),
+                                         row.get("configuration") or configuration(row["run"])))
             if "use" in row and "run" in row and row["side"] == "aff3ct":
                 run = row["run"]
                 cell = run["code"], run["workers"], run["batch"], run["pinning"]
@@ -89,6 +104,15 @@ class Screen:
             qualified = {f"{cell[0]} {config}" for config in self.candidates(cell)
                          if "frozen" in self.arm(cell[0], config)}
             self.incumbents[cell] = incumbent_of(cell, leaders, qualified), leaders, qualified
+
+        self.withdrawn = set()
+        for conflict in self.audit():
+            group = family(conflict["configuration"])
+            against = conflict["against"]
+            self.withdrawn.add((group, against))
+            # The NR repeat needs both bounds. Scalar skips reuse the first reading.
+            if against == FIRST:
+                self.withdrawn.update(((group, AGAIN), (group, "one worker")))
 
     def arm(self, code, config, side="aff3ct"):
         return self.codes[code].get(side, {}).get(config, {})
@@ -126,6 +150,10 @@ class Screen:
         """
         arm = self.arm(cell[0], config)
         state, detail = self.judge_speed(cell, config, arm)
+        if state in ("left", AGAIN):
+            against = detail.get("use", "one worker")
+            if (family(config), against) in self.withdrawn:
+                state, detail = "open", {"withdrawn": detail}
         if "failed" in arm and state != "left":
             return "out", arm["failed"]
         return state, detail
@@ -187,6 +215,8 @@ class Screen:
         runs, missing = [], []
 
         def add(side, use, cell, config, bundle):
+            if use == FINAL and (side, *cell, config) in self.ended:
+                return
             code, workers, batch, pinning = cell
             runs.append({"side": side, "use": use, "code": code, "workers": workers, "batch": batch,
                          "pinning": pinning, "calls": schedule(use, workers, batch), "bundle": bundle,
@@ -372,15 +402,12 @@ def count(plan, out, executable, bundles):
 
 def result(screen, rows):
     """The tables of window 3 with the limits, or an error naming a missing reading."""
-    def key(side, entry, config):
-        return side, *(entry[name] for name in ("code", "workers", "batch", "pinning")), config
-
+    # A final reading can itself invalidate the plan that requested it.
+    screen = Screen(screen.state, screen.inventory, rows)
     final = [row for row in rows if row.get("use") == FINAL]
-    ended = {key(row["side"], row.get("run", row), row.get("configuration") or configuration(row["run"]))
-             for row in final if "run" in row or "failed" in row}
-    if missing := [run for run in screen.plan(3) if key(run["side"], run, run["configuration"]) not in ended]:
-        raise ValueError("\n".join(" ".join(map(str, key(run["side"], run, run["configuration"]))) + ": unread"
-                                   for run in missing))
+    if missing := screen.plan(3):
+        raise ValueError("\n".join(" ".join(map(str, final_key(run["side"], run, run["configuration"])))
+                                   + ": unread" for run in missing))
     spec = importlib.util.spec_from_file_location("table", Path(__file__).with_name("quick-compare-table.py"))
     table = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(table)
