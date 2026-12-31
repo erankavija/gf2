@@ -2,7 +2,8 @@
 //!
 //! `aff3ct-fast-bench BUNDLE CODE KIND SIMD PRECISION WORKERS BATCH CALLS
 //! PINNING` writes one JSON line to standard output through
-//! [`aff3ct_ldpc_gaps::fast`], and `aff3ct-fast-bench --candidates CODE BATCH`
+//! [`aff3ct_ldpc_gaps::fast`], whose `run_cells` states how one process times a
+//! group of cells, and `aff3ct-fast-bench --candidates CODE BATCH`
 //! lists the configurations of a cell. `aff3ct-fast-bench --errors BUNDLE CODE
 //! KIND SIMD PRECISION` runs the quality pass alone and names the erroneous
 //! frames. [`Selection::parse`] gives the words of `KIND SIMD PRECISION`. The
@@ -10,7 +11,7 @@
 //! count holds for every cell and a timed run carries none.
 
 use aff3ct_ldpc_arm::{candidates, lanes, Aff3ctWorker, Handle, Selection};
-use aff3ct_ldpc_gaps::fast::{self, FastCell, Slices};
+use aff3ct_ldpc_gaps::fast::{self, FastCell};
 use aff3ct_ldpc_gaps::workload::Workload;
 use std::io::Write;
 use std::process::ExitCode;
@@ -67,14 +68,15 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     if let Some(("--errors", rest)) = args.split_first().map(|(flag, rest)| (flag.as_str(), rest)) {
         return errors(rest, out);
     }
-    let cell = FastCell::parse(args)?;
+    fast::run_cells(args, &mut std::io::stdin().lock(), out, time)
+}
+
+fn time(cell: &FastCell, workload: &Workload, out: &mut dyn Write) -> Result<(), String> {
     let selection = Selection::parse(&cell.kind, &cell.simd, &cell.precision)?;
     selection.validate()?;
-    let workload = cell.load()?;
-    let frames = workload.manifest.frames;
-    let slices = Slices::new(frames, cell.workers, cell.batch)?;
+    let slices = cell.slices(workload.manifest.frames)?;
     let k = workload.manifest.k;
-    let prototype = build(&workload, &selection)?;
+    let prototype = build(workload, &selection)?;
     let (name, settings) = (prototype.name(), settings(&selection, &prototype));
 
     let prototype = Mutex::new(prototype);
@@ -91,6 +93,7 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         &name,
         selection.iteration_cap as usize,
         &times,
+        &slices,
         None,
         &settings,
         out,

@@ -8,7 +8,14 @@ description = "Identity types, run identity observation and atomic publish share
 
 [lints]
 
+[features]
+ldpc-frames = ["dep:gf2-coding", "dep:gf2-core", "dep:rand"]
+
 [dependencies]
+gf2-coding = { path = "../../crates/gf2-coding", default-features = false, optional = true }
+gf2-core = { path = "../../crates/gf2-core", default-features = false, optional = true }
+# The counters in both workspaces use the pilot stream implementation.
+rand = { version = "=0.8.5", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"

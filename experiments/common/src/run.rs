@@ -13,6 +13,7 @@ use crate::repository::RepositoryRoot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RngAlgorithm {
+    ChaCha12,
     ChaCha20,
     SplitMix64,
     /// xoshiro256** seeded through SplitMix64.
@@ -287,6 +288,7 @@ mod tests {
     #[test]
     fn rng_identity_preserves_existing_algorithm_spellings() {
         for (spelling, algorithm) in [
+            ("cha_cha12", RngAlgorithm::ChaCha12),
             ("cha_cha20", RngAlgorithm::ChaCha20),
             ("split_mix64", RngAlgorithm::SplitMix64),
         ] {

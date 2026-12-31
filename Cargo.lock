@@ -26,6 +26,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thread-allocations",
  "tuning-campaign-support",
 ]
@@ -452,6 +453,9 @@ dependencies = [
 name = "experiments-common"
 version = "0.1.0"
 dependencies = [
+ "gf2-coding",
+ "gf2-core",
+ "rand 0.8.5",
  "serde",
  "serde_json",
  "sha2",

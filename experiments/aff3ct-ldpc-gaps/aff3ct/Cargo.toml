@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 aff3ct-ldpc-gaps = { path = ".." }
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

@@ -1,13 +1,14 @@
 //! Digest-verified LDPC bundles and the AList format.
 
 use crate::comparison_code::ComparisonCode;
-use crate::frames::{chunk_frames, noise_variance, CHUNK};
-use gf2_coding::ldpc::LdpcEncoder;
+use experiments_common::ldpc::{CodeFrames, Frame, Stream};
+use gf2_coding::channel::AwgnChannel;
+use gf2_coding::EbN0Db;
 use gf2_core::sparse::SpBitMatrixDual;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 /// Schema identifier of [`BundleManifest`].
@@ -136,12 +137,46 @@ pub fn read_llrs(dir: &Path, frames: usize, n: usize) -> io::Result<Vec<f32>> {
             4 * frames * n
         )));
     }
-    Ok(bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&word| f32::from_le_bytes(word))
-        .collect())
+    Ok(decode_llrs(&bytes).collect())
+}
+
+fn decode_llrs(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
+    let words = bytes.as_chunks::<4>().0;
+    words.iter().map(|&word| f32::from_le_bytes(word))
+}
+
+/// Reads the LLRs of the first `frames` frames of a bundle of `manifest`,
+/// without their digest.
+///
+/// # Errors
+///
+/// Returns an error when the bundle holds fewer frames or the file length does
+/// not match the manifest.
+pub fn read_first_llrs(
+    dir: &Path,
+    manifest: &BundleManifest,
+    frames: usize,
+) -> io::Result<Vec<f32>> {
+    if frames > manifest.frames {
+        return Err(io::Error::other(format!(
+            "{frames} frames wanted; the bundle holds {}",
+            manifest.frames
+        )));
+    }
+    let mut file = fs::File::open(dir.join(LLRS_FILE))?;
+    let (held, expected) = (file.metadata()?.len(), 4 * manifest.frames * manifest.n);
+    if held != expected as u64 {
+        return Err(io::Error::other(format!(
+            "{LLRS_FILE} holds {held} bytes, expected {expected}"
+        )));
+    }
+    let mut llrs = Vec::with_capacity(frames * manifest.n);
+    let mut frame = vec![0; 4 * manifest.n];
+    for _ in 0..frames {
+        file.read_exact(&mut frame)?;
+        llrs.extend(decode_llrs(&frame));
+    }
+    Ok(llrs)
 }
 
 /// Reads `frames * n` transmitted bits, one byte per bit.
@@ -167,13 +202,22 @@ pub fn read_codewords(dir: &Path, frames: usize, n: usize) -> io::Result<Vec<u8>
     Ok(bytes)
 }
 
+fn timing_stream(code: ComparisonCode, seed: u64) -> Stream {
+    Stream {
+        seed,
+        stage: 19,
+        code: code.stream_code(),
+        point: 0,
+    }
+}
+
 /// Writes a bundle of `frames` random codewords of `code` at `ebn0_db` into
-/// the new directory `dir`: the first frames of [`chunk_frames`] at `seed`.
+/// the new directory `dir`, using stream stage 19 and point 0.
 ///
 /// # Errors
 ///
-/// Returns an error when `frames` is zero, when `dir` exists or when writing
-/// fails.
+/// Returns an error when the frame count is outside 1..=2³², when
+/// `dir` exists or when writing fails.
 ///
 /// # Panics
 ///
@@ -186,27 +230,28 @@ pub fn write_bundle(
     seed: u64,
     dir: &Path,
 ) -> io::Result<BundleManifest> {
-    if frames == 0 {
+    if frames == 0 || frames as u64 > 1 << 32 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a bundle holds at least one frame",
+            "a bundle holds between 1 and 2³² frames",
         ));
     }
     fs::create_dir(dir)?;
-    let built = code.build();
+    let stream = timing_stream(code, seed);
+    let source = CodeFrames::new(stream.code.build());
+    let built = source.code();
     let (n, k, rate) = (built.n(), built.k(), built.rate());
-    assert!(built.systematic_positions().iter().copied().eq(0..k));
-    let encoder = LdpcEncoder::new(built.clone()).expect("a comparison code encodes");
-    let variance = noise_variance(rate, ebn0_db);
+    let variance = AwgnChannel::from_eb_n0_db(EbN0Db(ebn0_db), rate).variance();
     let mut codewords = Vec::with_capacity(frames * n);
     let mut llrs = Vec::with_capacity(4 * frames * n);
-    for (word, received) in (0..frames.div_ceil(CHUNK))
-        .flat_map(|chunk| chunk_frames(&encoder, variance, seed, chunk))
-        .take(frames)
-    {
+    for index in 0..frames as u64 {
+        let Frame {
+            word,
+            llrs: received,
+        } = source.draw(&stream, index, ebn0_db);
         codewords.extend((0..n).map(|bit| u8::from(word.get(bit))));
         for llr in received {
-            llrs.extend_from_slice(&llr.value().to_le_bytes());
+            llrs.extend_from_slice(&llr.to_le_bytes());
         }
     }
     let h = built.tanner_matrix();
@@ -440,20 +485,30 @@ mod tests {
         let manifest = load_manifest(&dir).unwrap();
         assert_eq!(manifest, written);
         verify_digests(&dir, &manifest).unwrap();
-        let (n, encoder) = (manifest.n, LdpcEncoder::new(code.build()).unwrap());
+        let n = manifest.n;
+        let source = CodeFrames::new(code.stream_code().build());
+        let stream = Stream {
+            seed: 7,
+            stage: 19,
+            code: code.stream_code(),
+            point: 0,
+        };
         assert_eq!(read_alist_code(&dir.join(ALIST_FILE)).unwrap().n(), n);
-        let variance = noise_variance(code.build().rate(), 2.0);
+        let variance = AwgnChannel::from_eb_n0_db(EbN0Db(2.0), source.code().rate()).variance();
         assert!((manifest.sigma.powi(2) - variance).abs() < 1e-12);
         // Es/N0 of BPSK is 1 / (2 sigma^2).
         let esn0 = 10.0 * (1.0 / (2.0 * variance)).log10();
         assert!((manifest.esn0_db - esn0).abs() < 1e-9);
         let llrs = read_llrs(&dir, 3, n).unwrap();
         let words = read_codewords(&dir, 3, n).unwrap();
-        for (frame, (word, received)) in chunk_frames(&encoder, variance, 7, 0).take(3).enumerate()
-        {
+        for frame in 0..3 {
+            let Frame {
+                word,
+                llrs: received,
+            } = source.draw(&stream, frame as u64, 2.0);
             for bit in 0..n {
                 assert_eq!(words[frame * n + bit], u8::from(word.get(bit)));
-                assert_eq!(llrs[frame * n + bit], received[bit].value());
+                assert_eq!(llrs[frame * n + bit], received[bit]);
             }
         }
         assert!(
