@@ -161,7 +161,7 @@ pub fn main_with(
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{name}: {error}");
+            let _ = writeln!(io::stderr().lock(), "{name}: {error}");
             ExitCode::FAILURE
         }
     }
