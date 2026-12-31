@@ -2,12 +2,17 @@
 //! against the integer oracle of `support/poly_oracle.rs` on the shared
 //! inventory of `support/poly_cases.rs`.
 //!
+//! Fields that the oracle does not model are checked against the defining
+//! coefficient sums in `field_carriers`.
+//!
 //! Each failure message carries the automatic-route reporters for the case.
 //! The tests record routes and assert none, so a change of automatic route
 //! leaves them valid.
 
 #[path = "support/poly_cases.rs"]
 mod cases;
+#[path = "support/tower_fields.rs"]
+mod tower_fields;
 
 use cases::oracle;
 use cases::{
@@ -581,5 +586,196 @@ mod fp65537_structured {
         assert!(panics(|| {
             let _ = F::two_adic_root_of_unity(F::TWO_ADICITY + 1);
         }));
+    }
+}
+
+/// Products, divisions and greatest common divisors over fields that the
+/// integer oracle does not model, against the defining coefficient sums.
+mod field_carriers {
+    use super::*;
+    use gf2_core::field::resources::ResourcePolicy;
+    use gf2_core::gf2m::{Gf2mField, Gf2mWide, Poly11d};
+    use gf2_core::gfpn::QuotientField;
+    use tower_fields::Fq2Small;
+
+    /// Coefficient `k` as the sum of `a_i b_(k-i)`, formed one at a time.
+    fn convolution<F: FiniteField>(a: &FieldPoly<F>, b: &FieldPoly<F>, zero: &F) -> FieldPoly<F> {
+        let (a, b): (Vec<_>, Vec<_>) = (a.iter().collect(), b.iter().collect());
+        let term = |k: usize| {
+            (0..a.len())
+                .filter(|&i| i <= k && k - i < b.len())
+                .fold(zero.clone(), |sum, i| sum + a[i].clone() * b[k - i])
+        };
+        FieldPoly::new(
+            (0..(a.len() + b.len()).saturating_sub(1))
+                .map(term)
+                .collect(),
+        )
+    }
+
+    /// `lift(1)` is one, and `lift(2)` is neither zero nor one.
+    fn check<F: FiniteField>(name: &str, lift: impl Fn(u64) -> F) {
+        let (zero, one, unit) = (lift(0), lift(1), lift(2));
+        assert!(zero.is_zero() && one.is_one() && !unit.is_zero() && !unit.is_one());
+        let mut rng = cases::Rng(3);
+        // Every third coefficient is zero.
+        let mut poly = |len: usize, lead: &F| {
+            let mut c: Vec<F> = (0..len)
+                .map(|i| lift(if i % 3 == 1 { 0 } else { rng.residue(1 << 16) }))
+                .collect();
+            c[len - 1] = lead.clone();
+            FieldPoly::new(c)
+        };
+        let mut divisors = Vec::new();
+        for lead in [&one, &unit] {
+            for len in [1, 2, 5, 17] {
+                divisors.push(poly(len, lead));
+            }
+        }
+        for len in [1, 2, 4, 17, 33, 80] {
+            let a = poly(len, &unit);
+            for b in &divisors {
+                let ctx = format!("{name}: {len} by {}, lead {:?}", b.len(), b.leading_coeff());
+                let product = convolution(&a, b, &zero);
+                assert_eq!(&a * b, product, "{ctx}");
+                assert_eq!(b * &a, product, "{ctx}");
+
+                // A quotient and a remainder below the divisor are unique.
+                let (q, r) = a.div_rem(b);
+                assert!(r.len() < b.len(), "{ctx}");
+                assert_eq!(convolution(&q, b, &zero) + &r, a, "{ctx}");
+                assert_eq!(
+                    product.div_rem(b),
+                    (a.clone(), FieldPoly::zero_like(&zero)),
+                    "{ctx}"
+                );
+
+                let g = a.gcd(b);
+                assert!(g.leading_coeff().is_some_and(F::is_one), "{ctx}");
+                assert!(
+                    a.div_rem(&g).1.is_zero() && b.div_rem(&g).1.is_zero(),
+                    "{ctx}"
+                );
+                // The gcd absorbs a common factor.
+                let common = poly(4, &unit);
+                let shared = convolution(&a, &common, &zero).gcd(&convolution(b, &common, &zero));
+                let expected = convolution(&g, &common, &zero);
+                assert_eq!(shared.mul_scalar(&unit), expected, "{ctx}");
+            }
+        }
+    }
+
+    /// An element of another field in either operand is rejected.
+    fn check_foreign<F: FiniteField>(own: &F, foreign: &F) {
+        let clean = FieldPoly::new(vec![own.clone(); 3]);
+        let mut mixed = vec![own.clone(); 3];
+        mixed[1] = foreign.clone();
+        let mixed = FieldPoly::new(mixed);
+        let line = FieldPoly::new(vec![own.clone(); 2]);
+        let foreign_line = FieldPoly::new(vec![foreign.clone(); 2]);
+        let foreign_lead = FieldPoly::new(vec![own.clone(), foreign.clone()]);
+        for (a, b) in [
+            (&clean, &mixed),
+            (&mixed, &clean),
+            (&mixed, &line),
+            (&clean, &foreign_line),
+            (&clean, &foreign_lead),
+        ] {
+            assert!(panics(|| drop(a * b)));
+            assert!(panics(|| drop(a.div_rem(b))));
+            assert!(panics(|| drop(a.gcd(b))));
+        }
+    }
+
+    /// Operands on different handles of one field give the values of one
+    /// handle, under the more restrictive policy.
+    fn check_handles<F: FiniteField>(lifts: &[&dyn Fn(u64) -> F]) {
+        let poly = |lift: &dyn Fn(u64) -> F, len: u64| {
+            FieldPoly::new((0..len).map(|i| lift(i * i + 2)).collect())
+        };
+        let expected = poly(lifts[0], 9).div_rem(&poly(lifts[0], 4));
+        for (i, left) in lifts.iter().enumerate() {
+            for (j, right) in lifts.iter().enumerate() {
+                let (a, b) = (poly(left, 9), poly(right, 4));
+                let (q, r) = a.div_rem(&b);
+                assert_eq!((&q, &r), (&expected.0, &expected.1), "handles {i} and {j}");
+                let policy = left(1).resource_policy().meet(right(1).resource_policy());
+                assert!(
+                    q.iter()
+                        .chain(r.iter())
+                        .all(|c| c.resource_policy() == policy),
+                    "handles {i} and {j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prime() {
+        check("Fp<7>", |v| Fp::<7>::new(v % 7));
+        check("Fp<2^61 - 1>", Fp::<{ (1 << 61) - 1 }>::new);
+    }
+
+    #[test]
+    fn towers() {
+        check("GF(7^2)", |v| {
+            Fq2Small::new(Fp::new(v % 7), Fp::new(v / 7 % 7))
+        });
+        let field = |tail: u64| {
+            let one = Fp::<7>::new(1);
+            QuotientField::new(one, FieldPoly::new(vec![Fp::new(tail), Fp::new(0), one])).unwrap()
+        };
+        let element = |field: &QuotientField<Fp<7>>, v: u64| {
+            field
+                .element(vec![Fp::new(v % 7), Fp::new(v / 7 % 7)])
+                .unwrap()
+        };
+        // x^2 - 3 and x^2 - 5, over the non-residues 3 and 5.
+        let (own, foreign) = (field(4), field(2));
+        check("GF(7)[x]/(x^2 - 3)", |v| element(&own, v));
+        check_foreign(&element(&own, 3), &element(&foreign, 3));
+        // Two handles of one tower.
+        let twin = field(4);
+        check_handles(&[&|v| element(&own, v), &|v| element(&twin, v)]);
+    }
+
+    #[test]
+    fn binary() {
+        check("Gf2mWide GF(2^8)", |v| {
+            Gf2mWide::<1, Poly11d>::from_u64(v % 256)
+        });
+        let policies = [
+            ResourcePolicy::Ordinary,
+            ResourcePolicy::Prepare,
+            ResourcePolicy::Prohibit,
+        ];
+        // Two handles for each policy.
+        let fields: Vec<_> = policies
+            .iter()
+            .cycle()
+            .take(6)
+            .map(|&policy| Gf2mField::gf256().with_resources(policy))
+            .collect();
+        let lifts: Vec<_> = fields
+            .iter()
+            .map(|field| move |v: u64| field.element(v % 256))
+            .collect();
+        check_handles(
+            &lifts
+                .iter()
+                .map(|l| l as &dyn Fn(u64) -> _)
+                .collect::<Vec<_>>(),
+        );
+        for policy in policies {
+            let field = Gf2mField::gf256().with_resources(policy);
+            assert_eq!(
+                field.log_table().is_some(),
+                policy == ResourcePolicy::Prepare
+            );
+            check(&format!("Gf2mField GF(2^8) {policy:?}"), |v| {
+                field.element(v % 256)
+            });
+            check_foreign(&field.element(3), &Gf2mField::new(8, 0x12b).element(3));
+        }
     }
 }

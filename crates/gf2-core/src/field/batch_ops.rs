@@ -193,7 +193,7 @@ fn invert_nonzero<F: FiniteField>(working: &mut [F], scratch: &mut [F]) -> Optio
 }
 
 #[cfg(test)]
-pub(super) use tests::{mul_count, reset_counters, OpCount};
+pub(super) use tests::{inv_count, mul_count, reset_counters, OpCount};
 
 #[cfg(test)]
 mod tests {
@@ -353,7 +353,7 @@ mod tests {
         MUL_COUNT.with(Cell::get)
     }
 
-    fn inv_count() -> u64 {
+    pub(in crate::field) fn inv_count() -> u64 {
         INV_COUNT.with(Cell::get)
     }
 
@@ -365,110 +365,127 @@ mod tests {
         INV_COUNT.with(|c| c.set(c.get().wrapping_add(1)));
     }
 
+    /// Second member of a counter: `()` for a plain value, `Vec<()>` for one with drop glue.
+    pub(in crate::field) trait Payload:
+        Clone + Default + Eq + std::hash::Hash + std::fmt::Debug + Send + Sync + 'static
+    {
+    }
+    impl Payload for () {}
+    impl Payload for Vec<()> {}
+
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-    pub(in crate::field) struct OpCount(Fp<65537>);
+    pub(in crate::field) struct OpCount<P = ()>(Fp<65537>, P);
 
     impl OpCount {
         pub(in crate::field) const fn new(v: u64) -> Self {
-            Self(Fp::<65537>::new(v))
+            Self(Fp::<65537>::new(v), ())
+        }
+    }
+
+    impl OpCount<Vec<()>> {
+        pub(in crate::field) fn owned(v: u64) -> Self {
+            Self(Fp::<65537>::new(v), Vec::new())
         }
     }
 
     // Multiplication (including wide products) and inversion are counted.
-    // Division bypasses both counters.
+    // A division counts as one inversion.
 
-    impl std::ops::Add for OpCount {
+    impl<P: Payload> std::ops::Add for OpCount<P> {
         type Output = Self;
         fn add(self, rhs: Self) -> Self {
-            Self(self.0 + rhs.0)
+            Self(self.0 + rhs.0, P::default())
         }
     }
-    impl std::ops::Add<&OpCount> for OpCount {
+    impl<P: Payload> std::ops::Add<&OpCount<P>> for OpCount<P> {
         type Output = Self;
-        fn add(self, rhs: &OpCount) -> Self {
-            Self(self.0 + rhs.0)
+        fn add(self, rhs: &OpCount<P>) -> Self {
+            Self(self.0 + rhs.0, P::default())
         }
     }
-    impl std::ops::Sub for OpCount {
+    impl<P: Payload> std::ops::Sub for OpCount<P> {
         type Output = Self;
         fn sub(self, rhs: Self) -> Self {
-            Self(self.0 - rhs.0)
+            Self(self.0 - rhs.0, P::default())
         }
     }
-    impl std::ops::Sub<&OpCount> for OpCount {
+    impl<P: Payload> std::ops::Sub<&OpCount<P>> for OpCount<P> {
         type Output = Self;
-        fn sub(self, rhs: &OpCount) -> Self {
-            Self(self.0 - rhs.0)
+        fn sub(self, rhs: &OpCount<P>) -> Self {
+            Self(self.0 - rhs.0, P::default())
         }
     }
-    impl std::ops::Mul for OpCount {
+    impl<P: Payload> std::ops::Mul for OpCount<P> {
         type Output = Self;
         fn mul(self, rhs: Self) -> Self {
             bump_mul();
-            Self(self.0 * rhs.0)
+            Self(self.0 * rhs.0, P::default())
         }
     }
-    impl std::ops::Mul<&OpCount> for OpCount {
+    impl<P: Payload> std::ops::Mul<&OpCount<P>> for OpCount<P> {
         type Output = Self;
-        fn mul(self, rhs: &OpCount) -> Self {
+        fn mul(self, rhs: &OpCount<P>) -> Self {
             bump_mul();
-            Self(self.0 * rhs.0)
+            Self(self.0 * rhs.0, P::default())
         }
     }
-    impl std::ops::Div for OpCount {
+    impl<P: Payload> std::ops::Div for OpCount<P> {
         type Output = Self;
         fn div(self, rhs: Self) -> Self {
-            Self(self.0 / rhs.0)
+            bump_inv();
+            Self(self.0 / rhs.0, P::default())
         }
     }
-    impl std::ops::Div<&OpCount> for OpCount {
+    impl<P: Payload> std::ops::Div<&OpCount<P>> for OpCount<P> {
         type Output = Self;
-        fn div(self, rhs: &OpCount) -> Self {
-            Self(self.0 / rhs.0)
+        fn div(self, rhs: &OpCount<P>) -> Self {
+            bump_inv();
+            Self(self.0 / rhs.0, P::default())
         }
     }
-    impl std::ops::Neg for OpCount {
+    impl<P: Payload> std::ops::Neg for OpCount<P> {
         type Output = Self;
         fn neg(self) -> Self {
-            Self(-self.0)
+            Self(-self.0, P::default())
         }
     }
-    impl std::ops::AddAssign for OpCount {
+    impl<P: Payload> std::ops::AddAssign for OpCount<P> {
         fn add_assign(&mut self, rhs: Self) {
             self.0 += rhs.0;
         }
     }
-    impl std::ops::AddAssign<&OpCount> for OpCount {
-        fn add_assign(&mut self, rhs: &OpCount) {
+    impl<P: Payload> std::ops::AddAssign<&OpCount<P>> for OpCount<P> {
+        fn add_assign(&mut self, rhs: &OpCount<P>) {
             self.0 += rhs.0;
         }
     }
 
-    impl std::ops::SubAssign<&OpCount> for OpCount {
-        fn sub_assign(&mut self, rhs: &OpCount) {
-            *self = *self - *rhs;
+    impl<P: Payload> std::ops::SubAssign<&OpCount<P>> for OpCount<P> {
+        fn sub_assign(&mut self, rhs: &OpCount<P>) {
+            self.0 -= &rhs.0;
         }
     }
 
-    impl std::ops::MulAssign<&OpCount> for OpCount {
-        fn mul_assign(&mut self, rhs: &OpCount) {
-            *self = *self * *rhs;
+    impl<P: Payload> std::ops::MulAssign<&OpCount<P>> for OpCount<P> {
+        fn mul_assign(&mut self, rhs: &OpCount<P>) {
+            bump_mul();
+            self.0 *= &rhs.0;
         }
     }
 
     impl ConstField for OpCount {
         fn zero() -> Self {
-            Self(Fp::zero())
+            Self(Fp::zero(), ())
         }
         fn one() -> Self {
-            Self(Fp::one())
+            Self(Fp::one(), ())
         }
         fn order() -> u128 {
             Fp::<65537>::order()
         }
     }
 
-    impl FiniteField for OpCount {
+    impl<P: Payload> FiniteField for OpCount<P> {
         type Cells = crate::field::FieldVec<Self>;
         type Characteristic = u64;
         type Wide = u128;
@@ -487,19 +504,19 @@ mod tests {
         }
         fn inv(&self) -> Option<Self> {
             bump_inv();
-            self.0.inv().map(Self)
+            self.0.inv().map(|x| Self(x, P::default()))
         }
         fn zero_like(&self) -> Self {
-            Self(self.0.zero_like())
+            Self(self.0.zero_like(), P::default())
         }
         fn zero_hint() -> Option<Self> {
-            Some(Self::zero())
+            Some(Self(Fp::zero(), P::default()))
         }
         fn cardinality_log2_hint() -> Option<u32> {
             Fp::<65537>::cardinality_log2_hint()
         }
         fn one_like(&self) -> Self {
-            Self(self.0.one_like())
+            Self(self.0.one_like(), P::default())
         }
         fn to_wide(&self) -> u128 {
             self.0.to_wide()
@@ -509,7 +526,7 @@ mod tests {
             self.0.mul_to_wide(&rhs.0)
         }
         fn reduce_wide(wide: &u128) -> Self {
-            Self(<Fp<65537> as FiniteField>::reduce_wide(wide))
+            Self(<Fp<65537> as FiniteField>::reduce_wide(wide), P::default())
         }
         fn max_unreduced_additions() -> usize {
             <Fp<65537> as FiniteField>::max_unreduced_additions()
@@ -520,7 +537,7 @@ mod tests {
         const TWO_ADICITY: u32 = <Fp<65537> as TwoAdicField>::TWO_ADICITY;
 
         fn two_adic_generator() -> Self {
-            Self(<Fp<65537> as TwoAdicField>::two_adic_generator())
+            Self(<Fp<65537> as TwoAdicField>::two_adic_generator(), ())
         }
     }
 
@@ -528,7 +545,10 @@ mod tests {
     fn op_count_satisfies_the_field_laws() {
         use crate::field::axiom_tests::{fp_strategy, test_field_axioms};
         use proptest::strategy::Strategy;
-        test_field_axioms(fp_strategy::<65537>().prop_map(OpCount).boxed(), 65537);
+        test_field_axioms(
+            fp_strategy::<65537>().prop_map(|x| OpCount(x, ())).boxed(),
+            65537,
+        );
     }
 
     #[test]

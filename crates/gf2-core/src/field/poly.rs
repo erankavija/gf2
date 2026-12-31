@@ -692,6 +692,15 @@ impl<F: FiniteField> FieldPoly<F> {
         let mut quotient_coeffs = vec![zero.clone(); dividend_deg - divisor_deg + 1];
 
         let divisor_lead = divisor.coeffs.last().unwrap().clone();
+        // Clones of an element that owns storage dominate its arithmetic. Such a carrier computes
+        // one inverse and reuses the storage of one product.
+        let mut owned = std::mem::needs_drop::<F>().then(|| {
+            let inverse = divisor_lead.inv();
+            (
+                inverse.expect("the leading coefficient is nonzero"),
+                zero.clone(),
+            )
+        });
         // Length of the working remainder, tracked without re-scanning.
         let mut rem_len = remainder_coeffs.len();
 
@@ -703,14 +712,23 @@ impl<F: FiniteField> FieldPoly<F> {
                 rem_len -= 1;
                 continue;
             }
-            let q_coeff = rem_lead / divisor_lead.clone();
+            let q_coeff = match &owned {
+                Some((lead_inverse, _)) => rem_lead * lead_inverse,
+                None => rem_lead / divisor_lead.clone(),
+            };
             let q_deg = rem_deg - divisor_deg;
 
             quotient_coeffs[q_deg] = q_coeff.clone();
 
             for (i, divisor_coeff) in divisor.coeffs.iter().enumerate() {
-                let sub_term = q_coeff.clone() * divisor_coeff.clone();
                 let slot = i + q_deg;
+                if let Some((_, product)) = &mut owned {
+                    product.clone_from(&q_coeff);
+                    *product *= divisor_coeff;
+                    remainder_coeffs[slot] -= &*product;
+                    continue;
+                }
+                let sub_term = q_coeff.clone() * divisor_coeff.clone();
                 let cur = remainder_coeffs[slot].clone();
                 remainder_coeffs[slot] = cur - sub_term;
             }
@@ -1339,6 +1357,7 @@ fn mul_schoolbook_impl<F: FiniteField>(lhs: &[F], rhs: &[F]) -> FieldPoly<F> {
 
     let zero = lhs[0].zero_like();
     let out_len = lhs.len() + rhs.len() - 1;
+    let mut scratch = zero.clone();
     let mut coeffs: Vec<F> = vec![zero; out_len];
 
     for (i, a) in lhs.iter().enumerate() {
@@ -1349,8 +1368,9 @@ fn mul_schoolbook_impl<F: FiniteField>(lhs: &[F], rhs: &[F]) -> FieldPoly<F> {
             if b.is_zero() {
                 continue;
             }
-            let prod = a.clone() * b;
-            coeffs[i + j] += prod;
+            scratch.clone_from(a);
+            scratch *= b;
+            coeffs[i + j] += &scratch;
         }
     }
 
@@ -1363,7 +1383,7 @@ fn slice_add<F: FiniteField>(a: &[F], b: &[F]) -> Vec<F> {
     let mut out = Vec::with_capacity(max_len);
     for i in 0..max_len {
         match (a.get(i), b.get(i)) {
-            (Some(x), Some(y)) => out.push(x.clone() + y.clone()),
+            (Some(x), Some(y)) => out.push(x.clone() + y),
             (Some(x), None) => out.push(x.clone()),
             (None, Some(y)) => out.push(y.clone()),
             (None, None) => unreachable!(),
@@ -1428,14 +1448,14 @@ fn mul_karatsuba_raw<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree:
     let mut z1: Vec<F> = z1_full;
     for (i, c) in z0.iter().enumerate() {
         if i < z1.len() {
-            z1[i] = z1[i].clone() - c.clone();
+            z1[i] -= c;
         } else {
             z1.push(-c.clone());
         }
     }
     for (i, c) in z2.iter().enumerate() {
         if i < z1.len() {
-            z1[i] = z1[i].clone() - c.clone();
+            z1[i] -= c;
         } else {
             z1.push(-c.clone());
         }
@@ -1446,18 +1466,18 @@ fn mul_karatsuba_raw<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree:
     let zero = lhs[0].zero_like();
     let mut result = vec![zero; out_len];
     for (i, c) in z0.iter().enumerate() {
-        result[i] = result[i].clone() + c.clone();
+        result[i] += c;
     }
     for (i, c) in z1.iter().enumerate() {
         let slot = i + m;
         if slot < out_len {
-            result[slot] = result[slot].clone() + c.clone();
+            result[slot] += c;
         }
     }
     for (i, c) in z2.iter().enumerate() {
         let slot = i + 2 * m;
         if slot < out_len {
-            result[slot] = result[slot].clone() + c.clone();
+            result[slot] += c;
         }
     }
     result
@@ -3630,6 +3650,23 @@ mod tests {
                 naive, via_subproduct_two_adic,
                 "batch_evaluate_subproduct_two_adic disagrees with per-point Horner at n={n}, k={k}"
             );
+        }
+    }
+
+    /// Over a carrier with drop glue every row shares the inverse of the leading coefficient.
+    #[test]
+    fn div_rem_inverts_once() {
+        use crate::field::batch_ops::{inv_count, reset_counters, OpCount};
+        type Counter = OpCount<Vec<()>>;
+        assert!(std::mem::needs_drop::<Counter>());
+        let poly = |len: u64| FieldPoly::new((1..=len).map(|v| Counter::owned(v + 1)).collect());
+        for (len, divisor_len, inversions) in
+            [(1, 1, 1), (4, 5, 0), (5, 5, 1), (64, 1, 1), (64, 9, 1)]
+        {
+            let (dividend, divisor) = (poly(len), poly(divisor_len));
+            reset_counters();
+            let _ = dividend.div_rem(&divisor);
+            assert_eq!(inv_count(), inversions, "{len} by {divisor_len}");
         }
     }
 }
