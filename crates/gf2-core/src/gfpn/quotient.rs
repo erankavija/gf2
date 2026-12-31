@@ -820,8 +820,13 @@ fn euclid_inverse<F: FieldIdentity>(
     let mut old_coefficient = FieldPoly::zero_like(sample);
     let mut coefficient = FieldPoly::one_like(sample);
 
-    while !remainder.is_zero() {
+    // A nonzero constant is already a gcd. With a reducible modulus,
+    // exact division can instead leave a nonconstant gcd.
+    while remainder.len() > 1 {
         let (quotient, next_remainder) = old_remainder.div_rem(&remainder);
+        if next_remainder.is_zero() {
+            break;
+        }
         let next_coefficient = &old_coefficient - &(&quotient * &coefficient);
         old_remainder = remainder;
         remainder = next_remainder;
@@ -829,9 +834,9 @@ fn euclid_inverse<F: FieldIdentity>(
         coefficient = next_coefficient;
     }
 
-    let inverse_leading = old_remainder.leading_coeff()?.inv()?;
-    old_coefficient.scale(&inverse_leading);
-    let (_, reduced) = old_coefficient.div_rem(modulus);
+    let inverse_leading = remainder.leading_coeff()?.inv()?;
+    coefficient.scale(&inverse_leading);
+    let (_, reduced) = coefficient.div_rem(modulus);
     Some(reduced)
 }
 
@@ -3124,6 +3129,16 @@ mod tests {
             first_element.clone() + second_element,
             first.element(vec![Fp::new(1)]).unwrap()
         );
+    }
+
+    #[test]
+    fn exact_division_preserves_the_last_nonzero_bezout_coefficient() {
+        type Ring = ConstQuotient<4, ReducibleGf16QuotientConfig>;
+        // x⁴ + 1 = x(x³ + 1) + (x + 1), and x + 1 divides x³ + 1.
+        let value = Ring::new([1, 0, 0, 1].map(Fp::new));
+        let coefficient = value.inv().unwrap();
+        assert_eq!(coefficient, Ring::indeterminate());
+        assert_eq!(value * coefficient, Ring::new([1, 1, 0, 0].map(Fp::new)));
     }
 
     #[test]
