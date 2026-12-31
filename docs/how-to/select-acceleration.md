@@ -126,7 +126,8 @@ field names.
 
 | Setting | Selector | Profile field |
 |---|---|---|
-| Retained panel workspace per thread | `GemmSelectors::with_panel_workspace_retention_bytes` | `gemm.panel_workspace_retention_bytes` |
+| Retained panel workspace and per-buffer scratch limits | `GemmSelectors::with_panel_workspace_retention_bytes` | `gemm.panel_workspace_retention_bytes` |
+| Packed word-prime matvec stack budget | `GemmSelectors::with_word_matvec_stack_bytes` | `gemm.word_matvec_stack_bytes` |
 
 For comparisons, [`gf2_core::reference::Routes`](../../crates/gf2-core/src/reference.rs)
 selects an execution for a single operation. For example, use

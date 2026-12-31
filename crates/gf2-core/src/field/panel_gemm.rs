@@ -1071,10 +1071,15 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// under this policy, such as an elimination or the evaluation of a polynomial
 /// at a matrix, frees their planes and packing buffers before it returns.
 ///
-/// Small- and word-prime matvec buffers and the wide Karatsuba buffer each
-/// have a separate allowance. Their first use resolves tuning. The default
-/// uses the current pool share or the per-core share outside a pool, without
-/// starting a global pool. A change of pool width takes effect on reuse.
+/// Small-prime matvec buffers and the wide Karatsuba buffer each have a
+/// separate allowance. Their first use resolves tuning. The default uses the
+/// current pool share or the per-core share outside a pool, without starting
+/// a global pool. A change of pool width takes effect on reuse. Packing a
+/// word-prime matrix resolves its
+/// [stack budget](crate::tuning::GemmSelectors::with_word_matvec_stack_bytes).
+/// The pack owns the planes and residues of products above that budget
+/// under the same per-buffer allowance. They survive a thread release and
+/// are freed when the pack drops.
 ///
 /// The pack and output buffers of base-prime products that run on no lent part
 /// are one set per thread, which includes the integer right panel and the
@@ -1189,11 +1194,6 @@ impl<B> ThreadBuffers<B> {
             limit: None,
         }
     }
-
-    #[cfg(all(feature = "simd", feature = "test-support"))]
-    pub(crate) fn buffers(&self) -> &B {
-        &self.buffers
-    }
 }
 
 #[cfg(feature = "test-support")]
@@ -1206,6 +1206,17 @@ impl<T, const N: usize> ThreadBuffers<[Vec<T>; N]> {
 }
 
 impl<B: BufferSet> ThreadBuffers<B> {
+    /// Whether no buffer holds an allocation.
+    #[cfg(feature = "simd")]
+    pub(crate) fn is_unallocated(&self) -> bool {
+        !self.buffers.exceeds(0)
+    }
+
+    #[cfg(all(test, feature = "simd"))]
+    pub(crate) fn buffers(&self) -> &B {
+        &self.buffers
+    }
+
     #[inline]
     fn run<R>(
         &mut self,
@@ -1248,27 +1259,34 @@ pub(crate) fn with_thread_buffers<B: BufferSet + 'static, R>(
     key: &'static std::thread::LocalKey<std::cell::RefCell<ThreadBuffers<B>>>,
     run: impl FnOnce(&mut B) -> R,
 ) -> R {
-    key.with(|slot| {
-        // One call of `run`, so that its body is compiled in place.
-        let mut held = slot.try_borrow_mut().ok();
-        let mut fresh;
-        let slot = match held.as_deref_mut() {
-            Some(slot) => slot,
-            None => {
-                fresh = ThreadBuffers::default();
-                &mut fresh
-            }
-        };
-        #[cfg(feature = "parallel")]
-        let width = rayon::current_thread_index().map(|_| rayon::current_num_threads());
-        #[cfg(not(feature = "parallel"))]
-        let width = None;
-        slot.run(
-            width,
-            || crate::tuning::active().gemm().scratch_buffer_limit(),
-            run,
-        )
-    })
+    key.with(|slot| lend_buffers(slot.try_borrow_mut().ok().as_deref_mut(), run))
+}
+
+/// Lends `held` under the scratch buffer limit, or buffers of the call's own
+/// where the owner's are in use.
+#[inline]
+pub(crate) fn lend_buffers<B: BufferSet, R>(
+    held: Option<&mut ThreadBuffers<B>>,
+    run: impl FnOnce(&mut B) -> R,
+) -> R {
+    // One call of `run`, so that its body is compiled in place.
+    let mut fresh;
+    let slot = match held {
+        Some(slot) => slot,
+        None => {
+            fresh = ThreadBuffers::default();
+            &mut fresh
+        }
+    };
+    #[cfg(feature = "parallel")]
+    let width = rayon::current_thread_index().map(|_| rayon::current_num_threads());
+    #[cfg(not(feature = "parallel"))]
+    let width = None;
+    slot.run(
+        width,
+        || crate::tuning::active().gemm().scratch_buffer_limit(),
+        run,
+    )
 }
 
 /// Sums the allocated bytes in the calling thread's idle workspace parts and

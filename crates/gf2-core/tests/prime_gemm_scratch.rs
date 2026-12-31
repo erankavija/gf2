@@ -1,5 +1,5 @@
 //! Retention and release of per-thread prime and wide product buffers.
-use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::matrix::{gemm, FieldMatrix, PackedMatvec};
 use gf2_core::field::panel_gemm::{
     prime_gemm_scratch_bytes, release_thread_scratch, with_prime_gemm_scratch_borrowed,
 };
@@ -9,6 +9,10 @@ use gf2_core::gf2m::{Gf256, Gf2mWide, Poly11d};
 use gf2_core::gfp::simd_ops::matvec_scratch_bytes;
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+use thread_allocations::{count, CountingAllocator};
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -165,38 +169,174 @@ fn scratch_boundaries(bound: usize) {
         assert_eq!(gemm(&a, &FieldMatrix::identity(n)), a);
         let small = prime_matvec::<251>(n);
         prime_matvec::<65521>(n);
-        let word = prime_matvec::<4_294_967_291>(n);
+        prime_matvec::<4_294_967_291>(n);
         split_product(n);
         let bytes = matvec_scratch_bytes();
         assert!(bytes.iter().all(|&b| b <= bound), "{bytes:?}");
         assert!(split_scratch_bytes() <= bound);
         if n > 0 && (bound == usize::MAX || (n == 1 && bound == 64)) {
-            assert_eq!(bytes.map(|b| b > 0), [small, small, word, word, word, word]);
+            assert_eq!(bytes.map(|b| b > 0), [small, small]);
             assert!(split_scratch_bytes() > 0);
         }
         release_thread_scratch();
-        assert_eq!(matvec_scratch_bytes(), [0; 6]);
+        assert_eq!(matvec_scratch_bytes(), [0; 2]);
         assert_eq!(split_scratch_bytes(), 0);
         assert_eq!(prime_gemm_scratch_bytes(), 0);
     }
 }
 
-/// Residues above the limit are dropped although the planes of the input,
-/// lent with them, fit it.
-fn residues_alone_exceed_the_limit() {
+/// Heap requests of one ordinary product of a warm `m × 2` pack of ones
+/// under `bound`, above every stack class.
+fn warm_tall_word_product(bound: usize) -> Option<(u64, u64, u64)> {
     type F = Fp<4_294_967_291>;
-    let bound = 1024;
     install_bound(bound);
-    let m = bound / size_of::<u32>() + 1;
-    let Some(packed) = F::try_prepack_matvec(&vec![F::new(1); m], m, 1) else {
+    let m = 4099;
+    let packed = F::try_prepack_matvec(&vec![F::new(1); 2 * m], m, 2)?;
+    let mut out = vec![F::zero(); m];
+    packed.matvec(&[F::new(3); 2], &mut out);
+    let ((), counts) = count(|| packed.matvec(&[F::new(5); 2], &mut out));
+    assert_eq!(out, vec![F::new(10); m]);
+    Some((
+        counts.allocations,
+        counts.reallocations,
+        counts.deallocations,
+    ))
+}
+
+/// A pack keeps each of its buffers that fits the limit: every one without a
+/// limit, the planes alone when only the residues exceed it, and neither
+/// buffer nor their holder at zero.
+fn word_pack_buffers_follow_the_limit(bound: usize, requests: u64) {
+    if let Some(counts) = warm_tall_word_product(bound) {
+        assert_eq!(counts, (requests, 0, requests), "bound {bound}");
+    }
+}
+
+/// A word-prime matrix with two vector pairs, and `A · x` and `Aᵀ · w` of
+/// each pair in integer arithmetic.
+struct WordCase<const P: u64> {
+    shape: (usize, usize),
+    a: Vec<Fp<P>>,
+    pairs: [[Vec<Fp<P>>; 4]; 2],
+}
+
+impl<const P: u64> WordCase<P> {
+    fn new(m: usize, k: usize) -> Self {
+        let values = |n: usize, scale: u64| -> Vec<Fp<P>> {
+            (0..n as u64)
+                .map(|i| Fp::new(i.wrapping_mul(scale).wrapping_add(P - 3)))
+                .collect()
+        };
+        let dot = |terms: &mut dyn Iterator<Item = (Fp<P>, Fp<P>)>| {
+            let sum = terms.fold(0u128, |sum, (a, b)| {
+                (sum + u128::from(a.value()) * u128::from(b.value())) % u128::from(P)
+            });
+            Fp::new(sum as u64)
+        };
+        let a = values(m * k, 1_000_003);
+        let pairs = [2_654_435_761, 40_503].map(|scale| {
+            let (x, w) = (values(k, scale), values(m, scale ^ 0x5555));
+            let y = (0..m)
+                .map(|r| dot(&mut (0..k).map(|c| (a[r * k + c], x[c]))))
+                .collect();
+            let t = (0..k)
+                .map(|c| dot(&mut (0..m).map(|r| (a[r * k + c], w[r]))))
+                .collect();
+            [x, w, y, t]
+        });
+        Self {
+            shape: (m, k),
+            a,
+            pairs,
+        }
+    }
+
+    /// The packed form, or `None` in a build without `simd`.
+    fn pack(&self) -> Option<Box<dyn PackedMatvec<Fp<P>> + '_>> {
+        let (m, k) = self.shape;
+        let packed = Fp::<P>::try_prepack_matvec(&self.a, m, k);
+        cfg!(feature = "simd")
+            .then(|| gf2_kernels_simd::contract::require_detected("avx2+fma", packed))
+    }
+
+    /// Runs both products of pair `i` over dirty outputs and returns the
+    /// heap requests of the ordinary and the fused product.
+    fn products(&self, packed: &dyn PackedMatvec<Fp<P>>, i: usize) -> [(u64, u64); 2] {
+        let [x, w, y, t] = &self.pairs[i];
+        let label = format!("P={P} shape={:?} pair={i}", self.shape);
+        let mut out = vec![Fp::new(P - 1); y.len()];
+        let ((), ordinary) = count(|| packed.matvec(x, &mut out));
+        assert_eq!(&out, y, "{label}");
+        out.fill(Fp::new(P - 1));
+        let (transposed, fused) = count(|| packed.matvec_and_transposed(x, w, &mut out));
+        assert_eq!(&out, y, "fused, {label}");
+        assert_eq!(&transposed.unwrap(), t, "transposed, {label}");
+        [ordinary, fused].map(|counts| (counts.allocations, counts.reallocations))
+    }
+}
+
+/// Skinny, small and large shapes, with a zero axis.
+const WORD_SHAPES: [(usize, usize); 8] = [
+    (0, 9),
+    (9, 0),
+    (8, 9),
+    (1, 513),
+    (513, 1),
+    (64, 65),
+    (512, 513),
+    (2, 4099),
+];
+
+/// A warm pack serves both products with the storage it had before the
+/// thread released its scratch.
+fn live_word_packs_outlast_a_thread_release<const P: u64>() {
+    for (m, k) in WORD_SHAPES {
+        let case = WordCase::<P>::new(m, k);
+        let Some(packed) = case.pack() else { return };
+        case.products(&*packed, 0);
+        let warm = case.products(&*packed, 1);
+        assert_eq!(warm[0], (0, 0), "warm ordinary, P={P} {m}x{k}");
+        release_thread_scratch();
+        assert_eq!(case.products(&*packed, 0), warm, "P={P} {m}x{k}");
+    }
+}
+
+/// Packing, both products and the drop leave nothing on the thread.
+fn word_pack_use_drop_is_balanced<const P: u64>() {
+    for (m, k) in WORD_SHAPES {
+        let case = WordCase::<P>::new(m, k);
+        let [x, w, ..] = &case.pairs[0];
+        let mut out = vec![Fp::new(0); m];
+        let mut cycle = || {
+            let Some(packed) = case.pack() else { return };
+            packed.matvec(x, &mut out);
+            let _ = packed.matvec_and_transposed(x, w, &mut out);
+        };
+        // The first product of a process reads the host's cache sizes.
+        cycle();
+        release_thread_scratch();
+        let ((), counts) = count(cycle);
+        assert_eq!(counts.reallocations, 0, "P={P} {m}x{k}");
+        assert_eq!(counts.allocations, counts.deallocations, "P={P} {m}x{k}");
+    }
+}
+
+/// Packs of different shapes serve interleaved products, a pack built and
+/// used between two products of another included, each with both vector
+/// pairs in turn.
+fn interleaved_word_packs<const P: u64>() {
+    let cases = WORD_SHAPES.map(|(m, k)| WordCase::<P>::new(m, k));
+    let Some(packs) = cases.iter().map(WordCase::pack).collect::<Option<Vec<_>>>() else {
         return;
     };
-    let mut out = vec![F::zero(); m];
-    packed.matvec(&[F::new(3)], &mut out);
-    assert_eq!(out, vec![F::new(3); m]);
-    let [_, _, planes, _, residues, _] = matvec_scratch_bytes();
-    assert!((1..=bound).contains(&planes), "{planes}");
-    assert_eq!(residues, 0);
+    for round in 0..3 {
+        for (i, (case, packed)) in cases.iter().zip(&packs).enumerate() {
+            case.products(&**packed, (round + i) % 2);
+            let inner = &cases[(i + round + 1) % cases.len()];
+            inner.products(&*inner.pack().unwrap(), round % 2);
+            case.products(&**packed, (round + i + 1) % 2);
+        }
+    }
 }
 
 #[cfg(feature = "parallel")]
@@ -225,6 +365,29 @@ mod workers {
         assert_eq!(held.len(), WIDTH);
         assert!(held.iter().all(|&bytes| bytes > 0), "{held:?}");
     }
+
+    /// Every pool thread packs and multiplies on its own, at a shape that
+    /// depends on the thread, beside a pack the submitting thread holds.
+    pub(super) fn independent_word_packs<const P: u64>() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(WIDTH)
+            .build()
+            .unwrap();
+        let outer = WordCase::<P>::new(513, 2);
+        let Some(held) = outer.pack() else { return };
+        for round in 0..2 {
+            pool.broadcast(|context| {
+                for offset in 0..WORD_SHAPES.len() {
+                    let (m, k) = WORD_SHAPES[(context.index() + offset) % WORD_SHAPES.len()];
+                    let case = WordCase::<P>::new(m, k);
+                    let packed = case.pack().unwrap();
+                    case.products(&*packed, round);
+                    case.products(&*packed, 1 - round);
+                }
+            });
+            outer.products(&*held, round);
+        }
+    }
 }
 
 support::fresh_tuning_test!(
@@ -235,6 +398,8 @@ support::fresh_tuning_test!(
             split_product(65);
             prime_matvec::<251>(65);
             prime_matvec::<4_294_967_291>(65);
+            // Above every stack class, so the pack's own buffers take a limit.
+            prime_matvec::<4_294_967_291>(1537);
             rayon::ThreadPoolBuilder::new()
                 .num_threads(1)
                 .build_global()
@@ -253,9 +418,44 @@ support::fresh_tuning_test!(
     {
         scratch_boundaries(64);
     },
-    tall_word_matvec_drops_its_residues_alone,
+    warm_word_pack_keeps_its_buffers_without_a_limit,
     {
-        residues_alone_exceed_the_limit();
+        word_pack_buffers_follow_the_limit(usize::MAX, 0);
+    },
+    tall_word_pack_drops_its_residues_alone,
+    {
+        word_pack_buffers_follow_the_limit(1024, 1);
+    },
+    word_pack_keeps_nothing_at_a_zero_limit,
+    {
+        word_pack_buffers_follow_the_limit(0, 3);
+    },
+    live_word_packs_keep_their_storage_through_a_thread_release,
+    {
+        install_bound(usize::MAX);
+        live_word_packs_outlast_a_thread_release::<65537>();
+        live_word_packs_outlast_a_thread_release::<4_294_967_291>();
+    },
+    word_pack_use_and_drop_leave_nothing_on_the_thread,
+    {
+        install_bound(usize::MAX);
+        word_pack_use_drop_is_balanced::<65537>();
+        word_pack_use_drop_is_balanced::<4_294_967_291>();
+    },
+    interleaved_word_packs_of_different_shapes_match_integers,
+    {
+        install_bound(usize::MAX);
+        interleaved_word_packs::<65537>();
+        interleaved_word_packs::<4_294_967_291>();
+    },
+    pool_workers_multiply_with_independent_word_packs,
+    {
+        #[cfg(feature = "parallel")]
+        {
+            install_bound(usize::MAX);
+            workers::independent_word_packs::<65537>();
+            workers::independent_word_packs::<4_294_967_291>();
+        }
     },
     binary_products_keep_no_scratch_in_the_prime_store,
     {
