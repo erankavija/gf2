@@ -490,6 +490,36 @@ fn basis_orders() {
             assert_eq!(built, counts(1, 0, 2));
             assert_eq!(product(&a, &first, &other), (fresh, counts(1, 0, 0)));
         }
+        if M::POLICY == ResourcePolicy::Prohibit {
+            return;
+        }
+        // Racing first products each pack on their strips; one packing and
+        // one build are retained.
+        use crate::field::sparse_matrix::convolution::CONVOLUTION_PACK_STRIPS;
+        const N: usize = 96;
+        const CALLERS: usize = 4;
+        let entries = (0..N as u64).map(|i| element(&one, (353 * i + 1000) % 2401));
+        let x: Vec<_> = entries.collect();
+        let rayon = crate::reference::RowStrips::Rayon;
+        let call = |a: &SpFieldMatrix<_>| {
+            a.permuted_convolution(&x, 1, (&ORDERS[0], &ORDERS[0]), &modulus, rayon)
+        };
+        let a = sparse(&one, N);
+        workers(2).install(|| {
+            CONVOLUTION_PACK_STRIPS.take();
+            assert!(call(&a).is_some());
+            assert_eq!(CONVOLUTION_PACK_STRIPS.take(), Some(2));
+        });
+        let expected = call(&a);
+        let a = sparse(&one, N);
+        let start = std::sync::Barrier::new(CALLERS);
+        let builds = workers(CALLERS).broadcast(|_| {
+            take_table_observations();
+            start.wait();
+            assert_eq!(call(&a), expected);
+            take_table_observations()[TowerConvolution].build
+        });
+        assert_eq!(builds.into_iter().sum::<usize>(), 1);
     }
     run::<Prohibit>();
     run::<Ordinary>();

@@ -401,8 +401,6 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                     Some(())
                 })
             })?;
-            #[cfg(test)]
-            TableKind::TowerConvolution.record(|counts| counts.build += 1);
             Some(FlatPacking {
                 enter: enter.as_slice().into(),
                 modulus: modulus.into(),
@@ -423,7 +421,13 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             Some(retained) => retained,
             None => {
                 let built = build();
-                slot.get_or_init(|| built)
+                slot.get_or_init(|| {
+                    #[cfg(test)]
+                    if built.is_some() {
+                        TableKind::TowerConvolution.record(|counts| counts.build += 1);
+                    }
+                    built
+                })
             }
         }
         .as_ref()?;
@@ -434,6 +438,8 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             &retained.packing
         } else {
             other = build()?;
+            #[cfg(test)]
+            TableKind::TowerConvolution.record(|counts| counts.build += 1);
             &other.packing
         };
         // Canonical matrix coefficients preserve the RHS's prime-storage scale
