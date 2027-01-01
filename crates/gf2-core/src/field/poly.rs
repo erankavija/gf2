@@ -17,6 +17,20 @@ use std::fmt;
 use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 use std::slice::from_ref;
 
+mod route_cost;
+
+/// Points advanced together by batch Horner evaluation.
+///
+/// Each point is one multiply-add chain whose steps depend on each other, so
+/// a group overlaps as many chains as one core keeps in flight. The count is
+/// an owner-named exception to the structural defaults
+/// (`@/issue/fe33e8d3/decision/DEC-03`): the field trait exposes neither the
+/// latency of a multiplication nor the width of an element. As an example, on
+/// an Intel Core i5-4300U groups of 2, 4, 16 and 32 points take up to 2.67,
+/// 1.22, 1.60 and 1.60 times the time of 8 across a 17-bit prime, a 61-bit
+/// prime, GF(2^8) and GF(2^16); 4 is 1.10 faster in one 61-bit cell.
+const HORNER_LANES: usize = 8;
+
 /// A univariate polynomial over a finite field `F`.
 ///
 /// Coefficients are stored in ascending-degree order: `coeffs[i]` is the
@@ -366,7 +380,25 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// Panics if any [`Self::eval`] would encounter a field mismatch.
     pub fn eval_batch(&self, points: &[F]) -> Vec<F> {
-        self.with_points(points, |p, xs| xs.iter().map(|x| p.horner(x)).collect())
+        self.with_points(points, Self::horner_interleaved)
+    }
+
+    /// Horner evaluation at `xs` with [`HORNER_LANES`] points advanced per
+    /// coefficient, so that the recurrences of one group overlap in the
+    /// processor instead of waiting on one multiply-add chain.
+    fn horner_interleaved(&self, xs: &[F]) -> Vec<F> {
+        let Some((lead, rest)) = self.coeffs.split_last() else {
+            return xs.iter().map(F::zero_like).collect();
+        };
+        let mut values = vec![lead.clone(); xs.len()];
+        for (group, points) in values.chunks_mut(HORNER_LANES).zip(xs.chunks(HORNER_LANES)) {
+            for coeff in rest.iter().rev() {
+                for (value, x) in group.iter_mut().zip(points) {
+                    *value = value.clone() * x.clone() + coeff.clone();
+                }
+            }
+        }
+        values
     }
 
     /// Evaluates the polynomial at a square matrix `A`, returning
@@ -486,14 +518,12 @@ impl<F: FiniteField> FieldPoly<F> {
         result
     }
 
-    /// Evaluates the polynomial at every point in `points`: by a subproduct
-    /// tree over schoolbook [`FieldPoly::div_rem`] when both `self.len()` and
-    /// `points.len()` reach the active `polynomial.subproduct_min_len()`
-    /// value, by per-point Horner otherwise.
+    /// Evaluates at each point, allowing empty input and duplicates.
     ///
-    /// Returns the same values as [`FieldPoly::eval_batch`]; `points` may be
-    /// empty or contain duplicates. [`FieldPoly::batch_evaluate_two_adic`] is the
-    /// [`TwoAdicField`] form with [`FieldPoly::div_rem_auto`] reductions.
+    /// [`batch_evaluate_route`] selects the tree only when both lengths reach
+    /// `polynomial.subproduct_min_len()` and the tree with long divisions
+    /// costs fewer field operations than [Horner](Self::eval_batch).
+    /// Call [`batch_evaluate_subproduct`] to require the tree.
     ///
     /// # Panics
     ///
@@ -501,9 +531,8 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// `O(n · k + k²)` field operations on the subproduct path and
-    /// `O(n · k)` on the Horner path, for `n = self.len()` and
-    /// `k = points.len()`.
+    /// `O(n · k)` field operations for `n` coefficients and `k` points on
+    /// either route.
     pub fn batch_evaluate(&self, points: &[F]) -> Vec<F> {
         match batch_evaluate_route(self.coeffs.len(), points.len()) {
             BatchEvaluateRoute::Horner => self.eval_batch(points),
@@ -661,8 +690,7 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// `O((n - m) · m)` field operations, where `n = self.len()` and
-    /// `m = divisor.len()`.
+    /// `O((n − m + 1) · m)` field operations for `n = self.len() ≥ m = divisor.len()`.
     pub fn div_rem(&self, divisor: &FieldPoly<F>) -> (FieldPoly<F>, FieldPoly<F>) {
         self.with_pair(divisor, Self::div_rem_resolved)
     }
@@ -691,16 +719,15 @@ impl<F: FiniteField> FieldPoly<F> {
         let mut remainder_coeffs = clone_slice(&self.coeffs, 0);
         let mut quotient_coeffs = vec![zero.clone(); dividend_deg - divisor_deg + 1];
 
-        let divisor_lead = divisor.coeffs.last().unwrap().clone();
-        // Clones of an element that owns storage dominate its arithmetic. Such a carrier computes
-        // one inverse and reuses the storage of one product.
-        let mut owned = std::mem::needs_drop::<F>().then(|| {
-            let inverse = divisor_lead.inv();
-            (
-                inverse.expect("the leading coefficient is nonzero"),
-                zero.clone(),
-            )
-        });
+        let lead_inverse = divisor
+            .coeffs
+            .last()
+            .unwrap()
+            .inv()
+            .expect("the leading coefficient is nonzero");
+        // Clones of an element that owns storage dominate its arithmetic. Such a carrier reuses
+        // the storage of one product.
+        let mut owned = std::mem::needs_drop::<F>().then(|| zero.clone());
         // Length of the working remainder, tracked without re-scanning.
         let mut rem_len = remainder_coeffs.len();
 
@@ -712,17 +739,14 @@ impl<F: FiniteField> FieldPoly<F> {
                 rem_len -= 1;
                 continue;
             }
-            let q_coeff = match &owned {
-                Some((lead_inverse, _)) => rem_lead * lead_inverse,
-                None => rem_lead / divisor_lead.clone(),
-            };
+            let q_coeff = rem_lead * &lead_inverse;
             let q_deg = rem_deg - divisor_deg;
 
             quotient_coeffs[q_deg] = q_coeff.clone();
 
             for (i, divisor_coeff) in divisor.coeffs.iter().enumerate() {
                 let slot = i + q_deg;
-                if let Some((_, product)) = &mut owned {
+                if let Some(product) = &mut owned {
                     product.clone_from(&q_coeff);
                     *product *= divisor_coeff;
                     remainder_coeffs[slot] -= &*product;
@@ -1095,7 +1119,10 @@ impl<'a, F: FiniteField> SubAssign<&'a FieldPoly<F>> for FieldPoly<F> {
 /// crossover near degree 11, while in @/issue/389aa4de schoolbook wins at
 /// degree 8, the arms tie at 16 and Karatsuba wins from 31. Evidence:
 /// the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on a Ryzen 9 5900X, one field and one host.
+/// on a Ryzen 9 5900X, one field and one host. The field trait exposes no
+/// multiplication cost to derive it from: a binary field of degree 16 is
+/// fastest at 8 and up to 1.57 behind at this value
+/// (@/issue/fe33e8d3/decision/DEC-02).
 pub const KARATSUBA_THRESHOLD: usize = 32;
 
 /// The selected arm of the [`FieldPoly::mul`] schoolbook/Karatsuba
@@ -1136,26 +1163,6 @@ fn mul_route_resolved(
     }
 }
 
-/// Conservative default for `polynomial.subproduct_min_len()` in the active
-/// [`crate::tuning::CoreTuning`] for [`FieldPoly::batch_evaluate`] (generic,
-/// schoolbook [`FieldPoly::div_rem`]) and
-/// [`FieldPoly::batch_evaluate_two_adic`] ([`TwoAdicField`], Newton-iteration
-/// [`FieldPoly::div_rem_auto`]) between the subproduct-tree algorithm
-/// and the naive per-point Horner fallback.
-///
-/// When `points.len()` or `self.coeffs.len()` is strictly less than the active
-/// profile value, the corresponding dispatcher falls through to
-/// [`FieldPoly::eval_batch`] (`O(n · k)` naive Horner); at or above
-/// the threshold it pays for the subproduct tree build and top-down
-/// reduction.
-///
-/// The value is an owner-named exception to the structural clause of
-/// @/inv/structural-performance-defaults: the tree's operation count never
-/// falls below Horner's, while in @/issue/389aa4de the tree wins from 512
-/// points. Evidence: the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on a Ryzen 9 5900X, one field and one host.
-pub const SUBPRODUCT_THRESHOLD: usize = 4096;
-
 /// The selected arm of batch evaluation dispatch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BatchEvaluateRoute {
@@ -1165,20 +1172,31 @@ pub enum BatchEvaluateRoute {
     SubproductTree,
 }
 
-/// Reports the arm selected by [`FieldPoly::batch_evaluate`] and
-/// [`FieldPoly::batch_evaluate_two_adic`].
+/// Reports the arm of [`FieldPoly::batch_evaluate`] for coefficient and point counts.
 ///
-/// The comparison uses the active `polynomial.subproduct_min_len()` profile
-/// value and applies to both the polynomial coefficient count and the point
-/// count.
+/// The tree requires both counts to reach `polynomial.subproduct_min_len()`.
+/// Its linear factors, [`FieldPoly::mul`] products and long divisions must
+/// cost fewer field operations than Horner.
 #[must_use]
 pub fn batch_evaluate_route(poly_len: usize, points_len: usize) -> BatchEvaluateRoute {
-    let subproduct_min_len = tuning::active().polynomial().subproduct_min_len();
-    if points_len < subproduct_min_len || poly_len < subproduct_min_len {
-        BatchEvaluateRoute::Horner
-    } else {
-        BatchEvaluateRoute::SubproductTree
-    }
+    route_cost::batch_route(poly_len, points_len, None, tuning::active().polynomial())
+}
+
+/// Reports the arm of [`FieldPoly::batch_evaluate_two_adic`].
+///
+/// Applies the same floor and strict comparison as [`batch_evaluate_route`],
+/// counting each reduction according to [`div_rem_auto_route`] for `F`.
+#[must_use]
+pub fn batch_evaluate_two_adic_route<F: TwoAdicField>(
+    poly_len: usize,
+    points_len: usize,
+) -> BatchEvaluateRoute {
+    route_cost::batch_route(
+        poly_len,
+        points_len,
+        Some(F::TWO_ADICITY),
+        tuning::active().polynomial(),
+    )
 }
 
 /// Builds the subproduct tree for a slice of evaluation points.
@@ -1242,12 +1260,12 @@ pub(super) fn subproduct_tree<F: FiniteField>(
 }
 
 /// Subproduct-tree batch evaluation with schoolbook [`FieldPoly::div_rem`]
-/// reductions, without the `polynomial.subproduct_min_len()` gate of
-/// [`FieldPoly::batch_evaluate`].
+/// reductions, bypassing [`batch_evaluate_route`].
 ///
 /// `poly` is reduced modulo the root of [`build_subproduct_tree`], then each
 /// remainder modulo its node's children, until every leaf holds the constant
-/// `poly(points[i])`. `points` may contain duplicates.
+/// `poly(points[i])`. Each group of at most `poly.len()` points has its own
+/// tree. `points` may contain duplicates.
 ///
 /// # Panics
 ///
@@ -1255,8 +1273,7 @@ pub(super) fn subproduct_tree<F: FiniteField>(
 ///
 /// # Complexity
 ///
-/// `O(n · k + k²)` field operations for `n = poly.len()` and
-/// `k = points.len()`.
+/// `O(n · k)` field operations for `n = poly.len()` and `k = points.len()`.
 pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[F]) -> Vec<F> {
     poly.with_points(points, |poly, points| {
         batch_evaluate_subproduct_with_reduce(poly, points, |a, b| a.div_rem_resolved(b).1)
@@ -1272,8 +1289,8 @@ pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[
 ///
 /// # Complexity
 ///
-/// `O(M(n) + k²)` field operations, where `M(n)` is the
-/// multiplication cost in [Newton division](FieldPoly::div_rem_fast).
+/// At most `O(n · k)` field operations for `n` coefficients and `k` points;
+/// fewer where a reduction takes [Newton division](FieldPoly::div_rem_fast).
 pub fn batch_evaluate_subproduct_two_adic<F: TwoAdicField>(
     poly: &FieldPoly<F>,
     points: &[F],
@@ -1285,6 +1302,8 @@ pub fn batch_evaluate_subproduct_two_adic<F: TwoAdicField>(
 
 /// Traversal shared by [`batch_evaluate_subproduct`] and
 /// [`batch_evaluate_subproduct_two_adic`], which differ only in `reduce`.
+/// Points beyond `poly.len()` get their own trees: a node of higher degree
+/// than `poly` reduces nothing.
 fn batch_evaluate_subproduct_with_reduce<F, R>(
     poly: &FieldPoly<F>,
     points: &[F],
@@ -1295,7 +1314,21 @@ where
     R: Fn(&FieldPoly<F>, &FieldPoly<F>) -> FieldPoly<F>,
 {
     debug_assert!(!points.is_empty());
+    if poly.is_zero() || points.len() <= poly.len() {
+        return subproduct_tree_evaluate(poly, points, &reduce);
+    }
+    points
+        .chunks(poly.len())
+        .flat_map(|group| subproduct_tree_evaluate(poly, group, &reduce))
+        .collect()
+}
 
+/// Evaluates `poly` at `points` down one subproduct tree.
+fn subproduct_tree_evaluate<F, R>(poly: &FieldPoly<F>, points: &[F], reduce: &R) -> Vec<F>
+where
+    F: FiniteField,
+    R: Fn(&FieldPoly<F>, &FieldPoly<F>) -> FieldPoly<F>,
+{
     let k = points.len();
     let levels = subproduct_tree(points, None);
 
@@ -1485,10 +1518,6 @@ fn mul_karatsuba_raw<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree:
 
 /// Schoolbook/Karatsuba dispatch over an already-resolved
 /// `karatsuba_min_degree`. `lhs` and `rhs` must be non-empty.
-///
-/// [`FieldPoly::mul`] and [`mul_two_adic`] resolve the active
-/// profile once and then call this, so no call path reads `tuning::active()`
-/// twice.
 fn mul_dispatch<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree: usize) -> FieldPoly<F> {
     debug_assert!(!lhs.is_empty() && !rhs.is_empty());
 
@@ -1536,22 +1565,6 @@ impl<'b, F: FiniteField> Mul<&'b FieldPoly<F>> for &FieldPoly<F> {
     }
 }
 
-/// Conservative default for `polynomial.karatsuba_max_out_len()` in the active
-/// [`crate::tuning::CoreTuning`].
-///
-/// When the *output* length `lhs.len() + rhs.len() - 1` strictly exceeds the
-/// active profile value, [`mul_two_adic`] routes through [`FieldPoly::mul_ntt`];
-/// at or below it, through the schoolbook / Karatsuba dispatch.
-/// [`crate::tuning::CoreTuning::CONSERVATIVE`] consumes this constant.
-///
-/// The value is an owner-named exception to the structural clause of
-/// @/inv/structural-performance-defaults: the measured crossover is not
-/// monotone in the output length. Karatsuba wins at 191, the arms tie at
-/// 255, Karatsuba wins at 383 and the transform wins from 511. Evidence:
-/// the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on a Ryzen 9 5900X, one field and one host.
-pub const NTT_THRESHOLD: usize = 383;
-
 /// The selected arm of the [`mul_two_adic`] Karatsuba/NTT dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MulTwoAdicRoute {
@@ -1561,27 +1574,20 @@ pub enum MulTwoAdicRoute {
     Ntt,
 }
 
-/// Reports the arm selected by [`mul_two_adic`] for a product output length.
+/// Reports the arm of [`mul_two_adic`] for two coefficient counts.
 ///
-/// The comparison uses the active `polynomial.karatsuba_max_out_len()`
-/// profile value. A selected NTT arm whose padded transform exceeds the
-/// field's limit runs the Karatsuba arm instead; see [`mul_two_adic`].
+/// NTT requires a product length above `polynomial.karatsuba_max_out_len()`,
+/// a padded transform fitting `2^F::TWO_ADICITY` and fewer field operations
+/// than [`FieldPoly::mul`] at the active `polynomial.karatsuba_min_degree()`.
 #[must_use]
-pub fn mul_two_adic_route(out_len: usize) -> MulTwoAdicRoute {
-    mul_two_adic_route_resolved(
-        tuning::active().polynomial().karatsuba_max_out_len(),
-        out_len,
+pub fn mul_two_adic_route<F: TwoAdicField>(lhs_len: usize, rhs_len: usize) -> MulTwoAdicRoute {
+    route_cost::mul_two_adic_ops(
+        lhs_len,
+        rhs_len,
+        F::TWO_ADICITY,
+        tuning::active().polynomial(),
     )
-}
-
-/// Reports the [`mul_two_adic`] arm for a product output length against an
-/// already-resolved `karatsuba_max_out_len`.
-fn mul_two_adic_route_resolved(karatsuba_max_out_len: usize, out_len: usize) -> MulTwoAdicRoute {
-    if out_len <= karatsuba_max_out_len {
-        MulTwoAdicRoute::Karatsuba
-    } else {
-        MulTwoAdicRoute::Ntt
-    }
+    .0
 }
 
 impl<F: TwoAdicField> FieldPoly<F> {
@@ -1644,60 +1650,33 @@ impl<F: TwoAdicField> FieldPoly<F> {
     }
 }
 
-/// Multiplies two polynomials over a [`TwoAdicField`] with dispatch
-/// between Karatsuba / schoolbook (the same dispatcher [`FieldPoly::mul`]
-/// uses) and NTT (via [`FieldPoly::mul_ntt`]).
-///
-/// The `Mul` operator cannot be specialised for [`TwoAdicField`] without the
-/// nightly `specialization` feature, so NTT dispatch is this separate free
-/// function. An output length at or below the active
-/// `polynomial.karatsuba_max_out_len()` profile value uses the dispatcher of
-/// [`FieldPoly::mul`]; a longer one uses [`FieldPoly::mul_ntt`] when the
-/// padded transform `N = next_power_of_two(n + m - 1)` fits
-/// `2^F::TWO_ADICITY`, and the dispatcher of [`FieldPoly::mul`] otherwise,
-/// so every product succeeds (@/inv/ergonomic-defaults). Call
-/// [`FieldPoly::mul_ntt`] to require the transform.
+/// Multiplies using [`mul_two_adic_route`]. Above the product length
+/// `polynomial.karatsuba_max_out_len()`, a fitting NTT replaces
+/// [`FieldPoly::mul`] when it costs fewer field operations.
+/// Call [`FieldPoly::mul_ntt`] to require the transform. The `Mul` operator
+/// cannot be specialised for [`TwoAdicField`] on stable Rust, so this
+/// dispatch is a free function.
 ///
 /// # Complexity
 ///
-/// `O(N log N)` field multiplications on the NTT arm; the dispatcher of
-/// [`FieldPoly::mul`] otherwise.
+/// NTT takes `O(N log N)` field operations for padded length `N`.
+/// The schoolbook/Karatsuba arm takes at most `O(a.len() · b.len())`.
 pub fn mul_two_adic<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
     if a.is_zero() || b.is_zero() {
         return FieldPoly { coeffs: Vec::new() };
     }
+    // One read of the active profile serves the route and the Karatsuba arm.
     let tuning = tuning::active();
     let polynomial = tuning.polynomial();
-    let out_len = a.coeffs.len() + b.coeffs.len() - 1;
-    match mul_two_adic_route_resolved(polynomial.karatsuba_max_out_len(), out_len) {
-        MulTwoAdicRoute::Ntt if transform_fits::<F>(out_len) => a.mul_ntt(b),
-        _ => mul_dispatch(&a.coeffs, &b.coeffs, polynomial.karatsuba_min_degree()),
+    let (route, _) =
+        route_cost::mul_two_adic_ops(a.coeffs.len(), b.coeffs.len(), F::TWO_ADICITY, polynomial);
+    match route {
+        MulTwoAdicRoute::Ntt => a.mul_ntt(b),
+        MulTwoAdicRoute::Karatsuba => {
+            mul_dispatch(&a.coeffs, &b.coeffs, polynomial.karatsuba_min_degree())
+        }
     }
 }
-
-/// Whether the radix-2 transform of a product of `out_len` coefficients fits
-/// `2^F::TWO_ADICITY`, the eligibility condition [`FieldPoly::mul_ntt`] asserts.
-fn transform_fits<F: TwoAdicField>(out_len: usize) -> bool {
-    out_len
-        .checked_next_power_of_two()
-        .is_some_and(|n| n.trailing_zeros() <= F::TWO_ADICITY)
-}
-
-/// Conservative default for `polynomial.div_rem_fast_min_len()` in the active
-/// [`crate::tuning::CoreTuning`] between schoolbook
-/// [`FieldPoly::div_rem`] and Newton-iteration [`FieldPoly::div_rem_fast`] on
-/// a [`TwoAdicField`].
-///
-/// When either operand has fewer coefficients than the active profile value,
-/// [`FieldPoly::div_rem_auto`] uses the schoolbook implementation; otherwise
-/// the Newton-iteration path.
-///
-/// The value is an owner-named exception to the structural clause of
-/// @/inv/structural-performance-defaults: the Newton cost inherits the
-/// measured multiplication crossovers, and in @/issue/389aa4de long division
-/// wins at 512 coefficients. Evidence: the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on a Ryzen 9 5900X, one field and one host.
-pub const DIV_REM_THRESHOLD: usize = 2048;
 
 /// The selected arm of the [`FieldPoly::div_rem_auto`] dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1708,19 +1687,24 @@ pub enum DivRemAutoRoute {
     Fast,
 }
 
-/// Reports the arm selected by [`FieldPoly::div_rem_auto`] for two operand
-/// coefficient counts.
+/// Reports the arm of [`FieldPoly::div_rem_auto`] for two coefficient counts.
 ///
-/// The comparison uses the active `polynomial.div_rem_fast_min_len()` profile
-/// value and applies to both the dividend and divisor.
+/// Newton requires a dividend at least as long as the divisor and both
+/// lengths at least `polynomial.div_rem_fast_min_len()`. It wins only if
+/// its [`mul_two_adic`] products and linear work cost fewer field operations
+/// than long division.
 #[must_use]
-pub fn div_rem_auto_route(dividend_len: usize, divisor_len: usize) -> DivRemAutoRoute {
-    let div_rem_fast_min_len = tuning::active().polynomial().div_rem_fast_min_len();
-    if dividend_len < div_rem_fast_min_len || divisor_len < div_rem_fast_min_len {
-        DivRemAutoRoute::Schoolbook
-    } else {
-        DivRemAutoRoute::Fast
-    }
+pub fn div_rem_auto_route<F: TwoAdicField>(
+    dividend_len: usize,
+    divisor_len: usize,
+) -> DivRemAutoRoute {
+    route_cost::div_rem_auto_ops(
+        dividend_len,
+        divisor_len,
+        F::TWO_ADICITY,
+        tuning::active().polynomial(),
+    )
+    .0
 }
 
 impl<F: TwoAdicField> FieldPoly<F> {
@@ -1895,34 +1879,34 @@ impl<F: TwoAdicField> FieldPoly<F> {
         (quotient, remainder)
     }
 
-    /// Dispatches between the schoolbook [`FieldPoly::div_rem`] and the
-    /// Newton-iteration [`FieldPoly::div_rem_fast`] based on the active
-    /// `polynomial.div_rem_fast_min_len()` profile value.
-    ///
-    /// The schoolbook path is selected when either operand has fewer
-    /// coefficients than that value. Both arms return the same pair.
+    /// Divides using [`div_rem_auto_route`]. Newton iteration replaces
+    /// [long division](Self::div_rem) only when both lengths reach
+    /// `polynomial.div_rem_fast_min_len()`, the dividend is at least as
+    /// long as the divisor and Newton costs fewer field operations.
+    /// Call [`Self::div_rem_fast`] to require Newton division.
     ///
     /// Elements the algorithm does not read are not validated.
     ///
     /// # Panics
     ///
-    /// Panics if `divisor` is the zero polynomial.
+    /// Panics if `divisor` is zero or division encounters a field mismatch.
     ///
     /// # Complexity
     ///
-    /// Matches the dispatched arm: `O((n − m) · m)` in the schoolbook
-    /// regime and `O(M(n))` in the fast-division regime.
+    /// For coefficient counts `n ≥ m`, long division takes `O((n − m + 1) · m)`
+    /// field operations and Newton takes `O(M(n))` as in [`Self::div_rem_fast`].
     pub fn div_rem_auto(&self, divisor: &FieldPoly<F>) -> (FieldPoly<F>, FieldPoly<F>) {
-        match div_rem_auto_route(self.coeffs.len(), divisor.coeffs.len()) {
+        match div_rem_auto_route::<F>(self.coeffs.len(), divisor.coeffs.len()) {
             DivRemAutoRoute::Schoolbook => self.div_rem(divisor),
             DivRemAutoRoute::Fast => self.div_rem_fast(divisor),
         }
     }
 
-    /// [`TwoAdicField`] form of [`FieldPoly::batch_evaluate`]: the same values
-    /// and the same `polynomial.subproduct_min_len()` gate, with the
-    /// subproduct-tree reductions through [`FieldPoly::div_rem_auto`]
-    /// ([`batch_evaluate_subproduct_two_adic`]).
+    /// Evaluates at each point using [`batch_evaluate_two_adic_route`].
+    /// Both lengths must reach `polynomial.subproduct_min_len()` and the
+    /// tree with [`Self::div_rem_auto`] reductions must cost fewer field
+    /// operations than Horner. Call [`batch_evaluate_subproduct_two_adic`]
+    /// to require the tree.
     ///
     /// # Panics
     ///
@@ -1930,10 +1914,11 @@ impl<F: TwoAdicField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// `O(n · k)` on the Horner path; `O(M(n) + k²)` field
-    /// operations on the subproduct path, with `M(n)` as in [`Self::div_rem_fast`].
+    /// At most `O(n · k)` field operations for `n` coefficients and `k`
+    /// points; the tree takes fewer where a reduction takes Newton division,
+    /// as in [`Self::div_rem_fast`].
     pub fn batch_evaluate_two_adic(&self, points: &[F]) -> Vec<F> {
-        match batch_evaluate_route(self.coeffs.len(), points.len()) {
+        match batch_evaluate_two_adic_route::<F>(self.coeffs.len(), points.len()) {
             BatchEvaluateRoute::Horner => self.eval_batch(points),
             BatchEvaluateRoute::SubproductTree => batch_evaluate_subproduct_two_adic(self, points),
         }
@@ -2627,8 +2612,6 @@ mod tests {
 
     #[test]
     fn test_batch_evaluate_exercises_subproduct_path_fp7() {
-        // The raw subproduct kernel is called directly: these sizes are below
-        // the `SUBPRODUCT_THRESHOLD` gate of `batch_evaluate`.
         let n = 20;
         let k = 24;
         let p_coeffs: Vec<FP7> = (0..=n).map(|i| fp7((i as u64 * 3 + 1) % 7)).collect();
@@ -3298,8 +3281,6 @@ mod tests {
         ) {
             let poly = FieldPoly::new(poly_coeffs.into_iter().map(fp7).collect::<Vec<_>>());
             let points: Vec<FP7> = point_vals.into_iter().map(fp7).collect();
-            // The public `batch_evaluate` routes these sizes to the Horner
-            // path, so the subproduct helper is called directly.
             let fast = batch_evaluate_subproduct(&poly, &points);
             let naive: Vec<FP7> = points.iter().map(|x| poly.eval(x)).collect();
             prop_assert_eq!(fast, naive);
@@ -3525,28 +3506,105 @@ mod tests {
     }
 
     #[test]
-    fn test_div_rem_auto_large_agrees_with_fast() {
-        let n = DIV_REM_THRESHOLD + 16;
-        let m = DIV_REM_THRESHOLD;
-        let mut a_coeffs: Vec<FP65537> = (0..n)
-            .map(|i| fp65537(((i as u64).wrapping_mul(0x9E3779B1) % 65536) + 1))
-            .collect();
-        let mut b_coeffs: Vec<FP65537> = (0..m)
-            .map(|i| fp65537(((i as u64).wrapping_mul(0x165667B1) % 65536) + 1))
-            .collect();
-        // Ensure non-zero leading coefficients so `len() == degree + 1`
-        // holds as expected.
-        *a_coeffs.last_mut().unwrap() = fp65537(1);
-        *b_coeffs.last_mut().unwrap() = fp65537(1);
-        let a = FieldPoly::new(a_coeffs);
-        let b = FieldPoly::new(b_coeffs);
+    fn two_adic_routes_use_both_lengths() {
+        for (a, b) in [
+            (2, 383),
+            (2, 4096),
+            (32769, 32769),
+            (0, 1),
+            (1, 1),
+            (usize::MAX, usize::MAX),
+        ] {
+            assert_eq!(
+                mul_two_adic_route::<FP65537>(a, b),
+                MulTwoAdicRoute::Karatsuba
+            );
+            assert_eq!(
+                mul_two_adic_route::<FP65537>(b, a),
+                MulTwoAdicRoute::Karatsuba
+            );
+        }
+        assert_eq!(
+            mul_two_adic_route::<FP65537>(256, 256),
+            MulTwoAdicRoute::Ntt
+        );
+        assert_eq!(
+            mul_two_adic_route::<FP65537>(32768, 32769),
+            MulTwoAdicRoute::Ntt
+        );
 
-        let (q_auto, r_auto) = a.div_rem_auto(&b);
-        let (q_fast, r_fast) = a.div_rem_fast(&b);
-        assert_eq!(q_auto, q_fast);
-        assert_eq!(r_auto, r_fast);
+        for (n, m) in [
+            (2049, 2048),
+            (128, 64),
+            (1024, 1025),
+            (0, 0),
+            (1, 1),
+            (usize::MAX, 1),
+        ] {
+            assert_eq!(
+                div_rem_auto_route::<FP65537>(n, m),
+                DivRemAutoRoute::Schoolbook
+            );
+        }
+        for (n, m) in [(4096, 1024), (8192, 4096)] {
+            assert_eq!(div_rem_auto_route::<FP65537>(n, m), DivRemAutoRoute::Fast);
+        }
+    }
 
-        assert_eq!(&(&q_auto * &b) + &r_auto, a);
+    #[test]
+    fn evaluation_routes_account_for_reduction_cost() {
+        for (n, k) in [(1, 1), (1024, 64), (4096, 4096), (8192, 8192)] {
+            assert_eq!(batch_evaluate_route(n, k), BatchEvaluateRoute::Horner);
+        }
+        for (n, k) in [(1024, 64), (1024, 1024), (16, 8192), (0, 1), (1, 0)] {
+            assert_eq!(
+                batch_evaluate_two_adic_route::<FP65537>(n, k),
+                BatchEvaluateRoute::Horner
+            );
+        }
+        for (n, k) in [(2048, 2048), (8192, 8192), (8192, 1024)] {
+            assert_eq!(
+                batch_evaluate_two_adic_route::<FP65537>(n, k),
+                BatchEvaluateRoute::SubproductTree
+            );
+        }
+    }
+
+    #[test]
+    fn unequal_lengths_match_direct_arithmetic_and_per_point_evaluation() {
+        let poly = |len: usize, stride: u64| {
+            FieldPoly::new(
+                (0..len)
+                    .map(|i| fp65537((i as u64 * stride) % 65536 + 1))
+                    .collect(),
+            )
+        };
+        for (n, m) in [
+            (2, 383),
+            (33, 300),
+            (2049, 2048),
+            (700, 300),
+            (300, 40),
+            (1024, 512),
+        ] {
+            let a = poly(n, 0x9E3779B1);
+            let b = poly(m, 0x165667B1);
+            assert_eq!(mul_two_adic(&a, &b), FieldPoly::mul(&a, &b));
+            let (q, r) = a.div_rem_auto(&b);
+            assert_eq!(&(&q * &b) + &r, a);
+            assert_eq!((q, r), a.div_rem(&b));
+
+            let points = &b.coeffs;
+            let expected: Vec<_> = points.iter().map(|x| a.eval(x)).collect();
+            assert_eq!(a.batch_evaluate(points), expected, "{n} × {m}");
+            assert_eq!(a.batch_evaluate_two_adic(points), expected, "{n} × {m}");
+            assert_eq!(batch_evaluate_subproduct(&a, points), expected, "{n} × {m}");
+            assert_eq!(
+                batch_evaluate_subproduct_two_adic(&a, points),
+                expected,
+                "{n} × {m}"
+            );
+        }
     }
 
     proptest! {
@@ -3598,75 +3656,65 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_batch_evaluate_straddles_subproduct_threshold_fp65537() {
-        // Cells against SUBPRODUCT_THRESHOLD = 4096:
-        //   - (n, k) = (64, 64)       → both lengths below → naive.
-        //   - (n, k) = (4095, 4095)   → both below → naive.
-        //   - (n, k) = (4096, 64)     → poly at threshold, k below →
-        //                               still naive (k dimension gates).
-        //   - (n, k) = (4096, 4096)   → both at threshold → subproduct.
-        // The naive cells also call the subproduct route directly.
-        let cells: &[(usize, usize)] = &[(64, 64), (4095, 4095), (4096, 64), (4096, 4096)];
-
-        for &(n, k) in cells {
-            let modulus: u64 = 65537;
-            // Build poly of length n with a guaranteed non-zero leading
-            // coefficient so degree == n - 1.
-            let mut p_coeffs: Vec<FP65537> = (0..n)
-                .map(|i| {
-                    let v = ((i as u64).wrapping_mul(0x9E3779B1) % (modulus - 1)) + 1;
-                    fp65537(v)
-                })
-                .collect();
-            *p_coeffs.last_mut().unwrap() = fp65537(1);
-            let poly = FieldPoly::new(p_coeffs);
-
-            let points: Vec<FP65537> = (0..k)
-                .map(|i| fp65537(((i as u64).wrapping_mul(1_000_003) % (modulus - 1)) + 1))
-                .collect();
-
-            let naive: Vec<FP65537> = points.iter().map(|x| poly.eval(x)).collect();
-            let via_dispatcher = poly.batch_evaluate(&points);
-            let via_dispatcher_two_adic = poly.batch_evaluate_two_adic(&points);
-            assert_eq!(
-                naive, via_dispatcher,
-                "batch_evaluate disagrees with per-point Horner at n={n}, k={k}"
-            );
-            assert_eq!(
-                naive, via_dispatcher_two_adic,
-                "batch_evaluate_two_adic disagrees with per-point Horner at n={n}, k={k}"
-            );
-            if batch_evaluate_route(n, k) == BatchEvaluateRoute::SubproductTree {
-                continue;
-            }
-            let via_subproduct = batch_evaluate_subproduct(&poly, &points);
-            let via_subproduct_two_adic = batch_evaluate_subproduct_two_adic(&poly, &points);
-            assert_eq!(
-                naive, via_subproduct,
-                "batch_evaluate_subproduct disagrees with per-point Horner at n={n}, k={k}"
-            );
-            assert_eq!(
-                naive, via_subproduct_two_adic,
-                "batch_evaluate_subproduct_two_adic disagrees with per-point Horner at n={n}, k={k}"
-            );
-        }
-    }
-
-    /// Over a carrier with drop glue every row shares the inverse of the leading coefficient.
+    /// Every quotient coefficient shares one inverse of the leading coefficient, on carriers
+    /// with and without drop glue.
     #[test]
     fn div_rem_inverts_once() {
         use crate::field::batch_ops::{inv_count, reset_counters, OpCount};
-        type Counter = OpCount<Vec<()>>;
-        assert!(std::mem::needs_drop::<Counter>());
-        let poly = |len: u64| FieldPoly::new((1..=len).map(|v| Counter::owned(v + 1)).collect());
+        type Owned = OpCount<Vec<()>>;
+        assert!(std::mem::needs_drop::<Owned>());
+        assert!(!std::mem::needs_drop::<OpCount>());
+        let owned = |len: u64| FieldPoly::new((1..=len).map(|v| Owned::owned(v + 1)).collect());
+        let plain = |len: u64| FieldPoly::new((1..=len).map(|v| OpCount::new(v + 1)).collect());
         for (len, divisor_len, inversions) in
             [(1, 1, 1), (4, 5, 0), (5, 5, 1), (64, 1, 1), (64, 9, 1)]
         {
-            let (dividend, divisor) = (poly(len), poly(divisor_len));
             reset_counters();
-            let _ = dividend.div_rem(&divisor);
-            assert_eq!(inv_count(), inversions, "{len} by {divisor_len}");
+            let _ = owned(len).div_rem(&owned(divisor_len));
+            assert_eq!(inv_count(), inversions, "owned {len} by {divisor_len}");
+            reset_counters();
+            let _ = plain(len).div_rem(&plain(divisor_len));
+            assert_eq!(inv_count(), inversions, "plain {len} by {divisor_len}");
+        }
+    }
+
+    #[test]
+    fn subproduct_evaluation_groups_points_by_polynomial_length() {
+        let n = 5;
+        let p = FieldPoly::new((0..n as u64).map(|i| fp65537(i * i + 3)).collect());
+        for k in [1, n - 1, n, n + 1, 2 * n, 2 * n + 1, 7 * n + 3] {
+            let xs: Vec<_> = (0..k as u64).map(|i| fp65537(7 * i + 2)).collect();
+            let expected: Vec<_> = xs.iter().map(|x| p.eval(x)).collect();
+            assert_eq!(batch_evaluate_subproduct(&p, &xs), expected, "{k} points");
+            assert_eq!(
+                batch_evaluate_subproduct_two_adic(&p, &xs),
+                expected,
+                "{k} points"
+            );
+        }
+        let zero = FieldPoly::<FP65537>::new(Vec::new());
+        let xs = [fp65537(2), fp65537(3)];
+        assert_eq!(
+            batch_evaluate_subproduct(&zero, &xs),
+            [fp65537(0), fp65537(0)]
+        );
+    }
+
+    /// Point counts on both sides of the Horner lane group agree with single evaluation.
+    #[test]
+    fn eval_batch_matches_eval_around_lane_groups() {
+        let p = FieldPoly::new((0..40u64).map(|i| fp65537(i * i + 3)).collect());
+        for k in [
+            0,
+            1,
+            HORNER_LANES - 1,
+            HORNER_LANES,
+            HORNER_LANES + 1,
+            3 * HORNER_LANES + 5,
+        ] {
+            let xs: Vec<_> = (0..k as u64).map(|i| fp65537(7 * i + 2)).collect();
+            let expected: Vec<_> = xs.iter().map(|x| p.eval(x)).collect();
+            assert_eq!(p.eval_batch(&xs), expected, "{k} points");
         }
     }
 }
