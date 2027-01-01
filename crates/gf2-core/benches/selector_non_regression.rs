@@ -2159,6 +2159,33 @@ fn print_incomparable(baseline: &Path, candidate: &Path, reason: &Incomparable) 
     println!("RESULT: FAIL ({})", reason.class());
 }
 
+/// One automatic polynomial entry point with two reachable arms: its cells,
+/// and the arm names the pinned set must contain on each side of the switch.
+type StraddleCase = (fn(&Cell) -> bool, &'static str, &'static str);
+
+const STRADDLE_CASES: [StraddleCase; 4] = [
+    (
+        |cell| matches!(cell, Cell::PolyMul { .. }),
+        "schoolbook",
+        "karatsuba",
+    ),
+    (
+        |cell| matches!(cell, Cell::PolyMulTwoAdic { .. }),
+        "mul_dispatch",
+        "ntt",
+    ),
+    (
+        |cell| matches!(cell, Cell::PolyDivRem { .. }),
+        "schoolbook",
+        "newton",
+    ),
+    (
+        |cell| matches!(cell, Cell::PolyBatchEval { auto: true, .. }),
+        "horner",
+        "subproduct",
+    ),
+];
+
 fn self_check() -> Result<(), Box<dyn std::error::Error>> {
     let cells = pinned_cells();
     let mut ids: Vec<_> = cells.iter().copied().map(cell_id).collect();
@@ -2187,28 +2214,7 @@ fn self_check() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         assert!(cells.iter().any(|cell| expected_arm(*cell) == arm));
     }
-    for (keep, conservative, asymptotic) in [
-        (
-            |cell: &Cell| matches!(cell, Cell::PolyMul { .. }),
-            "schoolbook",
-            "karatsuba",
-        ),
-        (
-            |cell: &Cell| matches!(cell, Cell::PolyMulTwoAdic { .. }),
-            "mul_dispatch",
-            "ntt",
-        ),
-        (
-            |cell: &Cell| matches!(cell, Cell::PolyDivRem { .. }),
-            "schoolbook",
-            "newton",
-        ),
-        (
-            |cell: &Cell| matches!(cell, Cell::PolyBatchEval { auto: true, .. }),
-            "horner",
-            "subproduct",
-        ),
-    ] {
+    for (keep, conservative, asymptotic) in STRADDLE_CASES {
         let arms: Vec<_> = cells
             .iter()
             .filter(|cell| keep(cell))
@@ -2285,7 +2291,7 @@ mod tests {
         let count = ids.len();
         ids.sort();
         ids.dedup();
-        assert_eq!(count, 51);
+        assert_eq!(count, 59);
         assert_eq!(ids.len(), count);
     }
 
@@ -2474,36 +2480,9 @@ mod tests {
             .collect()
     }
 
-    /// One threshold's straddle expectation: which cells belong to it, and the
-    /// conservative and asymptotic arm names the pinned set must contain.
-    #[allow(dead_code)]
-    type StraddleCase = (fn(&Cell) -> bool, &'static str, &'static str);
-
     #[test]
     fn pinned_set_straddles_every_polynomial_default() {
-        let cases: [StraddleCase; 4] = [
-            (
-                |cell| matches!(cell, Cell::PolyMul { .. }),
-                "schoolbook",
-                "karatsuba",
-            ),
-            (
-                |cell| matches!(cell, Cell::PolyMulTwoAdic { .. }),
-                "mul_dispatch",
-                "ntt",
-            ),
-            (
-                |cell| matches!(cell, Cell::PolyDivRem { .. }),
-                "schoolbook",
-                "newton",
-            ),
-            (
-                |cell| matches!(cell, Cell::PolyBatchEval { auto: true, .. }),
-                "horner",
-                "subproduct",
-            ),
-        ];
-        for (keep, conservative, asymptotic) in cases {
+        for (keep, conservative, asymptotic) in STRADDLE_CASES {
             let arms = arms_of(keep);
             assert!(arms.contains(&conservative), "missing {conservative}");
             assert!(arms.contains(&asymptotic), "missing {asymptotic}");

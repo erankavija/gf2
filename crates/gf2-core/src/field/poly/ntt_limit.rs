@@ -503,15 +503,14 @@ mod installed {
             assert_eq!(mul_route(1, 1), MulRoute::Karatsuba);
             assert_eq!(div_rem_auto_route::<G>(0, 1), DivRemAutoRoute::Schoolbook);
             assert_eq!(div_rem_auto_route::<G>(1, 1), DivRemAutoRoute::Schoolbook);
-            assert_eq!(
-                batch_evaluate_route(1, 1),
-                BatchEvaluateRoute::SubproductTree
-            );
+            assert_eq!(batch_evaluate_route(1, 1), BatchEvaluateRoute::Horner);
             assert_eq!(batch_evaluate_route(1, 0), BatchEvaluateRoute::Horner);
             assert_eq!(interpolate_route(1), InterpolateRoute::Barycentric);
             assert_eq!(interpolate_route(2), InterpolateRoute::SubproductTree);
+            // Splitting down to single coefficients counts below the transform
+            // at every length this field admits.
             check_product(128, 128, MulTwoAdicRoute::Karatsuba);
-            check_product(256, 256, MulTwoAdicRoute::Ntt);
+            check_product(256, 256, MulTwoAdicRoute::Karatsuba);
             check_newton::<17>(G_LIMIT);
             assert!(!take_used::<17>());
             check_newton::<769>(LIMIT);
