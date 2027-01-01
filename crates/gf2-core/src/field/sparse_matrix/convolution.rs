@@ -216,6 +216,22 @@ impl FlatPacking {
     }
 }
 
+#[cfg(test)]
+impl<F: FiniteField> SpFieldMatrix<F> {
+    /// Entries per row up to which rows of the given field convolve.
+    pub(crate) fn convolution_chunk(characteristic: u64, degree: usize) -> Option<usize> {
+        Geometry::new(characteristic, degree).map(|geometry| geometry.chunk)
+    }
+
+    /// The words of the retained packing, direct or in flat coordinates.
+    pub(crate) fn convolution_words(&self) -> Option<&[[u64; 2]]> {
+        let products = self.products.get()?;
+        let direct = products.convolution.get().and_then(Option::as_ref);
+        let flat = products.flat_convolution.get().and_then(Option::as_ref);
+        Some(&direct.or(flat.map(|flat| &flat.packing))?.values)
+    }
+}
+
 impl<F: FiniteField> SpFieldMatrix<F> {
     /// The caller states in `shared` that all of `rhs` shares a handle.
     pub(super) fn convolution_product<const POOL: bool>(
