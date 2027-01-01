@@ -783,7 +783,7 @@ pub(crate) mod log_products {
             };
             let powers: &PackedPowers = &tables;
             #[cfg(test)]
-            LOG_PACK_STRIPS.set(Some(1));
+            LOG_PACK_STRIPS.set(Some(plan.map_or(1, Plan::strip_count)));
             // Finish pool work before publication. A worker awaiting strips
             // can steal another first product of this matrix.
             let values = Plan::encode(
@@ -2481,7 +2481,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
     /// of weight `w` fits when `4 h w (p−1)² < 2ᵇ`. Longer rows use native
     /// arithmetic. Each fitting row accumulates three widening products per
     /// entry and folds the polynomial once per output. A shared matrix packs
-    /// once on first use (16 bytes per nonzero). Each call packs its own RHS.
+    /// once on first use (16 bytes per nonzero), in the row strips of that
+    /// product. Concurrent first products each pack, and the matrix retains
+    /// one packing. Each call packs its own RHS.
     /// With `parallel`, encoding and rows may split over the current Rayon pool
     /// when the work leaving the caller covers the hand-over cost. A row is
     /// never subdivided. See [`Routes::with_row_strips`].

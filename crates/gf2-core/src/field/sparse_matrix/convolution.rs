@@ -11,6 +11,13 @@ use crate::reference::{Routes, RowStrips, SparseForward};
 use std::ops::Range;
 
 pub(super) type Halves = [u64; 2];
+
+#[cfg(test)]
+thread_local! {
+    /// Strips that packed the stored entries of the last matrix this thread packed.
+    pub(crate) static CONVOLUTION_PACK_STRIPS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
 const WORD_BITS: usize = u64::BITS as usize;
 
 #[derive(Clone, Copy)]
@@ -55,7 +62,31 @@ impl Geometry {
         strips: RowStrips,
         encode: impl Fn(&F, &mut [u64]) -> Option<()> + Sync,
     ) -> Option<Vec<Halves>> {
-        if let Some(plan) = strips.plan_cells(values.len(), PRODUCTS) {
+        self.pack_planned(strips.plan_cells(values.len(), PRODUCTS), values, encode)
+    }
+
+    /// [`pack`](Self::pack) for the stored entries of a matrix, over the
+    /// entry ranges of `plan`, whose strip count a test build records.
+    #[inline]
+    fn pack_entries<F: Sync>(
+        self,
+        values: &[F],
+        plan: Option<Plan>,
+        encode: impl Fn(&F, &mut [u64]) -> Option<()> + Sync,
+    ) -> Option<Vec<Halves>> {
+        #[cfg(test)]
+        CONVOLUTION_PACK_STRIPS.set(Some(plan.as_ref().map_or(1, Plan::strip_count)));
+        self.pack_planned(plan, values, encode)
+    }
+
+    #[inline(always)]
+    fn pack_planned<F: Sync>(
+        self,
+        plan: Option<Plan>,
+        values: &[F],
+        encode: impl Fn(&F, &mut [u64]) -> Option<()> + Sync,
+    ) -> Option<Vec<Halves>> {
+        if let Some(plan) = plan {
             return self.pack_strips(plan, values, encode);
         }
         let mut scratch = [0; WORD_BITS];
@@ -184,6 +215,22 @@ impl FlatPacking {
     }
 }
 
+#[cfg(test)]
+impl<F: FiniteField> SpFieldMatrix<F> {
+    /// Entries per row up to which rows of the given field convolve.
+    pub(crate) fn convolution_chunk(characteristic: u64, degree: usize) -> Option<usize> {
+        Geometry::new(characteristic, degree).map(|geometry| geometry.chunk)
+    }
+
+    /// The words of the retained packing, direct or in flat coordinates.
+    pub(crate) fn convolution_words(&self) -> Option<&[[u64; 2]]> {
+        let products = self.products.get()?;
+        let direct = products.convolution.get().and_then(Option::as_ref);
+        let flat = products.flat_convolution.get().and_then(Option::as_ref);
+        Some(&direct.or(flat.map(|flat| &flat.packing))?.values)
+    }
+}
+
 impl<F: FiniteField> SpFieldMatrix<F> {
     /// The caller states in `shared` that all of `rhs` shares a handle.
     pub(super) fn convolution_product<const POOL: bool>(
@@ -208,7 +255,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             if let Some(geometry) = Geometry::new(codec.characteristic(), codec.degree()) {
                 crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| {
                     if let Some(rows) = self.convolution_rows(geometry, permit) {
-                        self.convolution_packing(&codec, geometry, rows, permit);
+                        self.convolution_packing(&codec, geometry, rows, permit, None);
                     }
                 });
             }
@@ -254,35 +301,66 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         slot
     }
 
+    /// The row strips of a product by `rhs_len` right entries, or `None` for
+    /// the calling thread. A first product packs the stored entries on them.
+    #[inline(always)]
+    fn convolution_plan(&self, rhs_len: usize, width: usize, strips: RowStrips) -> Option<Plan> {
+        let units = PRODUCTS.saturating_mul(width);
+        strips
+            .plan_rows(&self.row_ptr, units)
+            .filter(|p| p.shares_convolution(rhs_len, width))
+    }
+
+    /// The retained packing of the stored entries, packed by the first caller
+    /// in the row strips of `plan`. Racing callers each allocate 16 bytes per
+    /// stored entry. Only the winner retains its buffer.
     fn convolution_packing(
         &self,
         codec: &impl PresentationCoordinates<F>,
         geometry: Geometry,
         rows: ConvolutionRows,
         permit: TablePermit,
+        plan: Option<&Plan>,
     ) -> Option<&Packing> {
         let slot = self.convolution_slot(permit);
-        let packing = slot.get_or_init(|| {
+        if let Some(retained) = slot.get() {
+            return retained.as_ref();
+        }
+        // Finish pool work before publication. A worker awaiting strips
+        // can steal another first product of this matrix.
+        let packing = (|| {
             let id = codec.field_id();
             if id.base()?.degree() != 1 {
                 return None;
             }
-            let packing = Packing::build(
-                self,
-                geometry,
-                rows,
-                &id.modulus()?.coefficients()[..geometry.degree],
-                |values| {
-                    geometry.pack(values, RowStrips::Serial, |v, digits| {
-                        codec.encode(v, digits)
-                    })
-                },
-            )?;
+            let coefficients = &id.modulus()?.coefficients()[..geometry.degree];
+            Packing::build(self, geometry, rows, coefficients, |values| {
+                let plan = plan.map(|p| p.entries(&self.row_ptr));
+                if F::zero_hint().is_some() {
+                    // Caller-trusted: every value of a compile-time carrier
+                    // belongs to the presentation of the first.
+                    geometry.pack_entries(
+                        values,
+                        plan,
+                        #[inline(always)]
+                        |v, digits| {
+                            codec.encode_same_field_unchecked(v, digits);
+                            Some(())
+                        },
+                    )
+                } else {
+                    geometry.pack_entries(values, plan, |v, digits| codec.encode(v, digits))
+                }
+            })
+        })();
+        slot.get_or_init(|| {
             #[cfg(test)]
-            TableKind::Convolution.record(|counts| counts.build += 1);
-            Some(packing)
-        });
-        packing.as_ref()
+            if packing.is_some() {
+                TableKind::Convolution.record(|counts| counts.build += 1);
+            }
+            packing
+        })
+        .as_ref()
     }
 
     fn convolve<const POOL: bool>(
@@ -317,10 +395,11 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         } else {
             geometry.pack(rhs, strips, |v, digits| codec.encode(v, digits))?
         };
-        let packing = self.convolution_packing(&codec, geometry, rows, permit)?;
+        let plan = self.convolution_plan(rhs.len(), width, strips);
+        let packing = self.convolution_packing(&codec, geometry, rows, permit, plan.as_ref())?;
         let write = |cell: &mut F, digits: &[u64]| codec.decode_residues(cell, |i| digits[i]);
         let derive = || Geometry::new(codec.characteristic(), codec.degree());
-        Some(self.packed_product((rhs, &packed_rhs), width, derive, packing, strips, write))
+        Some(self.packed_product((rhs, &packed_rhs), width, derive, packing, plan, write))
     }
 
     pub(in crate::field) fn permuted_convolution<const P: u64, const D: usize>(
@@ -340,17 +419,16 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             codec.encode_prime::<P, D>(v, &mut digits)?;
             Some(enter.map(|i| digits[i]))
         };
-        let build = || {
+        let build = |plan: Option<&Plan>| {
             let modulus = modulus.map(Fp::value);
             let rows = ConvolutionRows::classify(&self.row_ptr, geometry.chunk)?;
             let packing = Packing::build(self, geometry, rows, &modulus, |v| {
-                geometry.pack(v, RowStrips::Serial, |x, out| {
+                let plan = plan.map(|p| p.entries(&self.row_ptr));
+                geometry.pack_entries(v, plan, |x, out| {
                     out.copy_from_slice(&coordinates(x)?.map(Fp::value));
                     Some(())
                 })
             })?;
-            #[cfg(test)]
-            TableKind::TowerConvolution.record(|counts| counts.build += 1);
             Some(FlatPacking {
                 enter: enter.as_slice().into(),
                 modulus: modulus.into(),
@@ -366,14 +444,35 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         }
         #[cfg(test)]
         TableKind::TowerConvolution.record_lock(slot.get().is_none());
-        let retained = slot.get_or_init(build).as_ref()?;
+        // A retained refusal needs no plan.
+        if matches!(slot.get(), Some(None)) {
+            return None;
+        }
+        let plan = self.convolution_plan(rhs.len(), width, strips);
+        // Finish pool work before publication, as `convolution_packing` does.
+        let retained = match slot.get() {
+            Some(retained) => retained,
+            None => {
+                let built = build(plan.as_ref());
+                slot.get_or_init(|| {
+                    #[cfg(test)]
+                    if built.is_some() {
+                        TableKind::TowerConvolution.record(|counts| counts.build += 1);
+                    }
+                    built
+                })
+            }
+        }
+        .as_ref()?;
         // A tower hook may supply another generator on the next call. This
         // call then packs for itself, so the route is that of a first call.
         let other;
         let packing = if retained.serves(enter, modulus) {
             &retained.packing
         } else {
-            other = build()?;
+            other = build(plan.as_ref())?;
+            #[cfg(test)]
+            TableKind::TowerConvolution.record(|counts| counts.build += 1);
             &other.packing
         };
         // Canonical matrix coefficients preserve the RHS's prime-storage scale
@@ -391,7 +490,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             );
         };
         let derive = || Geometry::new(P, D);
-        Some(self.packed_product((rhs, &packed_rhs), width, derive, packing, strips, write))
+        Some(self.packed_product((rhs, &packed_rhs), width, derive, packing, plan, write))
     }
 
     fn packed_product(
@@ -400,18 +499,14 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         width: usize,
         derive: impl Fn() -> Option<Geometry> + Sync,
         packing: &Packing,
-        strips: RowStrips,
+        plan: Option<Plan>,
         write: impl Fn(&mut F, &[u64]) + Sync,
     ) -> FieldVec<F> {
         let zero = self.values[0].zero_like();
         let kernel = |rows: Range<usize>, out: &mut [F]| {
             self.packed_rows(operand, width, &derive, packing, &write, rows, out);
         };
-        let units = PRODUCTS.saturating_mul(width);
-        if let Some(plan) = strips
-            .plan_rows(&self.row_ptr, units)
-            .filter(|p| p.shares_convolution(operand.1, width))
-        {
+        if let Some(plan) = plan {
             return plan.rows(width, &zero, kernel).into();
         }
         let mut out = vec![zero; self.rows * width];

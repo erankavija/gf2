@@ -22,7 +22,9 @@ use crate::field::{
 use crate::gf2m::Gf2mElement;
 use crate::gfp::Fp;
 use crate::gfpn::quotient::{HANDLE_COMPARISONS, POLICY_READS};
-use crate::gfpn::{ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement};
+use crate::gfpn::{
+    ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
+};
 use crate::reference::{self, Routes, RowStrips, SparseProduct, TowerPresentation};
 use crate::tuning;
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
@@ -241,6 +243,201 @@ fn first_products_match_serial_across_pool_widths() {
     transport::write_result_line(std::io::stdout(), &()).unwrap();
 }
 
+/// The first product of a matrix packs its stored entries in the strips of
+/// that product, and a later product packs nothing.
+#[test]
+fn convolution_entries_pack_in_the_strips_of_the_first_product() {
+    use crate::field::sparse_matrix::convolution::CONVOLUTION_PACK_STRIPS;
+    const N: usize = 96;
+    let one = ConstQuotient::<8, Octic<Ordinary>>::one();
+    let b = block(&one, N, 3);
+    let x: FieldVec<_> = (0..N).map(|i| b.get(i, 0)).collect();
+    let product = |routes: Routes, a: &SpFieldMatrix<_>, vector: bool| {
+        if vector {
+            digits(routes.on(a).matvec(&x).as_slice())
+        } else {
+            digits(routes.on(a).matmat(&b).into_row_major().as_slice())
+        }
+    };
+    let serial = Routes::AUTOMATIC.with_row_strips(RowStrips::Serial);
+    let expected = [true, false].map(|vector| product(serial, &sparse(&one, N), vector));
+    for width in [1usize, 2, 4] {
+        workers(width).install(|| {
+            for (strips, packed) in [(RowStrips::Serial, 1), (RowStrips::Rayon, width)] {
+                let routes = Routes::AUTOMATIC.with_row_strips(strips);
+                for vector in [true, false] {
+                    let a = sparse(&one, N);
+                    for first in [true, false] {
+                        CONVOLUTION_PACK_STRIPS.take();
+                        let context = format!("{width} workers, {strips:?}, vector {vector}");
+                        assert_eq!(
+                            product(routes, &a, vector),
+                            expected[usize::from(!vector)],
+                            "{context}"
+                        );
+                        assert_eq!(
+                            CONVOLUTION_PACK_STRIPS.take(),
+                            first.then_some(packed),
+                            "{context}, first {first}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+    // Preparation has no product whose strips it could share.
+    let mut prepared = sparse(&one, N);
+    workers(4).install(|| {
+        CONVOLUTION_PACK_STRIPS.take();
+        prepared.prepare_resources();
+        assert_eq!(CONVOLUTION_PACK_STRIPS.take(), Some(1));
+    });
+    assert_eq!(product(serial, &prepared, true), expected[0]);
+}
+
+/// Cold first products on the convolution route. Every case packs a fresh
+/// matrix and compares its products, its retained words and the strips that
+/// packed them with those of a serial packing.
+fn cold_convolution_packing<F: FiniteField + Send + Sync>(
+    one: &F,
+    (characteristic, degree): (u64, usize),
+    routes: Routes,
+) {
+    use crate::field::sparse_matrix::convolution::CONVOLUTION_PACK_STRIPS;
+    use crate::field::sparse_matrix::last_row_strips;
+    const WIDTH: usize = 3;
+    type Weights = fn(usize, usize) -> usize;
+    let chunk = SpFieldMatrix::<F>::convolution_chunk(characteristic, degree).unwrap();
+    let cols = chunk + 8;
+    let order = characteristic.pow(degree as u32);
+    let value = |k: usize| {
+        let value = element(one, (k as u64 * 2_654_435_761 + 12_345) % (order - 1) + 1);
+        if value.is_zero() {
+            one.clone()
+        } else {
+            value
+        }
+    };
+    // Rows, their weights by row and chunk, and whether any row convolves.
+    let shapes: [(&str, usize, Weights, bool); 4] = [
+        (
+            "all fit",
+            24,
+            |r, chunk| [chunk, 1, 4, chunk / 2][r % 4],
+            true,
+        ),
+        ("all exceed", 6, |r, chunk| chunk + 1 + r % 3, false),
+        (
+            "partly fit",
+            24,
+            |r, chunk| [chunk, chunk + 1, 0, 1][r % 4],
+            true,
+        ),
+        // No pool splits one row, whatever its entries would pay.
+        ("one fitting row", 1, |_, _| 4, true),
+    ];
+    let b: Vec<F> = (0..cols * WIDTH).map(|i| value(i + 7)).collect();
+    let x: FieldVec<F> = b.iter().step_by(WIDTH).cloned().collect();
+    let dense = FieldMatrix::from_row_major(cols, WIDTH, b.clone().into());
+    for (name, rows, weight, convolves) in shapes {
+        let mut triplets = Vec::new();
+        for r in 0..rows {
+            let start = triplets.len();
+            let row = (0..weight(r, chunk)).map(|i| (r, (7 * r + i) % cols, value(start + i)));
+            triplets.extend(row);
+        }
+        let mut sums = vec![one.zero_like(); rows * WIDTH];
+        for (r, c, left) in &triplets {
+            for lane in 0..WIDTH {
+                sums[r * WIDTH + lane] += left.clone() * &b[c * WIDTH + lane];
+            }
+        }
+        let first_lane: Vec<F> = sums.iter().step_by(WIDTH).cloned().collect();
+        let expected = [digits(&first_lane), digits(&sums)];
+        let cold = |strips: RowStrips, vector: bool| {
+            let a = SpFieldMatrix::from_coo(rows, cols, triplets.clone());
+            let routes = routes.with_row_strips(strips);
+            CONVOLUTION_PACK_STRIPS.take();
+            let product = if vector {
+                routes.on(&a).matvec(&x)
+            } else {
+                routes.on(&a).matmat(&dense).into_row_major()
+            };
+            let words = a.convolution_words().map(<[_]>::to_vec);
+            let packed = CONVOLUTION_PACK_STRIPS.take();
+            (digits(product.as_slice()), words, packed, last_row_strips())
+        };
+        let serial = [true, false].map(|vector| cold(RowStrips::Serial, vector));
+        for ((product, words, packed, _), expected) in serial.iter().zip(&expected) {
+            assert_eq!(product, expected, "{name}");
+            let stored = convolves.then_some(triplets.len());
+            assert_eq!(words.as_ref().map(Vec::len), stored, "{name}");
+            assert_eq!(*packed, convolves.then_some(1), "{name}");
+        }
+        for count in [1usize, 2, 4] {
+            workers(count).install(|| {
+                for strips in [RowStrips::Serial, RowStrips::Automatic, RowStrips::Rayon] {
+                    for (vector, serial) in [true, false].into_iter().zip(&serial) {
+                        let case = format!("{name}, {count} workers, {strips:?}, vector {vector}");
+                        let (product, words, packed, row_strips) = cold(strips, vector);
+                        assert_eq!(product, serial.0, "{case}");
+                        assert_eq!(words, serial.1, "{case}");
+                        let row_strips = row_strips.unwrap();
+                        assert_eq!(packed, convolves.then_some(row_strips), "{case}");
+                        if !convolves {
+                            continue;
+                        }
+                        if strips == RowStrips::Serial || count == 1 || rows == 1 {
+                            assert_eq!(row_strips, 1, "{case}");
+                        } else if strips == RowStrips::Rayon {
+                            assert!(row_strips > 1, "{case}");
+                        }
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Compile-time and run-time quotients of degree 8 over GF(7), and GF(31⁶)
+/// as a compile-time quotient and as a tower that takes its coordinates.
+#[test]
+fn cold_convolution_packing_equals_serial_packing_on_every_carrier() {
+    // v³ = 3 and w² = v give w⁶ = 3.
+    struct Cubic;
+    impl ExtConfig for Cubic {
+        type BaseField = Fp<31>;
+        const NON_RESIDUE: Fp<31> = Fp::new(3);
+    }
+    struct Tower;
+    impl ExtConfig for Tower {
+        type BaseField = CubicExt<Cubic>;
+        const NON_RESIDUE: Self::BaseField = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+        fn quadratic_flat(
+            shape: FlatShape,
+        ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+            let generator = QuadraticExt::new(CubicExt::zero(), CubicExt::one());
+            ConstQuotient::<6, Sextic>::for_tower(shape, generator)
+        }
+    }
+    struct Sextic;
+    impl ConstQuotientConfig<6> for Sextic {
+        type BaseField = Fp<31>;
+        const MODULUS: [Fp<31>; 6] = {
+            let mut modulus = [Fp::new(0); 6];
+            modulus[0] = Fp::new(28);
+            modulus
+        };
+    }
+    let routes = Routes::AUTOMATIC;
+    let octic = [3, 1, 0, 0, 0, 0, 0, 0, 1].map(Fp::<7>::new).to_vec();
+    cold_convolution_packing(&ConstQuotient::<8, Octic<Ordinary>>::one(), (7, 8), routes);
+    cold_convolution_packing(&runtime(Fp::zero(), octic), (7, 8), routes);
+    cold_convolution_packing(&ConstQuotient::<6, Sextic>::one(), (31, 6), routes);
+    let flat = routes.with_tower(TowerPresentation::Flat);
+    cold_convolution_packing(&QuadraticExt::<Tower>::one(), (31, 6), flat);
+}
+
 #[test]
 fn racing_first_products_publish_one_packing() {
     const CALLERS: usize = 4;
@@ -288,6 +485,11 @@ fn racing_first_products_publish_one_packing() {
     race(
         RuntimeQuotient::one::<Ordinary>(),
         MatrixLogs,
+        Routes::AUTOMATIC,
+    );
+    race(
+        ConstQuotient::<8, Octic<Ordinary>>::one(),
+        Convolution,
         Routes::AUTOMATIC,
     );
 }
@@ -433,6 +635,36 @@ fn basis_orders() {
             assert_eq!(built, counts(1, 0, 2));
             assert_eq!(product(&a, &first, &other), (fresh, counts(1, 0, 0)));
         }
+        if M::POLICY == ResourcePolicy::Prohibit {
+            return;
+        }
+        // Racing first products each pack on their strips; one packing and
+        // one build are retained.
+        use crate::field::sparse_matrix::convolution::CONVOLUTION_PACK_STRIPS;
+        const N: usize = 96;
+        const CALLERS: usize = 4;
+        let entries = (0..N as u64).map(|i| element(&one, (353 * i + 1000) % 2401));
+        let x: Vec<_> = entries.collect();
+        let rayon = crate::reference::RowStrips::Rayon;
+        let call = |a: &SpFieldMatrix<_>| {
+            a.permuted_convolution(&x, 1, (&ORDERS[0], &ORDERS[0]), &modulus, rayon)
+        };
+        let a = sparse(&one, N);
+        workers(2).install(|| {
+            CONVOLUTION_PACK_STRIPS.take();
+            assert!(call(&a).is_some());
+            assert_eq!(CONVOLUTION_PACK_STRIPS.take(), Some(2));
+        });
+        let expected = call(&a);
+        let a = sparse(&one, N);
+        let start = std::sync::Barrier::new(CALLERS);
+        let builds = workers(CALLERS).broadcast(|_| {
+            take_table_observations();
+            start.wait();
+            assert_eq!(call(&a), expected);
+            take_table_observations()[TowerConvolution].build
+        });
+        assert_eq!(builds.into_iter().sum::<usize>(), 1);
     }
     run::<Prohibit>();
     run::<Ordinary>();
