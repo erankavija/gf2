@@ -55,8 +55,8 @@ fn bench_batch_evaluate(c: &mut Criterion) {
     let mut group = c.benchmark_group("field_poly_batch_evaluate_fp65537");
     group.sample_size(20);
 
-    let ns = [16usize, 64, 256, 1024, 4096, 8192];
-    let ks = [16usize, 64, 256, 1024, 4096, 8192];
+    let ns = [16usize, 64, 256, 1024, 2048, 4096, 8192];
+    let ks = [16usize, 64, 256, 1024, 2048, 4096, 8192];
 
     for &n in &ns {
         let poly = make_poly(n);
@@ -69,6 +69,14 @@ fn bench_batch_evaluate(c: &mut Criterion) {
                 &(&poly, &points),
                 |b, (p, xs)| {
                     b.iter(|| black_box(p.batch_evaluate(xs)));
+                },
+            );
+
+            group.bench_with_input(
+                BenchmarkId::new("dispatcher_two_adic", &id_fmt),
+                &(&poly, &points),
+                |b, (p, xs)| {
+                    b.iter(|| black_box(p.batch_evaluate_two_adic(xs)));
                 },
             );
 

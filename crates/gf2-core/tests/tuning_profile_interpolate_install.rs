@@ -1,9 +1,8 @@
-//! The interpolation crossover is structural: profiles cannot name it, and
-//! installed polynomial settings move only the nested evaluation and
-//! division routes beneath it.
+//! Polynomial profiles leave the interpolation crossover fixed.
 
 use gf2_core::field::poly::{
-    batch_evaluate_route, div_rem_auto_route, BatchEvaluateRoute, DivRemAutoRoute, FieldPoly,
+    batch_evaluate_route, batch_evaluate_two_adic_route, div_rem_auto_route, BatchEvaluateRoute,
+    DivRemAutoRoute, FieldPoly,
 };
 use gf2_core::field::poly_interpolate::{
     interpolate, interpolate_barycentric, interpolate_fast, interpolate_fast_two_adic,
@@ -59,7 +58,7 @@ support::fresh_tuning_test!(
     {
         check_entries(20);
     },
-    installed_profile_moves_only_nested_routes,
+    interpolation_tree_can_evaluate_derivative_by_horner,
     {
         let profile = support::prepared_core_json(
             r#"{"polynomial":{"karatsuba_min_degree":1,"karatsuba_max_out_len":0,
@@ -68,11 +67,12 @@ support::fresh_tuning_test!(
         .expect("test profile is valid");
         assert_eq!(tuning::install(profile), Ok(()));
         // M′ has n coefficients and is evaluated at the n sample points.
+        assert_eq!(batch_evaluate_route(2, 2), BatchEvaluateRoute::Horner);
         assert_eq!(
-            batch_evaluate_route(2, 2),
-            BatchEvaluateRoute::SubproductTree
+            batch_evaluate_two_adic_route::<FP>(2, 2),
+            BatchEvaluateRoute::Horner
         );
-        assert_eq!(div_rem_auto_route(2, 2), DivRemAutoRoute::Fast);
+        assert_eq!(div_rem_auto_route::<FP>(2, 2), DivRemAutoRoute::Schoolbook);
         check_entries(20);
         let large = points(65);
         let l = interpolate_two_adic(&large).unwrap();

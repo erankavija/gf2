@@ -22,7 +22,8 @@ use cases::{
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::poly::{
     batch_evaluate_route, batch_evaluate_subproduct, batch_evaluate_subproduct_two_adic,
-    build_subproduct_tree, div_rem_auto_route, mul_route, mul_two_adic, mul_two_adic_route,
+    batch_evaluate_two_adic_route, build_subproduct_tree, div_rem_auto_route, mul_route,
+    mul_two_adic, mul_two_adic_route,
 };
 use gf2_core::field::poly_interpolate::{
     interpolate, interpolate_barycentric, interpolate_fast, interpolate_fast_two_adic,
@@ -108,12 +109,8 @@ fn routes(lhs: usize, rhs: usize) -> String {
     } else {
         "-".into()
     };
-    let out = if nonzero { lhs + rhs - 1 } else { 0 };
     format!(
-        "mul_route={mul} mul_two_adic_route={:?} div_rem_auto_route={:?} \
-         batch_evaluate_route={:?} interpolate_route={:?}",
-        mul_two_adic_route(out),
-        div_rem_auto_route(lhs, rhs),
+        "mul_route={mul} batch_evaluate_route={:?} interpolate_route={:?}",
         batch_evaluate_route(lhs, rhs),
         interpolate_route(rhs),
     )
@@ -124,6 +121,16 @@ fn context<F: OracleField>(case: &str, lhs: usize, rhs: usize) -> String {
         "{} {case} [lengths {lhs}, {rhs}; {}]",
         F::NAME,
         routes(lhs, rhs)
+    )
+}
+
+fn two_adic_context<F: OracleField + TwoAdicField>(case: &str, lhs: usize, rhs: usize) -> String {
+    format!(
+        "{} mul_two_adic_route={:?} div_rem_auto_route={:?} batch_evaluate_two_adic_route={:?}",
+        context::<F>(case, lhs, rhs),
+        mul_two_adic_route::<F>(lhs, rhs),
+        div_rem_auto_route::<F>(lhs, rhs),
+        batch_evaluate_two_adic_route::<F>(lhs, rhs),
     )
 }
 
@@ -176,7 +183,7 @@ fn products_generic<F: OracleField>(cases: &[ProductCase]) {
 fn products_two_adic<F: OracleField + TwoAdicField>(cases: &[ProductCase]) {
     let p = F::SPEC.p;
     for c in cases {
-        let ctx = context::<F>(&c.name, c.a.len(), c.b.len());
+        let ctx = two_adic_context::<F>(&c.name, c.a.len(), c.b.len());
         let want = oracle::mul(p, &c.a, &c.b);
         let (a, b) = (poly::<F>(&c.a), poly::<F>(&c.b));
         let past_limit = exceeds_limit::<F>(c.out_len());
@@ -292,7 +299,7 @@ fn divisions_generic<F: OracleField>(cases: &[DivisionCase]) {
 fn divisions_two_adic<F: OracleField + TwoAdicField>(cases: &[DivisionCase]) {
     let p = F::SPEC.p;
     for c in cases {
-        let ctx = context::<F>(&c.name, c.dividend.len(), c.divisor.len());
+        let ctx = two_adic_context::<F>(&c.name, c.dividend.len(), c.divisor.len());
         let want = oracle::div_rem(p, &c.dividend, &c.divisor);
         let (a, b) = (poly::<F>(&c.dividend), poly::<F>(&c.divisor));
         let (q, r) = a.div_rem_fast(&b);
@@ -363,7 +370,7 @@ fn evaluations_generic<F: OracleField>(cases: &[EvaluationCase]) {
 fn evaluations_two_adic<F: OracleField + TwoAdicField>(cases: &[EvaluationCase]) {
     let p = F::SPEC.p;
     for c in cases {
-        let ctx = context::<F>(&c.name, c.poly.len(), c.points.len());
+        let ctx = two_adic_context::<F>(&c.name, c.poly.len(), c.points.len());
         let want: Vec<u64> = c
             .points
             .iter()
@@ -423,7 +430,7 @@ fn interpolations<F: OracleField>(
 fn series<F: OracleField + TwoAdicField>(cases: &[SeriesCase]) {
     let p = F::SPEC.p;
     for c in cases {
-        let ctx = context::<F>(&c.name, c.f.len(), c.k);
+        let ctx = two_adic_context::<F>(&c.name, c.f.len(), c.k);
         let g = residues(&poly::<F>(&c.f).invert_series(c.k));
         assert!(g.len() <= c.k, "invert_series length {}: {ctx}", g.len());
         let want = if c.k == 0 { vec![] } else { vec![1] };

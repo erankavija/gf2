@@ -1,10 +1,6 @@
 //! Polynomial routes under the default tuning.
 
-use gf2_core::field::poly::{
-    batch_evaluate_route, div_rem_auto_route, mul_route, mul_two_adic_route, BatchEvaluateRoute,
-    DivRemAutoRoute, MulRoute, MulTwoAdicRoute, DIV_REM_THRESHOLD, KARATSUBA_THRESHOLD,
-    NTT_THRESHOLD, SUBPRODUCT_THRESHOLD,
-};
+use gf2_core::field::poly::{mul_route, MulRoute, KARATSUBA_THRESHOLD};
 #[path = "support/core_tuning.rs"]
 mod support;
 
@@ -21,21 +17,9 @@ support::fresh_tuning_test!(
             KARATSUBA_THRESHOLD,
             "karatsuba_min_degree uses the conservative default"
         );
-        assert_eq!(
-            polynomial.karatsuba_max_out_len(),
-            NTT_THRESHOLD,
-            "karatsuba_max_out_len uses the conservative default"
-        );
-        assert_eq!(
-            polynomial.div_rem_fast_min_len(),
-            DIV_REM_THRESHOLD,
-            "div_rem_fast_min_len uses the conservative default"
-        );
-        assert_eq!(
-            polynomial.subproduct_min_len(),
-            SUBPRODUCT_THRESHOLD,
-            "subproduct_min_len uses the conservative default"
-        );
+        assert_eq!(polynomial.karatsuba_max_out_len(), 0);
+        assert_eq!(polynomial.div_rem_fast_min_len(), 1);
+        assert_eq!(polynomial.subproduct_min_len(), 1);
 
         assert_eq!(
             mul_route(KARATSUBA_THRESHOLD - 1, KARATSUBA_THRESHOLD - 1),
@@ -44,27 +28,6 @@ support::fresh_tuning_test!(
         assert_eq!(
             mul_route(KARATSUBA_THRESHOLD, KARATSUBA_THRESHOLD),
             MulRoute::Karatsuba
-        );
-        assert_eq!(
-            mul_two_adic_route(NTT_THRESHOLD),
-            MulTwoAdicRoute::Karatsuba
-        );
-        assert_eq!(mul_two_adic_route(NTT_THRESHOLD + 1), MulTwoAdicRoute::Ntt);
-        assert_eq!(
-            div_rem_auto_route(DIV_REM_THRESHOLD - 1, DIV_REM_THRESHOLD - 1),
-            DivRemAutoRoute::Schoolbook
-        );
-        assert_eq!(
-            div_rem_auto_route(DIV_REM_THRESHOLD, DIV_REM_THRESHOLD),
-            DivRemAutoRoute::Fast
-        );
-        assert_eq!(
-            batch_evaluate_route(SUBPRODUCT_THRESHOLD - 1, SUBPRODUCT_THRESHOLD - 1),
-            BatchEvaluateRoute::Horner
-        );
-        assert_eq!(
-            batch_evaluate_route(SUBPRODUCT_THRESHOLD, SUBPRODUCT_THRESHOLD),
-            BatchEvaluateRoute::SubproductTree
         );
 
         let first = tuning::active();

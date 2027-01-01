@@ -20,8 +20,9 @@ use gf2_core::field::matrix::{
 };
 use gf2_core::field::matrix::{last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route};
 use gf2_core::field::poly::{
-    batch_evaluate_route, div_rem_auto_route, mul_route, mul_two_adic, mul_two_adic_route,
-    BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulRoute, MulTwoAdicRoute,
+    batch_evaluate_subproduct_two_adic, batch_evaluate_two_adic_route, div_rem_auto_route,
+    mul_route, mul_two_adic, mul_two_adic_route, BatchEvaluateRoute, DivRemAutoRoute, FieldPoly,
+    MulRoute, MulTwoAdicRoute,
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gfp::Fp;
@@ -282,12 +283,8 @@ impl CalibratedField {
         }
     }
 
-    /// Whether the field bounds its conservative arm from above.
-    ///
-    /// Each `_max_` field gates `size <= t` to its conservative arm, so its
-    /// value is the largest grid point below the crossover. Every other field
-    /// gates `size >= t` to the asymptotic arm, so its value is the crossover
-    /// itself.
+    /// The output-length floor excludes NTT through the last grid point
+    /// below the crossover. The other controls admit the candidate at the crossover.
     fn is_upper_bound(self) -> bool {
         matches!(self, Self::KaratsubaMaxOutLen)
     }
@@ -357,8 +354,7 @@ impl CalibratedField {
     }
 
     /// Equal-length operands have odd product length `2n - 1`. The output
-    /// grid brackets the two-adic step at 127 and 129 and the conservative
-    /// upper bound at 383.
+    /// grid brackets a transform padding step at 127 and 129.
     fn grid(self) -> Vec<usize> {
         match self {
             Self::KaratsubaMinDegree => vec![4, 8, 16, 31, 32, 33, 64, 128, 256],
@@ -429,9 +425,9 @@ impl fmt::Display for SchemaField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Arm {
-    /// The arm the comparison selects below the threshold.
+    /// The simpler arm of the comparison.
     Conservative,
-    /// The arm the comparison selects above the threshold.
+    /// The candidate for larger inputs.
     Asymptotic,
 }
 
@@ -1230,6 +1226,13 @@ fn expected_fixture_shape(field: CalibratedField, size: usize) -> Result<String,
 
 fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), String> {
     Ok(match spec.field {
+        CalibratedField::KaratsubaMaxOutLen
+        | CalibratedField::DivRemFastMinLen
+        | CalibratedField::SubproductMinLen
+            if spec.arm == Arm::Asymptotic =>
+        {
+            ("explicit".to_owned(), "not_required".to_owned())
+        }
         CalibratedField::KaratsubaMinDegree
         | CalibratedField::KaratsubaMaxOutLen
         | CalibratedField::DivRemFastMinLen
@@ -1295,8 +1298,12 @@ fn execute_direct(spec: ChildSpec, fixture: &mut Fixture) -> Result<OperationObs
             let result = a.mul(b);
             digest_poly(&result)
         }
-        (CalibratedField::KaratsubaMaxOutLen, _, Fixture::Mul { a, b }) => {
-            observation.observed_route = match mul_two_adic_route(spec.size) {
+        (CalibratedField::KaratsubaMaxOutLen, Arm::Asymptotic, Fixture::Mul { a, b }) => {
+            observation.effective_observation = "explicit".to_owned();
+            digest_poly(&a.mul_ntt(b))
+        }
+        (CalibratedField::KaratsubaMaxOutLen, Arm::Conservative, Fixture::Mul { a, b }) => {
+            observation.observed_route = match mul_two_adic_route::<F>(a.len(), b.len()) {
                 MulTwoAdicRoute::Karatsuba => "karatsuba",
                 MulTwoAdicRoute::Ntt => "mul_ntt",
             }
@@ -1304,25 +1311,43 @@ fn execute_direct(spec: ChildSpec, fixture: &mut Fixture) -> Result<OperationObs
             let result = mul_two_adic(a, b);
             digest_poly(&result)
         }
-        (CalibratedField::DivRemFastMinLen, _, Fixture::DivRem { dividend, divisor }) => {
-            observation.observed_route = match div_rem_auto_route(dividend.len(), divisor.len()) {
-                DivRemAutoRoute::Schoolbook => "div_rem",
-                DivRemAutoRoute::Fast => "div_rem_fast",
-            }
-            .to_owned();
-            let (quotient, remainder) = dividend.div_rem_auto(divisor);
+        (CalibratedField::DivRemFastMinLen, arm, Fixture::DivRem { dividend, divisor }) => {
+            let (quotient, remainder) = match arm {
+                Arm::Conservative => {
+                    observation.observed_route =
+                        match div_rem_auto_route::<F>(dividend.len(), divisor.len()) {
+                            DivRemAutoRoute::Schoolbook => "div_rem",
+                            DivRemAutoRoute::Fast => "div_rem_fast",
+                        }
+                        .to_owned();
+                    dividend.div_rem_auto(divisor)
+                }
+                Arm::Asymptotic => {
+                    observation.effective_observation = "explicit".to_owned();
+                    dividend.div_rem_fast(divisor)
+                }
+            };
             digest_tuple(
                 b"gf2-calibration-div-rem-result-v1",
                 [digest_poly(&quotient), digest_poly(&remainder)],
             )
         }
-        (CalibratedField::SubproductMinLen, _, Fixture::BatchEval { poly, points }) => {
-            observation.observed_route = match batch_evaluate_route(poly.len(), points.len()) {
-                BatchEvaluateRoute::Horner => "eval_batch",
-                BatchEvaluateRoute::SubproductTree => "subproduct_two_adic",
-            }
-            .to_owned();
-            let result = poly.batch_evaluate_two_adic(points);
+        (CalibratedField::SubproductMinLen, arm, Fixture::BatchEval { poly, points }) => {
+            let result = match arm {
+                Arm::Conservative => {
+                    observation.observed_route =
+                        match batch_evaluate_two_adic_route::<F>(poly.len(), points.len()) {
+                            BatchEvaluateRoute::Horner => "eval_batch",
+                            BatchEvaluateRoute::SubproductTree => "subproduct_two_adic",
+                        }
+                        .to_owned();
+                    poly.batch_evaluate_two_adic(points)
+                }
+                Arm::Asymptotic => {
+                    observation.effective_observation = "explicit".to_owned();
+                    batch_evaluate_subproduct_two_adic(poly, points)
+                }
+            };
             digest_f_values(b"gf2-calibration-batch-eval-result-v1", &result)
         }
         _ => return Err(format!("direct fixture does not match {}", spec.field)),
@@ -1419,13 +1444,22 @@ fn execute_direct_timed(spec: ChildSpec, fixture: &mut Fixture, logical_index: u
             black_box(a.mul(b));
         }
         (CalibratedField::KaratsubaMaxOutLen, Fixture::Mul { a, b }) => {
-            black_box(mul_two_adic(a, b));
+            black_box(match spec.arm {
+                Arm::Conservative => mul_two_adic(a, b),
+                Arm::Asymptotic => a.mul_ntt(b),
+            });
         }
         (CalibratedField::DivRemFastMinLen, Fixture::DivRem { dividend, divisor }) => {
-            black_box(dividend.div_rem_auto(divisor));
+            black_box(match spec.arm {
+                Arm::Conservative => dividend.div_rem_auto(divisor),
+                Arm::Asymptotic => dividend.div_rem_fast(divisor),
+            });
         }
         (CalibratedField::SubproductMinLen, Fixture::BatchEval { poly, points }) => {
-            black_box(poly.batch_evaluate_two_adic(points));
+            black_box(match spec.arm {
+                Arm::Conservative => poly.batch_evaluate_two_adic(points),
+                Arm::Asymptotic => batch_evaluate_subproduct_two_adic(poly, points),
+            });
         }
         _ => panic!("timed baseline fixture does not match {}", spec.field),
     }
@@ -1664,8 +1698,8 @@ fn forced_karatsuba_min_degree(arm: Arm, size: usize) -> usize {
     }
 }
 
-/// Builds the exact core section that forces one field's requested arm and
-/// pins any protocol-declared companion controls.
+/// Builds the requested core section. Polynomial floors can exclude an arm,
+/// so the asymptotic comparisons call the explicit operations.
 fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedValue>), String> {
     let mut selectors = CoreSelectors::CONSERVATIVE.clone();
     if selectors.soa_batch.parallel_chunk_len() != REQUIRED_SOA_PARALLEL_CHUNK_LEN {
@@ -1815,7 +1849,7 @@ fn forced_profile_digests(profile: &PreparedEnvelope) -> Result<ForcedProfileDig
     })
 }
 
-/// Installs and reads back the exact profile that forces one multiplication arm.
+/// Installs and reads back the profile for one arm.
 ///
 /// The resolution and installed value are observed through `tuning::active`.
 /// A lost install, missing section, frozen process, wrong measurement kind, or
@@ -3666,7 +3700,7 @@ mod tests {
         CalibratedField::ALL
             .into_iter()
             .map(|field| {
-                let points = vec![point(field.conservative_default(), 100.0, 50.0, 0.01)];
+                let points = vec![point(field.grid()[0], 100.0, 50.0, 0.01)];
                 FieldSweep {
                     field,
                     variant: SweepVariant::Standard,
@@ -4094,18 +4128,13 @@ mod tests {
     }
 
     #[test]
-    fn every_grid_straddles_or_starts_at_its_boundary_default() {
+    fn grids_straddle_interior_defaults_and_extend_above_floors() {
         for field in CalibratedField::ALL {
             let grid = field.grid();
             let default = field.conservative_default();
 
-            if field.is_upper_bound() && default == 0 {
-                assert_eq!(
-                    grid.first(),
-                    Some(&(default + 1)),
-                    "{field} must start where its asymptotic arm forces the codec floor"
-                );
-            } else {
+            let floor = usize::from(!field.is_upper_bound());
+            if default > floor {
                 assert!(
                     grid.iter().any(|&size| size < default),
                     "{field} has no grid point below {default}"

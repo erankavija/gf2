@@ -1,7 +1,7 @@
 //! Receipt-producing benchmark for the pinned selector non-regression set. It emits
 //! raw, pooled CSV windows with explicit execution and fixture coordinates, so a
 //! baseline and a candidate compare cell by cell. The cells call the bit-backend and
-//! polynomial entry points at sizes around each selector default, use only public
+//! polynomial entry points at fixed sizes, use only public
 //! `gf2-core` APIs and install no tuning profile. The layout audit reads the
 //! recorded revision and checkout status as pointers only: holding each arm's
 //! source and executables fixed is the caller's part.
@@ -17,8 +17,9 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gf2_core::field::poly::{
-    mul_two_adic, FieldPoly, DIV_REM_THRESHOLD, KARATSUBA_THRESHOLD, NTT_THRESHOLD,
-    SUBPRODUCT_THRESHOLD,
+    batch_evaluate_route, batch_evaluate_two_adic_route, div_rem_auto_route, mul_two_adic,
+    mul_two_adic_route, BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulTwoAdicRoute,
+    KARATSUBA_THRESHOLD,
 };
 use gf2_core::field::poly_interpolate::{
     interpolate, interpolate_route, interpolate_two_adic, InterpolateRoute,
@@ -583,7 +584,6 @@ fn pinned_cells() -> Vec<Cell> {
     for (dividend, divisor) in [(4096, 1024), (4096, 2047), (4096, 2048), (8192, 4096)] {
         cells.push(Cell::PolyDivRem { dividend, divisor });
     }
-    // At 4096/2048, both operands meet DIV_REM_THRESHOLD and div_rem_auto selects Newton.
     cells.push(Cell::PolyDivRemFast {
         dividend: 4096,
         divisor: 2048,
@@ -692,26 +692,30 @@ fn expected_arm(cell: Cell) -> &'static str {
                 "karatsuba"
             }
         }
-        Cell::PolyMulTwoAdic { len } => {
-            if 2 * len - 1 <= NTT_THRESHOLD {
-                "mul_dispatch"
-            } else {
-                "ntt"
-            }
-        }
+        Cell::PolyMulTwoAdic { len } => match mul_two_adic_route::<F>(len, len) {
+            MulTwoAdicRoute::Karatsuba => "mul_dispatch",
+            MulTwoAdicRoute::Ntt => "ntt",
+        },
         Cell::PolyInvertSeries { .. } | Cell::PolyDivRemFast { .. } => "newton",
         Cell::PolyDivRem { dividend, divisor } => {
-            if dividend < DIV_REM_THRESHOLD || divisor < DIV_REM_THRESHOLD {
-                "schoolbook"
-            } else {
-                "newton"
+            match div_rem_auto_route::<F>(dividend, divisor) {
+                DivRemAutoRoute::Schoolbook => "schoolbook",
+                DivRemAutoRoute::Fast => "newton",
             }
         }
-        Cell::PolyBatchEval { coeffs, points, .. } => {
-            if points < SUBPRODUCT_THRESHOLD || coeffs < SUBPRODUCT_THRESHOLD {
-                "horner"
+        Cell::PolyBatchEval {
+            auto,
+            coeffs,
+            points,
+        } => {
+            let route = if auto {
+                batch_evaluate_two_adic_route::<F>(coeffs, points)
             } else {
-                "subproduct"
+                batch_evaluate_route(coeffs, points)
+            };
+            match route {
+                BatchEvaluateRoute::Horner => "horner",
+                BatchEvaluateRoute::SubproductTree => "subproduct",
             }
         }
         Cell::PolyInterpolate { points, .. } | Cell::PolyInterpolateExt { points } => {
@@ -2139,27 +2143,15 @@ fn self_check() -> Result<(), Box<dyn std::error::Error>> {
     assert!(cells
         .iter()
         .any(|cell| { matches!(cell, Cell::BitLogical { .. }) && expected_arm(*cell) == "simd" }));
-    for (conservative, asymptotic) in [
-        ("schoolbook", "karatsuba"),
-        ("mul_dispatch", "ntt"),
-        ("schoolbook", "newton"),
-        ("horner", "subproduct"),
+    for arm in [
+        "schoolbook",
+        "karatsuba",
+        "ntt",
+        "newton",
+        "horner",
+        "subproduct",
     ] {
-        assert!(cells.iter().any(|cell| expected_arm(*cell) == conservative));
-        assert!(cells.iter().any(|cell| expected_arm(*cell) == asymptotic));
-    }
-    for auto in [false, true] {
-        let eval_cells: Vec<_> = cells
-            .iter()
-            .filter(|cell| matches!(cell, Cell::PolyBatchEval { auto: a, .. } if *a == auto))
-            .copied()
-            .collect();
-        assert!(eval_cells
-            .iter()
-            .any(|cell| expected_arm(*cell) == "horner"));
-        assert!(eval_cells
-            .iter()
-            .any(|cell| expected_arm(*cell) == "subproduct"));
+        assert!(cells.iter().any(|cell| expected_arm(*cell) == arm));
     }
     assert!(BIT_FIXTURES.is_power_of_two());
     let starts: Vec<_> = (1..=5)
@@ -2278,7 +2270,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_polynomial_cells_reach_the_karatsuba_window() {
+    fn nested_polynomial_cells_include_middle_product_lengths() {
         let cells = pinned_cells();
         let inverse = cells
             .iter()
@@ -2307,7 +2299,7 @@ mod tests {
             .iter()
             .filter_map(|cell| match cell {
                 Cell::PolyDivRem { dividend, divisor }
-                    if *dividend >= DIV_REM_THRESHOLD && *divisor >= DIV_REM_THRESHOLD =>
+                    if div_rem_auto_route::<F>(*dividend, *divisor) == DivRemAutoRoute::Fast =>
                 {
                     Some((*dividend, *divisor))
                 }
@@ -2326,7 +2318,9 @@ mod tests {
                     auto: true,
                     coeffs,
                     points,
-                } if *coeffs >= SUBPRODUCT_THRESHOLD && *points >= SUBPRODUCT_THRESHOLD => {
+                } if batch_evaluate_two_adic_route::<F>(*coeffs, *points)
+                    == BatchEvaluateRoute::SubproductTree =>
+                {
                     Some(*points)
                 }
                 _ => None,
@@ -2408,47 +2402,8 @@ mod tests {
             .collect()
     }
 
-    /// One threshold's straddle expectation: which cells belong to it, and the
-    /// conservative and asymptotic arm names the pinned set must contain.
-    #[allow(dead_code)]
-    type StraddleCase = (fn(&Cell) -> bool, &'static str, &'static str);
-
     #[test]
-    fn pinned_set_straddles_every_polynomial_default() {
-        let cases: [StraddleCase; 4] = [
-            (
-                |cell| matches!(cell, Cell::PolyMul { .. }),
-                "schoolbook",
-                "karatsuba",
-            ),
-            (
-                |cell| matches!(cell, Cell::PolyMulTwoAdic { .. }),
-                "mul_dispatch",
-                "ntt",
-            ),
-            (
-                |cell| matches!(cell, Cell::PolyDivRem { .. }),
-                "schoolbook",
-                "newton",
-            ),
-            (
-                |cell| matches!(cell, Cell::PolyBatchEval { .. }),
-                "horner",
-                "subproduct",
-            ),
-        ];
-        for (keep, conservative, asymptotic) in cases {
-            let arms = arms_of(keep);
-            assert!(arms.contains(&conservative), "missing {conservative}");
-            assert!(arms.contains(&asymptotic), "missing {asymptotic}");
-        }
-    }
-
-    /// The pinned sizes bracket each default as tightly as the guard allows, so
-    /// a moved default falls outside its bracket and this test reports that the
-    /// set needs re-pinning.
-    #[test]
-    fn pinned_sizes_bracket_each_default_at_adjacent_guard_values() {
+    fn pinned_sizes_bracket_degree_and_simd_guards() {
         let mul_degrees: Vec<usize> = pinned_cells()
             .into_iter()
             .filter_map(|cell| match cell {
@@ -2458,46 +2413,6 @@ mod tests {
             .collect();
         assert!(mul_degrees.contains(&(KARATSUBA_THRESHOLD - 1)));
         assert!(mul_degrees.contains(&KARATSUBA_THRESHOLD));
-
-        let out_lens: Vec<usize> = pinned_cells()
-            .into_iter()
-            .filter_map(|cell| match cell {
-                Cell::PolyMulTwoAdic { len } => Some(2 * len - 1),
-                _ => None,
-            })
-            .collect();
-        // `out_len` is always odd for equal-length operands, so the tightest
-        // bracket is the largest odd length at or below `T` and the next.
-        let below = NTT_THRESHOLD - (1 - NTT_THRESHOLD % 2);
-        assert!(out_lens.contains(&below));
-        assert!(out_lens.contains(&(below + 2)));
-
-        let divisors: Vec<usize> = pinned_cells()
-            .into_iter()
-            .filter_map(|cell| match cell {
-                Cell::PolyDivRem { divisor, .. } => Some(divisor),
-                _ => None,
-            })
-            .collect();
-        assert!(divisors.contains(&(DIV_REM_THRESHOLD - 1)));
-        assert!(divisors.contains(&DIV_REM_THRESHOLD));
-
-        for auto in [false, true] {
-            let sizes: Vec<(usize, usize)> = pinned_cells()
-                .into_iter()
-                .filter_map(|cell| match cell {
-                    Cell::PolyBatchEval {
-                        auto: a,
-                        coeffs,
-                        points,
-                    } if a == auto => Some((coeffs, points)),
-                    _ => None,
-                })
-                .collect();
-            let below = SUBPRODUCT_THRESHOLD - 1;
-            assert!(sizes.contains(&(below, below)));
-            assert!(sizes.contains(&(SUBPRODUCT_THRESHOLD, SUBPRODUCT_THRESHOLD)));
-        }
 
         let words: Vec<usize> = pinned_cells()
             .into_iter()
@@ -2512,15 +2427,10 @@ mod tests {
     }
 
     #[test]
-    fn subproduct_threshold_is_straddled_at_both_entry_points() {
-        for auto in [false, true] {
-            let cells: Vec<_> = pinned_cells()
-                .into_iter()
-                .filter(|cell| matches!(cell, Cell::PolyBatchEval { auto: a, .. } if *a == auto))
-                .collect();
-            assert!(cells.iter().any(|cell| expected_arm(*cell) == "horner"));
-            assert!(cells.iter().any(|cell| expected_arm(*cell) == "subproduct"));
-        }
+    fn pinned_batch_cells_cover_both_routes() {
+        let arms = arms_of(|cell| matches!(cell, Cell::PolyBatchEval { .. }));
+        assert!(arms.contains(&"horner"));
+        assert!(arms.contains(&"subproduct"));
     }
 
     #[test]
@@ -2654,7 +2564,7 @@ mod tests {
     }
 
     #[test]
-    fn polynomial_arms_follow_their_public_thresholds() {
+    fn polynomial_arms_follow_their_public_routes() {
         for cell in pinned_cells() {
             let arm = expected_arm(cell);
             match cell {
@@ -2662,22 +2572,31 @@ mod tests {
                     assert_eq!(arm == "schoolbook", len - 1 < KARATSUBA_THRESHOLD);
                 }
                 Cell::PolyMulTwoAdic { len } => {
-                    assert_eq!(arm == "mul_dispatch", 2 * len - 1 <= NTT_THRESHOLD);
+                    assert_eq!(
+                        arm == "mul_dispatch",
+                        mul_two_adic_route::<F>(len, len) == MulTwoAdicRoute::Karatsuba
+                    );
                 }
                 Cell::PolyDivRem { dividend, divisor } => {
                     assert_eq!(
                         arm == "schoolbook",
-                        dividend < DIV_REM_THRESHOLD || divisor < DIV_REM_THRESHOLD
+                        div_rem_auto_route::<F>(dividend, divisor) == DivRemAutoRoute::Schoolbook
                     );
                 }
                 Cell::PolyInvertSeries { .. } | Cell::PolyDivRemFast { .. } => {
                     assert_eq!(arm, "newton");
                 }
-                Cell::PolyBatchEval { coeffs, points, .. } => {
-                    assert_eq!(
-                        arm == "horner",
-                        points < SUBPRODUCT_THRESHOLD || coeffs < SUBPRODUCT_THRESHOLD
-                    );
+                Cell::PolyBatchEval {
+                    auto,
+                    coeffs,
+                    points,
+                } => {
+                    let route = if auto {
+                        batch_evaluate_two_adic_route::<F>(coeffs, points)
+                    } else {
+                        batch_evaluate_route(coeffs, points)
+                    };
+                    assert_eq!(arm == "horner", route == BatchEvaluateRoute::Horner);
                 }
                 Cell::PolyInterpolate { .. } | Cell::PolyInterpolateExt { .. } => {
                     assert_eq!(arm, "subproduct");

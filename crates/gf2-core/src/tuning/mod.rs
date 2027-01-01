@@ -246,11 +246,11 @@ impl ProfileFamily {
 pub enum ProfileField {
     /// The Karatsuba degree threshold.
     KaratsubaMinDegree,
-    /// The Karatsuba output-length ceiling.
+    /// The product length through which NTT is disabled.
     KaratsubaMaxOutLen,
-    /// The fast division/remainder length threshold.
+    /// The minimum operand length for considering Newton division.
     DivRemFastMinLen,
-    /// The subproduct-tree length threshold.
+    /// The minimum coefficient and point counts for considering a subproduct tree.
     SubproductMinLen,
     /// The transpose macro-tile block extent.
     TransposeMacroTileBlocks,
@@ -449,9 +449,8 @@ impl PolynomialSelectors {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when a bounded threshold
-    /// that must be positive is zero. The Karatsuba output-length ceiling may
-    /// be zero.
+    /// Returns [`ProfileError::SelectorOutOfRange`] if any argument except
+    /// `karatsuba_max_out_len` is zero.
     pub fn new(
         karatsuba_min_degree: usize,
         karatsuba_max_out_len: usize,
@@ -492,17 +491,20 @@ impl PolynomialSelectors {
         self.karatsuba_min_degree
     }
 
-    /// Returns the maximum product length for the Karatsuba multiplication arm.
+    /// Returns the product length through which NTT is disabled. Above it,
+    /// a fitting transform must cost fewer field operations than schoolbook/Karatsuba.
     pub fn karatsuba_max_out_len(&self) -> usize {
         self.karatsuba_max_out_len
     }
 
-    /// Returns the minimum length for fast division and remainder.
+    /// Returns the floor for both operand lengths in Newton division.
+    /// At or above it, Newton must beat long division in field operations.
     pub fn div_rem_fast_min_len(&self) -> usize {
         self.div_rem_fast_min_len
     }
 
-    /// Returns the minimum length for subproduct-tree evaluation.
+    /// Returns the floor for both coefficient and point counts in tree evaluation.
+    /// At or above it, the tree must beat Horner in field operations.
     pub fn subproduct_min_len(&self) -> usize {
         self.subproduct_min_len
     }
@@ -1036,9 +1038,9 @@ impl CoreSelectors {
         },
         polynomial: PolynomialSelectors {
             karatsuba_min_degree: crate::field::poly::KARATSUBA_THRESHOLD,
-            karatsuba_max_out_len: crate::field::poly::NTT_THRESHOLD,
-            div_rem_fast_min_len: crate::field::poly::DIV_REM_THRESHOLD,
-            subproduct_min_len: crate::field::poly::SUBPRODUCT_THRESHOLD,
+            karatsuba_max_out_len: 0,
+            div_rem_fast_min_len: 1,
+            subproduct_min_len: 1,
         },
         prime_route: PrimeRouteSelectors {
             resident_min_order: 4 * gf2_kernels_simd::fp_medium_ple::KC_U16,
