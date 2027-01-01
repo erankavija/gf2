@@ -3776,7 +3776,7 @@ fn view_product<
             zero,
             &mut out,
             tiles,
-            |dst, prod| *dst = prod,
+            F::clone_from,
         );
         GemmTileSite::MatrixGemmIntoView
     };
@@ -3786,7 +3786,9 @@ fn view_product<
 
 /// The per-cell tiles of [`view_product`]. Out of line,
 /// so the dot loop's register allocation is independent of the dispatcher's
-/// other routes.
+/// other routes. `write` reads the product where the dot loop left it: a
+/// multi-word product passed by value is stored and copied before its first
+/// use, a wide load the store buffer cannot forward.
 #[inline(never)]
 fn gemm_axpy_cells<F: FiniteField>(
     (a, row): (&(impl MatrixLike<F> + ?Sized), &mut Vec<F>),
@@ -3795,9 +3797,10 @@ fn gemm_axpy_cells<F: FiniteField>(
     zero: &F,
     out: &mut MatViewMut<'_, F>,
     (row_tile, col_tile): (usize, usize),
-    write: impl Fn(&mut F, F),
+    write: impl Fn(&mut F, &F),
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b_t.rows());
+    debug_assert!(packed.is_none_or(|(a, b)| a.len() == m * k && b.len() == n * k));
     let mut i_end = 0;
     while i_end < m {
         let i_blk = i_end;
@@ -3813,17 +3816,18 @@ fn gemm_axpy_cells<F: FiniteField>(
                 for j in j_blk..j_end {
                     let b_col = b_t.row(j);
                     debug_assert_eq!(b_col.len(), k);
-                    let prod = if let Some((a_pack_buf, b_pack_buf)) = packed {
-                        let a_packed = &a_pack_buf[i * k..(i + 1) * k];
-                        let b_packed = &b_pack_buf[j * k..(j + 1) * k];
-                        match F::try_fp_simd_dot_packed_u16(a_packed, b_packed) {
-                            Some(v) => v,
-                            None => crate::field::vec::dot_product_slices(a_row, b_col, zero),
-                        }
-                    } else {
+                    // A panicking slice keeps a second copy of the loop for
+                    // carriers without packed buffers.
+                    let packed_prod = packed.and_then(|(a, b)| {
+                        F::try_fp_simd_dot_packed_u16(
+                            a.get(i * k..(i + 1) * k)?,
+                            b.get(j * k..(j + 1) * k)?,
+                        )
+                    });
+                    let prod = packed_prod.unwrap_or_else(|| {
                         crate::field::vec::dot_product_slices(a_row, b_col, zero)
-                    };
-                    write(&mut out.row_slice_mut(i)[j], prod);
+                    });
+                    write(&mut out.row_slice_mut(i)[j], &prod);
                 }
             }
         }
