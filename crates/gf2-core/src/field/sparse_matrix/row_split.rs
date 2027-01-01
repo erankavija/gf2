@@ -452,6 +452,17 @@ impl Plan {
         }
     }
 
+    /// The number of strips, which a test build records for a packing.
+    #[cfg(all(test, not(verify_lean)))]
+    pub(super) fn strip_count(&self) -> usize {
+        #[cfg(feature = "parallel")]
+        {
+            self.strips.bounds.len() - 1
+        }
+        #[cfg(not(feature = "parallel"))]
+        match *self {}
+    }
+
     #[inline(always)]
     pub(super) fn encode<S: Sync, W, T: Copy + Send + Sync>(
         plan: Option<Self>,

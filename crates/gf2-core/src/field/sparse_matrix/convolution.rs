@@ -62,7 +62,32 @@ impl Geometry {
         strips: RowStrips,
         encode: impl Fn(&F, &mut [u64]) -> Option<()> + Sync,
     ) -> Option<Vec<Halves>> {
-        if let Some(plan) = strips.plan_cells(values.len(), PRODUCTS) {
+        self.pack_planned(strips.plan_cells(values.len(), PRODUCTS), values, encode)
+    }
+
+    /// [`pack`](Self::pack) for the stored entries of a matrix, whose strip
+    /// count a test build records.
+    #[inline]
+    fn pack_entries<F: Sync>(
+        self,
+        values: &[F],
+        strips: RowStrips,
+        encode: impl Fn(&F, &mut [u64]) -> Option<()> + Sync,
+    ) -> Option<Vec<Halves>> {
+        let plan = strips.plan_cells(values.len(), PRODUCTS);
+        #[cfg(test)]
+        CONVOLUTION_PACK_STRIPS.set(Some(plan.as_ref().map_or(1, Plan::strip_count)));
+        self.pack_planned(plan, values, encode)
+    }
+
+    #[inline(always)]
+    fn pack_planned<F: Sync>(
+        self,
+        plan: Option<Plan>,
+        values: &[F],
+        encode: impl Fn(&F, &mut [u64]) -> Option<()> + Sync,
+    ) -> Option<Vec<Halves>> {
+        if let Some(plan) = plan {
             return self.pack_strips(plan, values, encode);
         }
         let mut scratch = [0; WORD_BITS];
@@ -215,7 +240,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             if let Some(geometry) = Geometry::new(codec.characteristic(), codec.degree()) {
                 crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| {
                     if let Some(rows) = self.convolution_rows(geometry, permit) {
-                        self.convolution_packing(&codec, geometry, rows, permit);
+                        self.convolution_packing(&codec, geometry, rows, permit, RowStrips::Serial);
                     }
                 });
             }
@@ -261,37 +286,55 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         slot
     }
 
+    /// The retained packing of the stored entries, packed over `strips` by
+    /// the first caller. Racing callers each allocate 16 bytes per stored
+    /// entry. Only the winner retains its buffer.
     fn convolution_packing(
         &self,
         codec: &impl PresentationCoordinates<F>,
         geometry: Geometry,
         rows: ConvolutionRows,
         permit: TablePermit,
+        strips: RowStrips,
     ) -> Option<&Packing> {
         let slot = self.convolution_slot(permit);
-        let packing = slot.get_or_init(|| {
+        if let Some(retained) = slot.get() {
+            return retained.as_ref();
+        }
+        // Finish pool work before publication. A worker awaiting strips
+        // can steal another first product of this matrix.
+        let packing = (|| {
             let id = codec.field_id();
             if id.base()?.degree() != 1 {
                 return None;
             }
+            let coefficients = &id.modulus()?.coefficients()[..geometry.degree];
+            Packing::build(self, geometry, rows, coefficients, |values| {
+                if F::zero_hint().is_some() {
+                    // Caller-trusted: every value of a compile-time carrier
+                    // belongs to the presentation of the first.
+                    geometry.pack_entries(
+                        values,
+                        strips,
+                        #[inline(always)]
+                        |v, digits| {
+                            codec.encode_same_field_unchecked(v, digits);
+                            Some(())
+                        },
+                    )
+                } else {
+                    geometry.pack_entries(values, strips, |v, digits| codec.encode(v, digits))
+                }
+            })
+        })();
+        slot.get_or_init(|| {
             #[cfg(test)]
-            CONVOLUTION_PACK_STRIPS.set(Some(1));
-            let packing = Packing::build(
-                self,
-                geometry,
-                rows,
-                &id.modulus()?.coefficients()[..geometry.degree],
-                |values| {
-                    geometry.pack(values, RowStrips::Serial, |v, digits| {
-                        codec.encode(v, digits)
-                    })
-                },
-            )?;
-            #[cfg(test)]
-            TableKind::Convolution.record(|counts| counts.build += 1);
-            Some(packing)
-        });
-        packing.as_ref()
+            if packing.is_some() {
+                TableKind::Convolution.record(|counts| counts.build += 1);
+            }
+            packing
+        })
+        .as_ref()
     }
 
     fn convolve<const POOL: bool>(
@@ -326,7 +369,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         } else {
             geometry.pack(rhs, strips, |v, digits| codec.encode(v, digits))?
         };
-        let packing = self.convolution_packing(&codec, geometry, rows, permit)?;
+        let packing = self.convolution_packing(&codec, geometry, rows, permit, strips)?;
         let write = |cell: &mut F, digits: &[u64]| codec.decode_residues(cell, |i| digits[i]);
         let derive = || Geometry::new(codec.characteristic(), codec.degree());
         Some(self.packed_product((rhs, &packed_rhs), width, derive, packing, strips, write))
@@ -353,7 +396,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             let modulus = modulus.map(Fp::value);
             let rows = ConvolutionRows::classify(&self.row_ptr, geometry.chunk)?;
             let packing = Packing::build(self, geometry, rows, &modulus, |v| {
-                geometry.pack(v, RowStrips::Serial, |x, out| {
+                geometry.pack_entries(v, strips, |x, out| {
                     out.copy_from_slice(&coordinates(x)?.map(Fp::value));
                     Some(())
                 })
@@ -375,7 +418,15 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         }
         #[cfg(test)]
         TableKind::TowerConvolution.record_lock(slot.get().is_none());
-        let retained = slot.get_or_init(build).as_ref()?;
+        // Finish pool work before publication, as `convolution_packing` does.
+        let retained = match slot.get() {
+            Some(retained) => retained,
+            None => {
+                let built = build();
+                slot.get_or_init(|| built)
+            }
+        }
+        .as_ref()?;
         // A tower hook may supply another generator on the next call. This
         // call then packs for itself, so the route is that of a first call.
         let other;
