@@ -20,6 +20,15 @@ use std::slice::from_ref;
 mod route_cost;
 
 /// Points advanced together by batch Horner evaluation.
+///
+/// Each point is one multiply-add chain whose steps depend on each other, so
+/// a group overlaps as many chains as one core keeps in flight. The count is
+/// an owner-named exception to the structural defaults
+/// (`@/issue/fe33e8d3/decision/DEC-03`): the field trait exposes neither the
+/// latency of a multiplication nor the width of an element. As an example, on
+/// an Intel Core i5-4300U groups of 2, 4, 16 and 32 points take up to 2.67,
+/// 1.22, 1.60 and 1.60 times the time of 8 across a 17-bit prime, a 61-bit
+/// prime, GF(2^8) and GF(2^16); 4 is 1.10 faster in one 61-bit cell.
 const HORNER_LANES: usize = 8;
 
 /// A univariate polynomial over a finite field `F`.
@@ -3669,7 +3678,6 @@ mod tests {
         }
     }
 
-    /// Point counts on both sides of the Horner lane group agree with single evaluation.
     #[test]
     fn subproduct_evaluation_groups_points_by_polynomial_length() {
         let n = 5;
@@ -3692,6 +3700,7 @@ mod tests {
         );
     }
 
+    /// Point counts on both sides of the Horner lane group agree with single evaluation.
     #[test]
     fn eval_batch_matches_eval_around_lane_groups() {
         let p = FieldPoly::new((0..40u64).map(|i| fp65537(i * i + 3)).collect());
