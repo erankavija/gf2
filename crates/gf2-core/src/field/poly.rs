@@ -17,6 +17,9 @@ use std::fmt;
 use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 use std::slice::from_ref;
 
+/// Points advanced together by batch Horner evaluation.
+const HORNER_LANES: usize = 8;
+
 /// A univariate polynomial over a finite field `F`.
 ///
 /// Coefficients are stored in ascending-degree order: `coeffs[i]` is the
@@ -366,7 +369,25 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// Panics if any [`Self::eval`] would encounter a field mismatch.
     pub fn eval_batch(&self, points: &[F]) -> Vec<F> {
-        self.with_points(points, |p, xs| xs.iter().map(|x| p.horner(x)).collect())
+        self.with_points(points, Self::horner_interleaved)
+    }
+
+    /// Horner evaluation at `xs` with [`HORNER_LANES`] points advanced per
+    /// coefficient, so that the recurrences of one group overlap in the
+    /// processor instead of waiting on one multiply-add chain.
+    fn horner_interleaved(&self, xs: &[F]) -> Vec<F> {
+        let Some((lead, rest)) = self.coeffs.split_last() else {
+            return xs.iter().map(F::zero_like).collect();
+        };
+        let mut values = vec![lead.clone(); xs.len()];
+        for (group, points) in values.chunks_mut(HORNER_LANES).zip(xs.chunks(HORNER_LANES)) {
+            for coeff in rest.iter().rev() {
+                for (value, x) in group.iter_mut().zip(points) {
+                    *value = value.clone() * x.clone() + coeff.clone();
+                }
+            }
+        }
+        values
     }
 
     /// Evaluates the polynomial at a square matrix `A`, returning
@@ -691,16 +712,15 @@ impl<F: FiniteField> FieldPoly<F> {
         let mut remainder_coeffs = clone_slice(&self.coeffs, 0);
         let mut quotient_coeffs = vec![zero.clone(); dividend_deg - divisor_deg + 1];
 
-        let divisor_lead = divisor.coeffs.last().unwrap().clone();
-        // Clones of an element that owns storage dominate its arithmetic. Such a carrier computes
-        // one inverse and reuses the storage of one product.
-        let mut owned = std::mem::needs_drop::<F>().then(|| {
-            let inverse = divisor_lead.inv();
-            (
-                inverse.expect("the leading coefficient is nonzero"),
-                zero.clone(),
-            )
-        });
+        let lead_inverse = divisor
+            .coeffs
+            .last()
+            .unwrap()
+            .inv()
+            .expect("the leading coefficient is nonzero");
+        // Clones of an element that owns storage dominate its arithmetic. Such a carrier reuses
+        // the storage of one product.
+        let mut owned = std::mem::needs_drop::<F>().then(|| zero.clone());
         // Length of the working remainder, tracked without re-scanning.
         let mut rem_len = remainder_coeffs.len();
 
@@ -712,17 +732,14 @@ impl<F: FiniteField> FieldPoly<F> {
                 rem_len -= 1;
                 continue;
             }
-            let q_coeff = match &owned {
-                Some((lead_inverse, _)) => rem_lead * lead_inverse,
-                None => rem_lead / divisor_lead.clone(),
-            };
+            let q_coeff = rem_lead * &lead_inverse;
             let q_deg = rem_deg - divisor_deg;
 
             quotient_coeffs[q_deg] = q_coeff.clone();
 
             for (i, divisor_coeff) in divisor.coeffs.iter().enumerate() {
                 let slot = i + q_deg;
-                if let Some((_, product)) = &mut owned {
+                if let Some(product) = &mut owned {
                     product.clone_from(&q_coeff);
                     *product *= divisor_coeff;
                     remainder_coeffs[slot] -= &*product;
@@ -3653,20 +3670,43 @@ mod tests {
         }
     }
 
-    /// Over a carrier with drop glue every row shares the inverse of the leading coefficient.
+    /// Every quotient coefficient shares one inverse of the leading coefficient, on carriers
+    /// with and without drop glue.
     #[test]
     fn div_rem_inverts_once() {
         use crate::field::batch_ops::{inv_count, reset_counters, OpCount};
-        type Counter = OpCount<Vec<()>>;
-        assert!(std::mem::needs_drop::<Counter>());
-        let poly = |len: u64| FieldPoly::new((1..=len).map(|v| Counter::owned(v + 1)).collect());
+        type Owned = OpCount<Vec<()>>;
+        assert!(std::mem::needs_drop::<Owned>());
+        assert!(!std::mem::needs_drop::<OpCount>());
+        let owned = |len: u64| FieldPoly::new((1..=len).map(|v| Owned::owned(v + 1)).collect());
+        let plain = |len: u64| FieldPoly::new((1..=len).map(|v| OpCount::new(v + 1)).collect());
         for (len, divisor_len, inversions) in
             [(1, 1, 1), (4, 5, 0), (5, 5, 1), (64, 1, 1), (64, 9, 1)]
         {
-            let (dividend, divisor) = (poly(len), poly(divisor_len));
             reset_counters();
-            let _ = dividend.div_rem(&divisor);
-            assert_eq!(inv_count(), inversions, "{len} by {divisor_len}");
+            let _ = owned(len).div_rem(&owned(divisor_len));
+            assert_eq!(inv_count(), inversions, "owned {len} by {divisor_len}");
+            reset_counters();
+            let _ = plain(len).div_rem(&plain(divisor_len));
+            assert_eq!(inv_count(), inversions, "plain {len} by {divisor_len}");
+        }
+    }
+
+    /// Point counts on both sides of the Horner lane group agree with single evaluation.
+    #[test]
+    fn eval_batch_matches_eval_around_lane_groups() {
+        let p = FieldPoly::new((0..40u64).map(|i| fp65537(i * i + 3)).collect());
+        for k in [
+            0,
+            1,
+            HORNER_LANES - 1,
+            HORNER_LANES,
+            HORNER_LANES + 1,
+            3 * HORNER_LANES + 5,
+        ] {
+            let xs: Vec<_> = (0..k as u64).map(|i| fp65537(7 * i + 2)).collect();
+            let expected: Vec<_> = xs.iter().map(|x| p.eval(x)).collect();
+            assert_eq!(p.eval_batch(&xs), expected, "{k} points");
         }
     }
 }
