@@ -70,6 +70,9 @@ pub(super) struct DirectCost {
     pub(super) cell: u128,
     /// One reduced product added to a stored element.
     pub(super) update: u128,
+    /// Every product also resolves the calling thread's bound tables, which
+    /// the counts leave out.
+    pub(super) bound_tables: bool,
 }
 
 impl DirectCost {
@@ -80,12 +83,14 @@ impl DirectCost {
         term: 4,
         cell: 31,
         update: 12,
+        bound_tables: false,
     };
     /// Split-table products: table address, mask, shift, two lookups, XOR.
     const SPLIT_TABLE: Self = Self {
         term: 9,
         cell: 13,
         update: 10,
+        bound_tables: true,
     };
 }
 
