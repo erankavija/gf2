@@ -26,8 +26,8 @@ mod panel_products;
 use gf2_core::field::expr::Evaluate;
 use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::{
-    gemm, gemm_axpy_into_view_with_panel_threshold, gemm_with_panel_threshold, observe_gemm,
-    FieldMatrix,
+    gemm, gemm_axpy_into_view_with_panel_threshold, gemm_into_view_with_panel_threshold,
+    gemm_with_panel_threshold, observe_gemm, FieldMatrix, GemmTileSite,
 };
 use gf2_core::field::panel_gemm::{
     base_product_count, last_panel_observation, panel_gemm, panel_route, reset_panel_observation,
@@ -2846,6 +2846,119 @@ fn fused_update_on_strided_views_matches_generic() {
     });
     let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
     fused_update_on_views(field.element(vec![]).unwrap(), runtime_element(&field, 3));
+}
+
+/// The per-cell view product on strided views against a cellwise schoolbook
+/// sum: `out ← A B` and `out ← α A B + β out` with general scalars, cells
+/// outside the destination view untouched. Every non-empty update reports the
+/// tile site of the per-cell loop. An overwrite may run as a whole product,
+/// so it reports that site on at least one shape.
+fn per_cell_view_products<F: FiniteField>(zero: F, element: impl Fn(u64) -> F) {
+    let shapes = SHAPES
+        .into_iter()
+        .flat_map(|k| [(1, 65), (63, 64), (64, 63), (65, 1), (k, k)].map(|(m, n)| (m, k, n)));
+    let mut overwrites_per_cell = 0;
+    for (m, k, n) in shapes {
+        let alpha = element(11 + m as u64);
+        let beta = element(13 + n as u64);
+        let a_parent = matrix(m + 3, k + 5, 51, &zero, &element);
+        let b_parent = matrix(k + 2, n + 4, 52, &zero, &element);
+        let before = matrix(m + 6, n + 1, 53, &zero, &element);
+        let a = a_parent.submat(2..2 + m, 3..3 + k);
+        let b = b_parent.submat(1..1 + k, 4..4 + n);
+        let product = |i: usize, j: usize| {
+            (0..k).fold(zero.clone(), |acc, t| acc + a.get(i, t) * b.get(t, j))
+        };
+        let inside = |r: usize, c: usize| (4..4 + m).contains(&r) && (1..1 + n).contains(&c);
+        let nonempty = m > 0 && k > 0 && n > 0;
+
+        let mut fused = before.clone();
+        let ((), observed) = observe_gemm(|| {
+            gemm_axpy_into_view_with_panel_threshold(
+                alpha.clone(),
+                &a,
+                &b,
+                beta.clone(),
+                fused.submat_mut(4..4 + m, 1..1 + n),
+                PanelThreshold::Generic,
+            );
+        });
+        let sites: Vec<_> = observed.tiles().into_iter().map(|t| t.site).collect();
+        let expected_sites = [GemmTileSite::MatrixGemmAxpyIntoView];
+        assert_eq!(
+            sites,
+            expected_sites[..usize::from(nonempty)],
+            "{m}×{k}×{n}"
+        );
+
+        let mut written = before.clone();
+        let ((), observed) = observe_gemm(|| {
+            gemm_into_view_with_panel_threshold(
+                &a,
+                &b,
+                written.submat_mut(4..4 + m, 1..1 + n),
+                PanelThreshold::Generic,
+            );
+        });
+        let sites: Vec<_> = observed.tiles().into_iter().map(|t| t.site).collect();
+        if !sites.is_empty() {
+            assert_eq!(sites, [GemmTileSite::MatrixGemmIntoView], "{m}×{k}×{n}");
+            assert!(nonempty, "{m}×{k}×{n}");
+            overwrites_per_cell += 1;
+        }
+
+        for r in 0..m + 6 {
+            for c in 0..n + 1 {
+                let old = before.get(r, c);
+                let (update, overwrite) = if inside(r, c) {
+                    let p = product(r - 4, c - 1);
+                    (alpha.clone() * p.clone() + beta.clone() * old, p)
+                } else {
+                    (old.clone(), old)
+                };
+                assert_eq!(fused.get(r, c), update, "update {m}×{k}×{n} at ({r}, {c})");
+                assert_eq!(written.get(r, c), overwrite, "{m}×{k}×{n} at ({r}, {c})");
+            }
+        }
+    }
+    assert!(overwrites_per_cell > 0);
+}
+
+#[test]
+fn per_cell_view_products_match_the_cellwise_sum() {
+    per_cell_view_products(
+        ConstQuotient::<3, Gf251Cubed>::zero(),
+        const_quotient(coordinate::<251>),
+    );
+    // Canonical Mersenne storage has no whole-product kernel.
+    const M61: u64 = (1 << 61) - 1;
+    per_cell_view_products(Fp::<M61>::zero(), coordinate::<M61>);
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    per_cell_view_products(field.element(vec![]).unwrap(), runtime_element(&field, 3));
+}
+
+/// An overwrite over a prime field with packed `u16` buffers runs the
+/// per-cell loop and matches the schoolbook sum.
+#[test]
+fn packed_prime_overwrite_runs_the_per_cell_loop() {
+    const P: u64 = 65521;
+    let zero = Fp::<P>::zero();
+    for (m, k, n) in [(1, 65, 1), (15, 15, 15)] {
+        let a = matrix(m, k, 61, &zero, &coordinate::<P>);
+        let b = matrix(k, n, 62, &zero, &coordinate::<P>);
+        let mut out = matrix(m, n, 63, &zero, &coordinate::<P>);
+        let ((), observed) = observe_gemm(|| {
+            gemm_into_view_with_panel_threshold(
+                &a,
+                &b,
+                out.submat_mut(.., ..),
+                PanelThreshold::Structural,
+            );
+        });
+        let sites: Vec<_> = observed.tiles().into_iter().map(|t| t.site).collect();
+        assert_eq!(sites, [GemmTileSite::MatrixGemmIntoView], "{m}×{k}×{n}");
+        assert_eq!(out, prime_schoolbook(&a, &b), "{m}×{k}×{n}");
+    }
 }
 
 fn panic_message(run: impl FnOnce()) -> String {
