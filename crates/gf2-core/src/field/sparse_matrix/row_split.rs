@@ -1,7 +1,8 @@
 //! The one place where forward sparse products use the Rayon pool.
 //!
 //! A product prepares on the caller: it resolves policies, admits tables and
-//! reads tuning. CSR logarithms share the accepted product strips.
+//! reads tuning. CSR logarithms and convolution packings share the accepted
+//! product strips.
 //! It then encodes the right operand, split over its cells, and
 //! computes its rows, split over the stored entries. Workers borrow what the
 //! caller prepared.
@@ -427,8 +428,6 @@ impl Plan {
     pub(super) fn entries(&self, row_ptr: &[usize]) -> Self {
         #[cfg(feature = "parallel")]
         {
-            #[cfg(test)]
-            super::log_products::LOG_PACK_STRIPS.set(Some(self.strips.bounds.len() - 1));
             let bounds = self
                 .strips
                 .bounds
@@ -497,13 +496,9 @@ impl Plan {
     }
 
     #[cfg(not(verify_lean))]
-    pub(super) fn shares_convolution(
-        &self,
-        rhs: &[super::convolution::Halves],
-        width: usize,
-    ) -> bool {
+    pub(super) fn shares_convolution(&self, rhs_len: usize, width: usize) -> bool {
         self.shares_packed_rhs::<super::convolution::Halves>(
-            rhs.len(),
+            rhs_len,
             width,
             super::convolution::PRODUCTS,
             true,
@@ -696,7 +691,6 @@ mod tests {
         for caller in CALLERS {
             for (n, weight, width) in [(1805, 8, 1), (228, 4, 16)] {
                 let ptr = pointers(std::iter::repeat_n(weight, n));
-                let packed = vec![[0u64; 2]; n * width];
                 let units = super::super::convolution::PRODUCTS * width;
                 for workers in [4, 6, 12, 24] {
                     let pool = pool(workers, caller);
@@ -709,7 +703,7 @@ mod tests {
                                 strips,
                             });
                         assert_eq!(
-                            plan.is_some_and(|p| p.shares_convolution(&packed, width)),
+                            plan.is_some_and(|p| p.shares_convolution(n * width, width)),
                             route == RowStrips::Rayon || workers != 24,
                             "{caller:?} {n} {workers} {route:?}"
                         );
