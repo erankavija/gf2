@@ -75,7 +75,8 @@ enum Cell {
         len: usize,
     },
     PolyMulTwoAdic {
-        len: usize,
+        lhs_len: usize,
+        rhs_len: usize,
     },
     PolyInvertSeries {
         precision: usize,
@@ -563,7 +564,7 @@ fn resolve_repository_path(path: &Path) -> PathBuf {
 }
 
 fn pinned_cells() -> Vec<Cell> {
-    let mut cells = Vec::with_capacity(51);
+    let mut cells = Vec::with_capacity(59);
     for words in [1, 3, 4, 7, 8, 16, 64] {
         cells.push(Cell::BitLogical {
             op: BitOp::Xor,
@@ -577,11 +578,27 @@ fn pinned_cells() -> Vec<Cell> {
     for len in [16, 32, 33, 64, 256] {
         cells.push(Cell::PolyMul { len });
     }
-    for len in [32, 64, 192, 193, 512] {
-        cells.push(Cell::PolyMulTwoAdic { len });
+    for (lhs_len, rhs_len) in [
+        (32, 32),
+        (48, 48),
+        (64, 64),
+        (128, 128),
+        (192, 192),
+        (193, 193),
+        (512, 512),
+        (2, 4096),
+    ] {
+        cells.push(Cell::PolyMulTwoAdic { lhs_len, rhs_len });
     }
     cells.push(Cell::PolyInvertSeries { precision: 256 });
-    for (dividend, divisor) in [(4096, 1024), (4096, 2047), (4096, 2048), (8192, 4096)] {
+    for (dividend, divisor) in [
+        (4096, 1024),
+        (4096, 2047),
+        (4096, 2048),
+        (8192, 4096),
+        (2049, 2048),
+        (256, 128),
+    ] {
         cells.push(Cell::PolyDivRem { dividend, divisor });
     }
     cells.push(Cell::PolyDivRemFast {
@@ -596,6 +613,13 @@ fn pinned_cells() -> Vec<Cell> {
                 points,
             });
         }
+    }
+    for (coeffs, points) in [(8192, 1024), (4096, 8), (1024, 1024)] {
+        cells.push(Cell::PolyBatchEval {
+            auto: true,
+            coeffs,
+            points,
+        });
     }
     for two_adic in [false, true] {
         for points in [2, 4, 8, 15, 256] {
@@ -624,7 +648,12 @@ fn cell_id(cell: Cell) -> String {
             format!("bit_backend/{}/words={words}", bit_op_name(op))
         }
         Cell::PolyMul { len } => format!("polynomial/mul/len={len}"),
-        Cell::PolyMulTwoAdic { len } => format!("polynomial/mul_two_adic/len={len}"),
+        Cell::PolyMulTwoAdic { lhs_len, rhs_len } if lhs_len == rhs_len => {
+            format!("polynomial/mul_two_adic/len={lhs_len}")
+        }
+        Cell::PolyMulTwoAdic { lhs_len, rhs_len } => {
+            format!("polynomial/mul_two_adic/lhs_len={lhs_len}/rhs_len={rhs_len}")
+        }
         Cell::PolyInvertSeries { precision } => {
             format!("polynomial/invert_series/precision={precision}")
         }
@@ -692,10 +721,12 @@ fn expected_arm(cell: Cell) -> &'static str {
                 "karatsuba"
             }
         }
-        Cell::PolyMulTwoAdic { len } => match mul_two_adic_route::<F>(len, len) {
-            MulTwoAdicRoute::Karatsuba => "mul_dispatch",
-            MulTwoAdicRoute::Ntt => "ntt",
-        },
+        Cell::PolyMulTwoAdic { lhs_len, rhs_len } => {
+            match mul_two_adic_route::<F>(lhs_len, rhs_len) {
+                MulTwoAdicRoute::Karatsuba => "mul_dispatch",
+                MulTwoAdicRoute::Ntt => "ntt",
+            }
+        }
         Cell::PolyInvertSeries { .. } | Cell::PolyDivRemFast { .. } => "newton",
         Cell::PolyDivRem { dividend, divisor } => {
             match div_rem_auto_route::<F>(dividend, divisor) {
@@ -736,9 +767,8 @@ fn observed_simd_min_words() -> usize {
 
 fn cell_sizes(cell: Cell) -> (usize, usize) {
     match cell {
-        Cell::BitLogical { words, .. }
-        | Cell::PolyMul { len: words }
-        | Cell::PolyMulTwoAdic { len: words } => (words, 0),
+        Cell::BitLogical { words, .. } | Cell::PolyMul { len: words } => (words, 0),
+        Cell::PolyMulTwoAdic { lhs_len, rhs_len } => (lhs_len, rhs_len),
         Cell::PolyInvertSeries { precision } => (precision, 0),
         Cell::PolyDivRem { dividend, divisor } => (dividend, divisor),
         Cell::PolyDivRemFast { dividend, divisor } => (dividend, divisor),
@@ -845,9 +875,13 @@ fn build_fixture(cell: Cell) -> Fixture {
                 src: fill(0xA000_0000),
             }
         }
-        Cell::PolyMul { len } | Cell::PolyMulTwoAdic { len } => Fixture::Mul {
+        Cell::PolyMul { len } => Fixture::Mul {
             a: make_poly(len, seed_for(cell, 0xA)),
             b: make_poly(len, seed_for(cell, 0xB)),
+        },
+        Cell::PolyMulTwoAdic { lhs_len, rhs_len } => Fixture::Mul {
+            a: make_poly(lhs_len, seed_for(cell, 0xA)),
+            b: make_poly(rhs_len, seed_for(cell, 0xB)),
         },
         Cell::PolyInvertSeries { precision } => Fixture::Series {
             poly: make_poly(precision, seed_for(cell, 0xA)),
@@ -894,9 +928,9 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
             assert_eq!(a.len(), len);
             assert_eq!(b.len(), len);
         }
-        (Cell::PolyMulTwoAdic { len }, Fixture::Mul { a, b }) => {
-            assert_eq!(a.len(), len);
-            assert_eq!(b.len(), len);
+        (Cell::PolyMulTwoAdic { lhs_len, rhs_len }, Fixture::Mul { a, b }) => {
+            assert_eq!(a.len(), lhs_len);
+            assert_eq!(b.len(), rhs_len);
             assert_eq!(
                 mul_two_adic(a, b),
                 a.mul(b),
@@ -2131,7 +2165,7 @@ fn self_check() -> Result<(), Box<dyn std::error::Error>> {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), cells.len(), "pinned cell ids are not unique");
-    assert_eq!(cells.len(), 51);
+    assert_eq!(cells.len(), 59);
     let simd_min = observed_simd_min_words();
     assert_ne!(simd_min, usize::MAX, "SIMD arm is not observable");
     assert!(cells
@@ -2153,6 +2187,44 @@ fn self_check() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         assert!(cells.iter().any(|cell| expected_arm(*cell) == arm));
     }
+    for (keep, conservative, asymptotic) in [
+        (
+            |cell: &Cell| matches!(cell, Cell::PolyMul { .. }),
+            "schoolbook",
+            "karatsuba",
+        ),
+        (
+            |cell: &Cell| matches!(cell, Cell::PolyMulTwoAdic { .. }),
+            "mul_dispatch",
+            "ntt",
+        ),
+        (
+            |cell: &Cell| matches!(cell, Cell::PolyDivRem { .. }),
+            "schoolbook",
+            "newton",
+        ),
+        (
+            |cell: &Cell| matches!(cell, Cell::PolyBatchEval { auto: true, .. }),
+            "horner",
+            "subproduct",
+        ),
+    ] {
+        let arms: Vec<_> = cells
+            .iter()
+            .filter(|cell| keep(cell))
+            .map(|cell| expected_arm(*cell))
+            .collect();
+        assert!(arms.contains(&conservative));
+        assert!(arms.contains(&asymptotic));
+    }
+    // The generic evaluator's tree arm is unreachable by operation count.
+    let generic_eval_arms: Vec<_> = cells
+        .iter()
+        .filter(|cell| matches!(cell, Cell::PolyBatchEval { auto: false, .. }))
+        .map(|cell| expected_arm(*cell))
+        .collect();
+    assert!(!generic_eval_arms.is_empty());
+    assert!(generic_eval_arms.iter().all(|arm| *arm == "horner"));
     assert!(BIT_FIXTURES.is_power_of_two());
     let starts: Vec<_> = (1..=5)
         .flat_map(|execution| {
@@ -2402,6 +2474,46 @@ mod tests {
             .collect()
     }
 
+    /// One threshold's straddle expectation: which cells belong to it, and the
+    /// conservative and asymptotic arm names the pinned set must contain.
+    #[allow(dead_code)]
+    type StraddleCase = (fn(&Cell) -> bool, &'static str, &'static str);
+
+    #[test]
+    fn pinned_set_straddles_every_polynomial_default() {
+        let cases: [StraddleCase; 4] = [
+            (
+                |cell| matches!(cell, Cell::PolyMul { .. }),
+                "schoolbook",
+                "karatsuba",
+            ),
+            (
+                |cell| matches!(cell, Cell::PolyMulTwoAdic { .. }),
+                "mul_dispatch",
+                "ntt",
+            ),
+            (
+                |cell| matches!(cell, Cell::PolyDivRem { .. }),
+                "schoolbook",
+                "newton",
+            ),
+            (
+                |cell| matches!(cell, Cell::PolyBatchEval { auto: true, .. }),
+                "horner",
+                "subproduct",
+            ),
+        ];
+        for (keep, conservative, asymptotic) in cases {
+            let arms = arms_of(keep);
+            assert!(arms.contains(&conservative), "missing {conservative}");
+            assert!(arms.contains(&asymptotic), "missing {asymptotic}");
+        }
+
+        let generic_arms = arms_of(|cell| matches!(cell, Cell::PolyBatchEval { auto: false, .. }));
+        assert!(!generic_arms.is_empty());
+        assert!(generic_arms.iter().all(|arm| *arm == "horner"));
+    }
+
     #[test]
     fn pinned_sizes_bracket_degree_and_simd_guards() {
         let mul_degrees: Vec<usize> = pinned_cells()
@@ -2491,7 +2603,10 @@ mod tests {
         );
         assert_eq!(cell_id(Cell::PolyMul { len: 32 }), "polynomial/mul/len=32");
         assert_eq!(
-            cell_id(Cell::PolyMulTwoAdic { len: 64 }),
+            cell_id(Cell::PolyMulTwoAdic {
+                lhs_len: 64,
+                rhs_len: 64,
+            }),
             "polynomial/mul_two_adic/len=64"
         );
         assert_eq!(
@@ -2571,10 +2686,10 @@ mod tests {
                 Cell::PolyMul { len } => {
                     assert_eq!(arm == "schoolbook", len - 1 < KARATSUBA_THRESHOLD);
                 }
-                Cell::PolyMulTwoAdic { len } => {
+                Cell::PolyMulTwoAdic { lhs_len, rhs_len } => {
                     assert_eq!(
                         arm == "mul_dispatch",
-                        mul_two_adic_route::<F>(len, len) == MulTwoAdicRoute::Karatsuba
+                        mul_two_adic_route::<F>(lhs_len, rhs_len) == MulTwoAdicRoute::Karatsuba
                     );
                 }
                 Cell::PolyDivRem { dividend, divisor } => {
@@ -2659,12 +2774,19 @@ mod tests {
     fn poly_fixtures_have_intended_lengths() {
         for cell in pinned_cells() {
             match cell {
-                Cell::PolyMul { len } | Cell::PolyMulTwoAdic { len } => {
+                Cell::PolyMul { len } => {
                     let Fixture::Mul { a, b } = build_fixture(cell) else {
                         unreachable!()
                     };
                     assert_eq!(a.len(), len);
                     assert_eq!(b.len(), len);
+                }
+                Cell::PolyMulTwoAdic { lhs_len, rhs_len } => {
+                    let Fixture::Mul { a, b } = build_fixture(cell) else {
+                        unreachable!()
+                    };
+                    assert_eq!(a.len(), lhs_len);
+                    assert_eq!(b.len(), rhs_len);
                 }
                 Cell::PolyInvertSeries { precision } => {
                     let Fixture::Series { poly } = build_fixture(cell) else {
