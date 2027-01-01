@@ -20,15 +20,12 @@ use gf2_core::tuning::{
 type F = Fp<65537>;
 type Fp61 = Fp<2_305_843_009_213_693_951>;
 
-fn make_poly_from<F: FiniteField>(
-    n: usize,
-    mut coefficient: impl FnMut(usize) -> F,
-) -> FieldPoly<F> {
-    FieldPoly::new((0..n).map(|i| coefficient(i)).collect())
+fn make_poly_from<F: FiniteField>(n: usize, coefficient: impl FnMut(usize) -> F) -> FieldPoly<F> {
+    FieldPoly::new((0..n).map(coefficient).collect())
 }
 
-fn make_points_from<F: FiniteField>(k: usize, mut point: impl FnMut(usize) -> F) -> Vec<F> {
-    (0..k).map(|i| point(i)).collect()
+fn make_points_from<F: FiniteField>(k: usize, point: impl FnMut(usize) -> F) -> Vec<F> {
+    (0..k).map(point).collect()
 }
 
 fn make_poly(n: usize) -> FieldPoly<F> {

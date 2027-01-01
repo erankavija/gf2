@@ -1110,7 +1110,10 @@ impl<'a, F: FiniteField> SubAssign<&'a FieldPoly<F>> for FieldPoly<F> {
 /// crossover near degree 11, while in @/issue/389aa4de schoolbook wins at
 /// degree 8, the arms tie at 16 and Karatsuba wins from 31. Evidence:
 /// the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on a Ryzen 9 5900X, one field and one host.
+/// on a Ryzen 9 5900X, one field and one host. The field trait exposes no
+/// multiplication cost to derive it from: a binary field of degree 16 is
+/// fastest at 8 and up to 1.57 behind at this value
+/// (@/issue/fe33e8d3/decision/DEC-02).
 pub const KARATSUBA_THRESHOLD: usize = 32;
 
 /// The selected arm of the [`FieldPoly::mul`] schoolbook/Karatsuba
