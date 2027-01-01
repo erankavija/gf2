@@ -296,11 +296,12 @@ fn check_product(a_len: usize, b_len: usize, route: MulTwoAdicRoute) {
 #[test]
 fn observed_products_follow_counts_padding_and_limit() {
     use MulTwoAdicRoute::{Karatsuba, Ntt};
-    check_product(28, 80, Karatsuba); // Equal counts.
-    check_product(29, 80, Ntt);
-    check_product(31, 31, Karatsuba);
-    check_product(32, 32, Ntt);
-    check_product(33, 33, Karatsuba);
+    check_product(38, 80, Karatsuba);
+    check_product(42, 80, Ntt);
+    check_product(48, 48, Karatsuba);
+    check_product(64, 64, Ntt);
+    check_product(65, 64, Ntt);
+    check_product(65, 65, Karatsuba); // The padded length doubles.
     check_product(H_LIMIT / 2, H_LIMIT / 2 + 1, Ntt);
     check_product(H_LIMIT / 2, H_LIMIT / 2 + 2, Karatsuba);
 }

@@ -3526,25 +3526,21 @@ mod tests {
 
     #[test]
     fn evaluation_routes_account_for_reduction_cost() {
-        for (n, k) in [(1024, 64), (4096, 4096), (8192, 8192)] {
+        for (n, k) in [(1, 1), (1024, 64), (4096, 4096), (8192, 8192)] {
             assert_eq!(batch_evaluate_route(n, k), BatchEvaluateRoute::Horner);
         }
-        for (n, k) in [(1024, 64), (16, 8192), (0, 1), (1, 0)] {
+        for (n, k) in [(1024, 64), (1024, 1024), (16, 8192), (0, 1), (1, 0)] {
             assert_eq!(
                 batch_evaluate_two_adic_route::<FP65537>(n, k),
                 BatchEvaluateRoute::Horner
             );
         }
-        for n in [1024, 8192] {
+        for (n, k) in [(2048, 2048), (8192, 8192), (8192, 1024)] {
             assert_eq!(
-                batch_evaluate_two_adic_route::<FP65537>(n, n),
+                batch_evaluate_two_adic_route::<FP65537>(n, k),
                 BatchEvaluateRoute::SubproductTree
             );
         }
-        assert_eq!(
-            batch_evaluate_route(1, 1),
-            BatchEvaluateRoute::SubproductTree
-        );
     }
 
     #[test]
