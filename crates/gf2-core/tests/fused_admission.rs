@@ -152,20 +152,23 @@ fn coefficient_tables_replace_reduced_products() {
     }
 }
 
-fn check_triangular_leaf<F: FiniteField>(one: F, order: usize, widths: &[(usize, bool)]) {
+/// Each width carries the automatic decision with a vector strip and the one
+/// of the portable kernel, whose strip is a single byte.
+fn check_triangular_leaf<F: FiniteField>(one: F, order: usize, widths: &[(usize, bool, bool)]) {
     let zero = one.zero_like();
     let a = FieldMatrix::new(order, order, one.clone());
-    for &(n, pays) in widths {
+    for &(n, vector, portable) in widths {
+        let pays = if gf256_gemm_strip() == 1 {
+            portable
+        } else {
+            vector
+        };
         let b = FieldMatrix::new(order, n, one.clone());
         for (route, want) in [
             (CLASSICAL, pays),
             (forced(CLASSICAL, 1), true),
             (forced(CLASSICAL, usize::MAX), false),
         ] {
-            // Without a vector strip, automatic solves never reach the leaf.
-            if route == CLASSICAL && gf256_gemm_strip() == 1 {
-                continue;
-            }
             let mut out = b.clone();
             assert_eq!(
                 F::try_triangular_leaf::<false>(
@@ -191,7 +194,7 @@ fn byte_leaf_pays_for_the_codec() {
     check_triangular_leaf(
         Gf256::<Poly11d>::new(1),
         8,
-        &[(8, false), (48, true), (64, true)],
+        &[(8, false, false), (48, true, true), (64, true, true)],
     );
 }
 
@@ -200,16 +203,20 @@ fn quartic_leaf_pays_for_the_codec() {
     check_triangular_leaf(
         Gf2mByte::<Quartic>::new(1),
         8,
-        &[(8, false), (31, false), (32, true)],
+        &[(8, false, false), (31, false, true), (32, true, true)],
     );
 }
 
 #[test]
 fn packed_substitution_replaces_reduced_products() {
     let one = Gf2mWide::<1, Quartic>::new([1]);
-    check_triangular_leaf(one, 4, &[(1, false), (32, true)]);
-    check_triangular_leaf(one, 8, &[(1, false), (8, true)]);
-    check_triangular_leaf(one, 64, &[(1, true), (8, true)]);
+    check_triangular_leaf(one, 4, &[(1, false, false), (32, true, false)]);
+    check_triangular_leaf(
+        one,
+        8,
+        &[(1, false, false), (8, true, true), (64, true, true)],
+    );
+    check_triangular_leaf(one, 64, &[(1, true, true), (8, true, true)]);
 }
 
 #[test]
