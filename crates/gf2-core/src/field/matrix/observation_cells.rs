@@ -162,6 +162,8 @@ observation_cells! {
         #[cfg(test)]
         or crate::field::sparse_matrix::log_products::MATMUL_TABLE;
         #[cfg(all(test, not(verify_lean)))]
+        last(None) crate::field::sparse_matrix::convolution::CONVOLUTION_PACK_STRIPS;
+        #[cfg(all(test, not(verify_lean)))]
         last(None) crate::field::sparse_matrix::MATMUL_PACKED;
         last(None) crate::field::sparse_matrix::row_split::SPARSE_ROW_STRIPS;
         #[cfg(all(test, not(verify_lean)))]

@@ -241,6 +241,58 @@ fn first_products_match_serial_across_pool_widths() {
     transport::write_result_line(std::io::stdout(), &()).unwrap();
 }
 
+/// The first product of a matrix packs its stored entries in the strips of
+/// that product, and a later product packs nothing.
+#[test]
+fn convolution_entries_pack_in_the_strips_of_the_first_product() {
+    use crate::field::sparse_matrix::convolution::CONVOLUTION_PACK_STRIPS;
+    const N: usize = 96;
+    let one = ConstQuotient::<8, Octic<Ordinary>>::one();
+    let b = block(&one, N, 3);
+    let x: FieldVec<_> = (0..N).map(|i| b.get(i, 0)).collect();
+    let product = |routes: Routes, a: &SpFieldMatrix<_>, vector: bool| {
+        if vector {
+            digits(routes.on(a).matvec(&x).as_slice())
+        } else {
+            digits(routes.on(a).matmat(&b).into_row_major().as_slice())
+        }
+    };
+    let serial = Routes::AUTOMATIC.with_row_strips(RowStrips::Serial);
+    let expected = [true, false].map(|vector| product(serial, &sparse(&one, N), vector));
+    for width in [1usize, 2, 4] {
+        workers(width).install(|| {
+            for (strips, packed) in [(RowStrips::Serial, 1), (RowStrips::Rayon, width)] {
+                let routes = Routes::AUTOMATIC.with_row_strips(strips);
+                for vector in [true, false] {
+                    let a = sparse(&one, N);
+                    for first in [true, false] {
+                        CONVOLUTION_PACK_STRIPS.take();
+                        let context = format!("{width} workers, {strips:?}, vector {vector}");
+                        assert_eq!(
+                            product(routes, &a, vector),
+                            expected[usize::from(!vector)],
+                            "{context}"
+                        );
+                        assert_eq!(
+                            CONVOLUTION_PACK_STRIPS.take(),
+                            first.then_some(packed),
+                            "{context}, first {first}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+    // Preparation has no product whose strips it could share.
+    let mut prepared = sparse(&one, N);
+    workers(4).install(|| {
+        CONVOLUTION_PACK_STRIPS.take();
+        prepared.prepare_resources();
+        assert_eq!(CONVOLUTION_PACK_STRIPS.take(), Some(1));
+    });
+    assert_eq!(product(serial, &prepared, true), expected[0]);
+}
+
 #[test]
 fn racing_first_products_publish_one_packing() {
     const CALLERS: usize = 4;
@@ -288,6 +340,11 @@ fn racing_first_products_publish_one_packing() {
     race(
         RuntimeQuotient::one::<Ordinary>(),
         MatrixLogs,
+        Routes::AUTOMATIC,
+    );
+    race(
+        ConstQuotient::<8, Octic<Ordinary>>::one(),
+        Convolution,
         Routes::AUTOMATIC,
     );
 }

@@ -11,6 +11,13 @@ use crate::reference::{Routes, RowStrips, SparseForward};
 use std::ops::Range;
 
 pub(super) type Halves = [u64; 2];
+
+#[cfg(test)]
+thread_local! {
+    /// Strips that packed the stored entries of the last matrix this thread packed.
+    pub(crate) static CONVOLUTION_PACK_STRIPS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
 const WORD_BITS: usize = u64::BITS as usize;
 
 #[derive(Clone, Copy)]
@@ -267,6 +274,8 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             if id.base()?.degree() != 1 {
                 return None;
             }
+            #[cfg(test)]
+            CONVOLUTION_PACK_STRIPS.set(Some(1));
             let packing = Packing::build(
                 self,
                 geometry,
