@@ -41,8 +41,8 @@ use crate::field::TwoAdicField;
 ///
 /// # Complexity
 ///
-/// `O(n log n)` field multiplications and additions, `O(1)` additional
-/// memory.
+/// `O(n log n)` field multiplications and additions, and a table of `n / 2`
+/// twiddle factors.
 pub fn ntt_inplace<F: TwoAdicField>(data: &mut [F], inverse: bool) {
     let n = data.len();
     if n <= 1 {
@@ -74,33 +74,42 @@ pub fn ntt_inplace<F: TwoAdicField>(data: &mut [F], inverse: bool) {
         }
     }
 
-    // Stage `s` merges blocks of size `m = 2^s`; the twiddle is the primitive
-    // `m`-th root of unity, inverted for the inverse transform.
+    // `twiddles[j] = ω^j` for the primitive `n`-th root `ω`, inverted for the
+    // inverse transform. One table serves every stage, which keeps the
+    // butterflies free of a running twiddle product.
+    let root = F::two_adic_root_of_unity(log_n);
+    let root = if inverse {
+        root.inv()
+            .expect("two-adic root of unity is always invertible (non-zero)")
+    } else {
+        root
+    };
+    let mut twiddles = Vec::with_capacity(n >> 1);
+    let mut w = data[0].one_like();
+    for _ in 0..n >> 1 {
+        twiddles.push(w.clone());
+        w = w * root.clone();
+    }
+
+    // Stage `s` merges blocks of size `m = 2^s`; its twiddle is the primitive
+    // `m`-th root `ω^(n/m)`.
     let mut m = 2usize;
     while m <= n {
-        let s = m.trailing_zeros();
-        let w_m = if inverse {
-            F::two_adic_root_of_unity(s)
-                .inv()
-                .expect("two-adic root of unity is always invertible (non-zero)")
-        } else {
-            F::two_adic_root_of_unity(s)
-        };
-
         let half = m >> 1;
-        let mut k = 0usize;
-        while k < n {
-            let mut w = data[0].one_like();
-            for offset in 0..half {
-                let t = w.clone() * data[k + offset + half].clone();
-                let u = data[k + offset].clone();
-                data[k + offset] = u.clone() + t.clone();
-                data[k + offset + half] = u - t;
-                w = w * w_m.clone();
+        let stride = n / m;
+        for block in data.chunks_exact_mut(m) {
+            let (low, high) = block.split_at_mut(half);
+            for ((lo, hi), w) in low
+                .iter_mut()
+                .zip(high.iter_mut())
+                .zip(twiddles.iter().step_by(stride))
+            {
+                let t = w.clone() * hi.clone();
+                let u = lo.clone();
+                *lo = u.clone() + t.clone();
+                *hi = u - t;
             }
-            k += m;
         }
-
         m <<= 1;
     }
 }
