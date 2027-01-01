@@ -1799,7 +1799,10 @@ pub fn fused_gemm_axpy_route<F: PanelCarrier>(
 }
 
 /// Reports the whole-GEMM volume arm for fused and overwrite views and
-/// packed triangle inner updates for an `m × k` by `k × n` product.
+/// packed triangle inner updates for an `m × k` by `k × n` product. The fused
+/// byte update over GF(2^8) is admitted against the route its declined update
+/// takes, so it replaces the whole product of this arm on the carriers that
+/// offer it; the threshold enters its admission in no other way.
 ///
 /// The work volume `m · k · n` is compared without overflow against the active
 /// `gemm.axpy_fast_path_min_volume` threshold. Field capability remains a separate

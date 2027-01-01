@@ -1,12 +1,12 @@
 //! Fused updates can pack a small full tile and decline a larger ragged one.
 use gf2_core::field::{
-    matrix::{FieldMatrix, UnitDiag},
+    matrix::{gemm, gemm_axpy_route, FieldMatrix, GemmAxpyRoute, UnitDiag},
     triangular::take_packed_triangular_runs,
-    FiniteField,
+    FieldVec, FiniteField,
 };
 use gf2_core::gf2m::{
-    gf256_gemm_strip, take_last_gf256_gemm_route, Gf256, Gf2mByte, Gf2mField, Gf2mWide,
-    Gf2mWideConfig, Poly11d,
+    gf256_gemm_strip, take_last_gf256_gemm_route, Gf256, Gf2mByte, Gf2mElement, Gf2mField,
+    Gf2mWide, Gf2mWideConfig, Poly11d,
 };
 use gf2_core::reference::{self, FusedAdmission, Gf256Product, Routes};
 use std::num::NonZeroUsize;
@@ -97,6 +97,86 @@ fn byte_schur_prices_packing() {
         true,
         false,
     );
+}
+
+struct Octic;
+
+impl Gf2mWideConfig<1> for Octic {
+    const M: usize = 8;
+    const MODULUS: [u64; 1] = [0x1d];
+}
+
+/// Whether the byte hooks serve elements of `field` under [`CLASSICAL`].
+fn runtime_lane(field: &Gf2mField) -> bool {
+    Gf2mElement::simd_ple_panel_lane(Gf256Product::Classical, Some(&field.one())).is_some()
+}
+
+/// A declined update of the word carriers runs the whole product from the
+/// volume of [`gemm_axpy_route`] on, and the fused update replaces it at
+/// every width. The byte carrier's declined updates stay direct.
+#[test]
+fn narrow_updates_replace_the_whole_product() {
+    let field = Gf2mField::gf256();
+    let lane = runtime_lane(&field);
+    for (shape, pays) in [
+        ((64, 64, 1), true),
+        ((128, 128, 1), true),
+        ((63, 65, 1), false),
+        ((32, 32, 1), false),
+        ((32, 64, 2), true),
+        ((32, 63, 2), false),
+    ] {
+        let (m, k, n) = shape;
+        let whole = gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm;
+        assert_eq!(whole, pays, "{shape:?}");
+        check_schur(CLASSICAL, field.one(), shape, lane, pays);
+        check_schur(CLASSICAL, Gf2mWide::<1, Octic>::new([1]), shape, true, pays);
+        check_schur(CLASSICAL, Gf256::<Poly11d>::new(1), shape, true, false);
+    }
+}
+
+/// The solve whose right-hand-side updates are 128 × 128 × 1 and 64 × 64 × 1.
+#[test]
+fn single_column_solves_agree_across_admissions() {
+    let field = Gf2mField::gf256();
+    let n = 256;
+    let mut state = 0x8de1_7051_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        field.element((state >> 20) % 256)
+    };
+    let mut factor = |lower: bool| {
+        FieldMatrix::from_row_major(
+            n,
+            n,
+            (0..n * n)
+                .map(|p| {
+                    let (i, j) = (p / n, p % n);
+                    let v = next();
+                    if i == j {
+                        field.one()
+                    } else if (i > j) == lower {
+                        v
+                    } else {
+                        field.zero()
+                    }
+                })
+                .collect(),
+        )
+    };
+    let a = gemm(&factor(true), &factor(false));
+    let b: FieldVec<Gf2mElement> = (0..n).map(|_| next()).collect();
+    let x = a.solve(&b).expect("a product of unit triangles");
+    assert_eq!(a.matvec(&x), b);
+    for routes in [
+        CLASSICAL,
+        forced(CLASSICAL, 1),
+        forced(CLASSICAL, usize::MAX),
+    ] {
+        assert_eq!(routes.on(&a).solve(&b).as_ref(), Some(&x), "{routes:?}");
+    }
 }
 
 struct Quartic;
@@ -217,6 +297,24 @@ fn packed_substitution_replaces_reduced_products() {
         &[(1, false, false), (8, true, true), (64, true, true)],
     );
     check_triangular_leaf(one, 64, &[(1, true, true), (8, true, true)]);
+}
+
+/// A leaf of the runtime carrier replaces carry-less row updates, so one
+/// column pays from order 12 and two columns from order 7.
+#[test]
+fn runtime_leaf_prices_one_column() {
+    let field = Gf2mField::gf256();
+    if !runtime_lane(&field) {
+        return;
+    }
+    check_triangular_leaf(field.one(), 6, &[(2, false, false), (32, true, true)]);
+    check_triangular_leaf(
+        field.one(),
+        8,
+        &[(1, false, false), (2, true, true), (3, true, true)],
+    );
+    check_triangular_leaf(field.one(), 11, &[(1, false, false)]);
+    check_triangular_leaf(field.one(), 12, &[(1, true, true), (2, true, true)]);
 }
 
 #[test]
