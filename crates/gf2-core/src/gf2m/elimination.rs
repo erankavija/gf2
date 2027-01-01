@@ -378,7 +378,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
 
 /// Solves an admitted triangular leaf with one pack of its right-hand sides.
 /// The polynomial-basis codec supplies the same byte numbering as the panels.
-pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
+pub(super) fn triangular<F: PackedResidue, const UPPER: bool>(
     product: Gf256Product,
     admission: FusedAdmission,
     a: &MatView<'_, F>,
@@ -393,13 +393,19 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     if !matches!(degree, 4 | 8)
         || F::simd_ple_panel_lane(product, None) != Some(PlePanelLane::Byte)
         || !admission.admits((m, m, n), || {
-            // Dense strict triangle. Price each encoded coefficient and
-            // strip update, both RHS passes and a cold decode buffer.
+            // Dense strict triangle. A coefficient is loaded and encoded
+            // once. A strip or tail byte takes two loads, a split-table
+            // product, an XOR and a store. The codec moves each right-hand
+            // side in and out. The decode table is lent across leaves.
             let strip = crate::gf256_region(false).gemm_strip;
-            let visits = if n < strip { n } else { n.div_ceil(strip) };
+            let row = if n < strip {
+                9 * n
+            } else {
+                10 * n.div_ceil(strip)
+            } as u128;
             let (m, n) = (m as u128, n as u128);
             let terms = m * (m - 1) / 2;
-            2 * terms * n > terms * (1 + visits as u128) + 2 * m * n + 256 + (1 << degree)
+            terms * F::DIRECT.update * n > terms * (2 + row) + 5 * m * n
         })
     {
         return None;
