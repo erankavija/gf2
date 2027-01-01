@@ -396,15 +396,29 @@ pub(super) fn triangular<F: PackedResidue, const UPPER: bool>(
             // Dense strict triangle. A coefficient is loaded and encoded
             // once. A strip or tail byte takes two loads, a split-table
             // product, an XOR and a store. The codec moves each right-hand
-            // side in and out. The decode table is lent across leaves.
+            // side in and out. The decode table is lent across leaves. The
+            // portable strip is one byte, the tail's product at every width.
             let strip = crate::gf256_region(false).gemm_strip;
-            let row = if n < strip {
+            let row = if strip == 1 || n < strip {
                 9 * n
             } else {
                 10 * n.div_ceil(strip)
             } as u128;
             let (m, n) = (m as u128, n as u128);
             let terms = m * (m - 1) / 2;
+            if strip == 1 && F::DIRECT.bound_tables {
+                // Exception, @/issue/c4acabf4. The direct update resolves
+                // the bound tables per element and the leaf has set-up; the
+                // counts above hold neither, and the portable byte equals
+                // the modelled update. Until both lanes price the direct
+                // update and the set-up by operation count, this carrier
+                // keeps its earlier admission on the portable strip: a
+                // direct term at two, each encoded coefficient and byte
+                // update at one, both right-hand-side passes and a cold
+                // decode table. The table is lent, so the charge overstates
+                // the leaf and errs toward the direct route.
+                return 2 * terms * n > terms * (1 + n) + 2 * m * n + 256 + (1 << degree);
+            }
             terms * F::DIRECT.update * n > terms * (2 + row) + 5 * m * n
         })
     {
