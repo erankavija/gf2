@@ -511,6 +511,7 @@ def sweep_verdict_pins(report):
 
 PATH_LIMIT = 20
 SCAN_CHUNK = 256
+COMMENT_PATH_LIMIT = 16
 
 
 def _shown(paths):
@@ -543,7 +544,8 @@ def input_pathspecs(inputs):
 
 def differing_paths(recorded, candidates, specs):
     """Maps each of `candidates` to the paths, within `specs` when given, at
-    which it differs from `recorded`, comparing them all in one git process."""
+    which it differs from `recorded`, comparing them all in one git process.
+    A difference in Rust comments alone is no difference (`_beyond_comments`)."""
     args = ["diff-tree", "--stdin", "-r", "-z", "--name-only", "--no-renames"]
     if specs is not None:
         args += ["--", *specs]
@@ -558,7 +560,38 @@ def differing_paths(recorded, candidates, specs):
             current = token
         elif token and current is not None:
             found[current].append(token)
-    return found
+    return {c: _beyond_comments(recorded, c, paths) for c, paths in found.items()}
+
+
+def _comment_line(line):
+    text = line.strip()
+    return not text or text.startswith("//")
+
+
+def _beyond_comments(recorded, candidate, paths):
+    """Returns `paths` unless every one is Rust source whose difference
+    between the two commits lies in blank lines and `//` line comments, doc
+    comments included; then returns none.
+
+    One git process, run only for at most COMMENT_PATH_LIMIT Rust paths. A
+    path added or removed differs.
+    """
+    if not paths or len(paths) > COMMENT_PATH_LIMIT:
+        return paths
+    if not all(path.endswith(".rs") for path in paths):
+        return paths
+    status, out, err = git("diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff",
+                           recorded, candidate, "--",
+                           *(f":(top,literal){path}" for path in paths))
+    if status != 0:
+        raise GitError(err.strip())
+    for line in out.splitlines():
+        if line.startswith(("+++ ", "--- ")):
+            if line[4:] == "/dev/null":
+                return paths
+        elif line.startswith(("+", "-")) and not _comment_line(line[1:]):
+            return paths
+    return []
 
 
 def _input_verdicts(definition, recorded, candidates):

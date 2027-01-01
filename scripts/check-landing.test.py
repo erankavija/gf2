@@ -82,6 +82,24 @@ def run_cases(h):
                   f"recorded commit {base}", f"expected {in_root}", "src/a",
                   absent=(SUCCESS, "skip1.md", "target/out"))
 
+    # A difference in Rust line comments alone keeps the verdict; code, a
+    # string that holds `//`, another file type or an added file does not.
+    rust = h.commit({"src/k.rs": "// a\nfn k() {}\n", "src/n.txt": "// a\n"}, parent=base)
+    comments = h.commit({"src/k.rs": "/// b\n\n// c\nfn k() {}\n"}, parent=rust)
+    code = h.commit({"src/k.rs": "// a\nfn k() { }\n"}, parent=rust)
+    text = h.commit({"src/n.txt": "// b\n"}, parent=rust)
+    added = h.commit({"src/new.rs": "// only a comment\n"}, parent=rust)
+    runs = dict(all_kinds, ci=executed("ci", rust, 1), plain=executed("plain", comments, 2))
+    result = h.check(fixture(runs), short, comments)
+    expect_status("comment-only change", result, 0, SUCCESS,
+                  f"ran at {rust}", "declared inputs identical")
+    for label, tip, path in (("code change beside comments", code, "src/k.rs"),
+                             ("comment marker in another file type", text, "src/n.txt"),
+                             ("added comment-only file", added, "src/new.rs")):
+        runs = dict(all_kinds, ci=executed("ci", rust, 1), plain=executed("plain", tip, 2))
+        result = h.check(fixture(runs), short, tip)
+        expect_status(label, result, 1, "ci: refused", path, absent=(SUCCESS,))
+
     # REQ-02, REQ-06: a gate without declared inputs counts for its commit only.
     runs = dict(all_kinds, ci=executed("ci", outside, 1))
     result = h.check(fixture(runs), short, outside)

@@ -62,7 +62,11 @@ A gate verdict counts for a commit under one counting rule, which
 an executed-command gate, judged by the run that executed the checker (the
 origin of a reused verdict), counts for the commit that run records and, when
 the gate declares inputs, for every commit at which `git diff` reports
-nothing over the input roots less the exclusions.
+nothing over the input roots less the exclusions. A difference that lies
+only in blank lines and `//` line comments of Rust sources, doc comments
+included, is no difference here or for the `verify-lean` inputs. A change to
+a doc example or an intra-doc link is such a difference, so the `doctest` and
+`doc` steps run for it with `CARGO_CI_STEPS` before the landing.
 
 Both `cargo-ci` and `cargo-ci-all` check references in `dev/index.md`. An edit
 to that file invalidates both verdicts.
