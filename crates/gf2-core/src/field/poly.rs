@@ -522,8 +522,8 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// For `n` coefficients and `k` points, Horner takes `O(n · k)` field
-    /// operations and the tree takes `O(n · k + k²)` with long division.
+    /// `O(n · k)` field operations for `n` coefficients and `k` points on
+    /// either route.
     pub fn batch_evaluate(&self, points: &[F]) -> Vec<F> {
         match batch_evaluate_route(self.coeffs.len(), points.len()) {
             BatchEvaluateRoute::Horner => self.eval_batch(points),
@@ -1252,7 +1252,8 @@ pub(super) fn subproduct_tree<F: FiniteField>(
 ///
 /// `poly` is reduced modulo the root of [`build_subproduct_tree`], then each
 /// remainder modulo its node's children, until every leaf holds the constant
-/// `poly(points[i])`. `points` may contain duplicates.
+/// `poly(points[i])`. Each group of at most `poly.len()` points has its own
+/// tree. `points` may contain duplicates.
 ///
 /// # Panics
 ///
@@ -1260,8 +1261,7 @@ pub(super) fn subproduct_tree<F: FiniteField>(
 ///
 /// # Complexity
 ///
-/// `O(n · k + k²)` field operations for `n = poly.len()` and
-/// `k = points.len()`.
+/// `O(n · k)` field operations for `n = poly.len()` and `k = points.len()`.
 pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[F]) -> Vec<F> {
     poly.with_points(points, |poly, points| {
         batch_evaluate_subproduct_with_reduce(poly, points, |a, b| a.div_rem_resolved(b).1)
@@ -1277,9 +1277,8 @@ pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[
 ///
 /// # Complexity
 ///
-/// At most `O(n · k + k²)` field operations for `n` coefficients and `k`
-/// points, or `O(M(n) + k²)` with [Newton division](FieldPoly::div_rem_fast)
-/// at the root.
+/// At most `O(n · k)` field operations for `n` coefficients and `k` points;
+/// fewer where a reduction takes [Newton division](FieldPoly::div_rem_fast).
 pub fn batch_evaluate_subproduct_two_adic<F: TwoAdicField>(
     poly: &FieldPoly<F>,
     points: &[F],
@@ -1291,6 +1290,8 @@ pub fn batch_evaluate_subproduct_two_adic<F: TwoAdicField>(
 
 /// Traversal shared by [`batch_evaluate_subproduct`] and
 /// [`batch_evaluate_subproduct_two_adic`], which differ only in `reduce`.
+/// Points beyond `poly.len()` get their own trees: a node of higher degree
+/// than `poly` reduces nothing.
 fn batch_evaluate_subproduct_with_reduce<F, R>(
     poly: &FieldPoly<F>,
     points: &[F],
@@ -1301,7 +1302,21 @@ where
     R: Fn(&FieldPoly<F>, &FieldPoly<F>) -> FieldPoly<F>,
 {
     debug_assert!(!points.is_empty());
+    if poly.is_zero() || points.len() <= poly.len() {
+        return subproduct_tree_evaluate(poly, points, &reduce);
+    }
+    points
+        .chunks(poly.len())
+        .flat_map(|group| subproduct_tree_evaluate(poly, group, &reduce))
+        .collect()
+}
 
+/// Evaluates `poly` at `points` down one subproduct tree.
+fn subproduct_tree_evaluate<F, R>(poly: &FieldPoly<F>, points: &[F], reduce: &R) -> Vec<F>
+where
+    F: FiniteField,
+    R: Fn(&FieldPoly<F>, &FieldPoly<F>) -> FieldPoly<F>,
+{
     let k = points.len();
     let levels = subproduct_tree(points, None);
 
@@ -1887,9 +1902,9 @@ impl<F: TwoAdicField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// For `n` coefficients and `k` points, Horner takes `O(n · k)` field
-    /// operations and the tree takes at most `O(n · k + k²)`. Newton
-    /// reductions cost `O(M(n))` at the root as in [`Self::div_rem_fast`].
+    /// At most `O(n · k)` field operations for `n` coefficients and `k`
+    /// points; the tree takes fewer where a reduction takes Newton division,
+    /// as in [`Self::div_rem_fast`].
     pub fn batch_evaluate_two_adic(&self, points: &[F]) -> Vec<F> {
         match batch_evaluate_two_adic_route::<F>(self.coeffs.len(), points.len()) {
             BatchEvaluateRoute::Horner => self.eval_batch(points),
@@ -3652,6 +3667,28 @@ mod tests {
     }
 
     /// Point counts on both sides of the Horner lane group agree with single evaluation.
+    #[test]
+    fn subproduct_evaluation_groups_points_by_polynomial_length() {
+        let n = 5;
+        let p = FieldPoly::new((0..n as u64).map(|i| fp65537(i * i + 3)).collect());
+        for k in [1, n - 1, n, n + 1, 2 * n, 2 * n + 1, 7 * n + 3] {
+            let xs: Vec<_> = (0..k as u64).map(|i| fp65537(7 * i + 2)).collect();
+            let expected: Vec<_> = xs.iter().map(|x| p.eval(x)).collect();
+            assert_eq!(batch_evaluate_subproduct(&p, &xs), expected, "{k} points");
+            assert_eq!(
+                batch_evaluate_subproduct_two_adic(&p, &xs),
+                expected,
+                "{k} points"
+            );
+        }
+        let zero = FieldPoly::<FP65537>::new(Vec::new());
+        let xs = [fp65537(2), fp65537(3)];
+        assert_eq!(
+            batch_evaluate_subproduct(&zero, &xs),
+            [fp65537(0), fp65537(0)]
+        );
+    }
+
     #[test]
     fn eval_batch_matches_eval_around_lane_groups() {
         let p = FieldPoly::new((0..40u64).map(|i| fp65537(i * i + 3)).collect());

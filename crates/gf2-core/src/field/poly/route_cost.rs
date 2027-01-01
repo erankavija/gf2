@@ -83,14 +83,15 @@ fn div_fast_linear_ops(n: usize, m: usize) -> u128 {
 }
 
 /// The quotient and remainder products of `div_rem_fast`, then two products
-/// and the linear updates of each `invert_series` step. `n >= m >= 1`.
-fn div_fast_ops(n: usize, m: usize, product: impl Fn(usize, usize) -> u128) -> u128 {
+/// and the linear updates of each `invert_series` step. `n >= m >= 1`. The
+/// count stops at the first partial sum that reaches `limit`.
+fn div_fast_ops(n: usize, m: usize, limit: u128, product: impl Fn(usize, usize) -> u128) -> u128 {
     let q = n - m + 1;
     let mut ops = div_fast_linear_ops(n, m)
         .saturating_add(product(q, q))
         .saturating_add(product(m, q));
     let mut p: usize = 1;
-    while p < q {
+    while p < q && ops < limit {
         let t = p.saturating_mul(2).min(q);
         ops = ops
             .saturating_add(product(m.min(t), p))
@@ -112,7 +113,9 @@ pub(super) fn div_rem_auto_ops(
     // The linear work of Newton division alone exceeds a short long division,
     // which spares the tree's small nodes the product counts.
     if n >= m && m >= profile.div_rem_fast_min_len().max(1) && div_fast_linear_ops(n, m) < long {
-        let fast = div_fast_ops(n, m, |a, b| mul_two_adic_ops(a, b, two_adicity, profile).1);
+        let fast = div_fast_ops(n, m, long, |a, b| {
+            mul_two_adic_ops(a, b, two_adicity, profile).1
+        });
         if fast < long {
             return (DivRemAutoRoute::Fast, fast);
         }
@@ -125,15 +128,22 @@ fn horner_ops(n: usize, k: usize) -> u128 {
     (n as u128 * k as u128).saturating_mul(3)
 }
 
-/// Linear factors and child products in `subproduct_tree`, plus top-down
-/// reductions in `batch_evaluate_subproduct_with_reduce`, grouped by level.
-/// A remainder shorter than its node is copied.
-fn tree_ops(n: usize, k: usize, kmin: usize, reduce: impl Fn(usize, usize) -> u128) -> u128 {
+/// One tree over `k <= n` points, or over all points of the zero polynomial:
+/// linear factors and child products in `subproduct_tree`, plus the top-down
+/// reductions, grouped by level. A remainder shorter than its node is copied.
+/// The count stops at the first level whose partial sum reaches `limit`.
+fn single_tree_ops(
+    n: usize,
+    k: usize,
+    kmin: usize,
+    limit: u128,
+    reduce: &impl Fn(usize, usize) -> u128,
+) -> u128 {
     let mut ops = 2 * k as u128;
     let mut nodes = 1u128;
     let mut rem = n;
     let mut s = k;
-    while s > 0 {
+    while s > 0 && ops < limit {
         let reduction = if rem > s {
             reduce(rem, s + 1)
         } else {
@@ -153,6 +163,23 @@ fn tree_ops(n: usize, k: usize, kmin: usize, reduce: impl Fn(usize, usize) -> u1
     ops
 }
 
+/// `batch_evaluate_subproduct_with_reduce` builds one tree per group of at
+/// most `n` points. The count is exact below `limit`.
+fn tree_ops(
+    n: usize,
+    k: usize,
+    kmin: usize,
+    limit: u128,
+    reduce: impl Fn(usize, usize) -> u128,
+) -> u128 {
+    if k <= n || n == 0 {
+        return single_tree_ops(n, k, kmin, limit, &reduce);
+    }
+    let full = single_tree_ops(n, n, kmin, limit, &reduce);
+    let tail = single_tree_ops(n, k % n, kmin, limit, &reduce);
+    full.saturating_mul((k / n) as u128).saturating_add(tail)
+}
+
 /// Compares Horner with a tree using long or two-adic reductions.
 pub(super) fn batch_route(
     n: usize,
@@ -163,16 +190,18 @@ pub(super) fn batch_route(
     if n.min(k) < profile.subproduct_min_len() {
         return BatchEvaluateRoute::Horner;
     }
+    let horner = horner_ops(n, k);
     let tree = tree_ops(
         n,
         k,
         profile.karatsuba_min_degree(),
+        horner,
         |a, b| match two_adicity {
             None => div_long_ops(a, b),
             Some(log) => div_rem_auto_ops(a, b, log, profile).1,
         },
     );
-    if tree < horner_ops(n, k) {
+    if tree < horner {
         BatchEvaluateRoute::SubproductTree
     } else {
         BatchEvaluateRoute::Horner
@@ -195,9 +224,14 @@ mod tests {
         assert_eq!(mul_ntt_ops(65, 6), None);
         assert_eq!(mul_dispatch_ops(33, 300, 32), 28935);
         assert_eq!(div_long_ops(2049, 2048), 14341);
-        assert_eq!(div_fast_ops(700, 300, product), 507586);
-        assert_eq!(tree_ops(0, 0, 32, div_long_ops), 0);
-        assert_eq!(tree_ops(65, 65, 32, div_long_ops), 27642);
+        assert_eq!(div_fast_ops(700, 300, u128::MAX, product), 507586);
+        assert!(div_fast_ops(700, 300, 1000, product) >= 1000);
+        assert_eq!(tree_ops(0, 0, 32, u128::MAX, div_long_ops), 0);
+        assert_eq!(tree_ops(65, 65, 32, u128::MAX, div_long_ops), 27642);
+        assert!(tree_ops(65, 65, 32, 1000, div_long_ops) >= 1000);
+        // One tree per group of at most `n` points.
+        let tree = |k| tree_ops(64, k, 32, u128::MAX, div_long_ops);
+        assert_eq!(tree(200), 3 * tree(64) + tree(8));
     }
 
     #[test]
@@ -207,9 +241,9 @@ mod tests {
         assert_eq!(mul_dispatch_ops(max, max, max), u128::MAX);
         assert_eq!(mul_ntt_ops(max, 64), None);
         assert_eq!(horner_ops(max, max), u128::MAX);
-        assert_eq!(tree_ops(max, max, 32, div_long_ops), u128::MAX);
+        assert_eq!(tree_ops(max, max, 32, u128::MAX, div_long_ops), u128::MAX);
         assert_eq!(
-            div_fast_ops(max, 1, |a, b| mul_dispatch_ops(a, b, max)),
+            div_fast_ops(max, 1, u128::MAX, |a, b| mul_dispatch_ops(a, b, max)),
             u128::MAX
         );
         assert_eq!(
