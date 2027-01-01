@@ -222,13 +222,29 @@ pub(super) fn schur<F: ByteCarrier>(
     if !F::ELIGIBLE
         || panel_lane::<F>(choice.gf256_product).is_none()
         || !choice.fused_admission.admits((m, k, n), || {
-            // Compare field multiply/add pairs with packed strip updates.
-            // A scalar tail still visits every byte. Charge packing both
-            // panels, selecting each table, clearing and scattering the result.
+            // Admission compares the packed update with the route a declined
+            // update takes. Below the whole product of the AXPY route that
+            // is field multiply/add pairs. Charge packing both panels,
+            // selecting each table, clearing and scattering the result.
+            // Columns short of a strip run in the kernel's scalar tail, a
+            // visit per byte: one column costs three visits a term against a
+            // pair, two columns break even per term and lose the packing,
+            // and `n` columns from three on pay once `mk(n - 2)` exceeds the
+            // passes `kn + 2mn`.
             let strip = crate::gf256_region(false).gemm_strip;
             let visits = (n / strip + n % strip) as u128;
-            let (m, k, n) = (m as u128, k as u128, n as u128);
-            2 * m * k * n > m * k * (visits + 2) + k * n + 2 * m * n
+            let (rows, depth, cols) = (m as u128, k as u128, n as u128);
+            2 * rows * depth * cols > rows * depth * (visits + 2) + depth * cols + 2 * rows * cols
+                // Where the AXPY route selects the whole product, a declined
+                // update of a carrier with the classical product gathers both
+                // operands, runs that product and writes it back. The fused
+                // update is the same product without those copies, at every
+                // width, one column included. The AXPY key enters this rule
+                // only as the definition of that route.
+                || (gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+                    && a.row_slice(0)[0]
+                        .gemm_capability_for(choice, m, k, n)
+                        .classical)
         })
     {
         return false;
@@ -392,35 +408,8 @@ pub(super) fn triangular<F: PackedResidue, const UPPER: bool>(
     let degree = F::cardinality_log2_hint()? as usize;
     if !matches!(degree, 4 | 8)
         || F::simd_ple_panel_lane(product, None) != Some(PlePanelLane::Byte)
-        || !admission.admits((m, m, n), || {
-            // Dense strict triangle. A coefficient is loaded and encoded
-            // once. A strip or tail byte takes two loads, a split-table
-            // product, an XOR and a store. The codec moves each right-hand
-            // side in and out. The decode table is lent across leaves. The
-            // portable strip is one byte, the tail's product at every width.
-            let strip = crate::gf256_region(false).gemm_strip;
-            let row = if strip == 1 || n < strip {
-                9 * n
-            } else {
-                10 * n.div_ceil(strip)
-            } as u128;
-            let (m, n) = (m as u128, n as u128);
-            let terms = m * (m - 1) / 2;
-            if strip == 1 && F::DIRECT.bound_tables {
-                // Exception, @/issue/c4acabf4. The direct update resolves
-                // the bound tables per element and the leaf has set-up; the
-                // counts above hold neither, and the portable byte equals
-                // the modelled update. Until both lanes price the direct
-                // update and the set-up by operation count, this carrier
-                // keeps its earlier admission on the portable strip: a
-                // direct term at two, each encoded coefficient and byte
-                // update at one, both right-hand-side passes and a cold
-                // decode table. The table is lent, so the charge overstates
-                // the leaf and errs toward the direct route.
-                return 2 * terms * n > terms * (1 + n) + 2 * m * n + 256 + (1 << degree);
-            }
-            terms * F::DIRECT.update * n > terms * (2 + row) + 5 * m * n
-        })
+        // The decode table is lent across leaves.
+        || !admission.admits((m, m, n), || leaf_pays::<F>(degree, m, n))
     {
         return None;
     }
@@ -474,6 +463,42 @@ pub(super) fn triangular<F: PackedResidue, const UPPER: bool>(
     scratch.elements = elements;
     scratch.bytes[0] = rhs;
     Some(())
+}
+
+/// Whether packed substitution on a dense strict triangle of order `m` costs
+/// less than the direct row updates of `F`, of `degree` bits, on `n`
+/// right-hand sides.
+///
+/// A coefficient is loaded and encoded once. A strip or tail byte takes two
+/// loads, a split-table product, an XOR and a store. The portable strip is
+/// one byte, the tail's product at every width. Each right-hand side moves in
+/// and out. Short of a strip, one column therefore costs eleven a term and
+/// pays once the terms saved outnumber those passes: from order 12 against
+/// carry-less updates, and at no order against split-table updates, which
+/// are the tail's own product. On the portable strip a carrier whose direct
+/// products resolve bound tables takes the exception in the body.
+fn leaf_pays<F: PackedResidue>(degree: usize, m: usize, n: usize) -> bool {
+    let strip = crate::gf256_region(false).gemm_strip;
+    let row = if strip == 1 || n < strip {
+        9 * n
+    } else {
+        10 * n.div_ceil(strip)
+    } as u128;
+    let (m, n) = (m as u128, n as u128);
+    let terms = m * (m - 1) / 2;
+    if strip == 1 && F::DIRECT.bound_tables {
+        // Exception, @/issue/c4acabf4. The direct update resolves the bound
+        // tables per element and the leaf has set-up; the counts above hold
+        // neither, and the portable byte equals the modelled update. Until
+        // both lanes price the direct update and the set-up by operation
+        // count, this carrier keeps its earlier admission on the portable
+        // strip: a direct term at two, each encoded coefficient and byte
+        // update at one, both right-hand-side passes and a cold decode
+        // table. The table is lent, so the charge overstates the leaf and
+        // errs toward the direct route.
+        return 2 * terms * n > terms * (1 + n) + 2 * m * n + 256 + (1 << degree);
+    }
+    terms * F::DIRECT.update * n > terms * (2 + row) + 5 * m * n
 }
 
 /// Packs the rows of `b`, one byte per element. Declines with `None` where
@@ -733,12 +758,15 @@ impl PackedTriangle<'_> {
     }
 }
 
+/// Admission of a packed triangle that replaces sums over the columns of its
+/// right-hand sides.
 #[inline]
 pub(crate) fn admits_triangle(admission: FusedAdmission, m: usize, n: usize) -> bool {
     admission.admits((m, m, n), || {
         // Reuse the checked triangle across RHS columns. Estimate one
         // coefficient read per term against validating the triangle and
-        // validating, packing and scattering the right-hand sides.
+        // validating, packing and scattering the right-hand sides. One
+        // column has no second read to save and declines at every order.
         let (m, n) = (m as u128, n as u128);
         let terms = m * (m - 1) / 2;
         terms * n > terms + m + 3 * m * n
@@ -749,7 +777,8 @@ pub(crate) fn admits_triangle(admission: FusedAdmission, m: usize, n: usize) -> 
 /// with one pack of `b` and direct loops on the diagonal blocks that `blocks`
 /// leaves whole. An implicit `diagonal` applies to solves only. Declines before any
 /// write or table read unless `b` and the triangle of `a` the operation reads
-/// lie in that field.
+/// lie in that field. A triangle that `blocks` leaves whole is a leaf and is
+/// admitted as one, against the row updates it replaces.
 pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     choice: Routes,
     w: F::Witness<'_>,
@@ -760,10 +789,14 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     blocks: TriangularBlocks,
 ) -> bool {
     let (m, n) = (a.rows(), b.cols());
-    if !F::ELIGIBLE
-        || panel_lane::<F>(choice.gf256_product).is_none()
-        || !admits_triangle(choice.fused_admission, m, n)
-    {
+    let admitted = if blocks.is_direct(m) {
+        choice
+            .fused_admission
+            .admits((m, m, n), || leaf_pays::<F>(8, m, n))
+    } else {
+        admits_triangle(choice.fused_admission, m, n)
+    };
+    if !F::ELIGIBLE || panel_lane::<F>(choice.gf256_product).is_none() || !admitted {
         return false;
     }
     // Row `i` of `a` contributes its diagonal entry when stored, and its
