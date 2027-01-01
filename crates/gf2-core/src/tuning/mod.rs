@@ -863,7 +863,7 @@ impl GemmSelectors {
     /// buffers and integer right panel there under any limit. Under a positive
     /// limit an ordinary panel product also keeps the packing buffers of its
     /// base products and its compact evaluation vectors there. For example, on
-    /// fraktaali (Ryzen 9 5900X) with one worker and a limit of one byte, a
+    /// a Ryzen 9 5900X with one worker and a limit of one byte, a
     /// product of order 256 over a degree-six tower of GF(31) leaves 1,135,952
     /// bytes through nested panels and 2,330,160 bytes through the flat
     /// permutation (takt 006270, @/issue/7faf5f78).

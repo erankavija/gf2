@@ -105,7 +105,7 @@ pub enum BytePrimeKernel {
     /// The register block shares each left load across its four block columns
     /// but reads both operands as 64-bit words. Bytes fit eight times as many
     /// coefficients in L1d and L2, and their products accumulate in 32-bit
-    /// sums. An indication on fraktaali (32 KiB L1d, 512 KiB L2) favours
+    /// sums. An indication on a Ryzen 9 5900X (32 KiB L1d, 512 KiB L2) favours
     /// packed bytes for primes 7 and 251 at orders 64 and 256, with one worker
     /// in a release build without `simd` (@/issue/d0c9e195).
     #[default]

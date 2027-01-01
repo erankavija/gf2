@@ -962,7 +962,7 @@ thread_local! {
     static RETENTION_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // The elimination, panel and field parts of automatic calls. Call-local
     // storage was slower for each role. The largest median ratios of a quiet
-    // run on fraktaali (takt 006255, table in @/issue/7faf5f78) are
+    // run on a Ryzen 9 5900X (takt 006255, table in @/issue/7faf5f78) are
     // elimination panels 1.173, Horner panels 1.549 and field part 1.045,
     // sparse RREF 1.429, elimination buffers 1.225, binary elimination 1.128,
     // prime elimination hooks 1.043, word products 1.445, and byte products
@@ -986,7 +986,7 @@ thread_local! {
 #[cfg(not(verify_lean))]
 thread_local! {
     // Caller-owned prime packing and output buffers were slower
-    // (CORE-11, @/issue/7556f4cf). Quiet runs on fraktaali, recorded in
+    // (CORE-11, @/issue/7556f4cf). Quiet runs on a Ryzen 9 5900X, recorded in
     // @/issue/7faf5f78, give the other two roles of a product without a loan.
     // Compact evaluation under a one-byte retention bound took 1.06 to 1.73
     // times as long with vectors of its own (six cells of takt 006303) and

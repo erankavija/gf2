@@ -36,7 +36,7 @@ use crate::tuning;
 /// identity columns of an inverse and the multiplier rows that binary64
 /// elimination packs together.
 ///
-/// This is a measured value (@/issue/8c868cbf). For example, runs on fraktaali
+/// This is a measured value (@/issue/8c868cbf). For example, runs on a Ryzen 9 5900X
 /// over GF(251) favour 64 rows over 128 at order 129 and 128 rows at orders 193
 /// and 257, but over GF(2^31 - 1) with four workers 128 rows took 1.12 to 1.14
 /// times the time at order 256. With heap trimming off they took 0.99 times.
@@ -122,7 +122,7 @@ pub fn last_effective_trsm_panel_rows() -> Option<usize> {
 /// The largest triangular dimension handled by a direct loop rather than
 /// another recursive split.
 ///
-/// This is a measured value (@/issue/8c868cbf). For example, on fraktaali the
+/// This is a measured value (@/issue/8c868cbf). For example, on a Ryzen 9 5900X the
 /// largest leaf whose half update stays below the whole-GEMM volume took 1.2
 /// to 2.2 times the time, and the best leaf depends on the field.
 /// [`TriangularLeaf`] forces another value for one call.

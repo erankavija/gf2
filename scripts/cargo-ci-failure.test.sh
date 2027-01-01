@@ -50,7 +50,7 @@ out=$(check chain "$TMP/chain.out" '^Caused by:$' 'tail|unrelated')
 has "$out" '^  EOF while parsing a value at line 1 column 0$'
 [[ "$out" == *$'error: error parsing Cargo metadata\n\nCaused by:\n  EOF'* ]] || fail "chain separator lost"
 
-# Verbatim result/summary lines from a captured nextest run on fraktaali,
+# Verbatim result/summary lines from a captured nextest run on a Ryzen 9 5900X,
 # 2026-11-15; its other results are omitted so Summary alone is also tested.
 cat >"$TMP/summary.out" <<'LOG'
      Summary [  18.277s] 148 tests run: 147 passed, 1 timed out, 0 skipped

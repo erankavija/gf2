@@ -48,9 +48,9 @@ class DenseNote(Enum):
     PLE_WITHOUT_COLUMN_PERMUTATION = (
         "PLE without the column permutation applied; Q would cost no field arithmetic"
     )
-    REFERENCE_DENSE_EXPIRY = "reached the 30 s outer budget on fraktaali; see @/issue/720f5f74"
+    REFERENCE_DENSE_EXPIRY = "reached the 30 s outer budget on a Ryzen 9 5900X; see @/issue/720f5f74"
     REFERENCE_DENSE_600S_EXPIRY = (
-        "reached the 600 s outer budget on fraktaali in the window of 2026-12-07; see @/issue/100ac24f"
+        "reached the 600 s outer budget on a Ryzen 9 5900X in the window of 2026-12-07; see @/issue/100ac24f"
     )
 
 

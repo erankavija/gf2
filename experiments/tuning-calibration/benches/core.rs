@@ -5223,8 +5223,8 @@ mod tests {
 
     #[test]
     fn a_profile_id_comes_from_the_emitted_file_name() {
-        let id = profile_id_for(Path::new("/tmp/gf2-calibration-fraktaali.json"), None).unwrap();
-        assert_eq!(id.as_str(), "gf2-calibration-fraktaali");
+        let id = profile_id_for(Path::new("/tmp/gf2-calibration-host.json"), None).unwrap();
+        assert_eq!(id.as_str(), "gf2-calibration-host");
     }
 
     #[test]

@@ -383,7 +383,7 @@ class ReferencePlan(unittest.TestCase):
                 self.assertEqual(window.main(), 0)
                 text = output.getvalue()
                 self.assertIn("excluded:", text)
-                self.assertIn("reached the 600 s outer budget on fraktaali in the window of 2026-12-07; "
+                self.assertIn("reached the 600 s outer budget on a Ryzen 9 5900X in the window of 2026-12-07; "
                               "see @/issue/100ac24f", text)
                 self.assertIn("denominator=none", text)
                 lines = [line for line in text.splitlines() if not line.startswith("#")]
@@ -707,7 +707,7 @@ class ReferencePlan(unittest.TestCase):
         self.assertEqual(rows["gf2"]["wall_ns"], "1")
         row = rows["flint"]
         self.assertEqual(row["status"], "excluded")
-        self.assertIn("30 s outer budget on fraktaali", row["reason"])
+        self.assertIn("30 s outer budget on a Ryzen 9 5900X", row["reason"])
         self.assertIn("O(n^3)", row["reason"])
         self.assertIn("nmod_mat_charpoly_danilevsky", row["reason"])
         self.assertEqual(row["n"], "4096")

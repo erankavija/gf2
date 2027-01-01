@@ -1095,7 +1095,7 @@ impl<'a, F: FiniteField> SubAssign<&'a FieldPoly<F>> for FieldPoly<F> {
 /// crossover near degree 11, while in @/issue/389aa4de schoolbook wins at
 /// degree 8, the arms tie at 16 and Karatsuba wins from 31. Evidence:
 /// the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on host fraktaali, one field and one host.
+/// on a Ryzen 9 5900X, one field and one host.
 pub const KARATSUBA_THRESHOLD: usize = 32;
 
 /// The selected arm of the [`FieldPoly::mul`] schoolbook/Karatsuba
@@ -1153,7 +1153,7 @@ fn mul_route_resolved(
 /// @/inv/structural-performance-defaults: the tree's operation count never
 /// falls below Horner's, while in @/issue/389aa4de the tree wins from 512
 /// points. Evidence: the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on host fraktaali, one field and one host.
+/// on a Ryzen 9 5900X, one field and one host.
 pub const SUBPRODUCT_THRESHOLD: usize = 4096;
 
 /// The selected arm of batch evaluation dispatch.
@@ -1549,7 +1549,7 @@ impl<'b, F: FiniteField> Mul<&'b FieldPoly<F>> for &FieldPoly<F> {
 /// monotone in the output length. Karatsuba wins at 191, the arms tie at
 /// 255, Karatsuba wins at 383 and the transform wins from 511. Evidence:
 /// the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on host fraktaali, one field and one host.
+/// on a Ryzen 9 5900X, one field and one host.
 pub const NTT_THRESHOLD: usize = 383;
 
 /// The selected arm of the [`mul_two_adic`] Karatsuba/NTT dispatcher.
@@ -1696,7 +1696,7 @@ fn transform_fits<F: TwoAdicField>(out_len: usize) -> bool {
 /// @/inv/structural-performance-defaults: the Newton cost inherits the
 /// measured multiplication crossovers, and in @/issue/389aa4de long division
 /// wins at 512 coefficients. Evidence: the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
-/// on host fraktaali, one field and one host.
+/// on a Ryzen 9 5900X, one field and one host.
 pub const DIV_REM_THRESHOLD: usize = 2048;
 
 /// The selected arm of the [`FieldPoly::div_rem_auto`] dispatcher.
