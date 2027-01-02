@@ -11,32 +11,18 @@ use gf2_sim::presets::{dvb_t2, nr_5g, Channel};
 use gf2_sim::{Pipeline, Scheduler, SimulationResults};
 use std::sync::atomic::Ordering;
 
+#[path = "../../readme_example.rs"]
+mod readme_example;
+
 #[path = "../examples/dvb_t2_quickstart.rs"]
 mod dvb_t2_quickstart;
 
 #[test]
 fn readme_dvb_t2_sweep_matches_compiled_example() -> Result<(), Box<dyn Error>> {
-    let readme = include_str!("../../../README.md");
-    let source = include_str!("../examples/dvb_t2_quickstart.rs");
-    let snippet = readme
-        .split_once("<!-- DVB-T2 quickstart -->\n\n```rust\n")
-        .unwrap()
-        .1
-        .split_once("\n```")
-        .unwrap()
-        .0;
-    let compiled = source
-        .split_once("    // README snippet start\n")
-        .unwrap()
-        .1
-        .split_once("\n    // README snippet end")
-        .unwrap()
-        .0;
-    let compiled = compiled
-        .lines()
-        .map(|line| line.strip_prefix("    ").unwrap());
-    assert!(snippet.lines().count() <= 6);
-    assert_eq!(snippet, compiled.collect::<Vec<_>>().join("\n"));
+    readme_example::assert_matches(
+        "DVB-T2 quickstart",
+        include_str!("../examples/dvb_t2_quickstart.rs"),
+    );
     dvb_t2_quickstart::main()
 }
 

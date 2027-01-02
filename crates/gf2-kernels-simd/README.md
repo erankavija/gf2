@@ -1,5 +1,7 @@
 # gf2-kernels-simd
 
+[![gf2-kernels-simd coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-kernels-simd.svg)](https://github.com/erankavija/gf2/actions)
+
 Backend crate holding the SIMD kernels of the gf2 workspace and the only
 production `unsafe` code outside `gf2-kernels-hip`. It is an implementation
 layer; application code calls the safe APIs of `gf2-core`, `gf2-algebra` and

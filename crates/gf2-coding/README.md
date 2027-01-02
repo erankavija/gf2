@@ -1,5 +1,7 @@
 # gf2-coding
 
+[![gf2-coding coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-coding.svg)](https://github.com/erankavija/gf2/actions)
+
 Error-correcting codes, soft decoders, modems, channels and Monte Carlo
 simulation over the finite-field and bit-matrix primitives of
 [`gf2-core`](../gf2-core/README.md).

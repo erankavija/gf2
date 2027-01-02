@@ -14,7 +14,6 @@ use gf2_core::gfp::Fp;
 type F3 = Fp<3>;
 
 pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // README snippet start
     let g = golay_generator();
     assert_eq!(g.rank(), 6);
     assert_eq!(gemm(&g, &g.transpose()), FieldMatrix::<F3>::zeros(6, 6));
@@ -25,7 +24,6 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(blocks.len(), 132);
     assert!(five_subset_multiplicities(&blocks).all(|count| count == 1));
 
-    // README snippet end
     println!("Verified the extended ternary Golay weight enumerator and S(5, 6, 12).");
     Ok(())
 }

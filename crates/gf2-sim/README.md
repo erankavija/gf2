@@ -1,5 +1,7 @@
 # gf2-sim
 
+[![gf2-sim coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-sim.svg)](https://github.com/erankavija/gf2/actions)
+
 Simulation orchestration layer of the gf2 workspace. `gf2-sim` composes the
 codes and modems of [`gf2-coding`](../gf2-coding/README.md) into a `Pipeline`
 of typed `Stage`s and runs seeded, checkpointed error-rate sweeps on CPU

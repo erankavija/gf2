@@ -1,5 +1,7 @@
 # gf2-algebra
 
+[![gf2-algebra coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-algebra.svg)](https://github.com/erankavija/gf2/actions)
+
 Packed arithmetic over $\mathbb{F}_3$, $\mathbb{F}_5$ and $\mathbb{F}_7$ and
 matrix-permanent algorithms built on it. The crate depends on
 [`gf2-core`](../gf2-core/README.md) for `FiniteField`, `Fp<P>` and `BitVec`.

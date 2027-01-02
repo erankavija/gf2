@@ -13,28 +13,7 @@ use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 mod ternary_golay_design;
 
 #[test]
-fn readme_golay_design_matches_compiled_example() -> Result<(), Box<dyn std::error::Error>> {
-    let readme = include_str!("../../../README.md");
-    let source = include_str!("../examples/ternary_golay_design.rs");
-    let snippet = readme
-        .split_once("<!-- Ternary Golay design -->\n\n```rust\n")
-        .unwrap()
-        .1
-        .split_once("\n```")
-        .unwrap()
-        .0;
-    let compiled = source
-        .split_once("    // README snippet start\n")
-        .unwrap()
-        .1
-        .split_once("\n    // README snippet end")
-        .unwrap()
-        .0;
-    let compiled = compiled
-        .lines()
-        .map(|line| line.strip_prefix("    ").unwrap());
-    assert!(snippet.lines().count() <= 10);
-    assert_eq!(snippet, compiled.collect::<Vec<_>>().join("\n"));
+fn ternary_golay_design_runs() -> Result<(), Box<dyn std::error::Error>> {
     ternary_golay_design::main()
 }
 

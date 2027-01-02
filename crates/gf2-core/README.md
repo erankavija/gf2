@@ -1,5 +1,7 @@
 # gf2-core
 
+[![gf2-core coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-core.svg)](https://github.com/erankavija/gf2/actions)
+
 Bit-packed storage and linear algebra over $\mathrm{GF}(2)$, and arithmetic
 and linear algebra over binary, prime and extension fields behind the
 `FiniteField` trait. `gf2-core` is the lowest library layer of the gf2
