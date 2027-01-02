@@ -418,6 +418,7 @@ and decodes the batch through `LdpcBatchDecoder`, to
 contract runs on each route and lane backend over codes of both base graphs with punctured
 systematic columns, truncated parity and filler bits, for each algorithm and
 at an iteration cap of zero.
+The optional `host_data` test in
 [`nr5g_external_vectors`](../../crates/gf2-coding/tests/nr5g_external_vectors.rs)
 decodes the rate-matched codewords of `@/citation/Sionna2026` to their messages
 through the same decoder on each route and through

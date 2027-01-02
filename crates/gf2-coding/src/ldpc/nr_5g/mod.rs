@@ -66,9 +66,6 @@ impl NrBaseGraph {
 /// are the base shifts **before** the `V mod Z` reduction that
 /// [`QuasiCyclicLdpc::nr_5g`] applies for a concrete lifting size.
 ///
-/// External reference data (e.g. the committed `@/citation/Sionna2026` tables
-/// under `data/ldpc/nr_5g/`) can be compared bit-exactly against it.
-///
 /// # Panics
 ///
 /// Panics if `i_ls >= 8`.
